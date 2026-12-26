@@ -690,6 +690,12 @@ impl InferenceRuntime {
         self.decoder.as_ref().and_then(|d| d.accelerator_backend())
     }
 
+    /// Free memory of the model's device right now (0 when the backend cannot name it):
+    /// the figure an elastic grow-back sizes itself from.
+    pub fn free_device_bytes(&self) -> u64 {
+        self.accelerator_backend().map_or(0, |b| b.free_device_bytes())
+    }
+
     /// Elastic VRAM (`docs/vram-elastic.md`): the loaded model's resize state, or
     /// `None` when it has no hot-expert slot pool (nothing to give back).
     pub fn elastic_status(&self) -> Option<crate::rust_decoder::ElasticStatus> {

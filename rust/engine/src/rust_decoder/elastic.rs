@@ -245,7 +245,8 @@ impl RustDecoder {
         if need_free > 0 {
             return self.resize_shrink(shared, backend, &weights, &segments, &live, live_slots, floor, need_free);
         }
-        let budget = free_bytes_now.saturating_sub(target_free_bytes);
+        let free_now = if free_bytes_now > 0 { free_bytes_now } else { backend.free_device_bytes() };
+        let budget = free_now.saturating_sub(target_free_bytes);
         let take = crate::gpu_expert_cache::plan_grow(&segments, &live, budget);
         if take.is_empty() {
             let note = if live.iter().all(|&on| on) {
@@ -334,13 +335,12 @@ impl RustDecoder {
                 }
                 continue;
             }
-            let mut stream = backend
-                .create_stream()
-                .map_err(|e| ElasticRefused::new(400, format!("elastic VRAM: cannot create a stream to free segment {idx}: {e}")))?;
-            stream
-                .synchronize()
-                .map_err(|e| ElasticRefused::new(400, format!("elastic VRAM: cannot synchronize before freeing segment {idx}: {e}")))?;
-            drop(stream);
+            // No kernel may still read these buffers when they are freed: the device
+            // synchronization orders every queued kernel of this device before the
+            // free (a stream-only sync would miss the graph and second-stream work).
+            backend
+                .synchronize_device()
+                .map_err(|e| ElasticRefused::new(400, format!("elastic VRAM: cannot synchronize the device before freeing segment {idx}: {e}")))?;
             freed_bytes += self.free_segment_slots(backend, &seg_slots);
             evicted_total += evicted.len();
             {
@@ -621,11 +621,9 @@ impl RustDecoder {
                 }
                 Err(error) => {
                     for (_, cell) in made {
-                        for buf in [cell.gate, cell.gate_bias, cell.gate_extra, cell.up_extra, cell.down_extra, cell.up_bias, cell.down_bias] {
-                            if let Some(buf) = buf {
-                                if !buf.is_empty_alloc() {
-                                    let _ = backend.free_buffer(buf);
-                                }
+                        for buf in [cell.gate, cell.gate_bias, cell.gate_extra, cell.up_extra, cell.down_extra, cell.up_bias, cell.down_bias].into_iter().flatten() {
+                            if !buf.is_empty_alloc() {
+                                let _ = backend.free_buffer(buf);
                             }
                         }
                         if !cell.up.is_empty_alloc() {

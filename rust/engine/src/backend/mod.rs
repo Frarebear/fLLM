@@ -4242,6 +4242,22 @@ pub trait Backend: Send + Sync {
     /// Free allocated memory.
     fn free_buffer(&self, buffer: DeviceBuffer) -> Result<(), BackendError>;
 
+    /// Wait until every queued kernel of this device is done (elastic VRAM frees
+    /// released segments' buffers only after this, so no kernel can read freed
+    /// memory). The default refuses: a backend that cannot order frees after its
+    /// kernels (`UnsupportedOperation`) never releases a segment.
+    fn synchronize_device(&self) -> Result<(), BackendError> {
+        Err(BackendError::UnsupportedOperation(
+            "elastic VRAM needs a backend that can synchronize the device before freeing".into(),
+        ))
+    }
+
+    /// Free memory of this device right now (`0` when unknown): sizes an elastic
+    /// grow-back. The default answers 0 (a grow-back then maps nothing).
+    fn free_device_bytes(&self) -> u64 {
+        0
+    }
+
     /// Release any backend-owned convolution scratch buffers (e.g. CUDA/HIP `im2col` workspace)
     /// when a diffusion pipeline drops or offloads its VAE.
     fn release_conv_scratch(&self) {}

@@ -2559,6 +2559,7 @@ fn vram_free_now() -> u64 {
         .unwrap_or(0)
 }
 
+
 /// The elastic status JSON of `GET`/`POST /v1/vram` (docs/vram-elastic.md).
 fn vram_json(status: &crate::rust_decoder::ElasticStatus) -> Value {
     json!({
