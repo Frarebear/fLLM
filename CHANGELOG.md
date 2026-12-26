@@ -7,6 +7,23 @@ behaviour between versions).
 ## [Unreleased]
 
 ### Added
+- **Elastic VRAM (`--vram-elastic`, `POST /v1/vram`):** the running server gives device memory
+  back to other programs and takes it again, without a restart and without a changed answer.
+  The hot-expert pool lives in 512 MiB segments; a shrink releases the coldest segments above
+  a floor of 128 slots (their experts run on the processor between steps), a grow-back maps
+  them again and adaptation refills them. `{"reserve_mib": N}` keeps N MiB free; 0 takes
+  everything back; `GET /v1/vram` reports the state. Admin rights as the other `/admin/*`
+  routes; 409 while a resize runs; a model without a slot pool answers 400 with the reason.
+  `--vision-idle-unload SECONDS` drops the vision tower after that idle time and reloads it
+  at the next picture. Off by default. See [docs/vram-elastic.md](docs/vram-elastic.md).
+- **Calibration (`fllm-rs calibrate`):** measures the machine-dependent settings of one model
+  (threads for decoding and for prompts, the prompt piece size, expert slots against KV,
+  speculation depth, KV residency) with real requests in interleaved rounds; a setting is
+  kept only when it beats the default by more than 3 % beyond the measured noise. The result
+  is stored per model file and hardware fingerprint and applied at the next start (one log
+  line); `--no-calibration` ignores it, `calibrate --undo` removes it, typed options always
+  win. `--quick`/`--thorough` size the sweep; `launch` offers a quick one before a first
+  start. See [docs/calibration.md](docs/calibration.md).
 - **Speech recognition with Qwen3-ASR** (`Qwen/Qwen3-ASR-0.6B` and the 1.7B size, 30 languages): `POST /v1/audio/transcriptions`
   takes WAV, FLAC, MP3, OGG (Vorbis/Opus), MP4/M4A (AAC/ALAC) and WebM/Matroska (Opus), all decoded in Rust, and answers as
   `json`, `text`, `srt`, `vtt` or `verbose_json`, or streams the text while it is recognised. `language`, `prompt`,

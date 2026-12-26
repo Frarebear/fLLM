@@ -249,6 +249,10 @@ not a repeated benchmark or an AMD/multi-GPU result.
   Studio footer show hit ratio and bytes read per token. Run with OLMoE-1B-7B (4.2 GB) under 1 to 6 GiB limits on Linux and with a 1 GiB
   budget on Windows; `--gpu-expert-cache auto|SIZE|off` keeps the hottest experts in GPU slots across all layers when the model does not fit
   as whole layers and computes the others on the processor beside them ([docs/moe-streaming.md](docs/moe-streaming.md)).
+  With `--vram-elastic` the same pool can give its segments back to other programs and take
+  them again (`POST /v1/vram`, [docs/vram-elastic.md](docs/vram-elastic.md)), and
+  `fllm-rs calibrate` measures the fastest settings for this machine and model
+  ([docs/calibration.md](docs/calibration.md)).
   Promotions are price-gated (measured staging and host-miss prices, at most a quarter of the token time). Measured on a Tesla T4: Qwen3-30B-A3B in Q8_0 (32.5 GB) 14.0 tok/s with the cache and 9.0 without. OLMoE-1B-7B with a quarter of its experts in slots, compared with a fixed set (medians of three alternating pairs): BF16 20.9 and 20.0, Q8_0 24.0 and 21.5, Q4_K_M 34.9 and 31.5. The cache is for models that do not fit into graphics memory: OLMoE fits and runs 2 to 6 times faster whole on the card. Queued SSD reads for cold experts and lookup-table rows (`--table-io`, `--expert-io`, `--warm-start`; docs/direct-reads.md) are opt-in.
 - **KV cache in host memory (`--kv-resident off|auto|N`, default `off`).** The card holds a window of the KV cache and the memory it saves goes to weights.
   For models whose layers all use a sliding window or chunks; on a T4 with a 10 GB budget a 7.7 GB Mistral-7B runs at 10.3 to 10.7 instead of 5.5 tok/s

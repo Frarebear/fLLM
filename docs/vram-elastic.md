@@ -1,0 +1,81 @@
+# Elastic VRAM: giving the card back while the model runs
+
+With `--vram-elastic`, the server can give device memory back to other programs (a game, a
+second model) and take it again, without a restart and without a changed answer. Only the
+hot-expert slot pool moves: the dense weights, the KV cache and the prompt buffers stay, so
+the server never gives back "everything". The experts of a released segment run on the
+processor through the existing split forward, between token steps, never in the middle of
+one.
+
+## The call
+
+```
+POST /v1/vram  {"reserve_mib": N}             keep N MiB of the card free
+POST /v1/vram  {"reserve_mib": 0}             take everything back
+GET  /v1/vram                                what is mapped right now
+```
+
+`--vram-reserve-mib N` at start applies the same reserve once the model is up. The route
+takes the same rights as the other `/admin/*` routes (this machine, or a key with the admin
+right). `reserve_mib` must be a whole number of MiB; anything else is a 400. A `device`
+field naming another device than the model's is refused with its value named (this server
+serves one device).
+
+Answers:
+
+| Case | Status | Body |
+| --- | --- | --- |
+| Done (or nothing to do) | 200 | `status`, `elastic`, `backend`, `device`, `reserve_mib`, `expert_slots`, `expert_slots_total`, `expert_cache_mib`, `expert_cache_total_mib`, `delta_bytes`, `slots_affected`, and `note` when only part applied |
+| The model has no slot pool (dense, or 0 slots) | 400 | the reason: there is nothing to give back |
+| Elastic is off (no `--vram-elastic`) | 400 | start with `--vram-elastic` |
+| Another backend than CUDA/CPU | 400 | the backend named |
+| A resize is already running | 409 | `a VRAM resize is already running` |
+| Bad `reserve_mib` / `device` | 400 | the reason |
+
+A shrink never goes below a floor of 128 slots (or the whole pool when it is smaller). At
+the floor the call still answers 200 with a `note` saying how much was given back; compare
+`expert_cache_mib` with `expert_cache_total_mib` to see the pool is whole again after a
+grow-back. Segments are 512 MiB of slot buffers, released whole, coldest first (the experts
+routed least often go first, so the shrink costs the least speed). A grow-back maps segments
+again while the free device memory beyond the reserve allows, and adaptation refills them
+with the hottest missing experts.
+
+## How it works
+
+The pool's slots are separate device allocations (one per projection), grouped into segments
+by their byte size. A shrink, between token steps on the worker thread: cancels the staged
+promotions of the segment, makes its experts missing in the policy and the device pointer
+tables, synchronizes the device, then frees the buffers. A grow-back allocates the segment's
+buffers afresh from the sizes recorded at install (a whole segment before any of it is
+marked live, so a failed allocation leaves the segment released and the pool consistent),
+marks them in the policy, and lets adaptation fill them.
+
+Separate allocations, not CUDA virtual memory (`cuMemCreate`/`cuMemMap` over one reserved
+range): stable addresses across a shrink/grow cycle would buy nothing here, because the
+pointer tables are rewritten on every promotion already, and separate allocations free and
+reallocate through the one allocation call on every backend (Strata's virtual-memory
+segments are the design reference; see THIRD_PARTY.md). A path that never ran on a card is
+not chosen by default: `--vram-elastic` is off by default, and the CUDA path is proven by
+the card plan (`docs/card-plan-vram-tune.md`), not by the CPU stand-in alone.
+
+State after an error in the middle: consistent, nothing leaked. Each segment lands wholly
+or not at all; a segment whose table rewrite fails keeps its buffers and its experts
+(rolled back in the policy and the tables); a failed grow-back allocation frees its partial
+allocations and stays released. The route answers the error with its status and the reason.
+
+## The vision tower
+
+The tower normally runs on the host in this build (see `serve.rs`: CUDA builds keep it on
+the host; a wgpu build can take its projections). `--vision-idle-unload SECONDS` drops a
+loaded tower after that idle time and reloads it at the next picture: not started at the
+first picture is wrong here (the tower is part of the model load), so the flag only governs
+the drop. While unloaded, `vision` answers are refused with the reload's reason if the
+reload fails; a picture never answers silently without its encoder. Off by default (0).
+
+## Speed note (the floor)
+
+A shrink costs decode speed exactly in proportion to the experts it takes off the card:
+their host time replaces the card time. There is no cheaper floor to prove for the shrink
+itself (the bytes freed are the bytes freed); the grow-back cost is one allocation per
+segment plus the refills adaptation chooses, bounded by the round byte budget. The budget
+table for the card run is in `docs/card-plan-vram-tune.md`.
