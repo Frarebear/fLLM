@@ -124,6 +124,21 @@ struct AppState {
     keep_alive: std::sync::Mutex<Option<(SystemTime, api::ollama_extra::KeepAlive)>>,
     max_context: usize,
     max_sequences: usize,
+    /// The piece size the scheduler runs with (`--max-batched-tokens` as resolved at
+    /// start, planner raises included): the models route reports it and calibration
+    /// reads its default from it.
+    max_batched_tokens: usize,
+    /// CPU worker counts the model runs with (`threads`/`prefill_threads` after the
+    /// start's choice): reported on `/v1/models` and `/metrics` for calibration.
+    threads: usize,
+    prefill_threads: usize,
+    /// Speculation in force at start (method name and configured depth): reported the
+    /// same way; calibration sweeps the depth only where this already speculates.
+    speculative_method: &'static str,
+    num_speculative_tokens: usize,
+    /// Whether the model runs on a device backend (not the host): gates the
+    /// device-only calibration knobs.
+    on_device: bool,
     shared_choices: bool,
     hidden_size: usize,
     admission: Arc<tokio::sync::Semaphore>,
@@ -750,6 +765,12 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
         keep_alive: std::sync::Mutex::new(None),
         max_context,
         max_sequences,
+        max_batched_tokens: runtime.scheduler.cfg.max_num_batched_tokens,
+        threads: runtime.model.threads().max(1) as usize,
+        prefill_threads: runtime.model.prefill_threads().max(1) as usize,
+        speculative_method: runtime.speculative_status().0.name(),
+        num_speculative_tokens: runtime.speculative_status().1,
+        on_device: runtime.accelerator_backend().is_some_and(|b| b.name() != "CPU"),
         shared_choices: runtime.supports_shared_choices(),
         hidden_size,
         // requests running plus requests waiting for a sequence slot; a request beyond that gets 429 with Retry-After
@@ -2800,6 +2821,15 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Response {
     ));
         body.push_str(&format!("# TYPE fllm_draft_proposed_tokens_total counter\nfllm_draft_proposed_tokens_total {}\n# TYPE fllm_draft_accepted_tokens_total counter\nfllm_draft_accepted_tokens_total {}\n",state.metrics.draft_proposed.load(Ordering::Relaxed),state.metrics.draft_accepted.load(Ordering::Relaxed)));
         body.push_str(&state.metrics.observability.render());
+        body.push_str(&format!(
+            "# HELP fllm_threads CPU worker counts the model runs with (calibration reads its defaults here)\n# TYPE fllm_threads gauge\nfllm_threads {}\n# TYPE fllm_prefill_threads gauge\nfllm_prefill_threads {}\n# TYPE fllm_num_speculative_tokens gauge\nfllm_num_speculative_tokens {}\n# TYPE fllm_speculative_method gauge\nfllm_speculative_method{{method=\"{}\"}} {}\n# TYPE fllm_on_device gauge\nfllm_on_device {}\n",
+            state.threads,
+            state.prefill_threads,
+            state.num_speculative_tokens,
+            state.speculative_method,
+            u8::from(state.speculative_method != "off"),
+            u8::from(state.on_device),
+        ));
         body.push_str(&state.realtime_state.prometheus());
         body.push_str(&server_health_metrics(&state));
     }
@@ -2882,6 +2912,7 @@ async fn models(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
         .map(|id| {
             json!({"id":id,"object":"model","created":created,"owned_by":"fllm","root":state.model_name,
                    "parent":null,"max_model_len":state.max_context,
+                   "limits":{"max_batched_tokens":state.max_batched_tokens,"threads":state.threads,"prefill_threads":state.prefill_threads,"num_speculative_tokens":state.num_speculative_tokens,"speculative_method":state.speculative_method,"on_device":state.on_device},
                    "capabilities":{"vision":vision,"video":video,"audio":audio,"thinking":state.thinking.to_json()},"modalities":modalities})
         })
         .collect();

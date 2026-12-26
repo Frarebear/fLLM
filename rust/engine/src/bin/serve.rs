@@ -1202,6 +1202,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Stored calibration (`fllm-rs calibrate`) for this model file on this hardware:
     // applied before the model loads, one log line, and only where the user did not
     // type the setting (a typed option always wins). `--no-calibration` ignores it.
+    // An explicit `--vram-elastic` start wins over a stored `gpu-expert-cache`: the
+    // elastic pool resizes at runtime on top of the planner's leftover, so a stored
+    // share from a non-elastic calibration must not shrink it (the typed flag and
+    // the environment both count as user choices; the log line names the skip).
     let calibration_applied: Vec<String> = if fllm_engine::calibrate::disabled() {
         Vec::new()
     } else {
@@ -1214,7 +1218,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         "threads" => threads_explicit,
                         "prefill-threads" => prefill_threads_explicit,
                         "max-batched-tokens" => batch_explicit,
-                        "gpu-expert-cache" => gpu_cache_explicit,
+                        // `--vram-elastic` in force (typed flag, or FLLM_VRAM_ELASTIC)
+                        // wins over a stored cache size.
+                        "gpu-expert-cache" => gpu_cache_explicit || fllm_engine::gpu_expert_cache::elastic_enabled(),
                         "num-speculative-tokens" => spec_tokens_explicit,
                         "kv-resident" => kv_resident_explicit,
                         _ => false,
