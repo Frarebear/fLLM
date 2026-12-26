@@ -643,6 +643,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut no_vision = false;
     let mut media_limits = fllm_engine::vision::preprocess::MediaLimits::get();
     // Elastic VRAM (`POST /v1/vram`, docs/vram-elastic.md) and the vision idle unload.
+    let mut no_calibration = false;
+    let mut threads_explicit = false;
+    let mut batch_explicit_cal = false;
+    let mut spec_tokens_explicit = false;
+    let mut kv_resident_explicit = false;
+    let mut gpu_cache_explicit = false;
     let mut vram_elastic = false;
     let mut vram_reserve_mib: u64 = 0;
     let mut vision_idle_unload_secs: Option<u64> = None;
@@ -710,6 +716,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--embeddings" => embeddings = true,
             "--mmproj" => mmproj = Some(value(&args, &mut i, "--mmproj")),
             "--no-vision" => no_vision = true,
+            "--no-calibration" => no_calibration = true,
             "--vram-elastic" => vram_elastic = true,
             "--no-vram-elastic" => vram_elastic = false,
             "--vram-reserve-mib" => {
@@ -835,6 +842,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--max-batched-tokens" => {
                 batch_explicit = true;
+                batch_explicit_cal = true;
                 max_batched_tokens = value(&args, &mut i, "--max-batched-tokens")
                     .parse()
                     .unwrap_or_else(|_| usage("invalid --max-batched-tokens"))
@@ -846,6 +854,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     threads = given.parse().ok().filter(|n| *n > 0).unwrap_or_else(|| usage("invalid --threads"));
                     threads_auto = false;
+                    threads_explicit = true;
                 }
             }
             "--device" => device = value(&args, &mut i, "--device").to_lowercase(),
@@ -916,6 +925,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let flag = args[i].clone();
                 let switch = fllm_engine::gpu_expert_cache::parse_switch(&value(&args, &mut i, &flag)).unwrap_or_else(|e| usage(&e));
                 fllm_engine::gpu_expert_cache::configure(switch);
+                gpu_cache_explicit = true;
             }
             "--generation-config" => {
                 generation_source = fllm_engine::server::gencfg::Source::parse(&value(&args, &mut i, "--generation-config"))
@@ -1010,6 +1020,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let text = value(&args, &mut i, &flag);
                 kv_resident_request = fllm_engine::kv_resident::KvResidentRequest::parse(&text)
                     .unwrap_or_else(|e| usage(&e));
+                kv_resident_explicit = true;
             }
             "--speculative" => {
                 let source = value(&args, &mut i, "--speculative");
@@ -1038,6 +1049,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 draft_model = Some(value(&args, &mut i, "--speculative-model"));
             }
             "--num-speculative-tokens" => {
+                spec_tokens_explicit = true;
                 num_speculative_tokens = Some(
                     value(&args, &mut i, "--num-speculative-tokens")
                         .parse()
@@ -1174,6 +1186,86 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         None if env::var_os("FLLM_STUDIO").is_some() => return Err("--model is required".into()),
         None => usage("--model is required"),
     };
+    if no_calibration {
+        fllm_engine::calibrate::set_disabled(true);
+    }
+    // Stored calibration (`fllm-rs calibrate`) for this model file on this hardware:
+    // applied before the model loads, one log line, and only where the user did not
+    // type the setting (a typed option always wins). `--no-calibration` ignores it.
+    let calibration_applied: Vec<String> = if fllm_engine::calibrate::disabled() {
+        Vec::new()
+    } else {
+        let model_file = std::path::Path::new(&model_path);
+        match fllm_engine::calibrate::load(model_file) {
+            Some(calibration) => {
+                let mut applied = Vec::new();
+                for (key, value) in &calibration.settings {
+                    let user_wins = match key.as_str() {
+                        "threads" | "prefill-threads" => threads_explicit,
+                        "max-batched-tokens" => batch_explicit_cal,
+                        "gpu-expert-cache" => gpu_cache_explicit,
+                        "num-speculative-tokens" => spec_tokens_explicit,
+                        "kv-resident" => kv_resident_explicit,
+                        _ => false,
+                    };
+                    if user_wins {
+                        continue;
+                    }
+                    match key.as_str() {
+                        "threads" => {
+                            if let Ok(n) = value.parse::<i32>() {
+                                if n > 0 {
+                                    threads = n;
+                                    threads_auto = false;
+                                    threads_explicit = true;
+                                    applied.push(format!("threads={n}"));
+                                }
+                            }
+                        }
+                        "prefill-threads" => {
+                            // Applied with the thread choice below (recorded here).
+                            applied.push(format!("prefill-threads={value}"));
+                        }
+                        "max-batched-tokens" => {
+                            if let Ok(n) = value.parse::<usize>() {
+                                if n > 0 {
+                                    max_batched_tokens = n;
+                                    applied.push(format!("max-batched-tokens={n}"));
+                                }
+                            }
+                        }
+                        "gpu-expert-cache" => {
+                            if let Ok(switch) = fllm_engine::gpu_expert_cache::parse_switch(value) {
+                                fllm_engine::gpu_expert_cache::configure(switch);
+                                applied.push(format!("gpu-expert-cache={value}"));
+                            }
+                        }
+                        "num-speculative-tokens" => {
+                            if let Ok(n) = value.parse::<usize>() {
+                                if (1..=32).contains(&n) {
+                                    num_speculative_tokens = Some(n);
+                                    applied.push(format!("num-speculative-tokens={n}"));
+                                }
+                            }
+                        }
+                        "kv-resident" => {
+                            if let Ok(request) = fllm_engine::kv_resident::KvResidentRequest::parse(value) {
+                                kv_resident_request = request;
+                                applied.push(format!("kv-resident={value}"));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                applied
+            }
+            None => Vec::new(),
+        }
+    };
+    if !calibration_applied.is_empty() {
+        eprintln!("[fllm-rs] calibration for this model on this machine: {} (remove with `fllm-rs calibrate --model {} --undo`, ignore with --no-calibration)", calibration_applied.join(", "), model_path);
+    }
+
     // GLiNER2 span extraction checkpoints (Hub repo id or local directory) are loaded
     // directly from safetensors and served by the extraction server. The kind is
     // decided from config.json (extraction::reference_kind, the same place the
