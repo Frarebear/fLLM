@@ -1202,7 +1202,7 @@ curl http://127.0.0.1:8000/v1/systemone -H 'Content-Type: application/json' -d '
 stored in the file. `usage.input_tokens` counts the prompts of all questions, `input_tokens_details.cached_tokens` what the prefix cache
 answered: a `state` shared by several questions is computed once.
 
-Speed: milliseconds per request, this engine / llama.cpp, 4 threads each on the same machine with AVX-512, tiny test models. A short state
+Speed: milliseconds per request, this engine / llama.cpp, 4 threads each on the same machine (AVX2), tiny test models. A short state
 is one sentence, a long one about 2,000 to 3,600 tokens.
 
 | Model | short, 1 question | short, 3 questions | long, 1 question |
