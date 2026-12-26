@@ -62,7 +62,7 @@ fn usage(error: &str) -> ! {
     if !error.is_empty() {
         eprintln!("{error}");
     }
-    eprintln!("usage: fllm-rs [serve] --model MODEL [--quant TYPE] [--outtype preserve|f16|f32] [--device auto|cpu|cuda|hip|metal|vulkan|dx12|sycl|npu|tpu|BACKEND:N|DEV,DEV,...] [--gpu-memory-utilization 0.90] [--gpu-layers auto|N] [--strict-device] [--expert-cache-mb auto|SIZE|off] [--gpu-expert-cache auto|SIZE|off] [--kv-resident auto|off|N] [--kv-cache-type TYPE | --kv-cache-dtype TYPE] [--cache-type-k TYPE] [--cache-type-v TYPE] [--speculative off|ngram|draft|dspine|dflash|mtp|medusa|eagle|eagle3|suffix|N] [--speculative-lookup N] [--speculative-window W] [--pin-cores N] [--pool-cores LIST] [--aux-cpus LIST] [--table-io auto|cached|direct|ram] [--expert-io auto|faults|direct|sequential] [--warm-start] [--speculative-model PATH_OR_HF] [--num-speculative-tokens N] [--host 127.0.0.1] [--port 8000] [--ctx auto|N] [--max-seqs 16] [--max-batched-tokens 512] [--threads auto|N] [--tensor-parallel N|auto | --tensor-parallel-size N | -tp N] [--tensor-split 3,1] [--pipeline-parallel-size N | -pp N] [--expert-parallel] [--devices 0,1,..] [--distributed-backend nccl|p2p|local] [--nnodes N --node-rank R --master-addr HOST --master-port P] [--api-key KEY] [--model-name NAME[,ALIAS...]] [--tool-parser auto|ID] [--reasoning-parser auto|ID] [--no-repack] [--no-jump-forward] [--diffusion-mode autoregressive|diffusion|self_speculation] [--diffusion-max-passes N] [--diffusion-threshold F] [--temp T] [--top-p P] [--top-k K]");
+    eprintln!("usage: fllm-rs [serve] --model MODEL [--quant TYPE] [--outtype preserve|f16|f32] [--device auto|cpu|cuda|hip|metal|vulkan|dx12|sycl|npu|tpu|BACKEND:N|DEV,DEV,...] [--gpu-memory-utilization 0.90] [--gpu-layers auto|N] [--strict-device] [--expert-cache-mb auto|SIZE|off] [--gpu-expert-cache auto|SIZE|off] [--kv-resident auto|off|N] [--kv-cache-type TYPE | --kv-cache-dtype TYPE] [--cache-type-k TYPE] [--cache-type-v TYPE] [--speculative off|ngram|draft|dspine|dflash|mtp|medusa|eagle|eagle3|suffix|N] [--speculative-lookup N] [--speculative-window W] [--pin-cores N] [--pool-cores LIST] [--aux-cpus LIST] [--table-io auto|cached|direct|ram] [--expert-io auto|faults|direct|sequential] [--warm-start] [--speculative-model PATH_OR_HF] [--num-speculative-tokens N] [--host 127.0.0.1] [--port 8000] [--ctx auto|N] [--max-seqs 16] [--max-batched-tokens 512] [--threads auto|N] [--prefill-threads auto|N] [--tensor-parallel N|auto | --tensor-parallel-size N | -tp N] [--tensor-split 3,1] [--pipeline-parallel-size N | -pp N] [--expert-parallel] [--devices 0,1,..] [--distributed-backend nccl|p2p|local] [--nnodes N --node-rank R --master-addr HOST --master-port P] [--api-key KEY] [--model-name NAME[,ALIAS...]] [--tool-parser auto|ID] [--reasoning-parser auto|ID] [--no-repack] [--no-jump-forward] [--diffusion-mode autoregressive|diffusion|self_speculation] [--diffusion-max-passes N] [--diffusion-threshold F] [--temp T] [--top-p P] [--top-k K]");
     eprintln!("       --multi-step N (alias --num-scheduler-steps): up to N decode rounds per scheduler round while the batch does not change; off by default, CPU backend only until verified elsewhere");
     eprintln!("       --device A,B,C (two or more devices of any backends, the CPU too): the model is split over them by layers in proportion to their free memory and speed (`fllm-rs devices --split MODEL --device A,B,C` shows the plan); --tensor-parallel N|auto groups N same-backend devices per stage, --tensor-split 3,1 sets the shares");
     eprintln!("       --device: BACKEND:N counts the devices of that backend from 0 (vulkan:1 = second Vulkan device; `fllm-rs devices` prints the value to use); auto = best GPU (CUDA > ROCm > Metal > Vulkan > DX12 > SYCL), else CPU");
@@ -645,7 +645,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Elastic VRAM (`POST /v1/vram`, docs/vram-elastic.md) and the vision idle unload.
     let mut no_calibration = false;
     let mut threads_explicit = false;
-    let mut batch_explicit_cal = false;
+    let mut prefill_threads_explicit = false;
+    let mut prefill_threads_request: Option<usize> = None;
     let mut spec_tokens_explicit = false;
     let mut kv_resident_explicit = false;
     let mut gpu_cache_explicit = false;
@@ -842,7 +843,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--max-batched-tokens" => {
                 batch_explicit = true;
-                batch_explicit_cal = true;
                 max_batched_tokens = value(&args, &mut i, "--max-batched-tokens")
                     .parse()
                     .unwrap_or_else(|_| usage("invalid --max-batched-tokens"))
@@ -856,6 +856,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     threads_auto = false;
                     threads_explicit = true;
                 }
+            }
+            "--prefill-threads" => {
+                let flag = args[i].clone();
+                let given = value(&args, &mut i, &flag);
+                prefill_threads_explicit = true;
+                prefill_threads_request = if given.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(given.parse().ok().filter(|n| *n > 0).unwrap_or_else(|| usage("invalid --prefill-threads")))
+                };
             }
             "--device" => device = value(&args, &mut i, "--device").to_lowercase(),
             // `all`: the NPU computes every matrix product it can (the defaults send only long prompt blocks to it; the native AMD XDNA engine takes its three FLLM_XDNA_MIN_* settings)
@@ -1201,8 +1211,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let mut applied = Vec::new();
                 for (key, value) in &calibration.settings {
                     let user_wins = match key.as_str() {
-                        "threads" | "prefill-threads" => threads_explicit,
-                        "max-batched-tokens" => batch_explicit_cal,
+                        "threads" => threads_explicit,
+                        "prefill-threads" => prefill_threads_explicit,
+                        "max-batched-tokens" => batch_explicit,
                         "gpu-expert-cache" => gpu_cache_explicit,
                         "num-speculative-tokens" => spec_tokens_explicit,
                         "kv-resident" => kv_resident_explicit,
@@ -1223,13 +1234,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         "prefill-threads" => {
-                            // Applied with the thread choice below (recorded here).
-                            applied.push(format!("prefill-threads={value}"));
+                            if let Ok(n) = value.parse::<usize>() {
+                                if n > 0 {
+                                    prefill_threads_request = Some(n);
+                                    applied.push(format!("prefill-threads={n}"));
+                                }
+                            }
                         }
                         "max-batched-tokens" => {
                             if let Ok(n) = value.parse::<usize>() {
                                 if n > 0 {
                                     max_batched_tokens = n;
+                                    batch_explicit = true;
                                     applied.push(format!("max-batched-tokens={n}"));
                                 }
                             }
@@ -1558,7 +1574,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let topology = fllm_engine::cpu_topology::detect();
         // --pool-cores wins over every other choice of the thread count: the list is then exactly the workers,
         // one per core, pinned. --threads N with --pool-cores M uses M (the list is the stronger statement).
-        let choice = if let Some(cores) = &pool_cores {
+        let mut choice = if let Some(cores) = &pool_cores {
             if pin_cores.is_some() {
                 tracing::warn!("--pin-cores and --pool-cores both given: --pool-cores places the workers, --pin-cores restricts the whole process");
             }
@@ -1573,6 +1589,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             { let mut c = thread_choice(topology, threads as usize, "policy", "not running on the CPU, or --pin-cores given".into(), Vec::new(), "none".to_owned(), threads as usize); c.prefill = threads as usize; c }
         };
+        // --prefill-threads (typed, or a stored calibration value): the prompt pool is exactly this count.
+        // The model keeps at least the decode count (`prefill_threads()` clamps), so a smaller value still
+        // lands on the decode count it runs with.
+        if let Some(n) = prefill_threads_request {
+            choice.prefill = n;
+            choice.detail = format!("{}; --prefill-threads {}", choice.detail, n);
+        }
         // record the placement before the runtime is built (it builds the pools), including the aux set
         if pool_cores.is_some() {
             fllm_engine::cpu_placement::record(fllm_engine::cpu_placement::Placement {
