@@ -1494,6 +1494,21 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             }
         }
     };
+    // One calibration question (only when a person is asking, for a local model file
+    // without stored values): a quick sweep before the start, stored for the next ones.
+    if !options.yes && !options.plan_only && stdin_is_terminal {
+        let local = std::path::Path::new(&reference);
+        if local.is_file() && crate::calibrate::load(local).is_none() {
+            print!("Measure the fastest settings for this model on this computer first (about a minute)? [y/N] ");
+            let _ = std::io::stdout().flush();
+            if let Some(answer) = prompt.line() {
+                let answer = answer.trim().to_ascii_lowercase();
+                if answer == "y" || answer == "yes" {
+                    let _ = crate::calibrate::run(&["--model".to_string(), reference.clone(), "--quick".to_string()]);
+                }
+            }
+        }
+    }
     // Show the plan, then (unless --plan) start it.
     let ctx = options.ctx.or_else(|| Remembered::load().and_then(|r| r.ctx));
     let report = crate::plan::build_report(&reference, &machine, ctx, None, false)?;
