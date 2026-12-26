@@ -17396,6 +17396,54 @@ mod slot_pool_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A device synchronization that fails during a shrink: the segment under release
+    /// is rolled back whole (its experts are resident again, its buffers never freed,
+    /// the pool stays fully mapped), the call still answers 200 with the kept segment
+    /// named in the note, and the answer is unchanged. Before the fix the error ended
+    /// the call with the policy already released: the segment stayed marked live while
+    /// its experts were missing for good.
+    #[test]
+    fn elastic_sync_failure_rolls_the_segment_back() {
+        let _g = crate::gpu_expert_cache::test_lock();
+        crate::gpu_expert_cache::set_elastic_for_test(true);
+        crate::gpu_expert_cache::set_floor_for_test(2);
+        crate::gpu_expert_cache::set_segment_bytes_for_test(1);
+        let dir = scratch("elastic-syncfail");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 128, 1, 2).unwrap();
+        let total = model.config().layers * EXPERTS;
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let prompt: Vec<i64> = (0..6).map(|i| (i * 11 + 5) % 60).collect();
+        let want = decode(&host, &model, &prompt, 12, None).unwrap();
+        let backend = Arc::new(CpuBackend::new());
+        backend.set_sync_failure_for_test(Some("injected sync failure"));
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        set_gpu_expert_slots(model.config().layers, total);
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        dec.init_backend(backend.clone() as Arc<dyn crate::backend::Backend>).unwrap();
+        clear_gpu_expert_slots();
+        let before = dec.elastic_status().expect("elastic status");
+        assert_eq!(before.slots_live, total);
+        let outcome = dec.resize_expert_slots(1 << 62, 0, 1 << 40).expect("a failed sync keeps the segment, it does not refuse the call");
+        assert_eq!(outcome.delta_bytes, 0, "nothing may be freed when the sync fails: {outcome:?}");
+        let note = outcome.note.expect("the kept segment is named");
+        assert!(note.contains("kept"), "{note}");
+        let after = dec.elastic_status().unwrap();
+        assert_eq!(after.slots_live, total, "every segment stays live");
+        assert_eq!(after.mapped_bytes, before.total_bytes);
+        // The pool is usable again once synchronization works: a normal shrink frees.
+        backend.set_sync_failure_for_test(None);
+        let shrunk = dec.resize_expert_slots(1 << 62, 0, 1 << 40).expect("shrink after recovery");
+        assert!(shrunk.delta_bytes < 0, "shrink must free once sync works: {:?}", shrunk.delta_bytes);
+        let got = decode(&dec, &model, &prompt, 8, Some(&want.tokens)).unwrap();
+        let worst = got.logits.iter().zip(&want.logits).map(|(g, w)| relative_difference(g, w).0).fold(0f32, f32::max);
+        assert!(worst < 1e-3, "decode after the rolled-back shrink differs by {worst:.3e}");
+        crate::gpu_expert_cache::set_elastic_for_test(false);
+        crate::gpu_expert_cache::set_floor_for_test(crate::gpu_expert_cache::FLOOR_SLOTS);
+        crate::gpu_expert_cache::set_segment_bytes_for_test(crate::gpu_expert_cache::SEGMENT_BYTES);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// After every token of a randomised decode, the policy, the layer table entries themselves
     /// (read back from the device buffers, not `slot_of`), the pool and the answers agree.
     /// Staged promotions that finish late (the stager is still packing when the next token

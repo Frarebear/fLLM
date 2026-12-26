@@ -340,9 +340,17 @@ impl RustDecoder {
             // No kernel may still read these buffers when they are freed: the device
             // synchronization orders every queued kernel of this device before the
             // free (a stream-only sync would miss the graph and second-stream work).
-            backend
-                .synchronize_device()
-                .map_err(|e| ElasticRefused::new(400, format!("elastic VRAM: cannot synchronize the device before freeing segment {idx}: {e}")))?;
+            // A failed synchronization leaves the segment exactly as the failed table
+            // rewrite above does: the buffers never went away, so roll the segment back
+            // (experts re-admitted, tables rewritten present) and keep it live.
+            if let Err(error) = backend.synchronize_device() {
+                let message = format!("elastic VRAM: cannot synchronize the device before freeing segment {idx}: {error}");
+                self.rollback_released_segment(shared, weights, &seg_slots, &evicted);
+                if note.is_none() {
+                    note = Some(format!("segment {idx} kept: {message}"));
+                }
+                continue;
+            }
             freed_bytes += self.free_segment_slots(backend, &seg_slots);
             evicted_total += evicted.len();
             {
@@ -361,14 +369,17 @@ impl RustDecoder {
                 self.refresh_layer_slot_of(weights, layer);
             }
         }
-        let final_note = if freed_bytes < need_bytes {
-            Some(format!(
+        // A kept segment (failed table rewrite or failed synchronization) is named first:
+        // it, not the floor, is why the call gave back less than asked.
+        let final_note = match (note, freed_bytes < need_bytes) {
+            (Some(kept), true) => Some(format!("{kept}; gave back {} MiB in all (target {} MiB)", freed_bytes >> 20, need_bytes >> 20)),
+            (Some(kept), false) => Some(kept),
+            (None, true) => Some(format!(
                 "gave back {} MiB; the slot floor of {} keeps the rest (the reserve is not fully met)",
                 freed_bytes >> 20,
                 floor
-            ))
-        } else {
-            note
+            )),
+            (None, false) => None,
         };
         Ok(ElasticOutcome {
             status: self.elastic_status().unwrap(),
