@@ -224,6 +224,10 @@ struct AppState {
 /// One row per requested position of every prompt, and the number of tokens the prompts shared.
 type HiddenStates = Result<(Vec<Vec<Vec<f32>>>, usize), String>;
 
+/// What a vision-tower reload answers: the encoder, its recogniser twin, and the
+/// generation of this load (the idle thread compares it before clearing its mirror).
+pub(in crate::server) type VisionTowerReply = (Arc<dyn crate::vision::MultimodalEncoder>, Option<Arc<crate::asr::Qwen3AsrEncoder>>, u64);
+
 enum WorkerCommand {
     Submit {
         request_id: String,
@@ -306,7 +310,7 @@ enum WorkerCommand {
     /// the encoder. Answers with the reloaded encoder, its recogniser twin, and the
     /// generation of this load (or the reload's reason).
     VisionTower {
-        output: tokio::sync::oneshot::Sender<Result<(Arc<dyn crate::vision::MultimodalEncoder>, Option<Arc<crate::asr::Qwen3AsrEncoder>>, u64), String>>,
+        output: tokio::sync::oneshot::Sender<Result<VisionTowerReply, String>>,
     },
     /// Drop the vision tower after its idle time (`--vision-idle-unload`): the runtime
     /// drops its strong handle and answers the generation it dropped (`None`: none was

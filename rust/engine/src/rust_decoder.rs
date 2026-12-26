@@ -17350,7 +17350,7 @@ mod slot_pool_tests {
                 }
                 _ => {
                     let target = (rand() % 4) * (1 << 20);
-                    let _ = dec.resize_expert_slots(target, (rand() % 8) * (1 << 20), (target >> 20) as u64);
+                    let _ = dec.resize_expert_slots(target, (rand() % 8) * (1 << 20), target >> 20);
                 }
             }
             let token = want.tokens[step];

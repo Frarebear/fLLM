@@ -40,7 +40,6 @@ struct Settings {
     /// Metadata of a decision model, added to the facts of the tiny model.
     decision: Option<Value>,
     realtime: super::RealtimeOptions,
-    vision_idle_unload: std::time::Duration,
     /// Serve the tiny SDAR GGUF (arch `sdar`) instead of the tiny llama one -- the diffusion tests.
     sdar: bool,
     /// A vision tower double at start (its weak mirror lands in the state; the
@@ -63,7 +62,6 @@ impl Default for Settings {
             slot_save_path: None,
             decision: None,
             realtime: super::RealtimeOptions::default(),
-            vision_idle_unload: std::time::Duration::ZERO,
             sdar: false,
             vision_double: false,
         }

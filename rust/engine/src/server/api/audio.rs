@@ -41,12 +41,10 @@ async fn asr_tower(state: &Arc<AppState>) -> Option<Arc<Qwen3AsrEncoder>> {
     if let Some(tower) = state.asr.as_ref().and_then(|weak| weak.upgrade()) {
         return Some(tower);
     }
-    if state.vision_source.is_none() {
-        return None;
-    }
+    state.vision_source.as_ref()?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     state.worker.send(crate::server::WorkerCommand::VisionTower { output: tx }).ok()?;
-    let (encoder, asr, generation) = rx.await.ok()?.ok()?;
+    let (encoder, asr, generation): crate::server::VisionTowerReply = rx.await.ok()?.ok()?;
     *state.vision.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::downgrade(&encoder));
     *state.vision_gen.lock().unwrap_or_else(|e| e.into_inner()) = generation;
     asr

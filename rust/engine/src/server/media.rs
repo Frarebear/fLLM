@@ -1,6 +1,6 @@
 //! Media parts of chat requests (images, video clips): collection from the message list, encoding
 //! on blocking threads under the vision admission limit, and prompt construction.
-use super::{chat_environment, AppState};
+use super::{chat_environment, AppState, VisionTowerReply};
 use crate::vision::pipeline::{self, MediaInputs};
 use crate::vision::preprocess::{self, MediaLimits};
 use crate::vision::{EncodedMedia, MediaKind, MultimodalEncoder};
@@ -310,7 +310,7 @@ async fn vision_encoder(state: &Arc<AppState>) -> Result<(Arc<dyn MultimodalEnco
         .worker
         .send(crate::server::WorkerCommand::VisionTower { output: tx })
         .map_err(|_| "the model worker is gone".to_string())?;
-    let (encoder, asr, generation) = rx.await.map_err(|_| "the model worker did not answer".to_string())??;
+    let (encoder, asr, generation): VisionTowerReply = rx.await.map_err(|_| "the model worker did not answer".to_string())??;
     *state.vision.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::downgrade(&encoder));
     *state.vision_gen.lock().unwrap_or_else(|e| e.into_inner()) = generation;
     // The weak ASR handle is fixed at start (`AppState.asr`); a reload of the same

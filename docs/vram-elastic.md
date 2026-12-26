@@ -62,6 +62,12 @@ State after an error in the middle: consistent, nothing leaked. Each segment lan
 or not at all; a segment whose table rewrite fails keeps its buffers and its experts
 (rolled back in the policy and the tables); a failed grow-back allocation frees its partial
 allocations and stays released. The route answers the error with its status and the reason.
+A failed device synchronization before the free rolls the segment back the same way (the
+call answers 200 with the kept segment named, never a half-released pool).
+
+A stored calibration `gpu-expert-cache` is not applied on a `--vram-elastic` start: the
+elastic pool resizes at runtime on top of the planner's leftover, so a share measured
+without elastic must not shrink it (a typed `--gpu-expert-cache` still wins over both).
 
 ## The vision tower
 
@@ -69,8 +75,13 @@ The tower normally runs on the host in this build (see `serve.rs`: CUDA builds k
 the host; a wgpu build can take its projections). `--vision-idle-unload SECONDS` drops a
 loaded tower after that idle time and reloads it at the next picture: not started at the
 first picture is wrong here (the tower is part of the model load), so the flag only governs
-the drop. While unloaded, `vision` answers are refused with the reload's reason if the
-reload fails; a picture never answers silently without its encoder. Off by default (0).
+the drop. Only the runtime's session slot holds the tower between requests (the HTTP
+state mirrors it weakly), so the drop really frees it: its device buffers and host weights
+go, and the next picture reloads it with the start's threads and device. While unloaded,
+the model's capabilities still answer vision (the ability belongs to the model, and a
+picture reloads the tower), and a reload that fails (a deleted or replaced mmproj) refuses
+that picture with the reason named, never a crash and never a silent no-picture answer.
+An encode in progress is not idle: the tower is not dropped under it. Off by default (0).
 
 ## Speed note (the floor)
 

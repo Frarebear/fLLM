@@ -18,11 +18,16 @@ behaviour between versions).
   at the next picture. Off by default. See [docs/vram-elastic.md](docs/vram-elastic.md).
 - **Calibration (`fllm-rs calibrate`):** measures the machine-dependent settings of one model
   (threads for decoding and for prompts, the prompt piece size, expert slots against KV,
-  speculation depth, KV residency) with real requests in interleaved rounds; a setting is
-  kept only when it beats the default by more than 3 % beyond the measured noise. The result
-  is stored per model file and hardware fingerprint and applied at the next start (one log
+  speculation depth, KV residency) with real requests in interleaved rounds, by time from
+  the server's own timings; a setting is kept only when it beats the default again in
+  fresh confirmation rounds by more than the default's own measured spread (identical
+  candidates store nothing). The result
+  is stored per model file and hardware fingerprint (CPU model, counts, memory size) and
+  applied at the next start (one log
   line); `--no-calibration` ignores it, `calibrate --undo` removes it, typed options always
-  win. `--quick`/`--thorough` size the sweep; `launch` offers a quick one before a first
+  win, and a stored `gpu-expert-cache` yields to a `--vram-elastic` start. `--prefill-threads`
+  is a serve flag of its own. `--quick`/`--thorough` size the sweep; `launch` offers a quick
+  one before a first
   start. See [docs/calibration.md](docs/calibration.md).
 - **Speech recognition with Qwen3-ASR** (`Qwen/Qwen3-ASR-0.6B` and the 1.7B size, 30 languages): `POST /v1/audio/transcriptions`
   takes WAV, FLAC, MP3, OGG (Vorbis/Opus), MP4/M4A (AAC/ALAC) and WebM/Matroska (Opus), all decoded in Rust, and answers as

@@ -1,8 +1,8 @@
 # Calibration: the fastest settings for this machine and model
 
 `fllm-rs calibrate --model MODEL` measures the settings that depend on the machine with real
-requests against the real engine, keeps a setting only when it beats the default by more
-than 3 % beyond the measured noise, and stores the result per model file and hardware
+requests against the real engine, keeps a setting only when it is confirmed in fresh rounds
+against the untouched default, and stores the result per model file and hardware
 fingerprint. The next start applies it with one log line; `--no-calibration` ignores it,
 `calibrate --undo` removes it, and options typed by the user always win.
 
@@ -12,30 +12,41 @@ fllm-rs calibrate --model MODEL [--quick|--thorough] [--undo] [--device ...] [--
 
 ## What is measured
 
-Each knob has its own serve flag, so a calibrated value is exactly what the user could type:
+Each knob has its own serve flag, so a calibrated value is exactly what the user could type.
+The default candidate of each knob is read from a running server started without the flag
+(`serve` reports what it really chose on `/v1/models` and `/metrics`); the typed values
+below are only the fallback when no server answered.
 
 | Knob | Flag | How |
 | --- | --- | --- |
-| `threads` | `--threads` | decode rate around the policy count |
-| `prefill-threads` | (thread choice) | prompt rate |
-| `max-batched-tokens` | `--max-batched-tokens` | prompt rate at 128..4096 |
-| `gpu-expert-cache` | `--gpu-expert-cache` | decode rate at 15/30/50/75 % of the experts (models with slots) |
-| `num-speculative-tokens` | `--num-speculative-tokens` | decode rate with suffix speculation (changes no answer) |
-| `kv-resident` | `--kv-resident` | decode rate at window sizes (models that qualify) |
+| `threads` | `--threads` | decode rate around the server's chosen count |
+| `prefill-threads` | `--prefill-threads` | prompt rate |
+| `max-batched-tokens` | `--max-batched-tokens` | prompt rate (pieces at or above the measured prompt are left out) |
+| `gpu-expert-cache` | `--gpu-expert-cache` | decode rate at 15/30/50/75 % of the experts (models with slots, on a device) |
+| `num-speculative-tokens` | `--num-speculative-tokens` | decode rate, only where the user's own setup already speculates (its length, never a new method) |
+| `kv-resident` | `--kv-resident` | decode rate at window sizes below the measured prompt (models that qualify, on a device) |
+
+Every measurement runs for at least one second (by time, not by token count: a fast machine
+finishes 24 tokens in about 10 ms, which is noise) and takes its rate from the server's own
+`timings` with the real token counts and `ignore_eos`. Each request carries a fresh prompt,
+so no cache answers a measurement. One server per candidate stays alive for its knob's
+rounds; knobs are measured in table order with the winners so far applied, and the whole
+accumulated set is confirmed against the untouched default at the end.
 
 A calibration never changes an answer: every candidate is a placement or scheduling choice
-whose results are identical by construction (the slot pool's logits do not depend on the
-budget; speculation verifies its drafts; thread counts only split work). Settings that round
-or skip are not candidates.
+whose results are identical by construction. Settings that round or skip are not candidates.
 
 ## How a value is kept
 
-Every candidate is measured in interleaved rounds against the default (the order alternates,
-so machine drift lands on every value the same number of times; one engine start per
-candidate). The default profile is 5 rounds. The median of a candidate's rounds decides,
-with two guards: it must beat the default's median by more than 3 %, and it must beat the
-default in more than half of the paired rounds. Noise keeps the default. The report shows
-every measured value.
+Every candidate is measured in interleaved sweep rounds (the order alternates, so machine
+drift lands on every value the same number of times). The sweep's best is only a nominee:
+it is kept only when it beats the default again in fresh confirmation rounds, by more than
+the larger of 3 % and twice the fresh default's own spread, and wins the majority of the
+paired confirmation rounds. Identical candidates therefore store nothing: with 5 % noise
+the nominee is a different value each sweep, and fresh rounds regress it to the default.
+The report shows every measured value, sweep and confirmation alike, plus the whole-set
+confirmation. A stored `gpu-expert-cache` is not applied on a `--vram-elastic` start: the
+elastic pool resizes at runtime on top of the planner's leftover, and that start wins.
 
 Failure or Ctrl-C leaves the previous stored values untouched: the file is written once, at
 the end, atomically (a temporary file next to it, then a rename). A candidate whose engine
@@ -44,17 +55,21 @@ crashes keeps the rounds it completed and cannot win.
 ## Stored values and applying them
 
 One file per (model file identity, hardware fingerprint) in the fllm cache directory
-(`$FLLM_AUTOTUNE_DIR`, else `$XDG_CACHE_HOME/fllm`, else `~/.cache/fllm`). At the next start
-`serve` applies the stored values (one log line naming them) unless `--no-calibration` or
+(`$FLLM_AUTOTUNE_DIR`, else `$XDG_CACHE_HOME/fllm`, else `~/.cache/fllm`). The fingerprint
+is the CPU model, the physical/logical counts, the memory size and the GPU name when
+present, so two different machines never share a file. At the next start `serve` applies
+the stored values (one log line naming them) unless `--no-calibration` or
 `FLLM_NO_CALIBRATION=1` is given. A typed option always wins over the stored value. A stored
-file from another engine version is ignored (re-measure after an update).
+file from another engine version is ignored, and `calibrate` says so in one line at the
+start before re-measuring.
 
 `fllm-rs launch` offers a quick calibration before the first start of a local model file
 without stored values (only in a terminal, only when asking).
 
 ## What it costs
 
-One engine start per measurement. `--quick` (3 rounds, 24 decode tokens) takes about a
-minute for a small model; the default (5 rounds, 48 tokens) a few minutes; `--thorough`
-(7 rounds, 96 tokens) longer. The budget table for the real runs is in the calibration
-report itself (every round's rate) and in `docs/card-plan-vram-tune.md` for the card side.
+One engine start per candidate session, several candidates per knob. `--quick` (3 sweep
+rounds, 3 confirmation rounds, at least 1 s per measurement) takes a few minutes for a
+small model; the default (5 rounds) longer; `--thorough` (7 rounds, 2 s) longest. The
+budget table for the real runs is in the calibration report itself (every round's rate)
+and in `docs/card-plan-vram-tune.md` for the card side.

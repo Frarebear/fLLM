@@ -635,6 +635,7 @@ pub fn live_default(key: &str, live: &LiveDefaults, serve_threads: usize, prefil
 /// Candidates that cannot matter are left out: a piece larger than the measured
 /// prompt, kv-resident and gpu-expert-cache without a device, speculation where the
 /// server's default does not speculate.
+#[allow(clippy::too_many_arguments)]
 pub fn candidates_for(key: &str, profile: Profile, serve_threads: usize, prefill_threads: usize, has_slots: bool, qualifies_kv: bool, live: &LiveDefaults, prompt_tokens: usize) -> Vec<Candidate> {
     let d = |text: &str| Candidate { text: text.to_string(), is_default: true };
     let c = |text: &str| Candidate { text: text.to_string(), is_default: false };
@@ -710,7 +711,7 @@ pub fn candidates_for(key: &str, profile: Profile, serve_threads: usize, prefill
                 if n == default {
                     continue;
                 }
-                values.push(c(&n.to_string()));
+                values.push(c(n));
             }
             values
         }
@@ -773,6 +774,7 @@ pub fn args_for(base: &[String], knob: &Knob, value: &str) -> Vec<String> {
 /// is confirmed in fresh rounds against the default that did not choose it. Every
 /// candidate that fails to measure keeps the rounds it completed (possibly none) and
 /// cannot win. Returns the measurements and the decision.
+#[allow(clippy::too_many_arguments)]
 pub fn sweep_knob(
     farm: &mut dyn EngineFarm,
     knob: &Knob,
@@ -1531,9 +1533,6 @@ mod tests {
             Self { script, calls: Mutex::new(HashMap::new()), fail: HashMap::new(), cancel_after: None, made: Mutex::new(0), started_args: Mutex::new(Vec::new()) }
         }
 
-        fn threads_threads() -> (usize, usize) {
-            (6, 6)
-        }
     }
 
     impl EngineFarm for FakeFarm {
@@ -1560,7 +1559,7 @@ mod tests {
             let rates = self.script.get(&key).cloned().unwrap_or_else(|| vec![100.0]);
             let mut out = Vec::with_capacity(rounds);
             for _ in 0..rounds {
-                let rate = rates[((*n) as usize).min(rates.len() - 1)];
+                let rate = rates[(*n).min(rates.len() - 1)];
                 *n += 1;
                 out.push(Measurement { tokens: 100, seconds: 100.0 / rate });
             }
