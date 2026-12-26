@@ -34,14 +34,22 @@ const MAX_MAX_TOKENS: usize = 32_768;
 const NO_SPEECH: &str = "the audio file contains no speech (empty sound)";
 const NOT_AN_ASR_MODEL: &str = "this model cannot transcribe audio: it has no audio tower loaded (a Qwen3-ASR checkpoint converted with fllm-rs, or its llama.cpp mmproj with --mmproj, is required); text models keep answering 501 here";
 
-fn asr_tower(state: &AppState) -> Option<Arc<Qwen3AsrEncoder>> {
-    // Both handles are set together at serve time (see `runtime.asr`); the
-    // trait object is checked too so a mismatched pair cannot transcribe.
-    if state.vision.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|v| v.as_qwen3_asr().is_some()) {
-        state.asr.clone()
-    } else {
-        None
+async fn asr_tower(state: &Arc<AppState>) -> Option<Arc<Qwen3AsrEncoder>> {
+    // The weak mirror upgrades while the tower is loaded; after an idle unload it is
+    // dead and the worker reloads (the same hand-out as a picture). A model without
+    // an audio tower answers `None` either way.
+    if let Some(tower) = state.asr.as_ref().and_then(|weak| weak.upgrade()) {
+        return Some(tower);
     }
+    if state.vision_source.is_none() {
+        return None;
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    state.worker.send(crate::server::WorkerCommand::VisionTower { output: tx }).ok()?;
+    let (encoder, asr, generation) = rx.await.ok()?.ok()?;
+    *state.vision.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::downgrade(&encoder));
+    *state.vision_gen.lock().unwrap_or_else(|e| e.into_inner()) = generation;
+    asr
 }
 
 type Multipart = (Vec<(String, String)>, Vec<u8>, String);
@@ -536,7 +544,7 @@ async fn run(state: Arc<AppState>, headers: HeaderMap, body: bytes::Bytes) -> Re
         Ok(o) => o,
         Err(e) => return *e,
     };
-    let Some(tower) = asr_tower(&state) else {
+    let Some(tower) = asr_tower(&state).await else {
         return api_error(StatusCode::NOT_IMPLEMENTED, NOT_AN_ASR_MODEL);
     };
     // Decode on the blocking pool: a 25 MB file is seconds of CPU work and

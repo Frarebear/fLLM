@@ -129,12 +129,15 @@ struct AppState {
     admission: Arc<tokio::sync::Semaphore>,
     studio_config: std::sync::RwLock<api::studio::StudioRuntimeConfig>,
     agent: api::agent::AgentSession,
-    /// The loaded encoder behind `vision_tower` (the read handle of the encode path,
-    /// behind a lock so an idle unload can actually free it).
-    vision: std::sync::Mutex<Option<Arc<dyn crate::vision::MultimodalEncoder>>>,
+    /// The loaded vision encoder, weakly: the worker runtime's tower slot is the only
+    /// strong owner between requests, so clearing this mirror (or the slot) after an
+    /// idle unload really frees the tower. `upgrade()` is the fast path of an encode;
+    /// a dead weak means the tower is unloaded and the next picture reloads it.
+    vision: std::sync::Mutex<Option<std::sync::Weak<dyn crate::vision::MultimodalEncoder>>>,
     /// The Qwen3-ASR tower behind `vision`, when the loaded model has one:
-    /// transcription reads the concrete type through this handle.
-    asr: Option<Arc<crate::asr::Qwen3AsrEncoder>>,
+    /// transcription reads the concrete type through this (weak) handle. While the
+    /// tower is unloaded this is a dead weak; transcription asks the worker to reload.
+    asr: Option<std::sync::Weak<crate::asr::Qwen3AsrEncoder>>,
     vision_admission: Arc<tokio::sync::Semaphore>,
     /// Answers that were computed before, handed out again for identical deterministic requests.
     cache: Arc<crate::cache::response_cache::ResponseCache>,
@@ -178,13 +181,27 @@ struct AppState {
     /// answers 409), the reserve of the last call (MiB, remembered across unloads).
     vram_resizing: Arc<std::sync::Mutex<bool>>,
     vram_reserve_mib: Arc<std::sync::Mutex<u64>>,
-    /// The vision tower behind `vision` with its reload source (`--vision-idle-unload`):
-    /// while set, `vision` mirrors its encoder; after an idle unload `vision` is `None`
-    /// and the next picture reloads the tower through the runtime (never silently
-    /// without pictures: the encode answers the reload's error).
-    vision_tower: Option<crate::vision::LoadedTower>,
-    /// When the tower was last used (the idle clock of `--vision-idle-unload`).
+    /// The vision tower's reload source (`--vision-idle-unload`): set exactly when the
+    /// model has a tower (loaded, or idle-unloaded): the ability is a property of the
+    /// model, so capability answers read this, never the momentary loaded state.
+    vision_source: Option<crate::vision::TowerSource>,
+    /// What the start's tower accepts (`marker` per media kind), recorded at load: the
+    /// capability snapshot the routes answer from while the tower is unloaded (it is
+    /// reloaded for a picture, so the answer is the model's, not the moment's).
+    vision_markers: (bool, bool, bool),
+    /// Generation of the loaded tower: bumped on every load in the worker and echoed
+    /// back with the reload answer. The idle-unload thread clears the mirror only when
+    /// the generation it asked to drop is still the generation it sees, so a picture
+    /// that arrives and reloads between the ask and the clear is never cleared away.
+    vision_gen: std::sync::Mutex<u64>,
+    /// When an encode started being served (start, bumped on every hand-out): the idle
+    /// clock of `--vision-idle-unload`. Set when an encode begins (on the loaded fast
+    /// path and after a reload), not only at its start, so an encode in progress counts
+    /// as in use: the unload thread also refuses to drop while an encode is running.
     vision_last_used: std::sync::Mutex<std::time::Instant>,
+    /// Encodes in flight right now (handed out, not yet finished): the unload thread
+    /// never drops the tower while this is above zero (an encoding in progress is not idle).
+    vision_in_use: std::sync::Mutex<usize>,
     /// `--vision-idle-unload` in force (0: the tower stays loaded, as before).
     vision_idle_unload: std::time::Duration,
 }
@@ -270,15 +287,17 @@ enum WorkerCommand {
         output: tokio::sync::oneshot::Sender<Result<crate::rust_decoder::ElasticOutcome, (u16, String)>>,
     },
     /// Reload the vision tower after an idle unload (`--vision-idle-unload`): the
-    /// runtime owns the model mapping the reload reads; the AppState only mirrors the
-    /// encoder. Answers with the reloaded encoder (or the reload's reason).
+    /// runtime owns the model mapping the reload reads; the AppState only downgrades
+    /// the encoder. Answers with the reloaded encoder, its recogniser twin, and the
+    /// generation of this load (or the reload's reason).
     VisionTower {
-        output: tokio::sync::oneshot::Sender<Result<Arc<dyn crate::vision::MultimodalEncoder>, String>>,
+        output: tokio::sync::oneshot::Sender<Result<(Arc<dyn crate::vision::MultimodalEncoder>, Option<Arc<crate::asr::Qwen3AsrEncoder>>, u64), String>>,
     },
     /// Drop the vision tower after its idle time (`--vision-idle-unload`): the runtime
-    /// drops its copy and answers whether one was loaded.
+    /// drops its strong handle and answers the generation it dropped (`None`: none was
+    /// loaded). The idle thread clears its weak mirror only for that same generation.
     VisionUnload {
-        output: std::sync::mpsc::Sender<bool>,
+        output: std::sync::mpsc::Sender<Option<u64>>,
     },
     /// `GET /admin/kv-tier`: the disk tier's counters.
     KvTierStats {
@@ -577,7 +596,8 @@ pub struct ServerConfig {
     /// Realtime voice settings (recogniser/voice models, session limits); see `HttpOptions`.
     pub realtime: RealtimeOptions,
     /// The loaded vision tower with its reload source (`--vision-idle-unload`); `None`
-    /// when the model has no tower or the idle unload is off.
+    /// when the model has no tower. The runtime owns the strong handle; the state
+    /// below keeps only a weak mirror and the capability snapshot.
     pub vision_tower: Option<crate::vision::LoadedTower>,
     /// `--vision-idle-unload` in force (0: never unload the tower).
     pub vision_idle_unload: std::time::Duration,
@@ -743,8 +763,8 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
             system_prompt: String::new(),
             cpu_tier_cap: None,
         }),
-        vision: std::sync::Mutex::new(runtime.vision.clone()),
-        asr: runtime.asr.clone(),
+        vision: std::sync::Mutex::new(runtime.vision_tower.as_ref().map(|t| t.weak().0)),
+        asr: runtime.vision_tower.as_ref().and_then(|t| t.weak().1),
         vision_admission: Arc::new(tokio::sync::Semaphore::new(crate::vision::preprocess::MediaLimits::get().concurrency)),
         cache,
         cache_identity,
@@ -772,8 +792,18 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
         telemetry_sampler: crate::live_telemetry::sampler(),
         vram_resizing: Arc::new(std::sync::Mutex::new(false)),
         vram_reserve_mib: Arc::new(std::sync::Mutex::new(config.vram_reserve_mib)),
-        vision_tower: config.vision_tower.clone(),
+        vision_source: config.vision_tower.as_ref().map(|t| t.source.clone()),
+        vision_markers: config.vision_tower.as_ref().map_or((false, false, false), |t| {
+            let encoder = &t.encoder.0;
+            (
+                encoder.marker(crate::vision::MediaKind::Image).is_some(),
+                encoder.marker(crate::vision::MediaKind::Video).is_some(),
+                encoder.marker(crate::vision::MediaKind::Audio).is_some(),
+            )
+        }),
+        vision_gen: std::sync::Mutex::new(if config.vision_tower.is_some() { 1 } else { 0 }),
         vision_last_used: std::sync::Mutex::new(std::time::Instant::now()),
+        vision_in_use: std::sync::Mutex::new(0),
         vision_idle_unload: config.vision_idle_unload,
     });
     let upload_limit = api::batches::max_upload_bytes();
@@ -1013,32 +1043,44 @@ pub(crate) fn http_worker_threads(aux: Option<&[usize]>) -> Option<usize> {
 
 /// Drop the vision tower after `--vision-idle-unload` idle seconds between requests
 /// (docs/vram-elastic.md): a thread that wakes once a second while the server runs,
-/// never during a step. The drop goes through the worker (the runtime owns the tower;
-/// the AppState mirror is cleared here once the worker confirms). Off (0) spawns nothing.
+/// never during a step. The drop goes through the worker (the runtime owns the strong
+/// handle; this thread only clears the weak mirror, and only for the generation it
+/// dropped). An encode in flight is not idle: the thread waits while one runs. Off
+/// (0) spawns nothing, and a model without a tower spawns nothing either.
 fn spawn_vision_idle_unload(state: Arc<AppState>) {
-    if state.vision_idle_unload.is_zero() || state.vision_tower.is_none() {
+    if state.vision_idle_unload.is_zero() || state.vision_source.is_none() {
         return;
     }
     let idle = state.vision_idle_unload;
     let _ = std::thread::Builder::new().name("fllm-vision-idle".into()).spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_secs(1));
+        if *state.vision_in_use.lock().unwrap_or_else(|e| e.into_inner()) > 0 {
+            continue;
+        }
         let last = *state.vision_last_used.lock().unwrap_or_else(|e| e.into_inner());
         if last.elapsed() < idle {
             continue;
         }
-        // Ask the worker to drop its copy; then clear the mirror. Between the ask and
-        // the clear a picture may reload first (the take in the worker then drops the
-        // fresh tower's twin): the encoder handle stays valid either way (Arc), and
-        // the next picture reloads again. The worker answers whether it dropped.
+        // Re-check under the use counter: an encode that began after the first check
+        // holds the tower now, so dropping would free it under the encode's feet.
+        if *state.vision_in_use.lock().unwrap_or_else(|e| e.into_inner()) > 0 {
+            continue;
+        }
+        let generation = *state.vision_gen.lock().unwrap_or_else(|e| e.into_inner());
         let (tx, rx) = std::sync::mpsc::channel();
         if state.worker.send(WorkerCommand::VisionUnload { output: tx }).is_err() {
             return;
         }
-        if rx.recv() == Ok(true) {
-            // The worker dropped its copy; clear the mirror so the tower's device
-            // buffers go now (an encode in flight keeps its own Arc clone alive).
-            *state.vision.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            tracing::info!("vision tower unloaded after {} s idle (--vision-idle-unload); the next picture reloads it", idle.as_secs());
+        // The worker answers with the generation it dropped. Clear the weak mirror
+        // only when that is still the generation on record: a picture that arrived
+        // between the ask and the clear reloads a new generation, and its mirror
+        // (and the tower behind it) stays.
+        if let Ok(Some(dropped)) = rx.recv() {
+            let gen = state.vision_gen.lock().unwrap_or_else(|e| e.into_inner());
+            if dropped == *gen && dropped >= generation {
+                *state.vision.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                tracing::info!("vision tower unloaded after {} s idle (--vision-idle-unload); the next picture reloads it", idle.as_secs());
+            }
         }
     });
 }
@@ -1618,12 +1660,36 @@ fn accept_command(
             }
         }
         WorkerCommand::VisionUnload { output } => {
-            let dropped = runtime.unload_vision_idle(std::time::Duration::ZERO);
+            // The generation is the worker's own counter of tower loads; the idle
+            // thread compares it before clearing its mirror (see there).
+            let dropped = if runtime.unload_vision_idle(std::time::Duration::ZERO) {
+                let generation = {
+                    let mut g = runtime.vision_generation.lock().unwrap_or_else(|e| e.into_inner());
+                    let value = *g;
+                    *g = value.wrapping_add(1);
+                    value
+                };
+                Some(generation)
+            } else {
+                None
+            };
             let _ = output.send(dropped);
         }
         WorkerCommand::VisionTower { output } => {
             if !output.is_closed() {
+                let was_loaded = runtime.vision_loaded();
                 let result = catch_unwind(AssertUnwindSafe(|| runtime.vision_encoder())).unwrap_or_else(|payload| Err(record_panic(metrics, "reloading the vision tower", payload.as_ref())));
+                let result = result.map(|encoder| {
+                    let generation = if was_loaded {
+                        *runtime.vision_generation.lock().unwrap_or_else(|e| e.into_inner())
+                    } else {
+                        let mut g = runtime.vision_generation.lock().unwrap_or_else(|e| e.into_inner());
+                        let value = g.wrapping_add(1);
+                        *g = value;
+                        value
+                    };
+                    (encoder, runtime.asr.clone(), generation)
+                });
                 let _ = output.send(result);
             }
         }
@@ -2802,13 +2868,10 @@ async fn models(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
         return api::anthropic::models(&state);
     }
     let created = unix_now();
-    // capabilities let clients discover media input; they mirror what the loaded encoder accepts
-    let vision = state.vision.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|v| v.marker(crate::vision::MediaKind::Image).is_some());
-    let video = state.vision.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|v| v.marker(crate::vision::MediaKind::Video).is_some());
-    // Audio is true exactly when the loaded encoder is the Qwen3-ASR tower
-    // (it accepts audio markers); every other encoder, and the Whisper stub
-    // whose loader refuses to run, keep reporting false.
-    let audio = state.asr.is_some();
+    // Capabilities are a property of the model, not of the moment: the start's tower
+    // snapshot answers while the tower is idle-unloaded (a picture reloads it, so the
+    // model still sees). The loaded weak is only a cross-check for a fresh load.
+    let (vision, video, audio) = state.vision_markers;
     let mut modalities = vec!["text"];
     modalities.extend(vision.then_some("image"));
     modalities.extend(video.then_some("video"));
@@ -2910,7 +2973,9 @@ async fn chat_completions(
             "messages must be a non-empty array",
         );
     }
-    if state.vision.lock().unwrap_or_else(|e| e.into_inner()).is_some() && media::request_has_media(messages) {
+    // The model has a tower (loaded, or idle-unloaded): a picture takes the media path
+    // and reloads the tower there. Without a tower the request stays on the text path.
+    if state.vision_source.is_some() && media::request_has_media(messages) {
         let (prompt, ids, images) = match media::prepare_media_chat(&state, messages).await {
             Ok(p) => p,
             Err(e) => return api_error(StatusCode::BAD_REQUEST, &e),
@@ -5246,7 +5311,7 @@ async fn ollama_chat(
 /// rewritten into the content parts the native vision encoder understands; requests without
 /// images stay on the ordinary chat-template path.
 async fn ollama_vision_prompt(
-    state: &AppState,
+    state: &Arc<AppState>,
     messages: &[Value],
     tools: Option<Value>,
     kwargs: Option<Map<String, Value>>,
@@ -5264,7 +5329,7 @@ async fn ollama_vision_prompt(
         )?;
         return Ok((state.tokenizer.encode(&prompt)?.into_iter().map(i64::from).collect(), ImageOverrides::default()));
     }
-    if state.vision.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+    if state.vision_source.is_none() {
         return Err("images require a vision model (a GGUF with an imported vision tower, or --mmproj)".into());
     }
     let mut normalized = Vec::with_capacity(messages.len());

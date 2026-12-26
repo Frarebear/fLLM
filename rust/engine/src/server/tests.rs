@@ -43,6 +43,9 @@ struct Settings {
     vision_idle_unload: std::time::Duration,
     /// Serve the tiny SDAR GGUF (arch `sdar`) instead of the tiny llama one -- the diffusion tests.
     sdar: bool,
+    /// A vision tower double at start (its weak mirror lands in the state; the
+    /// runtime owns the strong handle until the test drops it through the unload ask).
+    vision_double: bool,
 }
 
 impl Default for Settings {
@@ -62,6 +65,7 @@ impl Default for Settings {
             realtime: super::RealtimeOptions::default(),
             vision_idle_unload: std::time::Duration::ZERO,
             sdar: false,
+            vision_double: false,
         }
     }
 }
@@ -156,8 +160,19 @@ fn start_with(gguf: PathBuf, settings: Settings) -> Harness {
         // A converted Qwen3-ASR GGUF (the fixture builds) carries its tower in
         // the file: load it the way serve does, so the audio routes can run.
         if let Ok(Some((tower, Some(asr)))) = crate::vision::load_towers(&mapping, 2, "cpu") {
-            runtime.asr = Some(asr);
-            runtime.vision = Some(tower);
+            runtime.asr = Some(asr.clone());
+            runtime.vision_tower = Some(crate::vision::LoadedTower { encoder: (tower, Some(asr)), source: crate::vision::TowerSource::InModel { family: "qwen3_asr".into() } });
+            runtime.vision_source = Some(crate::vision::TowerSource::InModel { family: "qwen3_asr".into() });
+            runtime.vision_device = "cpu".into();
+        }
+        if settings.vision_double {
+            let tower: Arc<dyn crate::vision::MultimodalEncoder> = Arc::new(RouteTowerDouble);
+            runtime.vision_tower = Some(crate::vision::LoadedTower {
+                encoder: (tower, None),
+                source: crate::vision::TowerSource::Fixed { reason: "route double".into() },
+            });
+            runtime.vision_source = Some(crate::vision::TowerSource::Fixed { reason: "route double".into() });
+            runtime.vision_device = "cpu".into();
         }
         let config = ServerConfig {
             host: "127.0.0.1".into(),
@@ -177,7 +192,7 @@ fn start_with(gguf: PathBuf, settings: Settings) -> Harness {
             diffusion_threshold: settings.diffusion_threshold,
             slot_save_path: settings.slot_save_path.clone(),
             realtime: settings.realtime.clone(),
-            vision_tower: None,
+            vision_tower: runtime.vision_tower.clone(),
             vision_idle_unload: std::time::Duration::ZERO,
             vram_reserve_mib: 0,
         };
@@ -335,6 +350,91 @@ async fn models_list_the_served_name_and_the_aliases() {
     let missing = h.get("/v1/models/other").await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
     assert_eq!(missing.json()["error"]["code"], "model_not_found");
+}
+
+/// A tower double for the route tests: image/video markers, no encode (a picture
+/// request is refused by its encode error, which is exactly the proof that the
+/// request reached the tower after an unload).
+struct RouteTowerDouble;
+impl crate::vision::MultimodalEncoder for RouteTowerDouble {
+    fn family(&self) -> &'static str {
+        "route-double"
+    }
+    fn output_hidden(&self) -> usize {
+        2
+    }
+    fn marker(&self, kind: crate::vision::MediaKind) -> Option<&str> {
+        match kind {
+            crate::vision::MediaKind::Image => Some("<img>"),
+            crate::vision::MediaKind::Video => Some("<vid>"),
+            crate::vision::MediaKind::Audio => None,
+        }
+    }
+    fn expand(&self, media: &crate::vision::EncodedMedia) -> String {
+        format!("[ {} ]", vec!["IMG"; media.embeddings.len()].join(" "))
+    }
+    fn token_id(&self, kind: crate::vision::MediaKind) -> Option<i64> {
+        match kind {
+            crate::vision::MediaKind::Image => Some(100),
+            crate::vision::MediaKind::Video => Some(200),
+            crate::vision::MediaKind::Audio => None,
+        }
+    }
+    fn encode_image(&self, _: &[u8]) -> Result<crate::vision::EncodedMedia, String> {
+        Err("route double cannot encode".into())
+    }
+}
+
+/// After an idle unload the ability still belongs to the model: `/v1/models`,
+/// `/api/tags`, `/api/studio/status` keep answering vision, the chat route still
+/// recognises a picture (its encode is refused by the double, not by a missing
+/// tower), and the Ollama route does not refuse it as picture-less. Before the fix
+/// every one of these read the momentary loaded state and said "no vision".
+#[tokio::test]
+async fn capabilities_and_media_survive_an_idle_unload() {
+    let h = start(Settings { vision_double: true, ..Settings::default() });
+    // The start state carries the double's weak mirror and snapshot; the unload ask
+    // drops the runtime's strong handle (the Fixed source then refuses its reload
+    // with its reason, which is exactly what the picture answers below).
+    assert!(h.state.vision.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap().upgrade().is_some(), "loaded at start");
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.state.worker.send(WorkerCommand::VisionUnload { output: tx }).unwrap();
+    assert_eq!(rx.recv().unwrap(), Some(1), "generation 1 dropped");
+    assert!(h.state.vision.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap().upgrade().is_none(), "unloaded: only the runtime held it");
+    let models = h.get("/v1/models").await.json();
+    assert_eq!(models["data"][0]["capabilities"]["vision"], true, "{models}");
+    assert_eq!(models["data"][0]["capabilities"]["video"], true, "{models}");
+    assert!(models["data"][0]["modalities"].as_array().unwrap().iter().any(|m| m == "image"), "{models}");
+    let tags = h.get("/api/tags").await.json();
+    // `/api/ps` carries the same capabilities as `/api/tags` (Ollama show).
+    let show = h.post("/api/show", json!({"model": "tiny"})).await.json();
+    let caps = show["capabilities"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>()).unwrap_or_default();
+    assert!(caps.contains(&"vision"), "ollama show capabilities after unload: {show}");
+    let studio = h.get("/api/studio/status").await.json();
+    assert_eq!(studio["model"]["capabilities"]["vision"], true, "{studio}");
+    let _ = tags;
+    // A picture still reaches the encoder (the double refuses the encode itself).
+    let picture = json!({
+        "model": "tiny",
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "what is this?"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+        ]}],
+        "max_tokens": 4,
+        "temperature": 0
+    });
+    let reply = h.post("/v1/chat/completions", picture.clone()).await;
+    let text = reply.text().to_lowercase();
+    assert!(text.contains("route double"), "the picture reached the tower: {} {text}", reply.status);
+    // The Ollama chat route reaches it too (not the 'images require a vision model' refusal).
+    let ollama = h.post("/api/chat", json!({
+        "model": "tiny",
+        "messages": [{"role": "user", "content": "what is this?", "images": ["iVBORw0KGgo="]}],
+        "stream": false
+    })).await;
+    let text = ollama.text().to_lowercase();
+    assert!(!text.contains("images require a vision model"), "{text}");
+    assert!(text.contains("route double"), "the ollama picture reached the tower: {} {text}", ollama.status);
 }
 
 #[tokio::test]

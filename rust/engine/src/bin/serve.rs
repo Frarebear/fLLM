@@ -2335,6 +2335,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Err(error) => tracing::warn!("the vision projector of the model repository could not be fetched: {error}"),
         }
     }
+    let mut tower_load_device = device.clone();
     let tower_in_model = mmproj.is_none() && !no_vision && {
         // a GGUF written by `fllm-rs convert` carries the vision tower of a multimodal checkpoint
         // the tower runs on the CPU unless a wgpu build can take its projections (CUDA builds keep it on the host)
@@ -2342,6 +2343,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let towers = match load(&device) {
             Err(error) if !matches!(device.as_str(), "cpu" | "auto") => {
                 eprintln!("[fllm-rs] vision tower on {device} unavailable ({error}); running it on the CPU");
+                tower_load_device.clone_from(&"cpu".to_string());
                 load("cpu")?
             }
             other => other?,
@@ -2353,12 +2355,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             let kind = if asr.is_some() { "audio" } else { "vision" };
             eprintln!("[fllm-rs] Own Rust {} {kind} encoder enabled (tower from the model file; --no-vision turns it off)", vision.family());
-            runtime.vision_tower = Some(fllm_engine::vision::LoadedTower {
-                encoder: towers,
-                source: fllm_engine::vision::TowerSource::InModel { family: vision.family().to_string() },
-            });
+            runtime.vision_tower = Some(fllm_engine::vision::LoadedTower { encoder: towers, source: fllm_engine::vision::TowerSource::InModel { family: vision.family().to_string() } });
+            runtime.vision_source = Some(fllm_engine::vision::TowerSource::InModel { family: vision.family().to_string() });
+            runtime.vision_device = tower_load_device.clone();
             runtime.asr = asr;
-            runtime.vision = Some(vision);
             true
         } else {
             false
@@ -2418,13 +2418,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let kind = if asr.is_some() { "audio" } else { "vision" };
                 eprintln!("[fllm-rs] Own Rust {} {kind} encoder enabled (mmproj {projector})", vision.family());
                 if let Some((image_id, video_id)) = mmproj_ids {
-                    runtime.vision_tower = Some(fllm_engine::vision::LoadedTower {
-                        encoder: (vision.clone(), asr.clone()),
-                        source: fllm_engine::vision::TowerSource::Mmproj { path: projector.clone(), image_token_id: image_id, video_token_id: video_id },
-                    });
+                    let source = fllm_engine::vision::TowerSource::Mmproj { path: projector.clone(), image_token_id: image_id, video_token_id: video_id };
+                    runtime.vision_tower = Some(fllm_engine::vision::LoadedTower { encoder: (vision.clone(), asr.clone()), source: source.clone() });
+                    runtime.vision_source = Some(source);
+                    runtime.vision_device = tower_load_device.clone();
                 }
                 runtime.asr = asr;
-                runtime.vision = Some(vision);
             }
             Err(error) if explicit => return Err(error),
             Err(error) => eprintln!("[fllm-rs] warning: ignoring mmproj {projector}: {error}; the model starts without pictures"),

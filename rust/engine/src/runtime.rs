@@ -245,13 +245,25 @@ pub struct InferenceRuntime {
     /// Custom visible lengths for attention (bidirectional image attention, prefix-LM mask).
     visible_lengths: std::collections::HashMap<i64, Vec<usize>>,
     pub vision: Option<std::sync::Arc<dyn crate::vision::MultimodalEncoder>>,
-    /// The loaded vision tower with its reload source (`--vision-idle-unload`): set
-    /// beside `vision` at start by `serve`; `take`n by an idle unload, put back by the
-    /// first picture. `vision` stays the handle the chat path reads without a lock.
+    /// The loaded vision tower (the one strong owner between requests, weak inside):
+    /// set beside `vision` at start by `serve`; `take`n by an idle unload, put back by
+    /// the first picture. Nothing else holds a strong handle after an encode ends, so
+    /// the unload really frees the tower.
     pub vision_tower: Option<crate::vision::LoadedTower>,
+    /// The reload source of the tower (the device it first loaded on too): kept after
+    /// an idle unload while `vision_tower` is `None`, so the next picture reloads
+    /// exactly as at start. `None` when the model has no tower at all.
+    pub vision_source: Option<crate::vision::TowerSource>,
+    /// The device the tower first loaded on (the start's `--device`, cpu-fallback
+    /// resolved by `serve`): a reload uses it, never a hardcoded `auto`.
+    pub vision_device: String,
     /// When the tower was last used (an encode or the start): the idle clock of
     /// `--vision-idle-unload`.
     pub vision_last_used: std::time::Instant,
+    /// Generation of the loaded tower (worker-owned, bumped on every load past the
+    /// start): reported back by the unload ask, so the HTTP side clears its weak
+    /// mirror only for the generation it dropped.
+    pub vision_generation: std::sync::Mutex<u64>,
     /// The Qwen3-ASR tower behind `vision`, when the loaded model has one
     /// (the concrete handle transcription and realtime speech-to-text need).
     pub asr: Option<std::sync::Arc<crate::asr::Qwen3AsrEncoder>>,
@@ -421,7 +433,10 @@ impl InferenceRuntime {
             visible_lengths: Default::default(),
             vision: None,
             vision_tower: None,
+            vision_source: None,
+            vision_device: "cpu".to_string(),
             vision_last_used: std::time::Instant::now(),
+            vision_generation: std::sync::Mutex::new(1),
             asr: None,
             eos_ids,
             next_sequence_id: 1,
@@ -641,49 +656,47 @@ impl InferenceRuntime {
             && self.dspine.is_none()
     }
 
-    /// The vision encoder for a picture (`--vision-idle-unload`, docs/vram-elastic.md):
-    /// the loaded tower, or the tower reloaded from its source after an idle unload.
-    /// Reload errors are named (the picture is refused, never answered without it).
+    /// The session's tower (an `Arc` clone out of the slot), or the tower reloaded from
+    /// its source after an idle unload. Reload errors are named (the picture is refused,
+    /// never answered without it). Only the session slot keeps the tower alive between
+    /// requests: nothing else holds a strong handle after the caller drops its clone at
+    /// the end of the encode, so an idle unload really frees it.
     pub fn vision_encoder(&mut self) -> Result<std::sync::Arc<dyn crate::vision::MultimodalEncoder>, String> {
-        if let Some(encoder) = &self.vision {
+        if let Some(encoder) = self.vision_tower.as_ref().map(|t| t.encoder.0.clone()) {
             self.vision_last_used = std::time::Instant::now();
-            return Ok(encoder.clone());
+            return Ok(encoder);
         }
-        let Some(loaded) = self.vision_tower.take() else {
+        let Some(source) = self.vision_source.clone() else {
             return Err("this server has no vision model loaded".into());
         };
-        let source = loaded.source.clone();
-        let (reloaded, (encoder, asr)) = crate::vision::reload_tower(&source, self.model.mapping(), self.vision_threads());
-        self.vision_tower = Some(reloaded);
-        self.vision = Some(encoder.clone());
+        let threads = self.model.threads().max(1) as usize;
+        let device = self.vision_device.clone();
+        let (encoder, asr) = crate::vision::reload_tower(&source, self.model.mapping(), threads, &device)?;
+        self.vision_tower = Some(crate::vision::LoadedTower { encoder: (encoder.clone(), asr.clone()), source });
         self.asr = asr;
         self.vision_last_used = std::time::Instant::now();
         Ok(encoder)
     }
 
-    fn vision_threads(&self) -> usize {
-        1
-    }
-
-    /// Drop the vision tower after its idle time (`--vision-idle-unload`): the encoder
-    /// becomes `None` (its device buffers go with the `Arc`s), the reload source stays.
-    /// Returns whether a tower was dropped. The transcription path reads `asr` through
-    /// the same handle, so it goes with it (the next audio part reloads both).
+    /// Drop the vision tower after its idle time (`--vision-idle-unload`): the session
+    /// slot goes, and with it the last strong handle: the towers' device buffers and
+    /// host weights are freed here. The reload source stays, so the next picture
+    /// reloads the tower exactly as at start. Returns whether a tower was dropped.
     pub fn unload_vision_idle(&mut self, idle: std::time::Duration) -> bool {
-        if self.vision.is_none() || self.vision_tower.is_none() {
+        if self.vision_tower.is_none() {
             return false;
         }
         if self.vision_last_used.elapsed() < idle {
             return false;
         }
-        self.vision = None;
+        self.vision_tower = None;
         self.asr = None;
         true
     }
 
     /// Whether a vision tower is loaded right now.
     pub fn vision_loaded(&self) -> bool {
-        self.vision.is_some()
+        self.vision_tower.is_some()
     }
 
     pub fn accelerator_backend(&self) -> Option<std::sync::Arc<dyn crate::backend::Backend>> {
@@ -5180,6 +5193,86 @@ mod tests {
         };
         assert_eq!(cfg.speculative_lookup, 3);
         assert_eq!(cfg.speculative_window, 32);
+    }
+
+    /// A tower double whose only job is to be alive or dead: the unload must free it
+    /// (a `Weak` taken before the unload is dead after), and a reload from a missing
+    /// mmproj path must be an `Err` naming the path, never a panic.
+    struct TowerDouble;
+    impl crate::vision::MultimodalEncoder for TowerDouble {
+        fn family(&self) -> &'static str {
+            "tower-double"
+        }
+        fn output_hidden(&self) -> usize {
+            2
+        }
+        fn marker(&self, kind: crate::vision::MediaKind) -> Option<&str> {
+            match kind {
+                crate::vision::MediaKind::Image => Some("<img>"),
+                crate::vision::MediaKind::Video => Some("<vid>"),
+                crate::vision::MediaKind::Audio => None,
+            }
+        }
+        fn expand(&self, media: &crate::vision::EncodedMedia) -> String {
+            format!("[ {} ]", vec!["IMG"; media.embeddings.len()].join(" "))
+        }
+        fn token_id(&self, kind: crate::vision::MediaKind) -> Option<i64> {
+            match kind {
+                crate::vision::MediaKind::Image => Some(100),
+                crate::vision::MediaKind::Video => Some(200),
+                crate::vision::MediaKind::Audio => None,
+            }
+        }
+        fn encode_image(&self, _: &[u8]) -> Result<crate::vision::EncodedMedia, String> {
+            Err("tower double".into())
+        }
+    }
+
+    fn runtime_with_double(source: crate::vision::TowerSource) -> InferenceRuntime {
+        let dir = std::env::temp_dir().join(format!("fllm-vision-unload-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tiny.gguf");
+        crate::tiny_model::write_gguf(&path, &crate::tiny_model::Options::default()).unwrap();
+        let model = crate::GgufModel::load(path.to_str().unwrap(), 256, 4, 2).unwrap();
+        let mut runtime = InferenceRuntime::new(model, 4, 128, vec![0]).unwrap();
+        let tower: std::sync::Arc<dyn crate::vision::MultimodalEncoder> = std::sync::Arc::new(TowerDouble);
+        runtime.vision_tower = Some(crate::vision::LoadedTower { encoder: (tower, None), source: source.clone() });
+        runtime.vision_source = Some(source);
+        runtime.vision_device = "cpu".into();
+        runtime.vision_last_used = std::time::Instant::now() - std::time::Duration::from_secs(3600);
+        runtime
+    }
+
+    #[test]
+    fn idle_unload_frees_the_tower_and_keeps_the_source() {
+        let source = crate::vision::TowerSource::Fixed { reason: "test double".into() };
+        let mut runtime = runtime_with_double(source.clone());
+        let weak = std::sync::Arc::downgrade(&runtime.vision_tower.as_ref().unwrap().encoder.0);
+        assert!(weak.upgrade().is_some(), "the tower starts loaded");
+        assert!(runtime.unload_vision_idle(std::time::Duration::ZERO), "the unload drops the loaded tower");
+        assert!(weak.upgrade().is_none(), "the tower is freed by the unload (only the session slot held it)");
+        assert!(!runtime.vision_loaded());
+        // The source stays: the next picture asks for a reload and gets the reason,
+        // never a silent no-picture answer and never a panic.
+        let refused = runtime.vision_encoder().err().expect("a fixed tower refuses its reload");
+        assert!(refused.contains("test double"), "{refused}");
+        assert_eq!(runtime.vision_source.as_ref().map(|s| matches!(s, crate::vision::TowerSource::Fixed { .. })), Some(true));
+    }
+
+    #[test]
+    fn reload_of_a_missing_mmproj_is_an_error_not_a_panic() {
+        let missing = std::env::temp_dir().join(format!("fllm-missing-mmproj-{}.gguf", std::process::id()));
+        let _ = std::fs::remove_file(&missing);
+        let source = crate::vision::TowerSource::Mmproj {
+            path: missing.to_string_lossy().into_owned(),
+            image_token_id: 100,
+            video_token_id: Some(200),
+        };
+        let mut runtime = runtime_with_double(source);
+        runtime.vision_tower = None;
+        let refused = runtime.vision_encoder().err().expect("a missing mmproj refuses its reload");
+        assert!(refused.contains("no longer loads"), "{refused}");
+        assert!(refused.contains("fllm-missing-mmproj"), "the path is named: {refused}");
     }
 }
 

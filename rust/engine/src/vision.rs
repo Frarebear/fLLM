@@ -135,32 +135,32 @@ pub fn load_towers(mapping: &MappedGguf, threads: usize, device: &str) -> Result
     Ok(Some((tower, None)))
 }
 
-/// Reload a tower from its source exactly as the first load did (`--vision-idle-unload`,
-/// docs/vram-elastic.md): the model file's own tower (`InModel`, device `auto` as at
+/// Loads a tower from its source exactly as the first load did (`--vision-idle-unload`,
+/// docs/vram-elastic.md): the model file's own tower (`InModel`, `device` as at
 /// start) or the mmproj file's tower (`Mmproj`, same placeholder ids). Returns the
 /// encoder beside the recogniser twin, as `load_towers` does. `threads` is the loader's
-/// thread count (the start's `--threads`).
-pub fn reload_tower(source: &TowerSource, mapping: &MappedGguf, threads: usize) -> (LoadedTower, Towers) {
-    let loaded = match source {
-        TowerSource::InModel { family } => {
-            let towers = load_towers(mapping, threads, "auto").expect("the tower in the model file loaded at start");
-            let _ = family;
-            LoadedTower { encoder: towers.expect("the tower in the model file loaded at start"), source: source.clone() }
-        }
+/// thread count (the start's `--threads`). A tower that no longer loads (a deleted or
+/// replaced mmproj file) is an `Err` naming the source: the picture that asked for the
+/// reload is refused with it, never a panic on the worker thread.
+pub fn reload_tower(source: &TowerSource, mapping: &MappedGguf, threads: usize, device: &str) -> Result<Towers, String> {
+    match source {
+        TowerSource::InModel { family } => load_towers(mapping, threads, device)
+            .map_err(|e| format!("the vision tower in the model file no longer loads ({family}): {e}"))?
+            .ok_or_else(|| format!("the vision tower in the model file is gone ({family}); the model file changed since the start")),
         TowerSource::Mmproj { path, image_token_id, video_token_id } => {
-            let encoder = load_mmproj(path, *image_token_id, *video_token_id, threads, "auto").expect("the mmproj tower loaded at start");
-            LoadedTower { encoder: (encoder, None), source: source.clone() }
+            let encoder = load_mmproj(path, *image_token_id, *video_token_id, threads, device)
+                .map_err(|e| format!("the mmproj {path} no longer loads: {e}"))?;
+            Ok((encoder, None))
         }
-    };
-    let towers = loaded.encoder.clone();
-    (loaded, towers)
+        TowerSource::Fixed { reason } => Err(format!("the vision tower cannot be reloaded after its idle unload: {reason}")),
+    }
 }
 
 /// How a loaded tower can be reloaded after an idle unload (`--vision-idle-unload`,
 /// docs/vram-elastic.md): everything its loader needs, kept beside the tower so the
-/// first picture after an unload loads it again exactly as at start. `None` (the unit
-/// variant `None`) means the tower cannot come back (a test double); the picture then
-/// answers with the recorded reason instead of a hang.
+/// first picture after an unload loads it again exactly as at start. `Fixed` covers a
+/// tower built in memory (a test double, or one without a reloadable file): the picture
+/// then answers with the recorded reason instead of a hang.
 #[derive(Clone)]
 pub enum TowerSource {
     /// The tower stored in the model file (`fllm.vision.*`); reload needs the mapping,
@@ -169,14 +169,31 @@ pub enum TowerSource {
     /// An mmproj file (`--mmproj` or one found beside the model): reload needs its
     /// path and the placeholder ids, exactly as the first load did.
     Mmproj { path: String, image_token_id: i64, video_token_id: Option<i64> },
+    /// No reloadable source: the tower was built in memory. The reason names what is missing.
+    Fixed { reason: String },
 }
 
 /// A loaded tower with the means to load it again (elastic vision, docs/vram-elastic.md):
 /// the encoder the chat path uses, its recogniser twin when it is one, and its source.
+/// The runtime's session slot is the one strong owner between requests; the HTTP
+/// state holds only [`WeakTowers`] of it, so dropping the slot frees the tower.
 #[derive(Clone)]
 pub struct LoadedTower {
     pub encoder: Towers,
     pub source: TowerSource,
+}
+
+/// [`Towers`] held weakly: `upgrade` while an encode runs.
+pub type WeakTowers = (std::sync::Weak<dyn MultimodalEncoder>, Option<std::sync::Weak<crate::asr::Qwen3AsrEncoder>>);
+
+impl LoadedTower {
+    /// The weak mirror of this tower (what the HTTP state keeps).
+    pub fn weak(&self) -> WeakTowers {
+        (
+            std::sync::Arc::downgrade(&self.encoder.0),
+            self.encoder.1.as_ref().map(std::sync::Arc::downgrade),
+        )
+    }
 }
 
 /// Loads a llama.cpp mmproj file (`--mmproj FILE`) next to a text model.

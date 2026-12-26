@@ -63,10 +63,12 @@ pub(in crate::server) fn model_entry(state: &AppState) -> Value {
     })
 }
 
-/// What this server can do with the loaded model, in Ollama's vocabulary.
+/// What this server can do with the loaded model, in Ollama's vocabulary. Vision is
+/// the model's ability (an idle-unloaded tower reloads for a picture), not the
+/// momentary loaded state.
 fn capabilities(state: &AppState) -> Vec<&'static str> {
     let mut caps = vec!["completion", "tools", "insert"];
-    if state.vision.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+    if state.vision_source.is_some() {
         caps.push("vision");
     }
     if state.thinking.supported() {
