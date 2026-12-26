@@ -171,6 +171,14 @@ const ARCHITECTURE_ALIASES: &[(&str, &str)] = &[
     ("minicpm5_moe", "glm4moe"),
     // MiMo-V2-Flash: the metadata keys and tensor names of the converter's `mimo_v2` (per-layer KV heads, sinks, value scale)
     ("mimo2", "mimo_v2"),
+    // Decision models (see `server/decision.rs`): the backbone layout is one this program implements
+    // under another name; the decision head tensors (`dec.*`, `decision.*`, `cls.*`) are read by the
+    // decision code, not by the decoder loader.
+    ("vllm-decision2", "qwen3"),
+    ("mistral3", "llama"),
+    ("graniteswitch", "granite"),
+    ("clef", "qwen35"),
+    ("clef-omni", "qwen3moe"),
 ];
 
 /// llama.cpp architectures of layouts this program does not implement: the loader says why instead of listing the supported names.
@@ -222,7 +230,11 @@ fn renamed_architecture(mapping: MappedGguf) -> Result<MappedGguf, String> {
         }
         Some((from, to)) => {
             let aliased = mapping.with_architecture_alias(from, to);
-            if matches!(*from, "deepseek32" | "glm-dsa") {
+            if matches!(*from, "qwen3vl" | "qwen3vlmoe") {
+                // Qwen3-VL alternates the time, height and width axes lane by lane; the section list alone does not say so and the
+                // new name no longer does
+                aliased.with_metadata_default("fllm.rope.mrope_interleaved", Value::Bool(true))
+            } else if matches!(*from, "deepseek32" | "glm-dsa") {
                 // the indexer of DeepSeek-V3.2 rotates half-split (NeoX) pairs, the one of GLM-5 interleaved pairs; files of other
                 // writers do not say so
                 aliased.with_metadata_default("deepseek2.attention.indexer.rope_neox", Value::Bool(*from == "deepseek32"))
@@ -855,6 +867,25 @@ mod tests {
             assert!(!SUPPORTED_ARCHITECTURES.contains(name) && reason.len() > 40, "{name}");
         }
         assert!(UNSUPPORTED_ARCHITECTURES.is_empty());
+    }
+
+    /// The alias must keep how Qwen3-VL lays out the position axes: with contiguous sections the model reads pictures but places
+    /// everything at the wrong height.
+    #[test]
+    fn qwen3vl_files_keep_their_interleaved_position_axes() {
+        use fllm_checkpoint::gguf::{write_to, Meta, OutTensor};
+        for (arch, interleaved) in [("qwen3vl", true), ("qwen3vlmoe", true), ("qwen2vl", false)] {
+            let path = std::env::temp_dir().join(format!("fllm_{arch}_axes_{}.gguf", std::process::id()));
+            let meta = vec![
+                ("general.architecture".to_owned(), Meta::Str(arch.into())),
+                (format!("{arch}.rope.dimension_sections"), Meta::U32s(vec![24, 20, 20, 0])),
+            ];
+            write_to(&mut std::fs::File::create(&path).unwrap(), &meta, &[] as &[OutTensor]).unwrap();
+            let canonical = canonical_architecture(fllm_gguf_probe::MappedGguf::open(&path).unwrap()).unwrap();
+            let layout = crate::vision::mrope::MropeLayout::from_metadata(&canonical.index().metadata).unwrap().unwrap();
+            assert_eq!((&layout.sections[..3], layout.interleaved), (&[24usize, 20, 20][..], interleaved), "{arch}");
+            let _ = std::fs::remove_file(&path);
+        }
     }
 
     #[test]

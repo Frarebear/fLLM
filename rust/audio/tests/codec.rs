@@ -61,7 +61,7 @@ fn tiny_streaming_decode_joins_to_one_shot() {
     let w = tiny_weights(1);
     let codes = read_i64("tiny_codes.bin");
     let whole = decode(&w, &codes, 37).unwrap();
-    let mut sd = StreamingDecoder::new(w.clone());
+    let mut sd = StreamingDecoder::new(std::sync::Arc::new(w.clone()));
     let mut joined = Vec::new();
     // Frames in chunks of 5, 1, 31 (codes are [K][T], slice per chunk).
     let k = 4;

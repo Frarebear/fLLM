@@ -23,6 +23,8 @@ pub struct TokenizerBundle {
     eos_ids: Vec<u32>,
     bos_ids: Vec<u32>,
     pub chat_template: String,
+    mask: Option<u32>,
+    sep: Option<u32>,
     add_bos: bool,
     add_eos: bool,
     grammar_bytes: Vec<Vec<u8>>,
@@ -276,6 +278,12 @@ impl TokenizerBundle {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
+            mask: metadata.get("tokenizer.ggml.mask_token_id").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()),
+            sep: metadata
+                .get("tokenizer.ggml.seperator_token_id")
+                .or_else(|| metadata.get("tokenizer.ggml.separator_token_id"))
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok()),
             add_bos,
             add_eos,
             grammar_bytes,
@@ -289,6 +297,12 @@ impl TokenizerBundle {
     /// FIM control tokens of this checkpoint, if the GGUF declares or the vocabulary contains them.
     pub fn fim(&self) -> Option<&Fim> {
         self.fim.as_deref()
+    }
+
+    /// Vocabulary id of a token string (base vocab first, then added
+    /// special tokens); used by the TTS prompt builder for role ids.
+    pub fn token_id_of(&self, tok: &str) -> Option<u32> {
+        self.tokenizer.get_vocab(false).get(tok).copied().or_else(|| self.tokenizer.get_added_vocabulary().get_vocab().get(tok).copied()).or_else(|| self.special_token_id(tok))
     }
 
     pub fn vocab_size(&self) -> usize {
@@ -370,18 +384,40 @@ impl TokenizerBundle {
             ids.extend(self.encode_plain(text)?);
             return Ok(ids);
         }
+        // Next special by scanning for the first byte of any special once, instead of
+        // searching the whole tail once per special per segment: the searches below only
+        // run at positions where a special can start.
+        let mut first_bytes: Vec<u8> = Vec::new();
+        for (literal, _) in &self.special {
+            if let Some(b) = literal.as_bytes().first() {
+                if !first_bytes.contains(b) {
+                    first_bytes.push(*b);
+                }
+            }
+        }
+        let bytes = text.as_bytes();
         let mut cursor = 0;
         while cursor < text.len() {
-            let next = self
-                .special
-                .iter()
-                .filter_map(|(literal, id)| {
-                    text[cursor..]
-                        .find(literal)
-                        .map(|offset| (cursor + offset, literal, *id))
-                })
-                .min_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.len().cmp(&a.1.len())));
-            let Some((start, literal, id)) = next else {
+            // Earliest position at/after cursor starting with any special literal
+            // (longest literal wins at one position, as before).
+            let mut found: Option<(usize, &str, u32)> = None;
+            let mut scan = cursor;
+            while scan < text.len() {
+                if first_bytes.contains(&bytes[scan]) {
+                    for (literal, id) in &self.special {
+                        if text[scan..].starts_with(literal.as_str())
+                            && found.as_ref().is_none_or(|(p, lit, _)| scan < *p || (scan == *p && literal.len() > lit.len()))
+                        {
+                            found = Some((scan, literal, *id));
+                        }
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                scan += 1;
+            }
+            let Some((start, literal, id)) = found else {
                 ids.extend(self.encode_plain(&text[cursor..])?);
                 break;
             };
@@ -392,6 +428,16 @@ impl TokenizerBundle {
             cursor = start + literal.len();
         }
         Ok(ids)
+    }
+
+    /// The mask token id (`tokenizer.ggml.mask_token_id`), if the GGUF declares one.
+    pub fn mask_token_id(&self) -> Option<u32> {
+        self.mask
+    }
+
+    /// The separator token id (`tokenizer.ggml.seperator_token_id`), if declared.
+    pub fn sep_token_id(&self) -> Option<u32> {
+        self.sep
     }
 
     /// Encodes text with the model's tokenizer, without BOS, EOS or special-token parsing.
@@ -421,10 +467,17 @@ impl TokenizerBundle {
 
     /// Id of a special token with exactly this literal text (for example `</think>`).
     pub fn special_token_id(&self, literal: &str) -> Option<u32> {
-        self.special
-            .iter()
-            .find(|(text, _)| text == literal)
-            .map(|(_, id)| *id)
+        self.special.iter().find(|(text, _)| text == literal).map(|(_, id)| *id)
+    }
+
+    /// Whether `id` is a special token (membership in the special table, no decode).
+    pub fn is_special_id(&self, id: u32) -> bool {
+        self.special.iter().any(|(_, s)| *s == id)
+    }
+
+    /// The literal text of the special token with this id, if any.
+    pub fn special_token_id_by_id(&self, id: u32) -> Option<String> {
+        self.special.iter().find(|(_, s)| *s == id).map(|(t, _)| t.clone())
     }
 
     /// Decodes like `decode(ids, true)` but writes the given marker tokens as their literal text,
@@ -1364,6 +1417,92 @@ fn resolve_eos_bos(
     Ok((eos_ids, bos_ids, add_eos))
 }
 
+/// HF-folder constructors for `TokenizerBundle` (a safetensors checkpoint's
+/// `tokenizer.json`, or a `vocab.json` + `merges.txt` pair). No BOS/EOS is
+/// added (prompts that need them add them explicitly).
+impl TokenizerBundle {
+    /// Builds from raw `tokenizer.json` bytes.
+    pub fn from_hf_json_bytes(bytes: &[u8]) -> Option<TokenizerBundle> {
+        let tk = Tokenizer::from_bytes(bytes).ok()?;
+        let vocab = tk.get_vocab(true);
+        if vocab.is_empty() {
+            return None;
+        }
+        let mut tokens = vec![String::new(); vocab.len()];
+        for (tok, &id) in &vocab {
+            if (id as usize) < tokens.len() {
+                tokens[id as usize] = tok.clone();
+            }
+        }
+        let mut special: Vec<(String, u32)> = tk
+            .get_added_vocabulary()
+            .get_vocab()
+            .iter()
+            .map(|(s, id)| (s.clone(), *id))
+            .collect();
+        special.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        let skipped: HashSet<u32> = special.iter().map(|(_, id)| *id).collect();
+        Some(TokenizerBundle {
+            tokenizer: tk,
+            special,
+            skipped_special_ids: skipped,
+            vocab_size: vocab.len(),
+            eos_ids: vec![151645],
+            bos_ids: Vec::new(),
+            chat_template: String::new(),
+            add_bos: false,
+            add_eos: false,
+            grammar_bytes: tokens.iter().map(|t| t.as_bytes().to_vec()).collect(),
+            sentencepiece: None,
+            spm: None,
+            rwkv: None,
+            fim: None,
+            mask: None,
+            sep: None,
+        })
+    }
+
+    /// Builds the Qwen2 tokenizer from `vocab.json` (in id order), `merges.txt` and the added tokens of
+    /// `tokenizer_config.json`: what a folder without `tokenizer.json` ships. Same splitting rules, NFC and ids as the
+    /// reference; the added tokens are found by [`encode`](Self::encode) and stay plain text in `encode_plain`.
+    pub fn from_qwen2_files(tokens: &[String], merges: &[String], added: Vec<(String, u32)>) -> Result<TokenizerBundle, String> {
+        let metadata = serde_json::Map::from_iter([("tokenizer.ggml.merges".to_string(), Value::from(merges.to_vec()))]);
+        let mut tokenizer = build_legacy_bpe(&metadata, tokens, true, "qwen2")?;
+        tokenizer.with_normalizer(Some(tokenizers::normalizers::NFC)).map_err(|error| error.to_string())?;
+        let mut grammar_bytes: Vec<Vec<u8>> = tokens.iter().map(|t| t.as_bytes().to_vec()).collect();
+        let mut special = added;
+        for (text, id) in &special {
+            let id = *id as usize;
+            if id >= tokens.len() + 100_000 {
+                return Err(format!("added token {text:?} has the id {id}, far outside the vocabulary"));
+            }
+            if grammar_bytes.len() <= id {
+                grammar_bytes.resize(id + 1, Vec::new());
+            }
+            grammar_bytes[id] = text.as_bytes().to_vec();
+        }
+        special.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        Ok(TokenizerBundle {
+            tokenizer,
+            skipped_special_ids: special.iter().map(|(_, id)| *id).collect(),
+            special,
+            vocab_size: grammar_bytes.len(),
+            eos_ids: vec![151645],
+            bos_ids: Vec::new(),
+            chat_template: String::new(),
+            add_bos: false,
+            add_eos: false,
+            grammar_bytes,
+            sentencepiece: None,
+            spm: None,
+            rwkv: None,
+            fim: None,
+            mask: None,
+            sep: None,
+        })
+    }
+}
+
 /// Incremental decoder for one streamed answer (see
 /// [`TokenizerBundle::new_stream`]). The state is the ids fed so far plus
 /// a checkpoint: how many leading ids are certainly emitted and which
@@ -1729,5 +1868,25 @@ mod tests {
         // Non-special EOS=11 must still NOT become BOS
         let (_, bos_plain, _) = resolve_eos_bos(&falcon_meta, &tokens, &[]).unwrap();
         assert!(bos_plain.is_empty());
+    }
+
+    #[test]
+    fn qwen2_files_split_like_the_reference() {
+        // The byte alphabet and a few merges. With the GPT-2 rules "'c" and "-f" could never meet in one piece.
+        let mut tokens: Vec<String> = ByteLevel::alphabet().into_iter().map(String::from).collect();
+        tokens.sort();
+        let merges = ["' c", "- f", "Ã ¼", "Ċ Ċ"].map(String::from).to_vec();
+        tokens.extend(merges.iter().map(|m| m.replace(' ', "")));
+        let id = |t: &str| tokens.iter().position(|x| x == t).unwrap() as u32;
+        let start = tokens.len() as u32 + 3;
+        let bundle = TokenizerBundle::from_qwen2_files(&tokens, &merges, vec![("<|im_start|>".into(), start)]).unwrap();
+        assert_eq!(bundle.encode_plain("o'c").unwrap(), [id("o"), id("'c")]);
+        assert_eq!(bundle.encode_plain("y-f").unwrap(), [id("y"), id("-f")]);
+        assert_eq!(bundle.encode_plain("\n\n").unwrap(), [id("ĊĊ")]);
+        // "u" with a combining diaeresis is the same letter as "ü"
+        assert_eq!(bundle.encode_plain("u\u{308}").unwrap(), [id("Ã¼")]);
+        assert_eq!(bundle.encode("<|im_start|>u").unwrap(), [start, id("u")]);
+        assert_eq!(bundle.token_id_of("<|im_start|>"), Some(start));
+        assert!(bundle.encode_plain("<|im_start|>").unwrap().len() > 5, "typed markers stay text");
     }
 }

@@ -19,6 +19,7 @@ and [`docs/audio.md`](audio.md) for the separate `fllm-audio` crate.
 | Qwen2-VL | `qwen2_vl` | image, video | logits of every position, relative error 6e-7, same arg-max; served chat |
 | Qwen2.5-VL | `qwen2_5_vl` | image, video | as above (window attention, SwiGLU tower, RMSNorm) |
 | Qwen3-VL | `qwen3_vl`, `qwen3_vl_moe` (tower) | image, video (per-frame, time stamps) | as above (learned position embeddings, DeepStack, interleaved M-RoPE); the MoE text decoder is not part of this check |
+| Qwen3-VL (GGUF) | llama.cpp text file `qwen3vl` / `qwen3vlmoe` with its `mmproj` (DeepStack) | image, video | Qwen3-VL-4B fine-tune for clicks, Q4_K_M: 14 targets on two screenshots, the same points as llama.cpp to 1/1000 of the picture |
 | Qwen3.5 / Qwen3.6 | `qwen3_5`, `qwen3_5_moe` (tower) | image, video (per-frame, time stamps) | tiny random checkpoint, logits relative error 5e-6; real Qwen3.5-0.8B tower embeddings against transformers: rms 5e-4 of the embedding scale through the F16 mmproj (stage by stage: patch stage exact to 5e-6, blocks 0-4 within 5e-3, late blocks grow with their activation scale); greedy answers on 24 picture prompts plus video, two pictures, an earlier-turn picture, a very wide and a very small picture against the FP32 reference, every remaining difference at a token whose reference margin is below 0.1 |
 | Qwen3.8-Flash-Next | `qwen4_exp` | image, video (per-frame, time stamps) | real tower weights only (the full model does not fit here): embeddings through the mmproj loader match the transformers tower (`Qwen4ExpVisionModel`, strict load) at rms 4e-5 of the embedding scale; no full-model logit check |
 | SmolVLM / Idefics3 | llama.cpp `mmproj` file (`--mmproj`) | image | migrated to the same interface; only unit tests and the type checker ran in this change (no test model offline) |
@@ -229,7 +230,18 @@ Speech recognition runs on Qwen3-ASR (`Qwen/Qwen3-ASR-0.6B`, and the 1.7B size w
 - `/v1/models` reports `audio: true` (and the `audio` modality) exactly when the loaded model
   carries the Qwen3-ASR tower; chat `input_audio` parts reach the same tower through the media
   pipeline, so the flag and the behaviour agree.
-- Realtime sessions (`/v1/realtime`) do not use the recogniser yet; they serve text.
+- A recogniser can also run beside a chat model: `fllm-rs serve --model CHAT --asr-model ASR`
+  (ASR takes the same references as `--model`, plus `--asr-mmproj FILE` for an explicit projector
+  and `--asr-ctx N`, default 4096). The recogniser is a second engine in the same process — its
+  own runtime, worker thread and state, no listener — listed in `/v1/models` under its own id
+  with `audio: true`, counted on `/metrics`, and its bytes join the device memory reserve. The
+  transcription route then runs on it while the chat model keeps serving; a request `model`
+  naming it works, and any other name (`whisper-1`) reaches it as well. A file without an audio tower is refused at start
+  by name. Without the flag nothing changes.
+- Realtime sessions (`/v1/realtime`) take speech input through the same recogniser (sidecar, or
+  the main model when it is one): server VAD or push to talk, streamed transcript deltas, the
+  session's transcription `language`/`prompt` honoured, an unknown language refused by name,
+  and empty speech ending the turn without an answer. See [docs/audio.md](audio.md).
 - The Whisper encoder arithmetic (`vision/audio.rs`, `WhisperEncoder::encode`) is unchanged and
   still has no weight loader: `WhisperMultimodalEncoder::load` returns an error and the
   converter stores no whisper tower. Nothing above calls it.
@@ -274,9 +286,28 @@ every clip:
 | German, 9.3 s | 1.47 s / 5.51 s | 0.96 s / 3.82 s |
 | German, 4.6 s | 0.51 s / 1.94 s | 0.34 s / 1.34 s |
 
-So fLLM needs 0.11 to 0.19 s per second of speech here and is 1.1 to 1.6 times slower than llama.cpp. Of the 2.03 s of
-the 14.2 s clip the text decoder takes 1.40 s, the tower 0.48 s and the speech detection 0.11 s. `FLLM_ASR_PROFILE=1`
-prints these times for each request.
+So fLLM needed 0.11 to 0.19 s per second of speech and was 1.1 to 1.6 times slower than llama.cpp.
+After the decode-kernel and VAD rounds (interleaved Q8_0 blocks, parallel tower patch building,
+vectorized VAD frames), the same six clips on the same machine measured again on 2026-12-26
+(4 threads, medians of 3 alternating rounds, identical transcripts and token counts):
+
+| Clip | fLLM wall / CPU | llama.cpp wall / CPU |
+| --- | --- | --- |
+| English, 3.5 s | 0.43 s / 1.68 s | 0.36 s / 1.43 s |
+| English, 14.2 s | 1.59 s / 6.24 s | 1.36 s / 5.42 s |
+| English, 5.0 s | 0.38 s / 1.38 s | 0.48 s / 1.87 s |
+| German, 7.8 s | 1.09 s / 4.13 s | 0.89 s / 3.50 s |
+| German, 9.3 s | 1.10 s / 4.26 s | 0.95 s / 3.76 s |
+| German, 4.6 s | 0.39 s / 1.52 s | 0.35 s / 1.38 s |
+
+fLLM is 1.11 to 1.22 times slower in wall time on five clips and faster on the 5.0 s English one.
+For the 14.2 s clip fLLM spends about 0.50 s in decoder prefill, 0.55 s generating 53 tokens
+(10.4 ms per token against llama.cpp's 9.9), 0.45 s in the tower and 0.07 s in speech detection
+and mel; llama.cpp spends 0.93 s in prompt evaluation (tower included) and 0.52 s generating.
+The remaining gap is the VAD pass llama.cpp does not run, a slower attention kernel per token,
+and tower convolutions; decode itself is at the measured memory-bandwidth pace of the machine
+(153 GB/s streamed; about 0.8 GB read per generated token). `FLLM_ASR_PROFILE=1` prints these
+times for each request.
 
 Text agreement with the reference on the same clips: English word agreement
 0.996 (34 of 35 transcripts identical), German 0.967 (18 of 35 identical,

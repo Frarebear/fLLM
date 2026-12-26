@@ -58,11 +58,51 @@ fn value(args: &[String], index: &mut usize, flag: &str) -> String {
         .unwrap_or_else(|| usage(&format!("missing value for {flag}")))
 }
 
+/// Resolves the TTS checkpoint directory for `/v1/audio/speech`: an explicit
+/// `--tts-model` wins; otherwise the loaded model itself when it is a
+/// Qwen3-TTS directory (config.json decides, nothing else).
+fn tts_model_dir_for(model_path: &std::path::Path, flag: Option<&str>, revision: Option<&str>, offline: bool) -> Result<Option<std::path::PathBuf>, String> {
+    if let Some(given) = flag {
+        let dir = fllm_engine::tts::loader::resolve_tts_dir(given, revision, offline)
+            .map_err(|e| format!("--tts-model {given:?}: {e}"))?;
+        if !fllm_engine::tts::loader::is_tts_dir(&dir) {
+            return Err(format!("--tts-model {given:?} resolved to {} which is not a Qwen3-TTS checkpoint (no recognisable config.json)", dir.display()));
+        }
+        return Ok(Some(dir));
+    }
+    if model_path.is_dir() && fllm_engine::tts::loader::is_tts_dir(model_path) {
+        return Ok(Some(model_path.to_path_buf()));
+    }
+    Ok(None)
+}
+
+/// Talker precision for `--tts-model` / `--model <Qwen3-TTS>`: the
+/// `--tts-quant` value when given; when the voice IS the main model (the
+/// speech-only branch), the serve `--quant` value when it names a talker
+/// kind; otherwise BF16 storage (the checkpoints store BF16 weights, and
+/// packing them back as BF16 is the same weights at half the bytes).
+/// `--quant` with a text-model main model never reaches the voice, so a
+/// text `--quant q4_k_m` beside `--tts-model` keeps its text meaning.
+fn tts_kind_for(tts_quant: &Option<String>, import_quant: &Option<String>, voice_is_main: bool) -> Result<fllm_engine::tts::talker::LinKind, String> {
+    if let Some(q) = tts_quant.as_deref() {
+        return fllm_engine::tts::talker::LinKind::parse(q)
+            .ok_or_else(|| format!("--tts-quant {q:?} is not a TTS precision (use f32, bf16 or q8_0)"));
+    }
+    if voice_is_main {
+        if let Some(q) = import_quant.as_deref() {
+            if let Some(k) = fllm_engine::tts::talker::LinKind::parse(q) {
+                return Ok(k);
+            }
+        }
+    }
+    Ok(fllm_engine::tts::talker::LinKind::Bf16)
+}
+
 fn usage(error: &str) -> ! {
     if !error.is_empty() {
         eprintln!("{error}");
     }
-    eprintln!("usage: fllm-rs [serve] --model MODEL [--quant TYPE] [--outtype preserve|f16|f32] [--device auto|cpu|cuda|hip|metal|vulkan|dx12|sycl|npu|tpu|BACKEND:N|DEV,DEV,...] [--gpu-memory-utilization 0.90] [--gpu-layers auto|N] [--strict-device] [--expert-cache-mb auto|SIZE|off] [--gpu-expert-cache auto|SIZE|off] [--kv-resident auto|off|N] [--kv-cache-type TYPE | --kv-cache-dtype TYPE] [--cache-type-k TYPE] [--cache-type-v TYPE] [--speculative off|ngram|draft|dspine|dflash|mtp|medusa|eagle|eagle3|suffix|N] [--speculative-lookup N] [--speculative-window W] [--pin-cores N] [--pool-cores LIST] [--aux-cpus LIST] [--table-io auto|cached|direct|ram] [--expert-io auto|faults|direct|sequential] [--warm-start] [--speculative-model PATH_OR_HF] [--num-speculative-tokens N] [--host 127.0.0.1] [--port 8000] [--ctx auto|N] [--max-seqs 16] [--max-batched-tokens 512] [--threads auto|N] [--prefill-threads auto|N] [--tensor-parallel N|auto | --tensor-parallel-size N | -tp N] [--tensor-split 3,1] [--pipeline-parallel-size N | -pp N] [--expert-parallel] [--devices 0,1,..] [--distributed-backend nccl|p2p|local] [--nnodes N --node-rank R --master-addr HOST --master-port P] [--api-key KEY] [--model-name NAME[,ALIAS...]] [--tool-parser auto|ID] [--reasoning-parser auto|ID] [--no-repack] [--no-jump-forward] [--diffusion-mode autoregressive|diffusion|self_speculation] [--diffusion-max-passes N] [--diffusion-threshold F] [--temp T] [--top-p P] [--top-k K]");
+    eprintln!("usage: fllm-rs [serve] --model MODEL [--quant TYPE] [--outtype preserve|f16|f32] [--device auto|cpu|cuda|hip|metal|vulkan|dx12|sycl|npu|tpu|BACKEND:N|DEV,DEV,...] [--gpu-memory-utilization 0.90] [--gpu-layers auto|N] [--strict-device] [--expert-cache-mb auto|SIZE|off] [--gpu-expert-cache auto|SIZE|off] [--kv-resident auto|off|N] [--kv-cache-type TYPE | --kv-cache-dtype TYPE] [--cache-type-k TYPE] [--cache-type-v TYPE] [--speculative off|ngram|draft|dspine|dflash|mtp|medusa|eagle|eagle3|suffix|N] [--speculative-lookup N] [--speculative-window W] [--pin-cores N] [--pool-cores LIST] [--aux-cpus LIST] [--table-io auto|cached|direct|ram] [--expert-io auto|faults|direct|sequential] [--warm-start] [--speculative-model PATH_OR_HF] [--num-speculative-tokens N] [--host 127.0.0.1] [--port 8000] [--ctx auto|N] [--max-seqs 16] [--max-batched-tokens 512] [--threads auto|N] [--tts-model DIR_OR_HF] [--tts-quant f32|bf16|q8_0] [--prefill-threads auto|N] [--tensor-parallel N|auto | --tensor-parallel-size N | -tp N] [--tensor-split 3,1] [--pipeline-parallel-size N | -pp N] [--expert-parallel] [--devices 0,1,..] [--distributed-backend nccl|p2p|local] [--nnodes N --node-rank R --master-addr HOST --master-port P] [--api-key KEY] [--model-name NAME[,ALIAS...]] [--tool-parser auto|ID] [--reasoning-parser auto|ID] [--no-repack] [--no-jump-forward] [--diffusion-mode autoregressive|diffusion|self_speculation] [--diffusion-max-passes N] [--diffusion-threshold F] [--temp T] [--top-p P] [--top-k K]");
     eprintln!("       --multi-step N (alias --num-scheduler-steps): up to N decode rounds per scheduler round while the batch does not change; off by default, CPU backend only until verified elsewhere");
     eprintln!("       --device A,B,C (two or more devices of any backends, the CPU too): the model is split over them by layers in proportion to their free memory and speed (`fllm-rs devices --split MODEL --device A,B,C` shows the plan); --tensor-parallel N|auto groups N same-backend devices per stage, --tensor-split 3,1 sets the shares");
     eprintln!("       --device: BACKEND:N counts the devices of that backend from 0 (vulkan:1 = second Vulkan device; `fllm-rs devices` prints the value to use); auto = best GPU (CUDA > ROCm > Metal > Vulkan > DX12 > SYCL), else CPU");
@@ -93,6 +133,7 @@ fn usage(error: &str) -> ! {
     eprintln!("       Rust encoder: --model BERT.gguf --embeddings [--pooling cls|mean|last]");
     eprintln!("       Extraction: --model fastino/gliner2-base-v1 (GLiNER2 span checkpoint; serves POST /v1/extract and /v1/systemone)");
     eprintln!("       vision: --mmproj FILE | --no-vision | --max-image-pixels N | --limit-mm-per-prompt N | --vision-concurrency N");
+    eprintln!("       speech beside a chat model: --asr-model MODEL [--asr-mmproj FILE] [--asr-ctx N] (a Qwen3-ASR recogniser for /v1/audio/transcriptions and realtime speech input; MODEL takes the same references as --model)");
     process::exit(if error.is_empty() { 0 } else { 2 })
 }
 
@@ -505,6 +546,8 @@ fn thread_choice(topology: &fllm_engine::cpu_topology::Topology, threads: usize,
     }
 }
 
+const ASR_NEEDS_CHAT: &str = "--asr-model runs beside a chat model; embedding, extraction and speech-only servers have no route for it";
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     wait_for_replaced_pid();
     let args = env::args().skip(1).collect::<Vec<_>>();
@@ -605,6 +648,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut diffusion_max_passes: Option<usize> = None;
     let mut diffusion_threshold: Option<f32> = None;
     let mut slot_save_path: Option<std::path::PathBuf> = None;
+    let mut tts_model: Option<String> = None;
+    let mut tts_quant: Option<String> = None;
     let mut default_temperature: Option<f64> = None;
     let mut default_top_p: Option<f64> = None;
     let mut default_top_k: Option<usize> = None;
@@ -639,6 +684,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut embeddings = false;
     let mut pooling = None;
     let mut mmproj = None;
+    let mut asr_model_ref: Option<String> = None;
+    let mut asr_mmproj: Option<String> = None;
+    let mut asr_ctx: usize = 4096;
     let mut parallel = fllm_engine::parallel::ParallelConfig::default();
     let mut no_vision = false;
     let mut media_limits = fllm_engine::vision::preprocess::MediaLimits::get();
@@ -716,6 +764,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--embeddings" => embeddings = true,
             "--mmproj" => mmproj = Some(value(&args, &mut i, "--mmproj")),
+            "--asr-model" => asr_model_ref = Some(value(&args, &mut i, "--asr-model")),
+            "--asr-mmproj" => asr_mmproj = Some(value(&args, &mut i, "--asr-mmproj")),
+            "--asr-ctx" => {
+                asr_ctx = value(&args, &mut i, "--asr-ctx")
+                    .parse()
+                    .ok()
+                    .filter(|n| *n >= 512)
+                    .unwrap_or_else(|| usage("--asr-ctx needs a context of at least 512 tokens"));
+            }
             "--no-vision" => no_vision = true,
             "--no-calibration" => no_calibration = true,
             "--vram-elastic" => vram_elastic = true,
@@ -1009,6 +1066,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         .unwrap_or_else(|_| usage("invalid --top-k")),
                 );
             }
+            "--tts-model" => tts_model = Some(value(&args, &mut i, "--tts-model")),
+            "--tts-quant" => tts_quant = Some(value(&args, &mut i, "--tts-quant")),
             "--model-name" | "--served-name" => {
                 let flag = args[i].clone();
                 model_name = Some(value(&args, &mut i, &flag))
@@ -1288,6 +1347,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("[fllm-rs] calibration for this model on this machine: {} (remove with `fllm-rs calibrate --model {} --undo`, ignore with --no-calibration)", calibration_applied.join(", "), model_path);
     }
 
+    if asr_model_ref.is_none() && asr_mmproj.is_some() {
+        usage("--asr-mmproj needs --asr-model");
+    }
     // GLiNER2 span extraction checkpoints (Hub repo id or local directory) are loaded
     // directly from safetensors and served by the extraction server. The kind is
     // decided from config.json (extraction::reference_kind, the same place the
@@ -1306,6 +1368,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             if diffusion_mode.is_some() || diffusion_max_passes.is_some() || diffusion_threshold.is_some() {
                 return Err("the diffusion options do not apply to extraction models".into());
+            }
+            if asr_model_ref.is_some() {
+                return Err(ASR_NEEDS_CHAT.into());
+            }
+            if tts_model.is_some() {
+                return Err("--tts-model does not apply to extraction models (the extraction server serves no /v1/audio/speech)".into());
             }
             if let Some(ref cores) = pin_cores {
                 pin_threads_to_cores(cores);
@@ -1336,14 +1404,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     tool_parser: None,
                     reasoning_parser: None,
                     jump_forward: false,
+                    mapping: None,
                     slot_save_path: None,
                     diffusion_mode: None,
                     diffusion_max_passes: None,
                     diffusion_threshold: None,
+                    tts_model_dir: None,
+                    tts_threads: 1,
+                    tts_kind: fllm_engine::tts::talker::LinKind::F32,
+                    tts_model_preloaded: None,
                     realtime: fllm_engine::server::RealtimeOptions::default(),
                     vision_tower: None,
                     vision_idle_unload: std::time::Duration::ZERO,
                     vram_reserve_mib: 0,
+                    asr_engine: None,
                 },
             )
             .map_err(Into::into);
@@ -1367,13 +1441,52 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if parallel.is_parallel() {
         fllm_engine::parallel::config::set_global(parallel.clone());
     }
+    // A Qwen3-TTS checkpoint as --model (folder or Hub reference) is a
+    // speech model, not a text model: serve speech only on the normal
+    // HTTP layer. An explicit --tts-model beside a text model takes the
+    // normal path with the checkpoint attached.
+    if tts_model.is_none() {
+        let is_tts = fllm_engine::tts::loader::is_tts_reference(&model_path, hub_revision.as_deref(), hub_offline);
+        if is_tts {
+            if asr_model_ref.is_some() {
+                return Err(ASR_NEEDS_CHAT.into());
+            }
+            let dir = fllm_engine::tts::loader::resolve_tts_dir(&model_path, hub_revision.as_deref(), hub_offline).map_err(|e| format!("--model {model_path:?}: {e}"))?;
+            let name = model_name.clone().unwrap_or_else(|| {
+                dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string())
+            });
+            tracing::info!("Qwen3-TTS checkpoint {}: serving speech only (POST /v1/audio/speech)", dir.display());
+            return fllm_engine::server::serve_speech_only(&dir, threads.max(1) as usize, &host, port, name, http.clone(), tts_kind_for(&tts_quant, &import_quant, true)?).map_err(Into::into);
+        }
+    }
+    if embeddings && tts_model.is_some() {
+        return Err("--tts-model does not apply to the embeddings encoder server (it serves no /v1/audio/speech)".into());
+    }
+    // --tts-model beside a text model: load it once now (an unloadable
+    // checkpoint stops the start instead of answering 500s) and hand the
+    // loaded model to the server state; it is not loaded a second time.
+    let tts_preloaded: Option<std::sync::Arc<fllm_engine::tts::TtsModel>> = if tts_model.is_some() {
+        let tts_dir = tts_model_dir_for(std::path::Path::new(&model_path), tts_model.as_deref(), hub_revision.as_deref(), hub_offline)?;
+        match &tts_dir {
+            Some(dir) => {
+                let (tk, pk) = tts_kind_for(&tts_quant, &import_quant, false)?.kinds_for();
+                let m = fllm_engine::tts::loader::load_tts_dir_kinds(dir, threads.max(1) as usize, tk, pk)
+                    .map_err(|e| format!("--tts-model {}: {e}", dir.display()))?;
+                tracing::info!("TTS checkpoint {} attached for POST /v1/audio/speech", dir.display());
+                Some(std::sync::Arc::new(m))
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
     let mut path = fllm_engine::import::prepare(
         &model_path,
         &fllm_engine::import::ImportOptions {
             revision: hub_revision.clone(),
             offline: hub_offline,
-            quant: import_quant,
-            outtype: import_outtype,
+            quant: import_quant.clone(),
+            outtype: import_outtype.clone(),
             direct: import_direct,
             no_direct: import_no_direct,
         },
@@ -1412,6 +1525,40 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .into());
         }
     }
+    // `--asr-model`: resolve the recogniser reference now (the same file,
+    // hf://, owner/repo[:quant] and catalog aliases as --model) so its
+    // memory reserve can join the device plan below. Building the engine
+    // happens after the main model; a file that is not a recogniser is
+    // refused there with a clear error.
+    let asr_path: Option<std::path::PathBuf> = match &asr_model_ref {
+        Some(reference) => Some(fllm_engine::import::prepare(
+            reference,
+            &fllm_engine::import::ImportOptions {
+                revision: hub_revision.clone(),
+                offline: hub_offline,
+                quant: import_quant.clone(),
+                outtype: import_outtype.clone(),
+                direct: import_direct,
+                no_direct: import_no_direct,
+            },
+        )?),
+        None => None,
+    };
+    let asr_reserve: u64 = if device == "cpu" {
+        0
+    } else {
+        asr_path
+            .as_ref()
+            .map(|p| {
+                let bytes: u64 = if p.is_dir() {
+                    std::fs::read_dir(p).ok().into_iter().flatten().flatten().filter_map(|e| e.metadata().ok().filter(|m| m.is_file()).map(|m| m.len())).sum()
+                } else {
+                    std::fs::metadata(p).map_or(0, |m| m.len())
+                };
+                bytes + bytes / 16 + (512 << 20)
+            })
+            .unwrap_or(0)
+    };
     let direct_load = fllm_engine::import::is_direct(&path);
     let inferred_name = if direct_load {
         fllm_engine::import::direct_model_name(&path)
@@ -1431,7 +1578,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .metadata
         .get("general.architecture")
         .and_then(serde_json::Value::as_str)
-        == Some("bert");
+        == Some("bert")
+        || (mapping.index().metadata.get("general.architecture").and_then(serde_json::Value::as_str) == Some("modern-bert")
+            && mapping.index().metadata.get("modern-bert.decision.type").and_then(serde_json::Value::as_str) == Some("laya"));
     // `--device npu` with an Intel NPU: the host decoder runs the model and sends the long prompt projections to the NPU
     #[cfg(feature = "npu-openvino")]
     if let Some(rerouted) = fllm_engine::backend::npu::host::route_device(&device) {
@@ -1451,8 +1600,72 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err("draft models, LoRA and speculative decoding apply to decoder models, not BERT encoders".into());
         }
+        if asr_model_ref.is_some() {
+            return Err(ASR_NEEDS_CHAT.into());
+        }
+        if tts_model.is_some() {
+            return Err("--tts-model runs beside a chat model; encoder servers have no route for speech".into());
+        }
         if let Some(ref cores) = pin_cores {
             pin_threads_to_cores(cores);
+        }
+        // LAYA (modern-bert with a decision head) is served by its own encoder server path.
+        if mapping.index().metadata.get("general.architecture").and_then(serde_json::Value::as_str) == Some("modern-bert") {
+            // Record the thread choice BEFORE the model loads its pool: this
+            // path returned before the decoder path's record() ever ran, so
+            // --threads was silently ignored (the pool built at the default
+            // count) and --pool-cores never placed its workers.
+            {
+                let topology = fllm_engine::cpu_topology::detect();
+                if let Some(cores) = &pool_cores {
+                    fllm_engine::cpu_placement::record(fllm_engine::cpu_placement::Placement {
+                        layout: "pool-cores".to_owned(),
+                        cores: cores.clone(),
+                        source: "--pool-cores",
+                    });
+                    let mut c = thread_choice(topology, cores.len().max(1), "--pool-cores", format!("--pool-cores {}", fllm_engine::cpu_topology::format_core_list(cores)), cores.clone(), "pool-cores".to_owned(), topology.default_threads());
+                    c.prefill = cores.len().max(1);
+                    fllm_engine::cpu_threads::record(c);
+                } else if !threads_auto {
+                    let mut c = thread_choice(topology, threads.max(1) as usize, "flag", "--threads".into(), Vec::new(), "none".to_owned(), topology.default_threads());
+                    c.prefill = threads.max(1) as usize;
+                    fllm_engine::cpu_threads::record(c);
+                } else if device == "cpu" {
+                    let hidden = mapping.index().metadata.get("modern-bert.embedding_length").and_then(serde_json::Value::as_u64).unwrap_or(1024) as usize;
+                    let choice = fllm_engine::cpu_threads::tune(&mapping, hidden);
+                    fllm_engine::cpu_threads::record(choice);
+                }
+            }
+            let tokenizer = fllm_engine::tokenizer::TokenizerBundle::from_gguf(&mapping)?;
+            return fllm_engine::encoder_laya_server::serve(mapping, tokenizer, ServerConfig {
+                host,
+                port,
+                model_name: model_name.unwrap_or(inferred_name),
+                http,
+                facts,
+                default_temperature,
+                default_top_p,
+                default_top_k,
+                sampling_defaults: Default::default(),
+                tool_parser: None,
+                reasoning_parser: None,
+                jump_forward: false,
+                mapping: None,
+                diffusion_mode: None,
+                diffusion_max_passes: None,
+                diffusion_threshold: None,
+                realtime: fllm_engine::server::RealtimeOptions::default(),
+                slot_save_path: slot_save_path.clone(),
+                tts_model_dir: None,
+                tts_threads: 1,
+                tts_kind: fllm_engine::tts::talker::LinKind::Bf16,
+                tts_model_preloaded: None,
+                asr_engine: None,
+                vision_tower: None,
+                vision_idle_unload: std::time::Duration::ZERO,
+                vram_reserve_mib: 0,
+            })
+            .map_err(Into::into);
         }
         let mut encoder = if direct_load {
             fllm_engine::encoder::BertEncoder::from_mapping(mapping.with_tensor_aliases(&[])?, threads.max(1) as usize, pooling)?
@@ -1482,10 +1695,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 tool_parser: None,
                 reasoning_parser: None,
                 jump_forward: false,
+                mapping: None,
                 diffusion_mode: None,
                 diffusion_max_passes: None,
                 diffusion_threshold: None,
                 slot_save_path: slot_save_path.clone(),
+                tts_model_dir: tts_model_dir_for(&path, tts_model.as_deref(), hub_revision.as_deref(), hub_offline)?,
+                tts_threads: threads.max(1) as usize,
+                tts_kind: tts_kind_for(&tts_quant, &import_quant, false)?,
+                tts_model_preloaded: tts_preloaded.clone(),
                 realtime: fllm_engine::server::RealtimeOptions {
                     max_sessions: http.realtime_max_sessions,
                     idle_timeout: http.realtime_idle_timeout,
@@ -1494,6 +1712,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 vision_tower: None,
                 vision_idle_unload: std::time::Duration::ZERO,
                 vram_reserve_mib: 0,
+                asr_engine: None,
             },
         )
         .map_err(Into::into);
@@ -1733,6 +1952,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .filter(|&bytes| bytes > 0)
             .map_or(0, |bytes| bytes + bytes / 16 + (256 << 20))
     };
+    let draft_reserve = draft_reserve + asr_reserve;
     let mut single_device_plan: Option<fllm_engine::backend::memory::MemoryPlan> = None;
     if let Some(list) = &multi_devices {
         // `--tensor-parallel auto`: with the model known, choose tensor / pipeline / expert parallelism for a node of identical large GPUs
@@ -2435,6 +2655,119 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Err(error) => eprintln!("[fllm-rs] warning: ignoring mmproj {projector}: {error}; the model starts without pictures"),
         }
     }
+    // The `--asr-model` sidecar engine: a second recogniser runtime beside
+    // the main model, with its own small context and no speculation. Its
+    // tower comes from --asr-mmproj, else from the recogniser file itself,
+    // else from a matching mmproj beside it or from its repository (the
+    // same discovery as --mmproj for the main model). A file without an
+    // audio tower is refused here, before the server starts.
+    let asr_engine: Option<fllm_engine::server::AsrEngineSpec> = match &asr_path {
+        Some(asr_file) => {
+            let asr_ref = asr_model_ref.as_deref().unwrap_or("asr model");
+            let (asr_mapping, asr_facts, asr_inferred) = {
+                let m = fllm_engine::import::open_model(asr_file)?;
+                let f = fllm_engine::server::ModelFacts::from_gguf(asr_file, &m);
+                let n = if fllm_engine::import::is_direct(asr_file) {
+                    fllm_engine::import::direct_model_name(asr_file)
+                } else {
+                    asr_file.file_stem().and_then(|x| x.to_str()).map(fllm_engine::import::display_name).unwrap_or("fllm-asr-model").to_owned()
+                };
+                (m, f, n)
+            };
+            let asr_tokenizer = TokenizerBundle::from_gguf(&asr_mapping)?;
+            let asr_eos: Vec<i64> = asr_tokenizer.eos_ids().iter().map(|id| i64::from(*id)).collect();
+            let mut asr_mmproj_file: Option<String> = asr_mmproj.clone();
+            if asr_mmproj_file.is_none() {
+                match fllm_engine::hub::resolve_mmproj_from_repo(asr_file.to_str().ok_or("invalid ASR model path")?, hub_revision.as_deref(), hub_offline) {
+                    Ok(Some((found, size))) => {
+                        eprintln!("[fllm-rs] ASR vision projector {} ({})", found.display(), fllm_engine::hub::human_bytes_pub(size));
+                        asr_mmproj_file = Some(found.to_string_lossy().into_owned());
+                    }
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!("the ASR projector of the model repository could not be fetched: {error}"),
+                }
+            }
+            let asr_model = GgufModel::load(asr_file.to_str().ok_or("invalid ASR model path")?, asr_ctx, 2, threads)?;
+            let mut asr_runtime = InferenceRuntime::with_speculative(asr_model, 2, 512, asr_eos, 0, 0)?;
+            asr_runtime.attach_compute(&device)?;
+            // Tower: explicit --asr-mmproj wins, then the tower in the file,
+            // then a matching mmproj beside the model. Only a found audio
+            // tower (kind qwen3a) makes the file a recogniser.
+            let placeholder = |text: &str| -> Option<i64> {
+                asr_tokenizer.encode_without_bos(text).ok().and_then(|ids| if ids.len() == 1 { Some(i64::from(ids[0])) } else { None })
+            };
+            let towers: Option<fllm_engine::vision::Towers> = if let Some(projector) = asr_mmproj_file.as_deref() {
+                if fllm_engine::hub::mmproj_projector_type(projector).as_deref() == Some("qwen3a") {
+                    let id = |text: &str| placeholder(text).ok_or_else(|| format!("the ASR model vocabulary has no {text} token; this mmproj cannot be paired with it"));
+                    let tower = std::sync::Arc::new(fllm_engine::asr::Qwen3AsrEncoder::load_mmproj(
+                        projector,
+                        threads.max(1) as usize,
+                        &device,
+                        id("<|audio_pad|>")?,
+                        id("<|audio_start|>")?,
+                        id("<|audio_end|>")?,
+                    )?);
+                    if tower.cfg.output_dim != asr_runtime.model.hidden_size() {
+                        return Err("--asr-model: the Qwen3-ASR mmproj does not match this language model".into());
+                    }
+                    Some((tower.clone(), Some(tower)))
+                } else {
+                    return Err(format!("--asr-model: {projector} is not a Qwen3-ASR audio projector (projector type {:?}); a recogniser needs the qwen3a mmproj or a converted Qwen3-ASR GGUF", fllm_engine::hub::mmproj_projector_type(projector)).into());
+                }
+            } else {
+                let in_file = fllm_engine::vision::load_towers(&asr_mapping, threads.max(1) as usize, &device)
+                    .ok()
+                    .flatten()
+                    .filter(|(_, asr)| asr.is_some());
+                match in_file {
+                    Some(found) => Some(found),
+                    None => {
+                        let beside = fllm_engine::vision::find_mmproj_beside(asr_file, asr_runtime.model.hidden_size())
+                            .filter(|p| fllm_engine::hub::mmproj_projector_type(&p.to_string_lossy()).as_deref() == Some("qwen3a"));
+                        match beside {
+                            Some(p) => {
+                                let projector = p.to_string_lossy().into_owned();
+                                let id = |text: &str| placeholder(text).ok_or_else(|| format!("the ASR model vocabulary has no {text} token; this mmproj cannot be paired with it"));
+                                let tower = fllm_engine::asr::Qwen3AsrEncoder::load_mmproj(
+                                    &projector,
+                                    threads.max(1) as usize,
+                                    &device,
+                                    id("<|audio_pad|>")?,
+                                    id("<|audio_start|>")?,
+                                    id("<|audio_end|>")?,
+                                )?;
+                                if tower.cfg.output_dim != asr_runtime.model.hidden_size() {
+                                    return Err("--asr-model: the Qwen3-ASR mmproj beside the model does not match this language model".into());
+                                }
+                                let arc = std::sync::Arc::new(tower);
+                                Some((arc.clone(), Some(arc)))
+                            }
+                            None => None,
+                        }
+                    }
+                }
+            };
+            let Some((vision, Some(asr_tower))) = towers else {
+                return Err(format!(
+                    "--asr-model {asr_ref}: this file is not a speech recogniser (no Qwen3-ASR audio tower): use a Qwen3-ASR GGUF (its tower is in the file), or a text GGUF with its qwen3a mmproj beside it or via --asr-mmproj"
+                ).into());
+            };
+            if vision.output_hidden() != asr_runtime.model.hidden_size() {
+                return Err("--asr-model: the audio tower does not match its language model".into());
+            }
+            eprintln!("[fllm-rs] Own Rust {} audio encoder enabled for --asr-model ({})", vision.family(), asr_inferred);
+            asr_runtime.vision_tower = Some(fllm_engine::vision::LoadedTower { encoder: (vision, Some(asr_tower.clone())), source: fllm_engine::vision::TowerSource::InModel { family: "qwen3_asr".into() } });
+            asr_runtime.vision_source = Some(fllm_engine::vision::TowerSource::InModel { family: "qwen3_asr".into() });
+            asr_runtime.asr = Some(asr_tower);
+            Some(fllm_engine::server::AsrEngineSpec {
+                model_name: asr_inferred,
+                runtime: asr_runtime,
+                tokenizer: asr_tokenizer,
+                facts: asr_facts,
+            })
+        }
+        None => None,
+    };
     let context_note = if context != requested_context { format!("{context_origin}; lowered from {requested_context} to fit the device memory") } else { context_origin };
     // A block pass may not end inside a block: refuse a batch budget below one joined block at
     // start instead of letting every pass run oversize or splitting the block (the budget rule).
@@ -2480,10 +2813,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             tool_parser,
             reasoning_parser,
             jump_forward,
+            mapping: Some(std::sync::Arc::new(mapping)),
             diffusion_mode,
             diffusion_max_passes,
             diffusion_threshold,
             slot_save_path: slot_save_path.clone(),
+            tts_model_dir: tts_model_dir_for(&path, tts_model.as_deref(), hub_revision.as_deref(), hub_offline)?,
+            tts_threads: threads.max(1) as usize,
+            tts_kind: tts_kind_for(&tts_quant, &import_quant, false)?,
+            tts_model_preloaded: tts_preloaded.clone(),
             realtime: fllm_engine::server::RealtimeOptions {
                 max_sessions: http.realtime_max_sessions,
                 idle_timeout: http.realtime_idle_timeout,
@@ -2492,6 +2830,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             vision_tower,
             vision_idle_unload: std::time::Duration::from_secs(vision_idle_unload_secs.unwrap_or(0)),
             vram_reserve_mib,
+            asr_engine,
         },
     )?;
     Ok(())

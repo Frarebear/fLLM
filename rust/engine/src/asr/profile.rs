@@ -3,6 +3,10 @@
 //! Each span adds its wall time to a process-wide total under its label
 //! (`decode`, `resample`, `vad`, `mel`, `conv1`, `conv2`, `conv3`,
 //! `conv_out`, `attention`, `mlp`, `projector`, `prefill`, `tokens`).
+//! `prefill` is the time from submitting a prompt to its first generated
+//! token (queue wait included); `tokens` is the rest of that generation,
+//! first token to last. The two sum to the whole decoder time and neither
+//! covers the other.
 //! With the variable unset a span costs one relaxed atomic load. The
 //! server prints one line per request when the variable is set; the
 //! `bench-asr` binary prints the totals at exit. Totals are swapped out
@@ -41,6 +45,49 @@ impl Drop for Span {
     fn drop(&mut self) {
         if let Some((i, start)) = self.0 {
             TOTALS[i].fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+        }
+    }
+}
+
+fn add(label: &str, dur: std::time::Duration) {
+    if !enabled() {
+        return;
+    }
+    if let Some(i) = LABELS.iter().position(|l| *l == label) {
+        TOTALS[i].fetch_add(dur.as_nanos() as u64, Relaxed);
+    }
+}
+
+/// Truthful decoder split: started at submit, `first_token` called when the
+/// first token arrives. On drop, submit-to-first-token goes to `prefill`
+/// and the remainder to `tokens`. With no first token, everything is
+/// `prefill` (the queue/prompt never produced one).
+pub struct GenerationSpan {
+    start: Option<Instant>,
+    first: Option<Instant>,
+}
+
+pub fn generation_span() -> GenerationSpan {
+    GenerationSpan { start: enabled().then(Instant::now), first: None }
+}
+
+impl GenerationSpan {
+    pub fn first_token(&mut self) {
+        if self.first.is_none() && self.start.is_some() {
+            self.first = Some(Instant::now());
+        }
+    }
+}
+
+impl Drop for GenerationSpan {
+    fn drop(&mut self) {
+        let Some(start) = self.start else { return };
+        match self.first {
+            Some(first) => {
+                add("prefill", first.duration_since(start));
+                add("tokens", first.elapsed());
+            }
+            None => add("prefill", start.elapsed()),
         }
     }
 }

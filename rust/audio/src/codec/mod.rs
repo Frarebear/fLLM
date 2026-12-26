@@ -224,15 +224,33 @@ impl CodecWeights {
                 }
             }
         }
-        let w = CodecWeights { cfg, t, packed_convs: Default::default(), packed_linears: Default::default(), snake_cache: Default::default(), bias_cache: Default::default() };
+        let mut w = CodecWeights { cfg, t, packed_convs: Default::default(), packed_linears: Default::default(), snake_cache: Default::default(), bias_cache: Default::default() };
         w.prepack();
+        w.drop_packed();
         Ok(w)
     }
 
     pub fn from_map(cfg: CodecConfig, t: HashMap<String, Vec<f32>>) -> Self {
-        let w = CodecWeights { cfg, t, packed_convs: Default::default(), packed_linears: Default::default(), snake_cache: Default::default(), bias_cache: Default::default() };
+        let mut w = CodecWeights { cfg, t, packed_convs: Default::default(), packed_linears: Default::default(), snake_cache: Default::default(), bias_cache: Default::default() };
         w.prepack();
+        w.drop_packed();
         w
+    }
+
+    /// Removes the unpacked copies of tensors that `prepack` packed, so
+    /// the map does not keep every weight twice. Biases and unpacked
+    /// reads (codebook embeddings, snake parameters) stay. A later lazy
+    /// pack of a name that was not prepacked still finds its tensor.
+    fn drop_packed(&mut self) {
+        let conv_names: Vec<String> = self.packed_convs.lock().unwrap().keys().cloned().collect();
+        let lin_names: Vec<String> = self.packed_linears.lock().unwrap().keys().cloned().collect();
+        for n in &conv_names {
+            self.t.remove(&format!("{n}.weight"));
+            self.t.remove(&format!("{n}.conv.weight"));
+        }
+        for n in &lin_names {
+            self.t.remove(n);
+        }
     }
 
     /// Packed conv weight for `name` (tensor `name.weight`, layout
@@ -324,6 +342,11 @@ impl CodecWeights {
 }
 
 fn matmul_packed_name(wts: &CodecWeights, name: &str, x: &[f32], rows: usize, cols: usize, bias: Option<&[f32]>, threads: usize) -> Result<Vec<f32>> {
+    // Cached packed form first (its unpacked tensor may already be
+    // dropped after prepack); only a first-time pack reads the tensor.
+    if let Some(p) = wts.packed_linears.lock().unwrap().get(name).cloned() {
+        return Ok(matmul_packed(x, rows, &p, bias, threads));
+    }
     let out = wts.get(name)?.len() / cols.max(1);
     let p = wts.packed_linear(name, out, cols)?;
     Ok(matmul_packed(x, rows, &p, bias, threads))
@@ -978,12 +1001,14 @@ pub fn decode(w: &CodecWeights, codes_kt: &[i32], n_frames: usize) -> Result<Vec
 
 /// Stateful streaming decoder: chunks joined equal the one-shot result.
 pub struct StreamingDecoder {
-    pub weights: CodecWeights,
+    /// Shared weights: one decoder per request must not deep-copy the
+    /// codec tensors; the packed caches inside are shared too.
+    pub weights: Arc<CodecWeights>,
     pub stream: DecoderStream,
 }
 
 impl StreamingDecoder {
-    pub fn new(weights: CodecWeights) -> Self {
+    pub fn new(weights: Arc<CodecWeights>) -> Self {
         StreamingDecoder { stream: DecoderStream::new(), weights }
     }
     pub fn push(&mut self, codes_kt: &[i32], n_frames: usize) -> Result<Vec<f32>> {
@@ -1476,12 +1501,13 @@ pub fn encode(w: &CodecWeights, samples: &[f32]) -> Result<Vec<i32>> {
 /// is available (frames at multiples of 1920 are exact vs one-shot), `finish`
 /// encodes the tail. Codes are [K][T] per call.
 pub struct StreamingEncoder {
-    pub weights: CodecWeights,
+    /// Shared weights, as in `StreamingDecoder`.
+    pub weights: Arc<CodecWeights>,
     pub stream: EncoderStream,
 }
 
 impl StreamingEncoder {
-    pub fn new(weights: CodecWeights) -> Self {
+    pub fn new(weights: Arc<CodecWeights>) -> Self {
         StreamingEncoder { stream: EncoderStream::new(), weights }
     }
     pub fn push(&mut self, samples: &[f32]) -> Result<Vec<i32>> {

@@ -145,11 +145,11 @@ pub(crate) fn gelu(values: &mut [f32]) {
 }
 
 #[cfg(target_arch = "x86_64")]
-mod x86 {
+pub(crate) mod x86 {
     use std::arch::x86_64::*;
     #[inline]
     #[target_feature(enable = "avx2,fma")]
-    unsafe fn exp(v: __m256) -> __m256 {
+    pub(crate) unsafe fn exp(v: __m256) -> __m256 {
         // Range reduction x=n*ln(2)+r with |r|<=ln(2)/2. Splitting ln(2)
         // preserves precision for large |x|; degree-seven Taylor error is
         // below f32 rounding on this interval. Normal exponent bits construct
@@ -241,7 +241,7 @@ mod x86 {
     /// has not been verified on AVX-512 hardware.
     #[inline]
     #[target_feature(enable = "avx512f,avx2,fma")]
-    unsafe fn exp512(v: __m512) -> __m512 {
+    pub(crate) unsafe fn exp512(v: __m512) -> __m512 {
         let x = _mm512_min_ps(
             _mm512_max_ps(v, _mm512_set1_ps(-87.0)),
             _mm512_set1_ps(88.0),

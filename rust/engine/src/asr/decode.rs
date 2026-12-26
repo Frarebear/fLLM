@@ -248,6 +248,16 @@ fn cancelled(cancel: Option<&std::sync::atomic::AtomicBool>) -> bool {
     cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+/// The sound of a FLAC file as it was stored, at its own rate and without a skipped packet, for the tests of the encoder.
+#[cfg(test)]
+pub(crate) fn decode_flac(bytes: &[u8]) -> Result<(Vec<f32>, u32), String> {
+    let sound = decode_with_symphonia_once(bytes, None, Some("flac"))?;
+    if sound.skipped > 0 {
+        return Err(format!("{} damaged packets", sound.skipped));
+    }
+    Ok((sound.samples, sound.rate))
+}
+
 fn decode_with_symphonia_hint(bytes: &[u8], cancel: Option<&std::sync::atomic::AtomicBool>, hint_ext: Option<&str>) -> Result<SymphoniaDecoded, String> {
     match decode_with_symphonia_once(bytes, cancel, hint_ext) {
         Ok(v) => Ok(v),

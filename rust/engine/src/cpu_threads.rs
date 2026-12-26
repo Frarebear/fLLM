@@ -26,7 +26,7 @@ use crate::cpu_placement::{self, Placement};
 use crate::cpu_topology::{self as topology, Topology};
 use fllm_gguf_probe::MappedGguf;
 use serde_json::{json, Value};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How far below the fastest time a count may lie and still win (fewer threads leave cores to the rest of the system).
@@ -391,6 +391,44 @@ fn time_candidate(pool: &rayon::ThreadPool, linears: &[StepLinear], slice: Durat
     })
 }
 
+/// The pool for decision work that runs off the model worker thread (the LAYA encode and
+/// the decision heads, which run on the blocking pool or the HTTP worker). Their kernels
+/// read `rayon::current_num_threads()`, so without an install they would take the global
+/// pool (every core) whatever `--threads` said. Sized like the decoder pools: the chosen
+/// thread count, pinned onto the layout cores when `--pool-cores` named them. Built once
+/// per process on first use; an explicit thread count recorded before the first decision
+/// request is honoured, and a later re-choice (there is none in one process) would be
+/// ignored rather than rebuild under running work.
+static DECISION_POOL: Mutex<Option<Arc<rayon::ThreadPool>>> = Mutex::new(None);
+
+/// The decision pool of this process (see [`DECISION_POOL`]).
+pub fn decision_pool() -> Result<Arc<rayon::ThreadPool>, String> {
+    let mut slot = DECISION_POOL.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pool) = slot.as_ref() {
+        return Ok(pool.clone());
+    }
+    let threads = active_threads().max(1);
+    let cores = crate::cpu_placement::current().map_or_else(Vec::new, |p| p.cores);
+    let pool = Arc::new(pinned_pool(threads, &cores)?);
+    *slot = Some(pool.clone());
+    Ok(pool)
+}
+
+/// Thread ids of the workers that took part in a probe job on the decision pool
+/// (test hook for the thread-limit tests).
+#[cfg(test)]
+pub(crate) fn decision_pool_probe(f: &(dyn Fn() + Sync)) -> Result<std::collections::HashSet<std::thread::ThreadId>, String> {
+    let pool = decision_pool()?;
+    Ok(pool.install(|| {
+        let seen = Mutex::new(std::collections::HashSet::new());
+        pool.broadcast(|_| {
+            seen.lock().unwrap_or_else(|e| e.into_inner()).insert(std::thread::current().id());
+        });
+        f();
+        seen.into_inner().unwrap_or_else(|e| e.into_inner())
+    }))
+}
+
 /// Builds a rayon pool whose workers pin themselves to `cores` (thread index i on cores[i]) when pinning is on
 /// and the OS accepts it. On macOS the workers ask for user-initiated work instead (the QoS hint), and without
 /// pinning they float like any rayon pool. The processes' own spin pool pins the same way (see `cpu_spin`).
@@ -421,6 +459,30 @@ pub fn place_explicit(threads: usize) {
     if topology.is_hybrid() {
         topology::disable_power_throttling();
         topology::pin_first(topology, threads);
+    }
+}
+
+#[cfg(test)]
+mod decision_pool_tests {
+    use super::*;
+
+    /// The process decision pool must run on the recorded thread count, not on the
+    /// global rayon pool (every core). Runs one probe job and counts the workers.
+    #[test]
+    fn decision_pool_runs_on_the_recorded_thread_count() {
+        let _guard = crate::cpu_placement::placement_lock();
+        let cores = 2usize.min(std::thread::available_parallelism().map_or(1, usize::from));
+        record(ThreadChoice {
+            threads: cores,
+            prefill: cores,
+            policy: cores,
+            source: "flag",
+            detail: "--threads test".into(),
+            layout_cores: Vec::new(),
+            layout: "none".into(),
+        });
+        let seen = decision_pool_probe(&|| {}).expect("decision pool");
+        assert_eq!(seen.len(), cores, "the decision pool must use exactly the configured threads");
     }
 }
 

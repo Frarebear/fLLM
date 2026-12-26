@@ -30,6 +30,7 @@ impl Workspace {
 
 /// Linear weight `w[out][in]` packed as panels `[oc_block][in][16]`
 /// (out padded up to a multiple of 16 with zeros).
+#[derive(Clone)]
 pub struct PackedLinear {
     pub out: usize,
     pub inp: usize,
@@ -435,6 +436,28 @@ mod tests {
                     acc += x[t * inp + i] * w[o * inp + i];
                 }
                 assert!((y[t * out + o] - acc).abs() < 1e-5, "y[{t},{o}]={} want {acc}", y[t * out + o]);
+            }
+        }
+    }
+
+    #[test]
+    fn packed_linear_multirow_shapes() {
+        // The talker shapes that exposed a rows>4 discrepancy: out=32
+        // (two 16-blocks), inp=64, rows 9 and 10.
+        for &(rows, inp, out) in &[(10usize, 64usize, 32usize), (9, 64, 32), (10, 64, 64), (5, 64, 32), (10, 1024, 2048), (9, 1024, 1024), (1, 1024, 2048), (3, 2048, 1024), (1, 2048, 2048), (2, 2048, 2048), (1, 2048, 1024)] {
+            let x: Vec<f32> = (0..rows * inp).map(|i| ((i * 31) % 17) as f32 * 0.07 - 0.4).collect();
+            let w: Vec<f32> = (0..out * inp).map(|i| ((i * 13) % 19) as f32 * 0.03 - 0.2).collect();
+            let packed = PackedLinear::pack(&w, out, inp);
+            let mut y = vec![0.0f32; rows * out];
+            linear_packed(&x, rows, &packed, None, &mut y);
+            for t in 0..rows {
+                for o in 0..out {
+                    let mut acc = 0.0f32;
+                    for i in 0..inp {
+                        acc += x[t * inp + i] * w[o * inp + i];
+                    }
+                    assert!((y[t * out + o] - acc).abs() < 1e-4, "rows={rows} y[{t},{o}]={} want {acc}", y[t * out + o]);
+                }
             }
         }
     }

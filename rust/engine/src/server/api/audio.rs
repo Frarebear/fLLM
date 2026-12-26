@@ -34,6 +34,23 @@ const MAX_MAX_TOKENS: usize = 32_768;
 const NO_SPEECH: &str = "the audio file contains no speech (empty sound)";
 const NOT_AN_ASR_MODEL: &str = "this model cannot transcribe audio: it has no audio tower loaded (a Qwen3-ASR checkpoint converted with fllm-rs, or its llama.cpp mmproj with --mmproj, is required); text models keep answering 501 here";
 
+/// The engine that answers a transcription. Clients of this route send names such as `whisper-1`,
+/// so a name never refuses a request: the main model answers when it can hear and either is named
+/// or stands alone, everything else goes to the `--asr-model` engine. The answer names the engine.
+fn asr_engine_for(state: &Arc<AppState>, requested: Option<&str>) -> Arc<AppState> {
+    match &state.asr_state {
+        Some(_) if asr_tower_sync(state).is_some() && requested.is_none_or(|name| state.knows_model(name)) => state.clone(),
+        Some(side) => side.clone(),
+        None => state.clone(),
+    }
+}
+
+/// The loaded tower without a reload ask (the engine chooser above must stay
+/// synchronous): the weak mirror upgrades while the tower is loaded.
+fn asr_tower_sync(state: &AppState) -> Option<Arc<Qwen3AsrEncoder>> {
+    state.asr.as_ref().and_then(|weak| weak.upgrade())
+}
+
 async fn asr_tower(state: &Arc<AppState>) -> Option<Arc<Qwen3AsrEncoder>> {
     // The weak mirror upgrades while the tower is loaded; after an idle unload it is
     // dead and the worker reloads (the same hand-out as a picture). A model without
@@ -145,6 +162,8 @@ fn json_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 struct Request {
+    /// The requested model name, when the client sent one (`model` field).
+    model: Option<String>,
     audio: Vec<u8>,
     /// The declared raw PCM content type (request or file-part), if any:
     /// rate, channels and byte order are read from it, never assumed.
@@ -165,6 +184,7 @@ struct Request {
 fn read_request(headers: &HeaderMap, body: &[u8]) -> Result<Request, Box<Response>> {
     let content_type = headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
     let mut req = Request {
+        model: None,
         audio: Vec::new(),
         raw_content_type: None,
         language: None,
@@ -184,6 +204,7 @@ fn read_request(headers: &HeaderMap, body: &[u8]) -> Result<Request, Box<Respons
         if crate::asr::decode::content_type_is_raw_pcm(&file_type) {
             req.raw_content_type = Some(file_type);
         }
+        req.model = field(&fields, "model").map(str::to_owned);
         req.language = field(&fields, "language").map(str::to_owned);
         req.prompt = field(&fields, "prompt").map(str::to_owned);
         if let Some(t) = field(&fields, "temperature") {
@@ -234,6 +255,7 @@ fn read_request(headers: &HeaderMap, body: &[u8]) -> Result<Request, Box<Respons
             // A JSON object without a file is an empty request, not audio.
             return Err(Box::new(api_error(StatusCode::BAD_REQUEST, "audio file is required (multipart file part, or a JSON \"file\" base64 string)")));
         }
+        req.model = json_field(&v, "model").map(str::to_owned);
         req.language = json_field(&v, "language").map(str::to_owned);
         req.prompt = json_field(&v, "prompt").map(str::to_owned);
         if let Some(t) = v.get("temperature") {
@@ -349,21 +371,25 @@ impl WorkerGenerator {
 
 impl Generator for WorkerGenerator {
     fn generate(&self, prompt: &[i64], media: MediaInputs, max_tokens: usize, sampling: SamplingParams, cancel: &AtomicBool) -> Result<Generated, String> {
+        let mut timer = crate::asr::profile::generation_span();
         let mut rx = self.submit(prompt, media, max_tokens, sampling).map_err(|resp| {
             let status = resp.status();
             format!("could not start transcription (HTTP {status}, prompt {} tokens, max_tokens {max_tokens}, context {})", prompt.len(), self.state.max_context)
         })?;
-        let _timer = crate::asr::profile::span("prefill");
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
         // Returning drops the receiver, which ends a generation that is still queued or running.
-        rt.block_on(collect_tokens(async || rx.recv().await, cancel))
+        // The timer splits at the first token: `prefill` is submit to first
+        // token (queue wait and prompt pass), `tokens` the rest.
+        let result = rt.block_on(collect_tokens(async || rx.recv().await, cancel, &mut timer));
+        drop(timer);
+        result
     }
 }
 
 /// Collects the tokens of one generation until its last one. `cancel` is looked at every few milliseconds, also while the
 /// request still waits for its first token. A channel that closes before the last token is an error: a worker that ended
 /// must neither look like a finished transcript nor leave the caller waiting.
-async fn collect_tokens(mut next: impl AsyncFnMut() -> Option<Result<crate::runtime::TokenEvent, String>>, cancel: &AtomicBool) -> Result<Generated, String> {
+async fn collect_tokens(mut next: impl AsyncFnMut() -> Option<Result<crate::runtime::TokenEvent, String>>, cancel: &AtomicBool, timer: &mut crate::asr::profile::GenerationSpan) -> Result<Generated, String> {
     let mut ids: Vec<i64> = Vec::new();
     let mut logprobs: Vec<Option<f32>> = Vec::new();
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(5));
@@ -379,6 +405,7 @@ async fn collect_tokens(mut next: impl AsyncFnMut() -> Option<Result<crate::runt
             message = next() => message,
         };
         let event = message.ok_or("the generation ended before the transcript was complete")??;
+        timer.first_token();
         ids.push(event.token_id);
         logprobs.push(event.logprobs.as_ref().map(|lp| lp.logprob as f32));
         if event.finished || event.request_finished {
@@ -542,7 +569,8 @@ async fn run(state: Arc<AppState>, headers: HeaderMap, body: bytes::Bytes) -> Re
         Ok(o) => o,
         Err(e) => return *e,
     };
-    let Some(tower) = asr_tower(&state).await else {
+    let engine = asr_engine_for(&state, req.model.as_deref());
+    let Some(tower) = asr_tower(&engine).await else {
         return api_error(StatusCode::NOT_IMPLEMENTED, NOT_AN_ASR_MODEL);
     };
     // Decode on the blocking pool: a 25 MB file is seconds of CPU work and
@@ -570,17 +598,17 @@ async fn run(state: Arc<AppState>, headers: HeaderMap, body: bytes::Bytes) -> Re
     if audio.samples.is_empty() {
         return api_error(StatusCode::BAD_REQUEST, "the audio file holds no samples");
     }
-    let model_name = state.model_name.clone();
+    let model_name = engine.model_name.clone();
     if req.stream {
-        return stream_response(state, tower, audio, options, req.response_format, model_name, req.include_logprobs).await;
+        return stream_response(engine, tower, audio, options, req.response_format, model_name, req.include_logprobs).await;
     }
     // The guard sets the flag when this future is dropped (client gone, or
     // shutdown); the blocking work, the tower pass and the generation all
     // look at it and stop instead of computing for nobody.
     let guard = CancelGuard::new();
     let cancel = guard.flag();
-    let gen = WorkerGenerator { state: state.clone(), request_prefix: "asr".into(), caller: current_caller() };
-    let state_tok = state.tokenizer.clone();
+    let gen = WorkerGenerator { state: engine.clone(), request_prefix: "asr".into(), caller: current_caller() };
+    let state_tok = engine.tokenizer.clone();
     let result = tokio::task::spawn_blocking(move || crate::asr::transcribe::transcribe_decoded(&tower, &state_tok, &gen, &audio, &options, &cancel)).await;
     match result {
         Ok(Ok(r)) => {
@@ -726,9 +754,9 @@ async fn stream_response(state: Arc<AppState>, tower: Arc<Qwen3AsrEncoder>, audi
                 }
             };
             let mut decoder = crate::asr::transcribe::IncrementalPieceDecoder::new(&stream_state.tokenizer, crate::asr::transcribe::forced_language(&stream_options));
+            let mut gen_timer = crate::asr::profile::generation_span();
             let mut piece_text = String::new();
             let mut piece_done = false;
-            let timer = crate::asr::profile::span("tokens");
             'tokens: loop {
                 let Some(message) = rx_gen.recv().await else { break 'tokens };
                 let event = match message {
@@ -738,6 +766,7 @@ async fn stream_response(state: Arc<AppState>, tower: Arc<Qwen3AsrEncoder>, audi
                         return;
                     }
                 };
+                gen_timer.first_token();
                 total_completion += 1;
                 let delta = match decoder.push(event.token_id) {
                     Ok(d) => d,
@@ -776,7 +805,7 @@ async fn stream_response(state: Arc<AppState>, tower: Arc<Qwen3AsrEncoder>, audi
                     break 'tokens;
                 }
             }
-            drop(timer);
+            drop(gen_timer);
             if !piece_done {
                 if cancel.load(Ordering::Relaxed) {
                     return;
@@ -920,7 +949,8 @@ mod collect_tests {
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 later.store(true, Ordering::Relaxed);
             });
-            let result = tokio::time::timeout(Duration::from_secs(10), collect_tokens(async || std::future::pending().await, &cancel)).await;
+            let mut timer = crate::asr::profile::generation_span();
+            let result = tokio::time::timeout(Duration::from_secs(10), collect_tokens(async || std::future::pending().await, &cancel, &mut timer)).await;
             assert_eq!(result.expect("the wait must end").unwrap_err(), "cancelled");
         }
     }
@@ -928,7 +958,8 @@ mod collect_tests {
     #[tokio::test]
     async fn a_worker_that_ends_early_is_an_error_and_not_a_hang() {
         let cancel = AtomicBool::new(false);
-        let result = tokio::time::timeout(Duration::from_secs(10), collect_tokens(async || None, &cancel)).await;
+        let mut timer = crate::asr::profile::generation_span();
+        let result = tokio::time::timeout(Duration::from_secs(10), collect_tokens(async || None, &cancel, &mut timer)).await;
         assert!(result.expect("the wait must end").unwrap_err().contains("ended before"));
     }
 }

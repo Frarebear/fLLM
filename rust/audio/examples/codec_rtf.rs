@@ -35,7 +35,7 @@ fn main() {
     }
     if std::env::var_os("STREAM_FRAMES").is_some() {
         // Streaming: one code frame (80 ms of audio) at a time.
-        let mut dec = StreamingDecoder::new(w);
+        let mut dec = StreamingDecoder::new(std::sync::Arc::new(w));
         let mut total_samples = 0usize;
         let mut first_latency_ms = 0.0f64;
         let t_all = std::time::Instant::now();

@@ -55,8 +55,10 @@ thread_local! {
     static SERIAL: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs `f` with the matrix kernels on this thread only: for callers that already share their work between
-/// threads, one level above the kernels.
+/// Runs `f` with the matrix kernels on this thread only: for callers that already share
+/// their work between threads, one level above the kernels. One worker of the enclosing
+/// job still takes its share of every projection through `dispatch_workers`, so the jobs
+/// of a worker run on the whole pool while the caller's threads stay on their own rows.
 pub(crate) fn serial<R>(f: impl FnOnce() -> R) -> R {
     struct Restore(bool);
     impl Drop for Restore {

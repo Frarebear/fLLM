@@ -177,7 +177,7 @@ One port, several dialects, all translated onto the same chat pipeline
 | SGLang, TGI | `/generate`, `/generate_stream`, `/info`, `/get_model_info`, `/get_server_info` |
 | llama.cpp | `/completion`, `/infill`, `/tokenize`, `/detokenize`, `/embedding`, `/props`, `/slots`, `/apply-template` |
 | Encoders | `/v1/embeddings`, `/v1/rerank`, `/rerank`, `/v1/score`, `/classify`, `/pooling` |
-| Decision models | `/v1/systemone`: typed questions about a text answered with probabilities (OpenJev, Kev, Lev, Nimble, Perplexity Decider, LFM2-D1, H2O Lightning; text only, see [docs/server-api.md](docs/server-api.md#decision-models)) |
+| Decision models | `/v1/systemone`: typed questions about a text answered with probabilities (OpenJev, Kev, Lev, Nimble, Perplexity Decider, LFM2-D1, H2O Lightning, LAYA, vLLM D3, LFM3-D1, Nemotron Decision, CLEF, Decision-2.0, Granite Switch and the omni text variants; text only, see [docs/server-api.md](docs/server-api.md#decision-models)). Honours `--threads` like the rest of the engine and answers at about llama.cpp speed at the same thread count (measured per kind in the docs) |
 | Extraction models | `/v1/extract` (and `/v1/systemone`): GLiNER2 span checkpoints (`fastino/gliner2-base-v1`, `GLiNER2.5-Decide`) return entities, typed structures, relations and classifications as spans with probabilities and offsets, CPU only (see [docs/server-api.md](docs/server-api.md#extraction-models)) |
 | Other | `/` the built-in Studio (browser app), `/health`, `/metrics` (Prometheus) |
 
@@ -192,7 +192,9 @@ Image generation: `/v1/images/generations` runs real **`Tongyi-MAI/Z-Image-Turbo
 
 Video generation: `/v1/videos/generations` runs **Wan2.1** T2V (1.3B, 14B), **Wan2.2** TI2V 5B (text or a start picture) and A14B in pure Rust, from a diffusers directory or a single `.safetensors` / `.gguf` transformer, with LoRA, step cache, progress and cancel; see [docs/server-api.md](docs/server-api.md#post-v1videosgenerations). Which of them ran as real models on a GPU is in [docs/colab-t4-2026-12.md](docs/colab-t4-2026-12.md#6-video-generation).
 
-Not provided: voice output in the server yet (see `/v1/realtime` in [docs/audio.md](docs/audio.md)), moderation, Assistants, fine-tuning and runtime LoRA switching. Speech-to-text runs on Qwen3-ASR checkpoints (`Qwen/Qwen3-ASR-0.6B` or the 1.7B size, from the Hub checkpoint or with the llama.cpp mmproj): `/v1/audio/transcriptions` decodes WAV, FLAC, MP3, OGG (Vorbis/Opus), MP4/M4A and WebM/Matroska (Opus), cuts long recordings at VAD pauses and answers with real text; `/v1/audio/translations` answers 501 (the model is not trained to translate); models without an audio tower keep the clear 501.
+Speech output: `POST /v1/audio/speech` speaks with Qwen3-TTS 12 Hz on the CPU (`--model Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice`, or `--tts-model` beside a chat model; wav, pcm or flac, whole or streamed), see [docs/tts.md](docs/tts.md). With `--asr-model` and `--tts-model` a `/v1/realtime` session listens and speaks.
+
+Not provided: moderation, Assistants, fine-tuning and runtime LoRA switching. Speech-to-text runs on Qwen3-ASR checkpoints (`Qwen/Qwen3-ASR-0.6B` or the 1.7B size, from the Hub checkpoint or with the llama.cpp mmproj): `/v1/audio/transcriptions` decodes WAV, FLAC, MP3, OGG (Vorbis/Opus), MP4/M4A and WebM/Matroska (Opus), cuts long recordings at VAD pauses and answers with real text; `/v1/audio/translations` answers 501 (the model is not trained to translate); models without an audio tower keep the clear 501. A recogniser can also run beside any chat model (`--asr-model ASR`, own engine in the same process, listed on `/v1/models` with `audio: true`), and `/v1/realtime` sessions then take spoken turns (server VAD or push to talk, German and English) on the chat model.
 
 ### Quantization and conversion
 

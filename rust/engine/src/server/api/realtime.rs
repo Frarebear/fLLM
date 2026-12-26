@@ -29,7 +29,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::asr::transcribe::{build_prompt, TranscribeOptions};
+use crate::sampling::SamplingParams;
 use crate::server::security::Caller;
+use crate::vision::pipeline::MediaInputs;
 use crate::structured::request_grammar;
 
 const MAX_CLIENT_MESSAGE: usize = 16 * 1024 * 1024;
@@ -48,8 +51,10 @@ fn now_ms() -> u64 {
 // ---------- voice registration (per server) ----------
 
 /// Builds the worker of one job; `sink` reports its pieces back to the
-/// session's actor.
-pub type VoiceFactory = Arc<dyn Fn(&SessionConfig, Arc<dyn WorkerSink>) -> Box<dyn VoiceWorker> + Send + Sync>;
+/// session's actor. `caller` is the API key of the connection (captured
+/// before the session task spawned, so it survives thread hops): workers
+/// charge their generation to it.
+pub type VoiceFactory = Arc<dyn Fn(&SessionConfig, Arc<dyn WorkerSink>, Option<Caller>) -> Box<dyn VoiceWorker> + Send + Sync>;
 
 pub struct VoiceImpl {
     pub factory: VoiceFactory,
@@ -80,12 +85,31 @@ pub struct VoiceRegistry {
     tts: Option<VoiceImpl>,
 }
 
+impl VoiceRegistry {
+    /// Registers the speech-recognition implementation (the `--asr-model` side).
+    pub fn register_recogniser(&mut self, factory: VoiceFactory) {
+        self.asr = Some(VoiceImpl { factory });
+    }
+
+    /// Registers the voice-output implementation (the `--tts-model` side).
+    pub fn register_voice_output(&mut self, factory: VoiceFactory) {
+        self.tts = Some(VoiceImpl { factory });
+    }
+}
+
 impl AppState {
+    /// Registers the recogniser on this server (the `--asr-model` sidecar
+    /// engine state when loaded, else the main state when it carries the
+    /// tower; see `asr_engine_state`).
+    pub fn register_recogniser(&self, factory: VoiceFactory) {
+        security::lock(&self.realtime_voice).register_recogniser(factory);
+    }
+
     #[cfg(test)]
     pub fn register_voice(&self, asr_factory: VoiceFactory, tts_factory: VoiceFactory) {
         let mut guard = security::lock(&self.realtime_voice);
-        guard.asr = Some(VoiceImpl { factory: asr_factory });
-        guard.tts = Some(VoiceImpl { factory: tts_factory });
+        guard.register_recogniser(asr_factory);
+        guard.register_voice_output(tts_factory);
     }
 }
 
@@ -995,11 +1019,17 @@ pub struct RegistryStt {
     voice: Arc<std::sync::Mutex<VoiceRegistry>>,
     cfg_handle: Arc<std::sync::Mutex<SessionConfig>>,
     sink: Arc<dyn WorkerSink>,
+    caller: Option<Caller>,
 }
 
 impl RegistryStt {
     pub fn new(state: &AppState, cfg_handle: Arc<std::sync::Mutex<SessionConfig>>, sink: Arc<dyn WorkerSink>) -> Self {
-        RegistryStt { voice: state.realtime_voice.clone(), cfg_handle, sink }
+        RegistryStt { voice: state.realtime_voice.clone(), cfg_handle, sink, caller: None }
+    }
+
+    pub fn with_caller(mut self, caller: Option<Caller>) -> Self {
+        self.caller = caller;
+        self
     }
 }
 
@@ -1013,7 +1043,7 @@ impl SpeechToText for RegistryStt {
             Some(factory) => {
                 let cfg = security::lock(&self.cfg_handle).clone();
                 let sink = JobSink::new(self.sink.clone(), job, true);
-                if let Err(message) = factory(&cfg, sink.clone()).start_stt(job, samples_16k, cancel) {
+                if let Err(message) = factory(&cfg, sink.clone(), self.caller.clone()).start_stt(job, samples_16k, cancel) {
                     sink.fail(&message);
                 }
                 Ok(())
@@ -1024,6 +1054,263 @@ impl SpeechToText for RegistryStt {
             )),
         }
     }
+}
+
+// ---------- the real recogniser (engine ASR worker) ----------
+
+/// Process-wide counter so realtime recognition request ids never collide
+/// between jobs (a speculative guess and the commit job of one turn race).
+static REALTIME_STT_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Per-token generation for the realtime recogniser: submits one prompt to
+/// the engine state that owns the recogniser (the `--asr-model` sidecar or
+/// the main model), streams each token's visible text to the sink as it
+/// arrives, and stops at once when `cancel` fires (dropping the receiver
+/// cancels the generation on the worker). The caller of the connection is
+/// charged through the submit (prompt tokens at admission, generated ones
+/// as they appear), like a transcription request.
+struct RealtimeSttGenerator {
+    state: Arc<AppState>,
+    sink: Arc<dyn WorkerSink>,
+    job: JobId,
+    caller: Option<Caller>,
+    cancel: CancelToken,
+}
+
+impl RealtimeSttGenerator {
+    fn run(&self, prompt: &[i64], media: MediaInputs, max_tokens: usize, sampling: SamplingParams, forced: Option<&str>) -> Result<String, String> {
+        let n = REALTIME_STT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let request_id = format!("realtime-stt-{}-{n}", self.state.model_name.replace('/', "-"));
+        let budget = max_tokens.min(self.state.max_context.saturating_sub(prompt.len()).max(1));
+        if prompt.len() >= self.state.max_context {
+            return Err(format!("the audio prompt ({} tokens) does not fit the recogniser context ({})", prompt.len(), self.state.max_context));
+        }
+        let mut rx = submit_request(&self.state, &request_id, prompt.to_vec(), budget, sampling, None, media, 0, None, Some(self.caller.clone()), true)
+            .map_err(|resp| format!("could not start speech recognition (HTTP {})", resp.status().as_u16()))?;
+        let mut decoder = crate::asr::transcribe::IncrementalPieceDecoder::new(&self.state.tokenizer, forced);
+        let mut text = String::new();
+        let mut held = String::new();
+        let wake_flag = self.cancel.clone();
+        // One current-thread runtime for the blocking waits; dropping `rx`
+        // (on cancel or error) ends the generation on the worker.
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+        let sink = self.sink.clone();
+        let job = self.job;
+        let result = rt.block_on(async {
+            let mut tick = tokio::time::interval(Duration::from_millis(5));
+            loop {
+                let message = tokio::select! {
+                    biased;
+                    _ = tick.tick() => {
+                        if wake_flag.is_cancelled() {
+                            return Err("cancelled".to_string());
+                        }
+                        continue;
+                    }
+                    message = rx.recv() => message,
+                };
+                let Some(message) = message else {
+                    return Err("the speech recogniser ended before the transcript was complete".to_string());
+                };
+                let event = message?;
+                if wake_flag.is_cancelled() {
+                    return Err("cancelled".to_string());
+                }
+                let delta = decoder.push(event.token_id)?;
+                if !delta.is_empty() {
+                    // Hold a whitespace-only prefix back: if the whole
+                    // transcript turns out to be whitespace, the session
+                    // must see an empty one (no answer), not " ".
+                    if text.is_empty() && delta.trim().is_empty() {
+                        held.push_str(&delta);
+                    } else {
+                        if !held.is_empty() {
+                            sink.stt_delta(job, &std::mem::take(&mut held));
+                        }
+                        sink.stt_delta(job, &delta);
+                    }
+                    text.push_str(&delta);
+                }
+                if event.finished || event.request_finished {
+                    break;
+                }
+            }
+            Ok::<(), String>(())
+        });
+        drop(sink);
+        result?;
+        let tail = decoder.finish()?;
+        if !tail.is_empty() {
+            let rest = &tail[text.len().min(tail.len())..];
+            if !rest.is_empty() {
+                let rest = rest.to_string();
+                if text.trim().is_empty() && rest.trim().is_empty() {
+                    text.push_str(&rest);
+                } else {
+                    if !held.is_empty() {
+                        self.sink.stt_delta(job, &std::mem::take(&mut held));
+                    }
+                    self.sink.stt_delta(job, &rest);
+                    text.push_str(&rest);
+                }
+            }
+        }
+        Ok(text)
+    }
+}
+
+const NO_VOICE: &str = "this recogniser cannot speak; no voice is configured on this server";
+
+/// The recogniser worker: one job on its own thread, reporting deltas as
+/// the tokens arrive. `start_stt` returns at once; the thread keeps the
+/// sink and stops soon after `cancel` (checked between tower chunks and
+/// while waiting for prompt or generation), also when the last sink copy
+/// is dropped underneath it (the JobSink wrapper then fails the job).
+struct AsrVoiceWorker {
+    state: Arc<AppState>,
+    sink: Arc<dyn WorkerSink>,
+    caller: Option<Caller>,
+    language: Option<String>,
+    context: String,
+}
+
+impl AsrVoiceWorker {
+    fn work(&self, job: JobId, samples: Vec<f32>, cancel: CancelToken) {
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run(job, &samples, &cancel)));
+        match done {
+            Ok(Ok(())) => {}
+            Ok(Err(message)) => self.sink.stt_failed(job, &message),
+            Err(_) => self.sink.stt_failed(job, "the speech recogniser panicked"),
+        }
+    }
+
+    fn run(&self, job: JobId, samples: &[f32], cancel: &CancelToken) -> Result<(), String> {
+        use std::sync::atomic::AtomicBool;
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        let Some(tower) = self.state.asr.as_ref().and_then(|weak| weak.upgrade()) else {
+            return Err("this model has no audio tower loaded (a Qwen3-ASR checkpoint is required for speech input)".into());
+        };
+        // The tower and the generation poll the same flag; the generation
+        // gets the token's own cancel as well (the generator checks the
+        // CancelToken between tokens and while queued).
+        let flag = Arc::new(AtomicBool::new(false));
+        let flag_thread = flag.clone();
+        let cancel_thread = cancel.clone();
+        let stopper = std::thread::spawn(move || {
+            while !flag_thread.load(Ordering::Relaxed) {
+                if cancel_thread.is_cancelled() {
+                    flag_thread.store(true, Ordering::Relaxed);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        let outcome = self.transcribe(job, &tower, samples, &flag, cancel);
+        flag.store(true, Ordering::Relaxed);
+        let _ = stopper.join();
+        outcome
+    }
+
+    fn transcribe(&self, job: JobId, tower: &Arc<crate::asr::Qwen3AsrEncoder>, samples: &[f32], flag: &AtomicBool, cancel: &CancelToken) -> Result<(), String> {
+        if samples.is_empty() || samples.iter().all(|v| *v == 0.0) {
+            // Nothing was said: finish with an empty transcript; the
+            // session ends the turn without an answer.
+            self.sink.stt_finished(job);
+            return Ok(());
+        }
+        let options = TranscribeOptions {
+            language: self.language.clone(),
+            context: self.context.clone(),
+            temperature: None,
+            max_tokens: 0,
+            request_logprobs: false,
+        };
+        let forced = crate::asr::transcribe::forced_language(&options).map(str::to_owned);
+        let mel = fllm_audio::mel::qwen3_asr_features(samples).map_err(|e| e.0)?;
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        let embeddings = tower.encode_mel_flat_cancel(&mel, Some(flag))?;
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        let (prompt, media) = build_prompt(&self.state.tokenizer, tower, &embeddings, &options.context, forced.as_deref())?;
+        let gen = RealtimeSttGenerator {
+            state: self.state.clone(),
+            sink: self.sink.clone(),
+            job,
+            caller: self.caller.clone(),
+            cancel: cancel.clone(),
+        };
+        // One spoken turn is well below this budget; the cap only stops a
+        // degenerate model from filling the whole context with repeats.
+        let _text = gen.run(&prompt, media, 1024, crate::asr::transcribe::sampling_for(&options), forced.as_deref())?;
+        self.sink.stt_finished(job);
+        Ok(())
+    }
+}
+
+impl VoiceWorker for AsrVoiceWorker {
+    fn start_stt(&mut self, job: JobId, samples_16k: &[f32], cancel: &CancelToken) -> Result<(), String> {
+        let worker = AsrVoiceWorker {
+            state: self.state.clone(),
+            sink: self.sink.clone(),
+            caller: self.caller.clone(),
+            language: self.language.clone(),
+            context: self.context.clone(),
+        };
+        let samples = samples_16k.to_vec();
+        let cancel = cancel.clone();
+        std::thread::Builder::new()
+            .name("fllm-realtime-stt".into())
+            .spawn(move || worker.work(job, samples, cancel))
+            .map_err(|e| format!("cannot start the speech recogniser thread: {e}"))?;
+        Ok(())
+    }
+
+    fn start_tts(&mut self, _job: JobId, _text: &str, _cancel: &CancelToken) -> Result<(), String> {
+        Err(NO_VOICE.into())
+    }
+}
+
+/// Builds the recogniser worker for one realtime job on `engine`: the `--asr-model` sidecar, or the
+/// main state when it is a recogniser itself. The main state owns this factory, so the factory must
+/// not own the state: the worker channel would never close and the server never stop.
+pub fn asr_voice_factory(engine: &Arc<AppState>) -> VoiceFactory {
+    let engine = Arc::downgrade(engine);
+    Arc::new(move |cfg: &SessionConfig, sink: Arc<dyn WorkerSink>, caller: Option<Caller>| -> Box<dyn VoiceWorker> {
+        let Some(state) = engine.upgrade() else {
+            return Box::new(RefusedRecogniser("the server is stopping".into()));
+        };
+        match realtime_transcription_language(cfg) {
+            Ok(language) => Box::new(AsrVoiceWorker { state, sink, caller, language, context: cfg.input_transcription_prompt.clone().unwrap_or_default() }),
+            Err(message) => Box::new(RefusedRecogniser(message)),
+        }
+    })
+}
+
+/// Fails its job with a message instead of starting any work.
+struct RefusedRecogniser(String);
+
+impl VoiceWorker for RefusedRecogniser {
+    fn start_stt(&mut self, _job: JobId, _samples_16k: &[f32], _cancel: &CancelToken) -> Result<(), String> {
+        Err(self.0.clone())
+    }
+
+    fn start_tts(&mut self, _job: JobId, _text: &str, _cancel: &CancelToken) -> Result<(), String> {
+        Err(NO_VOICE.into())
+    }
+}
+
+/// The session's transcription language: the canonical model name for the
+/// configured code, or an error naming the unsupported value.
+fn realtime_transcription_language(cfg: &SessionConfig) -> Result<Option<String>, String> {
+    let Some(code) = cfg.input_transcription_language.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    crate::asr::transcribe::language_name(code).map(Some)
 }
 
 pub struct RegistryTts {
@@ -1048,7 +1335,7 @@ impl TextToSpeech for RegistryTts {
             Some(factory) => {
                 let cfg = security::lock(&self.cfg_handle).clone();
                 let sink = JobSink::new(self.sink.clone(), job, false);
-                if let Err(message) = factory(&cfg, sink.clone()).start_tts(job, text, cancel) {
+                if let Err(message) = factory(&cfg, sink.clone(), None).start_tts(job, text, cancel) {
                     sink.fail(&message);
                 }
                 Ok(())
@@ -1814,7 +2101,7 @@ async fn run_session(
     );
     let cfg_handle = llm.config_handle();
     let sink_dyn: Arc<dyn WorkerSink> = sink.clone();
-    let stt = RegistryStt::new(state.as_ref(), cfg_handle.clone(), sink_dyn.clone());
+    let stt = RegistryStt::new(state.as_ref(), cfg_handle.clone(), sink_dyn.clone()).with_caller(caller.clone());
     let tts = RegistryTts::new(state.as_ref(), cfg_handle.clone(), sink_dyn);
     let session = RealtimeSession::new(stt, llm, tts, config0);
     let mut actor = Actor {

@@ -39,6 +39,8 @@ struct Settings {
     slot_save_path: Option<std::path::PathBuf>,
     /// Metadata of a decision model, added to the facts of the tiny model.
     decision: Option<Value>,
+    /// Qwen3-TTS checkpoint directory for `/v1/audio/speech` tests.
+    tts_model_dir: Option<std::path::PathBuf>,
     realtime: super::RealtimeOptions,
     /// Serve the tiny SDAR GGUF (arch `sdar`) instead of the tiny llama one -- the diffusion tests.
     sdar: bool,
@@ -61,6 +63,7 @@ impl Default for Settings {
             diffusion_threshold: None,
             slot_save_path: None,
             decision: None,
+            tts_model_dir: None,
             realtime: super::RealtimeOptions::default(),
             sdar: false,
             vision_double: false,
@@ -185,17 +188,23 @@ fn start_with(gguf: PathBuf, settings: Settings) -> Harness {
             tool_parser: settings.tool_parser,
             reasoning_parser: None,
             jump_forward: settings.jump_forward,
+            mapping: Some(std::sync::Arc::new(mapping)),
             diffusion_mode: settings.diffusion_mode,
             diffusion_max_passes: settings.diffusion_max_passes,
             diffusion_threshold: settings.diffusion_threshold,
             slot_save_path: settings.slot_save_path.clone(),
+            tts_model_dir: settings.tts_model_dir.clone(),
+            tts_threads: 2,
+            tts_kind: crate::tts::talker::LinKind::F32,
+            tts_model_preloaded: None,
             realtime: settings.realtime.clone(),
             vision_tower: runtime.vision_tower.clone(),
             vision_idle_unload: std::time::Duration::ZERO,
             vram_reserve_mib: 0,
+            asr_engine: None,
         };
         runtime.set_slot_dir(settings.slot_save_path.clone());
-        let Built { state, router, worker_rx, metrics, jump_forward } = build(&runtime, tokenizer, config).unwrap();
+        let Built { state, router, worker_rx, metrics, jump_forward } = build(&runtime, tokenizer, config, None).unwrap();
         runtime.set_jump_forward(jump_forward);
         state.ready.store(true, Ordering::Relaxed);
         sender.send((router, state)).unwrap();
@@ -226,6 +235,246 @@ async fn vram_route_refuses_a_model_without_a_pool() {
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     let reply = h.post("/v1/vram", json!({})).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+/// The tiny converted Qwen3-ASR fixture path (committed random weights).
+fn asr_fixture_gguf() -> PathBuf {
+    std::env::var_os("FLLM_ASR_FIXTURE").map(PathBuf::from).filter(|d| d.join("tiny.gguf").is_file()).map(|d| d.join("tiny.gguf")).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/asr-parity/tiny.gguf"))
+}
+
+/// A chat main (tiny llama, no tower) with a `--asr-model` sidecar built
+/// and started exactly like `serve()` does: its own runtime, state and
+/// worker thread, held in the main state. The sidecar model is the tiny
+/// ASR fixture under the name `tiny-asr`.
+fn start_with_asr_sidecar() -> Harness {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // Sidecar runtime (the recogniser fixture, tower in the file).
+        let asr_gguf = asr_fixture_gguf();
+        let asr_mapping = MappedGguf::open(&asr_gguf).unwrap();
+        let asr_facts = ModelFacts::from_gguf(&asr_gguf, &asr_mapping);
+        let asr_tokenizer = TokenizerBundle::from_gguf(&asr_mapping).unwrap();
+        let asr_eos: Vec<i64> = asr_tokenizer.eos_ids().iter().map(|id| i64::from(*id)).collect();
+        let asr_model = GgufModel::load(asr_gguf.to_str().unwrap(), 4096, 2, 2).unwrap();
+        let mut asr_runtime = InferenceRuntime::with_speculative(asr_model, 2, 512, asr_eos, 0, 0).unwrap();
+        asr_runtime.attach_compute("cpu").unwrap();
+        let (tower, asr) = crate::vision::load_towers(&asr_mapping, 2, "cpu").unwrap().expect("ASR fixture carries its tower");
+        asr_runtime.vision = Some(tower);
+        asr_runtime.asr = asr;
+        let side_config = ServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            model_name: "tiny-asr".into(),
+            http: HttpOptions::default(),
+            facts: asr_facts,
+            default_temperature: None,
+            default_top_p: None,
+            default_top_k: None,
+            sampling_defaults: Default::default(),
+            tool_parser: None,
+            reasoning_parser: None,
+            jump_forward: false,
+            diffusion_mode: None,
+            diffusion_max_passes: None,
+            diffusion_threshold: None,
+            slot_save_path: None,
+            realtime: super::RealtimeOptions::default(),
+            asr_engine: None,
+            mapping: None,
+            tts_model_dir: None,
+            tts_threads: 1,
+            tts_kind: crate::tts::talker::LinKind::Bf16,
+            tts_model_preloaded: None,
+        };
+        let (side_state, side_rx, side_metrics, side_jump) = build_state(&asr_runtime, asr_tokenizer, side_config, None).unwrap();
+        asr_runtime.set_jump_forward(side_jump);
+        side_state.ready.store(true, Ordering::Relaxed);
+        std::thread::spawn(move || {
+            let _ = run_worker_loop(asr_runtime, side_rx, side_metrics);
+        });
+        drop(asr_mapping);
+        // Main chat model (tiny llama, no tower), its state holding the sidecar.
+        let main_gguf = tiny_gguf().to_path_buf();
+        let mapping = MappedGguf::open(&main_gguf).unwrap();
+        let facts = ModelFacts::from_gguf(&main_gguf, &mapping);
+        let tokenizer = TokenizerBundle::from_gguf(&mapping).unwrap();
+        let eos: Vec<i64> = tokenizer.eos_ids().iter().map(|id| i64::from(*id)).collect();
+        let model = GgufModel::load(main_gguf.to_str().unwrap(), 4096, 4, 2).unwrap();
+        let mut runtime = InferenceRuntime::with_speculative(model, 4, 128, eos, 0, 32).unwrap();
+        runtime.attach_compute("cpu").unwrap();
+        let config = ServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+            model_name: "tiny".into(),
+            http: HttpOptions::default(),
+            facts,
+            default_temperature: None,
+            default_top_p: None,
+            default_top_k: None,
+            sampling_defaults: Default::default(),
+            tool_parser: Some("hermes".into()),
+            reasoning_parser: None,
+            jump_forward: true,
+            diffusion_mode: None,
+            diffusion_max_passes: None,
+            diffusion_threshold: None,
+            slot_save_path: None,
+            realtime: super::RealtimeOptions::default(),
+            asr_engine: None,
+            mapping: None,
+            tts_model_dir: None,
+            tts_threads: 1,
+            tts_kind: crate::tts::talker::LinKind::Bf16,
+            tts_model_preloaded: None,
+        };
+        let Built { state, router, worker_rx, metrics, jump_forward } = build(&runtime, tokenizer, config, Some(side_state)).unwrap();
+        runtime.set_jump_forward(jump_forward);
+        state.ready.store(true, Ordering::Relaxed);
+        sender.send((router, state)).unwrap();
+        let _ = run_worker_loop(runtime, worker_rx, metrics);
+    });
+    let (router, state) = receiver.recv_timeout(Duration::from_secs(120)).expect("sidecar harness start");
+    Harness { router, state }
+}
+
+/// Voiced WAV bytes the bundled Silero VAD accepts as speech (same shape
+/// as `audio_routes_transcribe_with_the_loaded_tower`).
+fn voiced_wav() -> Vec<u8> {
+    fn resonator(x: &[f32], fc: f32, r: f32) -> Vec<f32> {
+        let w = 2.0 * std::f32::consts::PI * fc / 16000.0;
+        let a1 = 2.0 * r * w.cos();
+        let a2 = -r * r;
+        let mut y = vec![0.0f32; x.len()];
+        for i in 0..x.len() {
+            let mut v = x[i];
+            if i >= 1 {
+                v += a1 * y[i - 1];
+            }
+            if i >= 2 {
+                v += a2 * y[i - 2];
+            }
+            y[i] = v;
+        }
+        y
+    }
+    let n = 32_000usize;
+    let mut src = vec![0.0f32; n];
+    let mut phase = 0.0f32;
+    let mut seed = 3u32;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed % 2000) as f32 / 1000.0 - 1.0
+    };
+    for (i, slot) in src.iter_mut().enumerate().take(n) {
+        let t = i as f32 / 16000.0;
+        let f0 = 110.0 + 15.0 * (2.0 * std::f32::consts::PI * 0.7 * t).sin() + 8.0 * (2.0 * std::f32::consts::PI * 2.3 * t).sin();
+        phase += f0 / 16000.0;
+        *slot = if phase.fract() < 0.10 { 0.9 } else { -0.1 };
+    }
+    let f1 = resonator(&src, 730.0, 0.94);
+    let f2 = resonator(&src, 1090.0, 0.92);
+    let f3 = resonator(&src, 2440.0, 0.90);
+    let mut sig: Vec<f32> = Vec::with_capacity(n);
+    let mut peak = 0.0f32;
+    for i in 0..n {
+        let t = i as f32 / 16000.0;
+        let mut am = 0.55 + 0.45 * (2.0 * std::f32::consts::PI * 3.7 * t).sin();
+        if t % 5.0 > 4.6 {
+            am = 0.05;
+        }
+        let v = (f1[i] + 0.6 * f2[i] + 0.3 * f3[i]) * am + 0.01 * rnd();
+        peak = peak.max(v.abs());
+        sig.push(v);
+    }
+    let mut pcm: Vec<u8> = Vec::new();
+    for &v in &sig {
+        let s = v / (peak + 1e-9) * 0.85;
+        pcm.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    let mut w = Vec::new();
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&((pcm.len() + 36) as u32).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&16000u32.to_le_bytes());
+    w.extend_from_slice(&32000u32.to_le_bytes());
+    w.extend_from_slice(&2u16.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    w.extend_from_slice(&pcm);
+    w
+}
+
+/// A recogniser as the main model registers itself. If that kept the state alive, the worker channel
+/// would never close and the server would not stop.
+#[tokio::test]
+async fn a_registered_recogniser_does_not_keep_the_server_alive() {
+    let h = start_with_asr_sidecar();
+    let before = Arc::strong_count(&h.state);
+    h.state.register_recogniser(api::realtime::asr_voice_factory(&h.state));
+    assert_eq!(Arc::strong_count(&h.state), before);
+}
+
+#[tokio::test]
+async fn asr_sidecar_transcribes_beside_a_chat_model() {
+    let h = start_with_asr_sidecar();
+    // The chat main has no tower itself; the sidecar is listed with audio.
+    let models = h.get("/v1/models").await;
+    let data = models.json()["data"].as_array().unwrap().clone();
+    assert_eq!(data.len(), 2, "{}", models.text());
+    let chat = &data[0];
+    assert_eq!(chat["id"], json!("tiny"));
+    assert_eq!(chat["capabilities"]["audio"], json!(false), "{}", models.text());
+    let asr = &data[1];
+    assert_eq!(asr["id"], json!("tiny-asr"));
+    assert_eq!(asr["capabilities"]["audio"], json!(true), "{}", models.text());
+    assert_eq!(asr["max_model_len"], json!(4096), "{}", models.text());
+
+    let wav = voiced_wav();
+    // No model field: the sidecar transcribes.
+    let (body, ctype) = multipart_body(&wav, &[("response_format", "json"), ("max_tokens", "24")]);
+    let reply = post_raw(&h, "/v1/audio/transcriptions", body, &ctype).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert_eq!(reply.json()["model"], json!("tiny-asr"), "{}", reply.text());
+
+    // Clients name the recogniser, the chat model or OpenAI's `whisper-1`: all reach the recogniser.
+    for name in ["tiny-asr", "tiny", "whisper-1"] {
+        let (body, ctype) = multipart_body(&wav, &[("model", name), ("max_tokens", "24")]);
+        let reply = post_raw(&h, "/v1/audio/transcriptions", body, &ctype).await;
+        assert_eq!(reply.status, StatusCode::OK, "{name}: {}", reply.text());
+        assert_eq!(reply.json()["model"], json!("tiny-asr"), "{name}: {}", reply.text());
+    }
+
+    // Metrics carry the sidecar.
+    let metrics = h.get("/metrics").await;
+    assert!(metrics.text().contains("fllm_asr_engine_loaded 1"), "{}", metrics.text().chars().take(400).collect::<String>());
+    assert!(metrics.text().contains("fllm_asr_model_bytes"), "metrics");
+    // Prometheus refuses the whole page when a metric or a series stands on it twice.
+    let mut seen = std::collections::HashSet::new();
+    for line in metrics.text().lines().filter(|l| l.starts_with("# TYPE ") || !l.starts_with('#') && !l.is_empty()) {
+        let name = if line.starts_with('#') { line } else { line.rsplit_once(' ').unwrap().0 };
+        assert!(seen.insert(name.to_owned()), "twice on /metrics: {name}");
+    }
+
+    // Chat still answers on the main model while the sidecar exists.
+    let reply = h.post("/v1/chat/completions", json!({"messages":[{"role":"user","content":"hi"}],"max_tokens":4})).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+}
+
+#[tokio::test]
+async fn asr_sidecar_transcribes_while_chat_is_busy() {
+    let h = start_with_asr_sidecar();
+    // Hold the main worker busy inside its step loop; a transcription must
+    // still complete on the sidecar worker instead of waiting for chat.
+    h.state.metrics.inject_delay_ms.store(400, Ordering::Relaxed);
+    let chat = h.post("/v1/chat/completions", json!({"messages":[{"role":"user","content":"hi"}],"max_tokens":8}));
+    let wav = voiced_wav();
+    let (body, ctype) = multipart_body(&wav, &[("model", "tiny-asr"), ("max_tokens", "24")]);
+    let (chat_reply, asr_reply) = tokio::join!(chat, post_raw(&h, "/v1/audio/transcriptions", body, &ctype));
+    h.state.metrics.inject_delay_ms.store(0, Ordering::Relaxed);
+    assert_eq!(asr_reply.status, StatusCode::OK, "{}", asr_reply.text());
+    assert_eq!(chat_reply.status, StatusCode::OK, "{}", chat_reply.text());
 }
 
 fn shared() -> &'static Harness {
@@ -3266,18 +3515,30 @@ async fn systemone_reads_the_label_logits_of_every_question() {
     assert_eq!(all["answers"].as_object().unwrap().keys().collect::<Vec<_>>(), ["route", "angry", "level"]);
     assert_eq!(all["usage"]["output_tokens"], 0);
 
-    // the probabilities are the softmax over the labels A and B, at the temperature of the file
+    // the probabilities are the softmax over the labels A and B, at the temperature of the file;
+    // a decision-only model refuses the generation routes and names /v1/systemone
+    for path in ["/v1/completions", "/v1/chat/completions"] {
+        let refused = h.post(path, json!({"model": "tiny", "prompt": "x"})).await;
+        assert_eq!(refused.status.as_u16(), 501, "{path}: {}", refused.text());
+        assert!(refused.json()["error"]["message"].as_str().unwrap().contains("/v1/systemone"), "{path}");
+    }
+    // the same prompt through the worker scheduler picks the same label
     let prompt = "charged twice\nteam?\nzeta=None;alpha=bills;>";
-    let biased = json!({"model": "tiny", "prompt": prompt, "max_tokens": 1, "temperature": 0, "allowed_token_ids": [37, 38]});
     let labels: Vec<u32> = ["A", "B"].iter().map(|t| h.state.tokenizer.encode_plain(t).unwrap()[0]).collect();
     assert_eq!(labels, [37, 38], "the request below names the labels by id");
-    let picked = h.post("/v1/completions", biased).await.json();
+    let prompt_ids: Vec<i64> = h.state.tokenizer.encode(prompt).unwrap().into_iter().map(i64::from).collect();
+    let sampling = crate::sampling::SamplingParams { logprobs: Some(0), read_tokens: labels.clone(), ignore_eos: true, ..Default::default() };
+    let mut rx = crate::server::submit_constrained(&h.state, "test-labels", prompt_ids, 1, sampling, None, crate::server::ImageOverrides::default(), 0).unwrap();
+    let event = rx.recv().await.unwrap().unwrap();
+    let logits: Vec<f64> = event.logprobs.map(|l| l.top).unwrap_or_default().into_iter().map(|(_, v)| v).collect();
+    assert_eq!(logits.len(), 2, "the worker read both label logits");
     let route = &all["answers"]["route"];
     let (zeta, alpha) = (route["probabilities"]["zeta"].as_f64().unwrap(), route["probabilities"]["alpha"].as_f64().unwrap());
     assert!((zeta + alpha - 1.0).abs() < 1e-9);
-    let expected = if zeta >= alpha { ("zeta", "A") } else { ("alpha", "B") };
+    let expected = if zeta >= alpha { ("zeta", 0) } else { ("alpha", 1) };
     assert_eq!(route["choice"], expected.0);
-    assert_eq!(picked["choices"][0]["text"], expected.1, "the same prompt picks the same label: {picked}");
+    let picked = if logits[0] >= logits[1] { 0 } else { 1 };
+    assert_eq!(picked, expected.1, "the same prompt picks the same label: {logits:?}");
 
     // a question alone gets the answer it gets among others
     for (id, question) in questions.as_object().unwrap() {
@@ -3304,7 +3565,7 @@ async fn systemone_explains_what_it_cannot_do() {
     for (body, expected) in [
         (json!({"questions": question}), "state"),
         (json!({"state": "s"}), "questions"),
-        (json!({"state": "s", "questions": question, "images": ["data:image/png;base64,AA=="]}), "images"),
+        (json!({"state": "s", "questions": question, "images": ["data:image/png;base64,AA=="]}), "media"),
         (json!({"state": "s", "questions": question, "stream": true}), "streaming"),
     ] {
         let reply = h.post("/v1/systemone", body).await;
@@ -3312,6 +3573,83 @@ async fn systemone_explains_what_it_cannot_do() {
         assert!(reply.text().contains(expected), "{}", reply.text());
     }
 }
+
+/// Seeded tiny decision fixtures (`tests/fixtures/decision/`, generated by `gen_fixtures.py`
+/// with scaled-up heads): fLLM's probabilities must match the recorded llama.cpp answers for
+/// the same two texts. The spread between the two texts is large (the heads are scaled), so a
+/// wrong activation or layout moves the probabilities by far more than the tolerance:
+/// breaking one formula per kind (checked by hand during development) fails these tests.
+/// The recorded values are llama.cpp's, not fLLM's, so this is an independent check.
+/// Tolerance is 1e-4. The recorded values come from llama.cpp with flash attention
+/// disabled: with it enabled (the server default) llama.cpp's own scores move by up to
+/// ~1e-3 absolute on these scaled fixtures (scores reach ~20), which shows up as up to
+/// ~4e-4 in probabilities for lfm2-omni and clef. Against the non-FA graph our rows and
+/// scores agree to ~1e-6 and ~2e-5 respectively (checked with llama.cpp tensor dumps).
+#[tokio::test]
+async fn systemone_fixture_kinds_match_llama_cpp() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/decision");
+    let expected: Value = serde_json::from_slice(&std::fs::read(dir.join("expected.json")).unwrap()).unwrap();
+    let questions = json!({
+        "route": {"type": "choice", "instructions": "Which team?", "criteria": {"billing": "payments", "shipping": null, "technical": "app"}},
+        "angry": {"type": "noul", "instructions": "Angry?"},
+        "urgency": {"type": "score", "instructions": "How urgent?", "criteria": ["low", "mid", "high"]},
+        "many": {"type": "choice", "instructions": "Pick one", "criteria": {"opt_0": null, "opt_1": "number 1", "opt_2": null, "opt_3": "number 3", "opt_4": null, "opt_5": "number 5", "opt_6": null, "opt_7": "number 7", "opt_8": null, "opt_9": "number 9", "opt_10": null, "opt_11": "number 11"}},
+    });
+    let states = ["I was charged twice and nobody replied.", "Thank you, all arrived on time!!"];
+    for (kind, file) in [
+        ("clef", "fixture-clef.gguf"),
+        ("clefomni", "fixture-clefomni.gguf"),
+        ("decision2", "fixture-decision2.gguf"),
+        ("lfm3", "fixture-lfm3.gguf"),
+        ("lfm3omni", "fixture-lfm3omni.gguf"),
+        ("lfm2omni", "fixture-lfm2omni.gguf"),
+        ("granite", "fixture-granite.gguf"),
+        ("nemotron", "fixture-nemotron.gguf"),
+    ] {
+        let h = start_with(dir.join(file), Settings { ctx: 4096, ..Settings::default() });
+        for (si, state) in states.iter().enumerate() {
+            let reply = h.post("/v1/systemone", json!({"state": state, "questions": questions})).await;
+            assert_eq!(reply.status, StatusCode::OK, "{kind} text {si}: {}", reply.text());
+            let got = reply.json();
+            assert_fixture_answers(kind, si, &got, &expected);
+        }
+    }
+    // LAYA has no decoder path (modern-bert), so the scheduler harness cannot load it;
+    // exercise the encoder-server core directly against the same recorded answers.
+    {
+        let mapping = std::sync::Arc::new(MappedGguf::open(dir.join("fixture-laya.gguf")).unwrap());
+        let facts = ModelFacts::from_gguf(dir.join("fixture-laya.gguf").as_path(), &mapping);
+        let spec = facts.decision.clone().expect("laya fixture decision spec");
+        let tokenizer = crate::tokenizer::TokenizerBundle::from_gguf(&mapping).unwrap();
+        let model = decision::DecisionModel::new(&spec, &tokenizer, Some(mapping.clone())).unwrap();
+        let laya = crate::encoder_laya::LayaModel::load(&mapping).unwrap();
+        for (si, state) in states.iter().enumerate() {
+            let response = decision::laya_answers(&model, &laya, &tokenizer, &json!({"state": state, "questions": questions}), "fixture-laya", 8192);
+            let got: Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap();
+            assert_fixture_answers("laya", si, &got, &expected);
+        }
+    }
+}
+
+fn assert_fixture_answers(kind: &str, si: usize, got: &Value, expected: &Value) {
+    let tolerance = 1e-4;
+    for (qid, want) in expected[kind][si.to_string()].as_object().unwrap() {
+        let answer = &got["answers"][qid];
+        for (label, p) in want.as_object().unwrap() {
+            let have = if label == "noul" {
+                answer["noul"].as_f64().unwrap()
+            } else {
+                answer["probabilities"][label].as_f64().unwrap()
+            };
+            let want = p.as_f64().unwrap();
+            assert!(
+                (have - want).abs() < tolerance,
+                "{kind} text {si} {qid}.{label}: fLLM {have} vs llama.cpp {want}"
+            );
+        }
+    }
+}
+
 
 // ---------------------------------------------------------------------------------------------------------------
 // Realtime route (`/v1/realtime`): real socket, tiny model, scripted speech doubles.
@@ -3533,7 +3871,7 @@ mod realtime_tests {
         let cfg_seen_factory = script.cfg_seen.clone();
         let cfg_seen_tts = script.cfg_seen.clone();
         state.register_voice(
-            Arc::new(move |cfg, sink| {
+            Arc::new(move |cfg, sink, _caller| {
                 *cfg_seen_factory.lock().unwrap() = Some(cfg.clone());
                 Box::new(ScriptedVoice {
                     transcript: stt_text.clone(),
@@ -3546,7 +3884,7 @@ mod realtime_tests {
                     burst,
                 }) as Box<dyn api::realtime::VoiceWorker>
             }),
-            Arc::new(move |cfg, sink| {
+            Arc::new(move |cfg, sink, _caller| {
                 *cfg_seen_tts.lock().unwrap() = Some(cfg.clone());
                 Box::new(ScriptedVoice {
                     transcript: Arc::new(std::sync::Mutex::new(String::new())),
@@ -3688,6 +4026,192 @@ mod realtime_tests {
         assert!(kinds.contains(&"input_audio_buffer.speech_started"), "no speech_started in {kinds:?}");
         assert!(kinds.contains(&"input_audio_buffer.committed"), "no committed in {kinds:?}");
         assert!(kinds.contains(&"response.output_audio.delta"), "no audio out in {kinds:?}");
+        let _ = ws.send(tokio_tungstenite::tungstenite::Message::Close(None)).await;
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn speech_input_with_the_real_recogniser_text_output() {
+        let _serial = serial().lock().await;
+        let h = start_with_asr_sidecar();
+        // Register the real recogniser factory on the sidecar engine state,
+        // the way serve() does for --asr-model.
+        h.state.register_recogniser(api::realtime::asr_voice_factory(h.state.asr_state.as_ref().unwrap()));
+        let server = listen(&h).await;
+        let (mut ws, _) = connect_ws(server.address, &[]).await.expect("connect");
+        let created = next_event(&mut ws, Duration::from_secs(5)).await;
+        assert_eq!(created["type"], "session.created");
+        session_update(
+            &mut ws,
+            json!({
+                "type": "realtime", "model": "tiny",
+                "output_modalities": ["text"],
+                "max_output_tokens": 32,
+                "audio": {
+                    "input": {
+                        "format": {"type": "audio/pcm", "rate": 24000},
+                        "transcription": {"model": "tiny-asr", "language": "de"},
+                        "turn_detection": {"type": "server_vad", "threshold": 0.35, "silence_duration_ms": 300},
+                    },
+                },
+            }),
+        )
+        .await;
+        let s16 = speech_pcm_16k();
+        let up = fllm_audio::resample::resample(&s16, 16_000, 24_000).expect("16k->24k resample");
+        let mut s24: Vec<f32> = Vec::new();
+        for _repeat in 0..3 {
+            s24.extend_from_slice(&up);
+            s24.extend(vec![0.0f32; 2400]);
+        }
+        for chunk in s24.chunks(2400) {
+            send_json(&mut ws, json!({"type": "input_audio_buffer.append", "audio": to_pcm16_b64(chunk)})).await;
+        }
+        for _ in 0..20 {
+            send_json(&mut ws, json!({"type": "input_audio_buffer.append", "audio": to_pcm16_b64(&vec![0.0f32; 2400])})).await;
+        }
+        let events = collect_until(&mut ws, "response.done", Duration::from_secs(90)).await;
+        let kinds: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap_or("?")).collect();
+        assert!(kinds.contains(&"input_audio_buffer.speech_started"), "no speech_started in {kinds:?}");
+        assert!(kinds.contains(&"input_audio_buffer.committed"), "no committed in {kinds:?}");
+        assert!(kinds.contains(&"conversation.item.input_audio_transcription.completed"), "no transcript completed in {kinds:?}");
+        assert!(kinds.contains(&"response.output_text.delta"), "no answer text in {kinds:?}; events: {events:?}");
+        let _ = ws.send(tokio_tungstenite::tungstenite::Message::Close(None)).await;
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn speech_input_refuses_an_unknown_transcription_language_by_name() {
+        let _serial = serial().lock().await;
+        let h = start_with_asr_sidecar();
+        h.state.register_recogniser(api::realtime::asr_voice_factory(h.state.asr_state.as_ref().unwrap()));
+        let server = listen(&h).await;
+        let (mut ws, _) = connect_ws(server.address, &[]).await.expect("connect");
+        let _created = next_event(&mut ws, Duration::from_secs(5)).await;
+        session_update(
+            &mut ws,
+            json!({
+                "type": "realtime", "model": "tiny",
+                "output_modalities": ["text"],
+                "audio": {
+                    "input": {
+                        "format": {"type": "audio/pcm", "rate": 24000},
+                        "transcription": {"language": "klingon"},
+                        "turn_detection": {"type": "server_vad", "threshold": 0.35, "silence_duration_ms": 300},
+                    },
+                },
+            }),
+        )
+        .await;
+        let s16 = speech_pcm_16k();
+        let up = fllm_audio::resample::resample(&s16, 16_000, 24_000).expect("16k->24k resample");
+        let mut s24: Vec<f32> = Vec::new();
+        for _repeat in 0..3 {
+            s24.extend_from_slice(&up);
+            s24.extend(vec![0.0f32; 2400]);
+        }
+        for chunk in s24.chunks(2400) {
+            send_json(&mut ws, json!({"type": "input_audio_buffer.append", "audio": to_pcm16_b64(chunk)})).await;
+        }
+        for _ in 0..20 {
+            send_json(&mut ws, json!({"type": "input_audio_buffer.append", "audio": to_pcm16_b64(&vec![0.0f32; 2400])})).await;
+        }
+        // The recogniser refuses by name; no answer follows the error.
+        let mut saw_error = false;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            let v = next_event(&mut ws, Duration::from_secs(30)).await;
+            if v["type"] == "error" {
+                assert!(v["error"]["message"].as_str().unwrap_or("").contains("klingon"), "error names the language: {v}");
+                saw_error = true;
+                break;
+            }
+            assert_ne!(v["type"], "response.created", "no answer after a refused language: {v}");
+            assert_ne!(v["type"], "response.done", "no answer after a refused language: {v}");
+        }
+        assert!(saw_error, "expected a named error for the unknown language");
+        let _ = ws.send(tokio_tungstenite::tungstenite::Message::Close(None)).await;
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn push_to_talk_with_the_real_recogniser() {
+        let _serial = serial().lock().await;
+        let h = start_with_asr_sidecar();
+        h.state.register_recogniser(api::realtime::asr_voice_factory(h.state.asr_state.as_ref().unwrap()));
+        let server = listen(&h).await;
+        let (mut ws, _) = connect_ws(server.address, &[]).await.expect("connect");
+        let _created = next_event(&mut ws, Duration::from_secs(5)).await;
+        session_update(
+            &mut ws,
+            json!({
+                "type": "realtime", "model": "tiny",
+                "output_modalities": ["text"],
+                "max_output_tokens": 32,
+                "audio": {
+                    "input": {
+                        "format": {"type": "audio/pcm", "rate": 24000},
+                        "transcription": {"model": "tiny-asr", "language": "de"},
+                        "turn_detection": null,
+                    },
+                },
+            }),
+        )
+        .await;
+        let s16 = speech_pcm_16k();
+        let up = fllm_audio::resample::resample(&s16, 16_000, 24_000).expect("16k->24k resample");
+        let mut s24: Vec<f32> = Vec::new();
+        for _repeat in 0..3 {
+            s24.extend_from_slice(&up);
+            s24.extend(vec![0.0f32; 2400]);
+        }
+        for chunk in s24.chunks(2400) {
+            send_json(&mut ws, json!({"type": "input_audio_buffer.append", "audio": to_pcm16_b64(chunk)})).await;
+        }
+        // Push to talk: commit and response.create together.
+        send_json(&mut ws, json!({"type": "input_audio_buffer.commit"})).await;
+        send_json(&mut ws, json!({"type": "response.create"})).await;
+        let events = collect_until(&mut ws, "response.done", Duration::from_secs(90)).await;
+        let kinds: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap_or("?")).collect();
+        assert!(kinds.contains(&"input_audio_buffer.committed"), "no committed in {kinds:?}");
+        assert!(kinds.contains(&"response.created"), "no answer in {kinds:?}");
+        let _ = ws.send(tokio_tungstenite::tungstenite::Message::Close(None)).await;
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn text_only_session_without_any_voice_works_and_audio_output_errors() {
+        let _serial = serial().lock().await;
+        // Plain tiny model, no recogniser, no voice registered at all.
+        let h = start(Settings { ctx: 512, ..Default::default() });
+        let server = listen(&h).await;
+        let (mut ws, _) = connect_ws(server.address, &[]).await.expect("connect");
+        let _created = next_event(&mut ws, Duration::from_secs(5)).await;
+        // Text output works with no voice loaded.
+        session_update(&mut ws, json!({"type": "realtime", "model": "tiny", "output_modalities": ["text"], "max_output_tokens": 16})).await;
+        let (answer, _) = text_turn(&mut ws, "m1", "Say hi.").await;
+        assert!(!answer.is_empty(), "text turn answers without any voice");
+        // Asking for sound output keeps its clear error until a voice exists.
+        send_json(
+            &mut ws,
+            json!({"type": "session.update", "session": {"output_modalities": ["audio"], "audio": {"output": {"format": {"type": "audio/pcm", "rate": 24000}, "voice": "scripted"}}}}),
+        )
+        .await;
+        let upd = next_event(&mut ws, Duration::from_secs(5)).await;
+        assert_eq!(upd["type"], "session.updated", "{upd}");
+        send_json(&mut ws, json!({"type": "conversation.item.create", "item": {"id": "m2", "type": "message", "role": "user", "content": [{"type": "input_text", "text": "Say hi loudly."}]}})).await;
+        send_json(&mut ws, json!({"type": "response.create"})).await;
+        let mut saw_error = false;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            let v = next_event(&mut ws, Duration::from_secs(30)).await;
+            if v["type"] == "error" {
+                assert!(v["error"]["message"].as_str().unwrap_or("").contains("no voice"), "clear voice error: {v}");
+                saw_error = true;
+                break;
+            }
+        }
+        assert!(saw_error, "audio output without a voice must error clearly");
         let _ = ws.send(tokio_tungstenite::tungstenite::Message::Close(None)).await;
         server.shutdown().await.unwrap();
     }
@@ -5014,8 +5538,8 @@ mod realtime_tests {
         let _serial = serial().lock().await;
         let h = start(Settings { ctx: 512, ..Default::default() });
         h.state.register_voice(
-            Arc::new(|_cfg, sink| Box::new(ThreadedVoice { sink }) as Box<dyn api::realtime::VoiceWorker>),
-            Arc::new(|_cfg, sink| Box::new(ThreadedVoice { sink }) as Box<dyn api::realtime::VoiceWorker>),
+            Arc::new(|_cfg, sink, _caller| Box::new(ThreadedVoice { sink }) as Box<dyn api::realtime::VoiceWorker>),
+            Arc::new(|_cfg, sink, _caller| Box::new(ThreadedVoice { sink }) as Box<dyn api::realtime::VoiceWorker>),
         );
         let server = listen(&h).await;
         let (mut ws, _) = connect_ws(server.address, &[]).await.expect("connect");
@@ -5054,8 +5578,8 @@ mod realtime_tests {
             }
         }
         state.register_voice(
-            Arc::new(|_cfg, sink| Box::new(FailingStt { sink }) as Box<dyn api::realtime::VoiceWorker>),
-            Arc::new(|_cfg, sink| Box::new(FailingStt { sink }) as Box<dyn api::realtime::VoiceWorker>),
+            Arc::new(|_cfg, sink, _caller| Box::new(FailingStt { sink }) as Box<dyn api::realtime::VoiceWorker>),
+            Arc::new(|_cfg, sink, _caller| Box::new(FailingStt { sink }) as Box<dyn api::realtime::VoiceWorker>),
         );
     }
 
@@ -5079,8 +5603,8 @@ mod realtime_tests {
             }
         }
         state.register_voice(
-            Arc::new(|_cfg, sink| Box::new(DyingVoice { sink }) as Box<dyn api::realtime::VoiceWorker>),
-            Arc::new(|_cfg, sink| Box::new(DyingVoice { sink }) as Box<dyn api::realtime::VoiceWorker>),
+            Arc::new(|_cfg, sink, _caller| Box::new(DyingVoice { sink }) as Box<dyn api::realtime::VoiceWorker>),
+            Arc::new(|_cfg, sink, _caller| Box::new(DyingVoice { sink }) as Box<dyn api::realtime::VoiceWorker>),
         );
     }
 

@@ -37,6 +37,9 @@ Decoder server (`serve --model …gguf`):
 | POST | `/v1/chat/completions` | OpenAI | Chat completion (tools, streaming, reasoning) |
 | POST | `/v1/embeddings` | OpenAI | Embeddings |
 | POST | `/v1/images/embeddings` | fLLM | Projected image tokens (diagnostic, needs `--mmproj`) |
+| POST | `/v1/audio/transcriptions` | OpenAI | Speech to text (Qwen3-ASR main model, or the `--asr-model` sidecar) |
+| POST | `/v1/audio/translations` | OpenAI | Answers 501 (the recogniser does not translate) |
+| GET | `/v1/realtime` | OpenAI | Realtime WebSocket sessions; speech input with `--asr-model` |
 | POST | `/v1/messages` | Anthropic | Messages API (streaming, tools, images, `thinking`) |
 | POST | `/v1/messages/count_tokens` | Anthropic | Token count of the rendered prompt |
 | POST | `/v1/responses` | OpenAI | Responses API |
@@ -437,10 +440,25 @@ No parameters (auth applies). Returns the single loaded model:
 
 The id is the `--model-name` value or, by default, the model file stem. On the encoder server
 the entry carries `architecture: "bert"` and `embedding_dimensions` instead of `created`.
+With `--asr-model` the recogniser sidecar is listed as a second entry under its own id with
+`audio: true`; it answers transcriptions and realtime speech input, not chat.
 
 ```sh
 curl -s http://127.0.0.1:8000/v1/models
 ```
+
+## Speech recognition beside a chat model (`--asr-model`)
+
+`fllm-rs serve --model CHAT --asr-model ASR [--asr-mmproj FILE] [--asr-ctx N]` loads a
+Qwen3-ASR recogniser as a second engine in the same process (its own runtime, worker thread
+and state; context 4096 by default). `ASR` takes the same references as `--model`; its tower
+comes from `--asr-mmproj`, the file itself, a matching mmproj beside it, or its repository. A
+file that is not a recogniser is refused at start by name. `/v1/models` lists it under its own
+id with `audio: true`, `/metrics` carries its counters, and its bytes join the device memory
+reserve. `POST /v1/audio/transcriptions` then runs on the recogniser (the request `model` may
+name it; any other name, such as `whisper-1`, reaches it as well) while the chat model keeps serving, and `/v1/realtime`
+sessions take speech input through it. Without the flag nothing changes. Details:
+[docs/vision-audio.md](vision-audio.md), [docs/audio.md](audio.md).
 
 ## POST /v1/chat/completions
 
@@ -1184,6 +1202,41 @@ curl http://127.0.0.1:8000/v1/systemone -H 'Content-Type: application/json' -d '
 stored in the file. `usage.input_tokens` counts the prompts of all questions, `input_tokens_details.cached_tokens` what the prefix cache
 answered: a `state` shared by several questions is computed once.
 
-Supported values of `<arch>.decision.type`: `openjev`, `lev`, `nimble`, `pplx-decider`, `lfm2-d1`, `h2o-lightning`, `kev`. `kev`
-scores hidden states instead of label tokens. Other kinds answer `501`
-and name the kind. Images and audio are not supported yet. Special tokens written in the input stay text.
+Speed: milliseconds per request, this engine / llama.cpp, 4 threads each on the same machine (AVX2), tiny test models. A short state
+is one sentence, a long one about 2,000 to 3,600 tokens.
+
+| Model | short, 1 question | short, 3 questions | long, 1 question |
+| --- | --- | --- | --- |
+| nemotron | 3.0 / 1.6 | 8.3 / 3.4 | 17.3 / 22.2 |
+| granite | 3.8 / 2.5 | 6.0 / 5.2 | 86.5 / 95.3 |
+| d3-nano | 5.8 / 5.2 | 17.3 / 12.9 | 187.9 / 144.8 |
+| d1-3B | 2.6 / 1.3 | 5.0 / 3.0 | 57.0 / 42.3 |
+| d1-2B | 3.1 / 1.7 | 4.3 / 2.4 | 96.8 / 110.3 |
+| d1-omni-600M | 4.8 / 3.4 | 13.4 / 8.7 | 152.0 / 226.2 |
+| clef-omni | 4.3 / 4.7 | 6.2 / 8.8 | 35.9 / 87.4 |
+| tinylaya | 23.2 / 23.7 | 64.8 / 65.7 | 660.3 / 765.6 |
+
+Long states are level or faster except for `d3-nano` and `d1-3B`; short requests take 1 to 5 ms longer. All passes stay inside `--threads`,
+and the causal kinds read a shared `state` once per request (`cached_tokens` says how much).
+
+Supported values of `<arch>.decision.type`: `openjev`, `lev`, `nimble`, `pplx-decider`, `lfm2-d1`, `h2o-lightning`, `kev`, `laya`, `openbmb-minicpm-ocr-jev` (text-only: the two image slots render empty; requests with images are refused because the vision tower path is not wired for this kind),
+`vllm-d3`, `lfm3-d1`, `nvidia-nemotron-decision`, `clef`, `vllm-decision2`, `granite-switch`, `lfm2-d1-omni`, `lfm3-d1-omni` and
+`cloudflare-clef-omni`. `kev` scores hidden states instead of label tokens. `lfm3-d1` and `lfm3-d1-omni` additionally accept
+`multiple` questions, `number` questions with `low`/`high` bounds and `step`, and `abstain_below`; a `box` or `boxes` question needs
+an image and answers with an error from a text-only request. Other kinds answer `501` and name the kind. This server reads text
+states for every kind, including the `-omni` kinds (`lfm2-d1-omni`, `lfm3-d1-omni`, `cloudflare-clef-omni`): their image and audio
+inputs are not implemented yet, and a request that carries media is refused. Special tokens written in the input stay text.
+
+A decision-only model refuses `/v1/chat/completions` and `/v1/completions` with a message naming `/v1/systemone`. The whole prompt of
+the non-causal kinds (`vllm-d3`, `lfm3-d1`, `nvidia-nemotron-decision`, `lfm2-d1-omni`, `lfm3-d1-omni`, `clef`,
+`cloudflare-clef-omni`) is computed in one pass on the CPU; on a device build these passes stay on the CPU and the log says so.
+
+How this was checked: the nine kinds added last (`laya`, `lfm3-d1`, `lfm3-d1-omni`, `lfm2-d1-omni`, `clef`,
+`cloudflare-clef-omni`, `vllm-decision2`, `granite-switch`, `nvidia-nemotron-decision`) have small seeded F32 fixture models in
+`rust/engine/tests/fixtures/decision/` whose expected probabilities were recorded from llama.cpp (with flash attention disabled,
+because with it enabled llama.cpp's own scores move by up to about 0.001 on these fixtures; the engine tests compare against the
+recordings with a tolerance of 1e-4). All seventeen kinds were also compared on the tiny official test models in their delivered
+quantization and after conversion to pure F32 (`scripts/decision_parity.py` starts both servers per kind, alternates requests,
+prints the median and the five largest errors with a ratio, verifies that a file called F32 holds only F32 tensors, and exits 1
+above the error limits). No full-size checkpoint was compared except `kev` (Kev-4B Q4_K_M, see the changelog); the other kinds were
+checked on the tiny models and the fixtures only.
