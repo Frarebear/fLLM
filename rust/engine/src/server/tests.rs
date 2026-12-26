@@ -235,6 +235,8 @@ async fn vram_route_refuses_a_model_without_a_pool() {
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     let reply = h.post("/v1/vram", json!({})).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+}
+
 /// The tiny converted Qwen3-ASR fixture path (committed random weights).
 fn asr_fixture_gguf() -> PathBuf {
     std::env::var_os("FLLM_ASR_FIXTURE").map(PathBuf::from).filter(|d| d.join("tiny.gguf").is_file()).map(|d| d.join("tiny.gguf")).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/asr-parity/tiny.gguf"))
@@ -257,7 +259,8 @@ fn start_with_asr_sidecar() -> Harness {
         let mut asr_runtime = InferenceRuntime::with_speculative(asr_model, 2, 512, asr_eos, 0, 0).unwrap();
         asr_runtime.attach_compute("cpu").unwrap();
         let (tower, asr) = crate::vision::load_towers(&asr_mapping, 2, "cpu").unwrap().expect("ASR fixture carries its tower");
-        asr_runtime.vision = Some(tower);
+        asr_runtime.vision_tower = Some(crate::vision::LoadedTower { encoder: (tower, asr.clone()), source: crate::vision::TowerSource::InModel { family: "qwen3_asr".into() } });
+        asr_runtime.vision_source = Some(crate::vision::TowerSource::InModel { family: "qwen3_asr".into() });
         asr_runtime.asr = asr;
         let side_config = ServerConfig {
             host: "127.0.0.1".into(),
@@ -283,6 +286,9 @@ fn start_with_asr_sidecar() -> Harness {
             tts_threads: 1,
             tts_kind: crate::tts::talker::LinKind::Bf16,
             tts_model_preloaded: None,
+            vision_tower: asr_runtime.vision_tower.clone(),
+            vision_idle_unload: std::time::Duration::ZERO,
+            vram_reserve_mib: 0,
         };
         let (side_state, side_rx, side_metrics, side_jump) = build_state(&asr_runtime, asr_tokenizer, side_config, None).unwrap();
         asr_runtime.set_jump_forward(side_jump);
@@ -324,6 +330,9 @@ fn start_with_asr_sidecar() -> Harness {
             tts_threads: 1,
             tts_kind: crate::tts::talker::LinKind::Bf16,
             tts_model_preloaded: None,
+            vision_tower: runtime.vision_tower.clone(),
+            vision_idle_unload: std::time::Duration::ZERO,
+            vram_reserve_mib: 0,
         };
         let Built { state, router, worker_rx, metrics, jump_forward } = build(&runtime, tokenizer, config, Some(side_state)).unwrap();
         runtime.set_jump_forward(jump_forward);
