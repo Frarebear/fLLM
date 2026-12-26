@@ -452,14 +452,16 @@ impl QwenVlEncoder {
     /// after that is the arithmetic above. `image_token_id`/`video_token_id` are the
     /// placeholder ids of the language model (the mmproj file does not store them).
     pub fn from_clip(mapping: &MappedGguf, image_token_id: i64, video_token_id: Option<i64>, threads: usize, device: &str) -> Result<Self, String> {
-        super::mmproj_qwen::from_clip(mapping, image_token_id, video_token_id, threads, device, |cfg, patch_embed, pos_embed, blocks, merger| {
+        super::mmproj_qwen::from_clip(mapping, image_token_id, video_token_id, threads, device, |cfg, patch_embed, pos_embed, blocks, merger, deepstack| {
             let cpu_threads = if !crate::encoder::helper_model_uses_gpu(device) && threads <= 1 {
                 std::thread::available_parallelism().map_or(threads, usize::from).min(16)
             } else {
                 threads
             };
             let pool = rayon::ThreadPoolBuilder::new().num_threads(cpu_threads.clamp(1, 256)).build().map_err(|e| e.to_string())?;
-            let mut encoder = Self { cfg, patch_embed, pos_embed, blocks, merger, deepstack: Vec::new(), pool, family: "qwen35_vl", stage_tap: std::sync::Mutex::new(None) };
+            // the Qwen3-VL tower has DeepStack, the one of Qwen3.5 / 3.6 / Flash-Next is the same tower without it
+            let family = if deepstack.is_empty() { "qwen35_vl" } else { "qwen3_vl" };
+            let mut encoder = Self { cfg, patch_embed, pos_embed, blocks, merger, deepstack, pool, family, stage_tap: std::sync::Mutex::new(None) };
             encoder.set_device(device)?;
             Ok(encoder)
         })

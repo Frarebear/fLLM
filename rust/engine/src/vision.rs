@@ -568,6 +568,96 @@ mod tests {
         ]
     }
 
+    /// A tiny `qwen3vl_merger` file with two blocks and a DeepStack merger behind each block in `deepstack`.
+    fn tiny_tower(dir: &std::path::Path, name: &str, deepstack: &[usize], flags: Option<Vec<bool>>) -> std::path::PathBuf {
+        use fllm_checkpoint::safetensors::Payload;
+        let (dim, out, hidden, merged) = (16u64, 12u64, 24u64, 64u64);
+        let mut seed = 7u32;
+        let mut tensors: Vec<OutTensor> = Vec::new();
+        let mut add = |name: String, shape: Vec<u64>| {
+            let count = shape.iter().product::<u64>() as usize;
+            let bytes: Vec<u8> = (0..count)
+                .flat_map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (f32::from((seed >> 16) as u16) / 65536.0 - 0.5).to_le_bytes()
+                })
+                .collect();
+            tensors.push(OutTensor {
+                name,
+                dims: shape,
+                source_dtype: "F32".into(),
+                dtype: "F32".into(),
+                data: Payload::Owned(std::sync::Arc::new(Vec::new()), 0..0),
+                packed: None,
+                data_len: bytes.len() as u64,
+                source_for_output: None,
+                add: 0.0,
+                owned: Some(bytes),
+                parts: Vec::new(),
+            });
+        };
+        let mut linear = |base: String, rows: u64, cols: u64| {
+            add(format!("{base}.weight"), vec![cols, rows]);
+            add(format!("{base}.bias"), vec![rows]);
+        };
+        for i in 0..2 {
+            linear(format!("v.blk.{i}.attn_qkv"), 3 * dim, dim);
+            linear(format!("v.blk.{i}.attn_out"), dim, dim);
+            linear(format!("v.blk.{i}.ffn_up"), hidden, dim);
+            linear(format!("v.blk.{i}.ffn_down"), dim, hidden);
+        }
+        linear("mm.0".into(), merged, merged);
+        linear("mm.2".into(), out, merged);
+        for &i in deepstack {
+            linear(format!("v.deepstack.{i}.fc1"), merged, merged);
+            linear(format!("v.deepstack.{i}.fc2"), out, merged);
+        }
+        let norms = (0..2).flat_map(|i| [(format!("v.blk.{i}.ln1"), dim), (format!("v.blk.{i}.ln2"), dim)]);
+        let wide = deepstack.iter().map(|i| (format!("v.deepstack.{i}.norm"), merged));
+        for (base, width) in norms.chain(wide).chain([("v.post_ln".to_owned(), dim)]) {
+            add(format!("{base}.weight"), vec![width]);
+            add(format!("{base}.bias"), vec![width]);
+        }
+        add("v.patch_embd.weight".into(), vec![4, 4, 3, dim]);
+        add("v.patch_embd.weight.1".into(), vec![4, 4, 3, dim]);
+        add("v.position_embd.weight".into(), vec![dim, 16]);
+        let mut meta = mmproj_meta("qwen3vl_merger", out);
+        for (key, value) in [("embedding_length", dim), ("feed_forward_length", hidden), ("block_count", 2), ("attention.head_count", 2), ("patch_size", 4), ("image_min_pixels", 64), ("image_max_pixels", 4096)] {
+            meta.push((format!("clip.vision.{key}"), Meta::U32(value as u32)));
+        }
+        if let Some(flags) = flags {
+            meta.push(("clip.vision.is_deepstack_layers".into(), Meta::Bools(flags)));
+        }
+        let path = dir.join(name);
+        write_to(&mut std::fs::File::create(&path).unwrap(), &meta, &tensors).unwrap();
+        path
+    }
+
+    /// Qwen3-VL files bring DeepStack mergers: their features must reach the language model, and a file whose flags and tensors
+    /// disagree is refused instead of read without them.
+    #[test]
+    fn deepstack_of_an_mmproj_file_is_read() {
+        let dir = std::env::temp_dir().join(format!("fllm-deepstack-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_fn(32, 16, |x, y| image::Rgb([(x * 8) as u8, (y * 16) as u8, 90])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let load = |path: &std::path::Path| load_mmproj(path.to_str().unwrap(), 5, None, 1, "cpu");
+        let plain = load(&tiny_tower(&dir, "plain.gguf", &[], None)).unwrap();
+        let deep = load(&tiny_tower(&dir, "deep.gguf", &[0, 1], Some(vec![true, true]))).unwrap();
+        assert_eq!((plain.family(), deep.family()), ("qwen35_vl", "qwen3_vl"));
+        let (p, d) = (plain.encode_image(png.get_ref()).unwrap(), deep.encode_image(png.get_ref()).unwrap());
+        assert!(p.deepstack.is_empty());
+        assert_eq!(d.deepstack.len(), 2);
+        for level in &d.deepstack {
+            assert_eq!(level.len(), d.embeddings.len());
+            assert!(level.iter().all(|row| row.len() == 12 && row.iter().any(|v| *v != 0.0)));
+        }
+        assert_ne!(d.deepstack[0], d.deepstack[1]);
+        let error = load(&tiny_tower(&dir, "odd.gguf", &[0], Some(vec![true, true]))).err().unwrap();
+        assert!(error.contains("DeepStack"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn shuffle_preserves_patch_channel_order() {
         let x = (0..16).map(|n| n as f32).collect::<Vec<_>>();

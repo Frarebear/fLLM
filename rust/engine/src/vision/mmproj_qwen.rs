@@ -45,7 +45,7 @@ pub(crate) fn from_clip<T>(
     video_token_id: Option<i64>,
     _threads: usize,
     _device: &str,
-    build: impl FnOnce(QwenVlConfig, Linear, Option<Vec<f32>>, Vec<Block>, Merger) -> Result<T, String>,
+    build: impl FnOnce(QwenVlConfig, Linear, Option<Vec<f32>>, Vec<Block>, Merger, Vec<(usize, Merger)>) -> Result<T, String>,
 ) -> Result<T, String> {
     let meta = &mapping.index().metadata;
     if meta.get("clip.projector_type").and_then(Value::as_str) != Some("qwen3vl_merger") {
@@ -172,6 +172,26 @@ pub(crate) fn from_clip<T>(
         fc1: merger_fc1,
         fc2: merger_fc2,
     };
+    // DeepStack mergers (Qwen3-VL): `v.deepstack.N.*` reads the output of block N. They normalise each merged group, so their
+    // norm is `merge^2` times wider. The features go to the first decoder layers in ascending block order.
+    let deepstack_blocks: Vec<usize> = (0..depth).filter(|i| has(&format!("v.deepstack.{i}.fc1.weight"))).collect();
+    let flagged: Vec<usize> = meta
+        .get("clip.vision.is_deepstack_layers")
+        .and_then(Value::as_array)
+        .map(|flags| flags.iter().enumerate().filter(|(_, f)| f.as_bool() == Some(true)).map(|(i, _)| i).collect())
+        .unwrap_or_else(|| deepstack_blocks.clone());
+    if flagged != deepstack_blocks {
+        return Err(format!("the mmproj file names DeepStack layers {flagged:?} but has the tensors of {deepstack_blocks:?}"));
+    }
+    let mut deepstack = Vec::with_capacity(deepstack_blocks.len());
+    for &block in &deepstack_blocks {
+        let base = format!("v.deepstack.{block}");
+        let mut fc1 = Linear::load(mapping, &format!("{base}.fc1"), merged, merged)?;
+        let mut fc2 = Linear::load(mapping, &format!("{base}.fc2"), out_dim, merged)?;
+        fast(&mut fc1);
+        fast(&mut fc2);
+        deepstack.push((block, Merger { norm: norm(mapping, &format!("{base}.norm"), merged, eps)?, fc1, fc2 }));
+    }
 
     let cfg = QwenVlConfig {
         dim,
@@ -185,7 +205,7 @@ pub(crate) fn from_clip<T>(
         v25: false,
         v3: true,
         pos_side,
-        deepstack: Vec::new(),
+        deepstack: deepstack_blocks,
         window_size: 0,
         fullatt: Vec::new(),
         theta: 10000.0,
@@ -203,5 +223,5 @@ pub(crate) fn from_clip<T>(
         video_token_id,
         tokens_per_second: 2.0,
     };
-    build(cfg, patch_embed, Some(pos_data), blocks, merger)
+    build(cfg, patch_embed, Some(pos_data), blocks, merger, deepstack)
 }

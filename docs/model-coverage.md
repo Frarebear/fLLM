@@ -166,7 +166,7 @@ llama.cpp GGUF architecture names, checked on the headers of real files (`script
 | `mimo2` (MiMo-V2(.6)-Flash) | loads as `mimo_v2` (same metadata keys and tensor names; the sliding-window pattern as 0/1 integers is accepted); only the header of `ggml-org/MiMo-V2.6-Flash-RL-GGUF` was read, the 160 GB model was not run |
 | `step35` (Step-3.5-Flash) | **refused with the reason**: the file clamps the SwiGLU of the experts on layers 43 and 44 (limit 7) and of the shared expert on layer 44 (limit 16), and has a `rope_freqs.weight` of 64 entries for the scaled partial rotary of the full-attention layers; neither exists in fLLM. Header of `ggml-org/Step-3.5-Flash-GGUF` read |
 | `glm5-next` (GLM-5.3-Flash) | **refused with the reason**: multi-stream residuals (`hyper_connection.*`), the sparse indexer and the KDA / latent hybrid (header of `unsloth/GLM-5.3-Flash-GGUF` read) |
-| `qwen3vl` | the text model loads (alias, earlier audit); the vision part of such files lives in a separate `clip` mmproj file (`qwen3vl_merger`, deepstack layers) that fLLM does not read |
+| `qwen3vl`, `qwen3vlmoe` | the text model loads (alias, interleaved position axes), the vision part from the `clip` mmproj file (`qwen3vl_merger` with DeepStack); clicks on two screenshots with 14 targets equal llama.cpp to 1/1000 of the picture (Qwen3-VL-4B fine-tune, Q4_K_M) |
 | `deepseek2`, `kimi-linear` | same names as fLLM's; no such file was run |
 
 ## Runs on accelerators (this audit)
