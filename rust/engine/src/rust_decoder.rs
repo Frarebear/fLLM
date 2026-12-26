@@ -17,6 +17,9 @@ use std::sync::Arc;
 mod mla_latent;
 mod moe_device;
 mod hot_experts;
+mod elastic;
+
+pub use elastic::{ElasticOutcome, ElasticRefused, ElasticState, ElasticStatus};
 #[cfg(test)]
 mod moe_narrow_tests;
 mod gemma;
@@ -1135,6 +1138,16 @@ pub struct PoolSlot {
     pub gate_rows: usize,
     pub up_rows: usize,
     pub down_rows: usize,
+    /// The allocation sizes of the class this slot was built for (gate, up, down and their
+    /// extra buffers, `None` where the projection has none): recorded at install so a grow-back
+    /// reallocates exactly the sizes the first allocation took, also when every slot of the
+    /// class was released (the freed slot then holds only stand-ins that name no size).
+    pub gate_bytes: Option<usize>,
+    pub up_bytes: usize,
+    pub down_bytes: usize,
+    pub gate_extra_bytes: Option<usize>,
+    pub up_extra_bytes: Option<usize>,
+    pub down_extra_bytes: Option<usize>,
 }
 
 /// The device slot pool of the hot-expert cache: equal slots per size class (one class per distinct
@@ -2202,6 +2215,8 @@ pub struct RustDecoder {
     /// the tables through `&self` borrows taken before the lock, and promotions never run during a
     /// forward, so the pool is only written between steps).
     expert_pool: std::sync::Mutex<Option<ExpertPool>>,
+    /// Elastic VRAM counters (reserve of the last call, totals; `rust_decoder/elastic.rs`).
+    elastic_state: std::sync::Mutex<ElasticState>,
     backend_kv: Option<crate::backend::DeviceKvCache>,
     /// KV-resident window (`--kv-resident`): set before `init_backend` attaches
     /// a device; the host copy and map are built when the window pool is allocated.
@@ -3860,6 +3875,7 @@ impl RustDecoder {
             backend_stream2: None,
             backend_weights: None,
             expert_pool: std::sync::Mutex::new(None),
+            elastic_state: std::sync::Mutex::new(ElasticState::default()),
             backend_kv: None,
             kv_resident_request: kv_req,
             kv_resident_complete_fits: kv_fits,

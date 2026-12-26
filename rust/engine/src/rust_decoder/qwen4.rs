@@ -903,6 +903,7 @@ impl RustDecoder {
             backend_stream2: None,
             backend_weights: None,
             expert_pool: std::sync::Mutex::new(None),
+            elastic_state: std::sync::Mutex::new(crate::rust_decoder::ElasticState::default()),
             backend_kv: None,
             kv_resident_request: crate::kv_resident::KvResidentRequest::Off,
             kv_resident_complete_fits: true,

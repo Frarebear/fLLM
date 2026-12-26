@@ -982,6 +982,19 @@ impl DeviceBuffer {
         }
     }
 
+    /// An empty stand-in buffer that owns no allocation (size 0, no device handle):
+    /// used where a released pool slot must keep a `DeviceBuffer` field without holding
+    /// memory (elastic VRAM, `docs/vram-elastic.md`). No kernel may read it; the slot's
+    /// policy and table entries agree that the expert is missing while it stands there.
+    pub fn empty() -> Self {
+        Self { id: 0, offset: 0, size: 0, capacity: 0, device_id: 0, handle: Arc::new(()) }
+    }
+
+    /// Whether this buffer owns no allocation (see [`DeviceBuffer::empty`]).
+    pub fn is_empty_alloc(&self) -> bool {
+        self.id == 0 && self.size == 0
+    }
+
     /// Create a sub-slice of this buffer without performing an allocation.
     pub fn slice(&self, offset: usize, len: usize) -> Result<Self, BackendError> {
         if offset.checked_add(len).is_none_or(|end| end > self.size) {

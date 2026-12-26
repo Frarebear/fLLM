@@ -1056,6 +1056,34 @@ impl Policy {
         evicted
     }
 
+    /// Undo a `release_slots` over `slots` (the rollback of a kept segment): put every
+    /// expert of `evicted` back into the slot it came from. `evicted` must name exactly
+    /// the occupants the release removed, in slot order: the i-th evicted expert goes
+    /// back into the i-th slot that held somebody (empty slots stay empty). The released
+    /// marks of `slots` are cleared either way.
+    pub fn restore_slots(&mut self, slots: &[usize], evicted: &[ExpertKey]) {
+        for &slot in slots {
+            if let Some(released) = self.released_slots.get_mut(slot) {
+                *released = false;
+            }
+        }
+        // Re-admit each evicted expert to the first still-empty slot of `slots` (they are
+        // the segment's slots, whose only occupants were the evicted ones).
+        let mut free: Vec<usize> = slots.iter().copied().filter(|&s| self.resident.get(s).copied().flatten().is_none()).collect();
+        for &key in evicted {
+            let Some(f) = self.flat(key) else { continue };
+            if self.slots[f].is_some() {
+                continue;
+            }
+            let Some(slot) = free.first().copied() else { break };
+            free.remove(0);
+            self.resident[slot] = Some(f);
+            self.slots[f] = Some(slot);
+            self.admitted_round[f] = self.round;
+            self.occupied_bytes += self.sizes[f];
+        }
+    }
+
     /// Mark the given slots mapped again after a grow-back allocated their buffers (the
     /// counterpart of [`Policy::release_slots`]'s released marks): the next adaptation round
     /// may fill them. Their occupants stay missing until a promotion fills them.

@@ -179,6 +179,12 @@ impl RustDecoder {
                         gate_rows: shape.gate_bias_rows,
                         up_rows: shape.up_bias_rows,
                         down_rows: shape.down_bias_rows,
+                        gate_bytes: shape.gate,
+                        up_bytes: shape.up,
+                        down_bytes: shape.down,
+                        gate_extra_bytes: shape.gate_extra,
+                        up_extra_bytes: shape.up_extra,
+                        down_extra_bytes: shape.down_extra,
                     });
                 }
                 let bytes = (shape.gate.unwrap_or(0) + shape.up + shape.down) as u64;
@@ -734,7 +740,7 @@ impl RustDecoder {
             .map_err(|e| format!("emptied: {e}"))
     }
     /// Refresh one layer's `slot_of` view from the policy (the authoritative residency table).
-    fn refresh_layer_slot_of(&self, weights: &DeviceModelWeights, layer: usize) {
+    pub(super) fn refresh_layer_slot_of(&self, weights: &DeviceModelWeights, layer: usize) {
         let Some(dm) = weights.layers[layer].moe.as_ref() else { return };
         let Some(slots) = dm.slots.as_ref() else { return };
         let Some(pos) = self.gpu_policy_pos_of(layer) else { return };
@@ -756,7 +762,7 @@ impl RustDecoder {
     /// caller uploads the incoming bytes into the slot's existing buffers first, in stream order,
     /// so the entry writes here are ordered after them on the same stream; the policy move follows
     /// in `apply_staged_promotions`.
-    fn rewrite_pool_tables(
+    pub(super) fn rewrite_pool_tables(
         &self,
         weights: &DeviceModelWeights,
         entries: &[(usize, usize, bool)],
