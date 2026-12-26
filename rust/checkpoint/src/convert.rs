@@ -333,6 +333,11 @@ pub fn prepare_checkpoint(
         return Err("config dimension vocab_size exceeds GGUF's u32 metadata range".into());
     }
     let mut meta = plan.meta.clone();
+    if crate::gguf_layout::writers_differ(arch) {
+        // llama.cpp stores these models with other rotary pairs under the same name: say which ones this file has
+        let split = row_permutation(arch, "blk.0.attn_q.weight", 1, 1, 4)?.is_none();
+        meta.push((format!("{arch}.rope.neox"), Meta::Bool(split)));
+    }
     if let Some(vision) = &vision {
         meta.extend(vision.meta.iter().cloned());
     }

@@ -939,37 +939,11 @@ impl ModelConfig {
         let rope_dims = uint(meta, a, "rope.dimension_count").unwrap_or(head_dim);
         let rope = RopeConfig {
             dims: rope_dims,
-            base: float(meta, a, "rope.freq_base").unwrap_or(1_000_000.0),
+            base: float(meta, a, "rope.freq_base").unwrap_or_else(|| fllm_checkpoint::gguf_layout::default_rope_base(meta)),
             // Gemma 3 GGUFs do not store the sliding-window layers' base; llama.cpp hardcodes 10000 for them
             local_base: float(meta, a, "rope.freq_base_swa").or((a == "gemma3").then_some(10_000.0)),
             local_dims: uint(meta, a, "rope.dimension_count_swa"),
-            neox: key(meta, a, "rope.neox").and_then(Value::as_bool).unwrap_or(!matches!(
-                a,
-                "llama"
-                    | "nanbeige"
-                    | "bitnet"
-                    | "muse-glimmer"
-                    | "mistral"
-                    | "deepseek"
-                    | "deepseek2"
-                    | "kimi-linear"
-                    | "longcat-flash"
-                    | "ernie4_5"
-                    | "helium"
-                    | "ernie4_5moe"
-                    | "llama4"
-                    | "glm"
-                    | "glm4"
-                    | "chatglm"
-                    | "granite"
-                    | "minicpm"
-                    | "gptj"
-                    | "internlm2"
-                    | "command-r"
-                    | "cohere2"
-                    | "cohere2_moe"
-                    | "cohere"
-            )),
+            neox: fllm_checkpoint::gguf_layout::split_rotary_pairs(meta, a),
             scaling: {
                 let mut scaling = parse_scaling(meta, a)?;
                 // Phi-3 GGUFs carry no rope.scaling.type: the long / short factor tensors and rope.scaling.attn_factor
@@ -1328,6 +1302,11 @@ impl ModelConfig {
                 }
                 "falcon" | "mpt" | "zamba2" => Activation::GeluErf,
                 "opt" => Activation::Relu,
+                // llama.cpp's `bitnet` is the SiLU model of 1bitLLM; the squared ReLU of BitNet b1.58 2B-4T comes from the fork's
+                // `bitnet-b1.58` files (the view names it) and from this program's converter
+                "bitnet" if fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta) && key(meta, a, "hidden_act").and_then(Value::as_str) != Some("relu2") => {
+                    Activation::Silu
+                }
                 "arcee" | "bitnet" | "nemotron" | "nemotron_h" | "nemotron_h_moe" | "jais2" | "nanochat"
                 | "persimmon" | "ergo" => Activation::ReluSquared,
                 "gptneox" => Activation::GeluErf,
@@ -1437,6 +1416,10 @@ impl ModelConfig {
             rope_layers: match key(meta, a, "rope.layer_flags") {
                 Some(Value::Array(values)) if values.len() == layers => {
                     values.iter().map(Value::as_bool).collect()
+                }
+                // llama.cpp's Granite files switch the rotary embedding off with this key (Granite 4 hybrids have no position encoding)
+                _ if matches!(a, "granite" | "granitemoe" | "granitehybrid") && key(meta, a, "rope.scaling.finetuned").and_then(Value::as_bool) == Some(false) => {
+                    Some(vec![false; layers])
                 }
                 _ => None,
             },
@@ -2177,6 +2160,42 @@ mod tests {
             (format!("{arch}.attention.key_length"), Meta::U32(16)),
             (format!("{arch}.feed_forward_length"), Meta::U32(64)),
         ]
+    }
+
+    fn config_of(arch: &str, extra: Vec<(&str, Meta)>) -> ModelConfig {
+        let mut meta = base_meta(arch);
+        meta.extend(extra.into_iter().map(|(k, v)| (k.to_owned(), v)));
+        ModelConfig::from_gguf(&write_test_gguf(meta, vec![f32_tensor("token_embd.weight", vec![32, 16], &vec![0.0f32; 32 * 16])])).unwrap()
+    }
+
+    /// Files of llama.cpp and of this converter use the same names for other rotary pairs and other defaults.
+    #[test]
+    fn llama_cpp_files_get_llama_cpp_rotary_settings() {
+        let marks = || vec![("general.file_type", Meta::U32(15)), ("general.quantization_version", Meta::U32(2))];
+        for arch in ["smollm3", "arcee", "granitemoe", "baichuan", "olmo"] {
+            let (own, foreign) = (config_of(arch, vec![]), config_of(arch, marks()));
+            assert!(own.rope.neox && !foreign.rope.neox, "{arch}");
+            assert_eq!((own.rope.base, foreign.rope.base), (1_000_000.0, 10_000.0), "{arch}");
+        }
+        let (own, foreign) = (config_of("bitnet", vec![]), config_of("bitnet", marks()));
+        assert!(!own.rope.neox && foreign.rope.neox);
+        assert_eq!((own.activation, foreign.activation), (Activation::ReluSquared, Activation::Silu));
+        let mut fork = marks();
+        fork.push(("bitnet.hidden_act", Meta::Str("relu2".into())));
+        assert_eq!(config_of("bitnet", fork).activation, Activation::ReluSquared);
+        // a base named in the file is kept
+        let mut named = marks();
+        named.push(("smollm3.rope.freq_base", Meta::F32(5e6)));
+        assert_eq!(config_of("smollm3", named).rope.base, 5e6);
+    }
+
+    #[test]
+    fn granite_files_can_switch_the_rotary_embedding_off() {
+        for (value, rotates) in [(Some(false), false), (Some(true), true), (None, true)] {
+            let extra = value.map(|v| ("granitemoe.rope.scaling.finetuned", Meta::Bool(v))).into_iter().collect();
+            let cfg = config_of("granitemoe", extra);
+            assert!((0..cfg.layers).all(|l| cfg.layer_rotates(l) == rotates), "{value:?}");
+        }
     }
 
     #[test]

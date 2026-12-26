@@ -693,8 +693,8 @@ pub fn merge_lora(
             .get("general.architecture")
             .and_then(Value::as_str)
             .ok_or("missing base general.architecture")?;
-        let order = if matches!(arch, "llama" | "mistral" | "granite" | "qwen3next")
-            && (name.ends_with("attn_q.weight") || name.ends_with("attn_k.weight"))
+        let order = if let Some(rows_like) =
+            crate::gguf_layout::adapter_row_order(metadata, arch).filter(|_| name.ends_with("attn_q.weight") || name.ends_with("attn_k.weight"))
         {
             let heads = metadata
                 .get(&format!("{arch}.attention.head_count"))
@@ -720,7 +720,7 @@ pub fn merge_lora(
             {
                 return Err("invalid base RoPE dimensions for LoRA".into());
             }
-            let order = crate::convert::row_permutation(arch, &name, heads, kv_heads, head_dim)?;
+            let order = crate::convert::row_permutation(rows_like, &name, heads, kv_heads, head_dim)?;
             if order.as_ref().is_some_and(|order| order.len() != rows) {
                 return Err(format!("base RoPE dimensions do not match {name}").into());
             }

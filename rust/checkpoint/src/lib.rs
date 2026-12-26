@@ -16,6 +16,7 @@ mod enc_out;
 mod gemma;
 mod gemma3n;
 pub mod gguf;
+pub mod gguf_layout;
 pub mod gguf_tools;
 mod gte;
 mod jina_xlmr;

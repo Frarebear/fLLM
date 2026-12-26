@@ -209,9 +209,17 @@ fn renamed_architecture(mapping: MappedGguf) -> Result<MappedGguf, String> {
             .with_metadata_default("laguna.attention.gate_sigmoid", Value::Bool(true)));
     }
     Ok(match ARCHITECTURE_ALIASES.iter().find(|(from, _)| *from == arch) {
-        // the BitNet fork writes the query and key rows in the Hugging Face order (rotate-half pairs); mainline `bitnet` files
-        // are permuted for interleaved pairs
-        Some(("bitnet-b1.58", to)) => mapping.with_architecture_alias("bitnet-b1.58", to).with_metadata(&format!("{to}.rope.neox"), Value::Bool(true)),
+        // the BitNet fork (BitNet b1.58 2B-4T) has a squared ReLU, mainline `bitnet` files the SiLU of the 1bitLLM models; both keep the
+        // query and key rows in the Hugging Face order (rotate-half pairs)
+        Some(("bitnet-b1.58", to)) => mapping
+            .with_architecture_alias("bitnet-b1.58", to)
+            .with_metadata(&format!("{to}.rope.neox"), Value::Bool(true))
+            .with_metadata(&format!("{to}.hidden_act"), Value::String("relu2".into())),
+        // EXAONE 3.x is the Llama graph, but llama.cpp leaves its query and key rows in the Hugging Face order
+        Some(("exaone", to)) => {
+            let split = fllm_checkpoint::gguf_layout::split_rotary_pairs(&mapping.index().metadata, "exaone");
+            mapping.with_architecture_alias("exaone", to).with_metadata(&format!("{to}.rope.neox"), Value::Bool(split))
+        }
         Some((from, to)) => {
             let aliased = mapping.with_architecture_alias(from, to);
             if matches!(*from, "deepseek32" | "glm-dsa") {
