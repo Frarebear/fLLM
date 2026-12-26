@@ -244,7 +244,6 @@ pub struct InferenceRuntime {
     deepstack: std::collections::HashMap<i64, std::collections::HashMap<usize, Vec<Vec<f32>>>>,
     /// Custom visible lengths for attention (bidirectional image attention, prefix-LM mask).
     visible_lengths: std::collections::HashMap<i64, Vec<usize>>,
-    pub vision: Option<std::sync::Arc<dyn crate::vision::MultimodalEncoder>>,
     /// The loaded vision tower (the one strong owner between requests, weak inside):
     /// set beside `vision` at start by `serve`; `take`n by an idle unload, put back by
     /// the first picture. Nothing else holds a strong handle after an encode ends, so
@@ -431,7 +430,6 @@ impl InferenceRuntime {
             mrope_positions: Default::default(),
             deepstack: Default::default(),
             visible_lengths: Default::default(),
-            vision: None,
             vision_tower: None,
             vision_source: None,
             vision_device: "cpu".to_string(),
