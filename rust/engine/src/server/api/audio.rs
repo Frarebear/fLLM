@@ -37,7 +37,7 @@ const NOT_AN_ASR_MODEL: &str = "this model cannot transcribe audio: it has no au
 fn asr_tower(state: &AppState) -> Option<Arc<Qwen3AsrEncoder>> {
     // Both handles are set together at serve time (see `runtime.asr`); the
     // trait object is checked too so a mismatched pair cannot transcribe.
-    if state.vision.as_ref().is_some_and(|v| v.as_qwen3_asr().is_some()) {
+    if state.vision.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|v| v.as_qwen3_asr().is_some()) {
         state.asr.clone()
     } else {
         None

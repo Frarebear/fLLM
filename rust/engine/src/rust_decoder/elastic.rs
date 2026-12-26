@@ -77,6 +77,11 @@ impl ElasticRefused {
     fn new(status: u16, message: impl Into<String>) -> Self {
         Self { status, message: message.into() }
     }
+
+    /// Build a refusal from its parts (the runtime's no-decoder arm).
+    pub fn from_parts(status: u16, message: String) -> Self {
+        Self { status, message }
+    }
 }
 
 /// Promotions dropped from every staging place by one shrink segment.

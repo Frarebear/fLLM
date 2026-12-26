@@ -145,7 +145,7 @@ async fn encode(state: &AppState, requests: Vec<MediaRequest>) -> Result<Vec<Enc
     if requests.is_empty() {
         return Ok(Vec::new());
     }
-    let encoder = state.vision.clone().ok_or("this server has no vision model loaded")?;
+    let encoder = vision_encoder(state).await?;
     for request in &requests {
         if encoder.marker(request.kind()).is_none() {
             return Err(format!("{} models do not accept {:?} input", encoder.family(), request.kind()));
@@ -260,6 +260,30 @@ fn encode_one(encoder: &dyn MultimodalEncoder, request: &MediaRequest) -> Result
     }
 }
 
+/// The encoder for a picture (`--vision-idle-unload`, docs/vram-elastic.md): the
+/// loaded tower, or the tower reloaded from its source after an idle unload. With the
+/// unload off this is the loaded tower exactly as before.
+async fn vision_encoder(state: &AppState) -> Result<Arc<dyn MultimodalEncoder>, String> {
+    if let Some(encoder) = state.vision.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        *state.vision_last_used.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
+        return Ok(encoder);
+    }
+    if state.vision_tower.is_none() {
+        return Err("this server has no vision model loaded".into());
+    }
+    // Reload on the worker thread (it owns the model mapping the reload reads), off
+    // this async task; a failed reload answers its reason, never a silent no-picture.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    state
+        .worker
+        .send(crate::server::WorkerCommand::VisionTower { output: tx })
+        .map_err(|_| "the model worker is gone".to_string())?;
+    let encoder = rx.await.map_err(|_| "the model worker did not answer".to_string())??;
+    *state.vision.lock().unwrap_or_else(|e| e.into_inner()) = Some(encoder.clone());
+    *state.vision_last_used.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
+    Ok(encoder)
+}
+
 /// Encodes one image for `/v1/images/embeddings`.
 pub(super) async fn encode_single_image(state: &AppState, url: &str) -> Result<Vec<Vec<f32>>, String> {
     let mut encoded = encode(state, vec![MediaRequest::Image { url: url.to_owned() }]).await?;
@@ -272,7 +296,7 @@ pub(super) async fn prepare_media_chat(
     state: &AppState,
     messages: &[Value],
 ) -> Result<(String, Vec<i64>, MediaInputs), String> {
-    let encoder: Arc<dyn MultimodalEncoder> = state.vision.clone().ok_or("vision model is not loaded")?;
+    let encoder: Arc<dyn MultimodalEncoder> = vision_encoder(state).await?;
     let (normalized, requests) = collect(messages)?;
     let rendered = chat_environment()
         .render_str(&state.chat_template, json!({"messages":normalized,"add_generation_prompt":true}))

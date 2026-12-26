@@ -25,13 +25,9 @@ fn token_text(state: &AppState, ids: &[u32]) -> String {
 pub(in crate::server) fn build_status_json(state: &AppState) -> Value {
     let cfg = state.studio_config.read().unwrap().clone();
     let aliases = state.aliases.read().unwrap().clone();
-    let vision = state
-        .vision
-        .as_ref()
+    let vision = state.vision.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
         .is_some_and(|v| v.marker(crate::vision::MediaKind::Image).is_some());
-    let video = state
-        .vision
-        .as_ref()
+    let video = state.vision.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
         .is_some_and(|v| v.marker(crate::vision::MediaKind::Video).is_some());
     // See server::models: the Whisper encoder has no weight loader, so audio is never reported.
     let audio = false;

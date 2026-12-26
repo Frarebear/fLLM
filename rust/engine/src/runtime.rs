@@ -245,6 +245,13 @@ pub struct InferenceRuntime {
     /// Custom visible lengths for attention (bidirectional image attention, prefix-LM mask).
     visible_lengths: std::collections::HashMap<i64, Vec<usize>>,
     pub vision: Option<std::sync::Arc<dyn crate::vision::MultimodalEncoder>>,
+    /// The loaded vision tower with its reload source (`--vision-idle-unload`): set
+    /// beside `vision` at start by `serve`; `take`n by an idle unload, put back by the
+    /// first picture. `vision` stays the handle the chat path reads without a lock.
+    pub vision_tower: Option<crate::vision::LoadedTower>,
+    /// When the tower was last used (an encode or the start): the idle clock of
+    /// `--vision-idle-unload`.
+    pub vision_last_used: std::time::Instant,
     /// The Qwen3-ASR tower behind `vision`, when the loaded model has one
     /// (the concrete handle transcription and realtime speech-to-text need).
     pub asr: Option<std::sync::Arc<crate::asr::Qwen3AsrEncoder>>,
@@ -413,6 +420,8 @@ impl InferenceRuntime {
             deepstack: Default::default(),
             visible_lengths: Default::default(),
             vision: None,
+            vision_tower: None,
+            vision_last_used: std::time::Instant::now(),
             asr: None,
             eos_ids,
             next_sequence_id: 1,
@@ -632,8 +641,71 @@ impl InferenceRuntime {
             && self.dspine.is_none()
     }
 
+    /// The vision encoder for a picture (`--vision-idle-unload`, docs/vram-elastic.md):
+    /// the loaded tower, or the tower reloaded from its source after an idle unload.
+    /// Reload errors are named (the picture is refused, never answered without it).
+    pub fn vision_encoder(&mut self) -> Result<std::sync::Arc<dyn crate::vision::MultimodalEncoder>, String> {
+        if let Some(encoder) = &self.vision {
+            self.vision_last_used = std::time::Instant::now();
+            return Ok(encoder.clone());
+        }
+        let Some(loaded) = self.vision_tower.take() else {
+            return Err("this server has no vision model loaded".into());
+        };
+        let source = loaded.source.clone();
+        let (reloaded, (encoder, asr)) = crate::vision::reload_tower(&source, self.model.mapping(), self.vision_threads());
+        self.vision_tower = Some(reloaded);
+        self.vision = Some(encoder.clone());
+        self.asr = asr;
+        self.vision_last_used = std::time::Instant::now();
+        Ok(encoder)
+    }
+
+    fn vision_threads(&self) -> usize {
+        1
+    }
+
+    /// Drop the vision tower after its idle time (`--vision-idle-unload`): the encoder
+    /// becomes `None` (its device buffers go with the `Arc`s), the reload source stays.
+    /// Returns whether a tower was dropped. The transcription path reads `asr` through
+    /// the same handle, so it goes with it (the next audio part reloads both).
+    pub fn unload_vision_idle(&mut self, idle: std::time::Duration) -> bool {
+        if self.vision.is_none() || self.vision_tower.is_none() {
+            return false;
+        }
+        if self.vision_last_used.elapsed() < idle {
+            return false;
+        }
+        self.vision = None;
+        self.asr = None;
+        true
+    }
+
+    /// Whether a vision tower is loaded right now.
+    pub fn vision_loaded(&self) -> bool {
+        self.vision.is_some()
+    }
+
     pub fn accelerator_backend(&self) -> Option<std::sync::Arc<dyn crate::backend::Backend>> {
         self.decoder.as_ref().and_then(|d| d.accelerator_backend())
+    }
+
+    /// Elastic VRAM (`docs/vram-elastic.md`): the loaded model's resize state, or
+    /// `None` when it has no hot-expert slot pool (nothing to give back).
+    pub fn elastic_status(&self) -> Option<crate::rust_decoder::ElasticStatus> {
+        self.decoder.as_ref().and_then(|d| d.elastic_status())
+    }
+
+    /// Elastic VRAM resize (`docs/vram-elastic.md`), between steps on the worker
+    /// thread: see `RustDecoder::resize_expert_slots`.
+    pub fn resize_expert_slots(&self, target_free_bytes: u64, free_bytes_now: u64, reserve_mib: u64) -> Result<crate::rust_decoder::ElasticOutcome, crate::rust_decoder::ElasticRefused> {
+        match self.decoder.as_ref() {
+            Some(decoder) => decoder.resize_expert_slots(target_free_bytes, free_bytes_now, reserve_mib),
+            None => Err(crate::rust_decoder::ElasticRefused::from_parts(
+                400,
+                "this model has no hot-expert slot pool, so there is no VRAM to give back".to_string(),
+            )),
+        }
     }
     /// Starts a beam search (`use_beam_search`): `params.width` beams that share the prompt's KV blocks, pruned after every token
     /// by the summed log-probability (see `beam.rs` for the exact scoring). The finished hypotheses come out as token events

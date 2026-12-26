@@ -40,6 +40,7 @@ struct Settings {
     /// Metadata of a decision model, added to the facts of the tiny model.
     decision: Option<Value>,
     realtime: super::RealtimeOptions,
+    vision_idle_unload: std::time::Duration,
     /// Serve the tiny SDAR GGUF (arch `sdar`) instead of the tiny llama one -- the diffusion tests.
     sdar: bool,
 }
@@ -59,6 +60,7 @@ impl Default for Settings {
             slot_save_path: None,
             decision: None,
             realtime: super::RealtimeOptions::default(),
+            vision_idle_unload: std::time::Duration::ZERO,
             sdar: false,
         }
     }
@@ -175,6 +177,8 @@ fn start_with(gguf: PathBuf, settings: Settings) -> Harness {
             diffusion_threshold: settings.diffusion_threshold,
             slot_save_path: settings.slot_save_path.clone(),
             realtime: settings.realtime.clone(),
+            vision_tower: None,
+            vision_idle_unload: std::time::Duration::ZERO,
         };
         runtime.set_slot_dir(settings.slot_save_path.clone());
         let Built { state, router, worker_rx, metrics, jump_forward } = build(&runtime, tokenizer, config).unwrap();

@@ -642,6 +642,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut parallel = fllm_engine::parallel::ParallelConfig::default();
     let mut no_vision = false;
     let mut media_limits = fllm_engine::vision::preprocess::MediaLimits::get();
+    // Elastic VRAM (`POST /v1/vram`, docs/vram-elastic.md) and the vision idle unload.
+    let mut vram_elastic = false;
+    let mut vram_reserve_mib: u64 = 0;
+    let mut vision_idle_unload_secs: Option<u64> = None;
 
     while i < args.len() {
         match args[i].as_str() {
@@ -706,6 +710,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--embeddings" => embeddings = true,
             "--mmproj" => mmproj = Some(value(&args, &mut i, "--mmproj")),
             "--no-vision" => no_vision = true,
+            "--vram-elastic" => vram_elastic = true,
+            "--no-vram-elastic" => vram_elastic = false,
+            "--vram-reserve-mib" => {
+                vram_reserve_mib = value(&args, &mut i, "--vram-reserve-mib")
+                    .parse()
+                    .unwrap_or_else(|_| usage("--vram-reserve-mib needs a whole number of MiB"));
+            }
+            "--vision-idle-unload" => {
+                vision_idle_unload_secs = Some(
+                    value(&args, &mut i, "--vision-idle-unload")
+                        .parse()
+                        .ok()
+                        .filter(|&n: &u64| n > 0)
+                        .unwrap_or_else(|| usage("--vision-idle-unload needs a positive number of seconds (0 leaves the tower loaded)")),
+                );
+            }
             "--strict-device" => fllm_engine::placement::set_strict(true),
             "--max-image-pixels" => {
                 media_limits.max_image_pixels = value(&args, &mut i, "--max-image-pixels")
@@ -1100,6 +1120,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         i += 1;
     }
+    fllm_engine::gpu_expert_cache::configure_elastic(vram_elastic);
     http.apply_environment();
     if let Some(list) = model_name.take() {
         // --model-name NAME[,ALIAS...]: the first is the served name, the others are accepted in the `model` field
@@ -1206,6 +1227,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     diffusion_max_passes: None,
                     diffusion_threshold: None,
                     realtime: fllm_engine::server::RealtimeOptions::default(),
+                    vision_tower: None,
+                    vision_idle_unload: std::time::Duration::ZERO,
+                    vram_reserve_mib: 0,
                 },
             )
             .map_err(Into::into);
@@ -1353,6 +1377,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     idle_timeout: http.realtime_idle_timeout,
                     write_timeout: http.realtime_write_timeout,
                 },
+                vision_tower: None,
+                vision_idle_unload: std::time::Duration::ZERO,
+                vram_reserve_mib: 0,
             },
         )
         .map_err(Into::into);
@@ -2204,12 +2231,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             other => other?,
         };
-        if let Some((vision, asr)) = towers {
+        if let Some(towers) = towers {
+            let (vision, asr) = (towers.0.clone(), towers.1.clone());
             if vision.output_hidden() != runtime.model.hidden_size() {
                 return Err("the tower in the model file does not match its language model".into());
             }
             let kind = if asr.is_some() { "audio" } else { "vision" };
             eprintln!("[fllm-rs] Own Rust {} {kind} encoder enabled (tower from the model file; --no-vision turns it off)", vision.family());
+            runtime.vision_tower = Some(fllm_engine::vision::LoadedTower {
+                encoder: towers,
+                source: fllm_engine::vision::TowerSource::InModel { family: vision.family().to_string() },
+            });
             runtime.asr = asr;
             runtime.vision = Some(vision);
             true
@@ -2228,6 +2260,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         fllm_engine::vision::find_mmproj_beside(&std::path::PathBuf::from(&path), runtime.model.hidden_size())
             .map(|p| (p.to_string_lossy().into_owned(), false))
     };
+    let mut mmproj_ids: Option<(i64, Option<i64>)> = None;
     if let Some((projector, explicit)) = projector_choice {
         // placeholder ids of the language model (`<|image_pad|>`, `<|video_pad|>`)
         let placeholder = |text: &str| -> Option<i64> {
@@ -2255,6 +2288,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 _ => return Err(format!("the tokenizer has no single-token `<|image_pad|>` placeholder, so a {projector} projector cannot be placed").into()),
             };
             let vision = fllm_engine::vision::load_mmproj(&projector, image_id, video_id, threads.max(1) as usize, &device)?;
+            mmproj_ids = Some((image_id, video_id));
             if vision.output_hidden() != runtime.model.hidden_size() {
                 return Err("projector does not match this multimodal decoder".into());
             }
@@ -2268,6 +2302,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok((vision, asr)) => {
                 let kind = if asr.is_some() { "audio" } else { "vision" };
                 eprintln!("[fllm-rs] Own Rust {} {kind} encoder enabled (mmproj {projector})", vision.family());
+                if let Some((image_id, video_id)) = mmproj_ids {
+                    runtime.vision_tower = Some(fllm_engine::vision::LoadedTower {
+                        encoder: (vision.clone(), asr.clone()),
+                        source: fllm_engine::vision::TowerSource::Mmproj { path: projector.clone(), image_token_id: image_id, video_token_id: video_id },
+                    });
+                }
                 runtime.asr = asr;
                 runtime.vision = Some(vision);
             }
@@ -2303,6 +2343,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(dir) = &slot_save_path {
         let _ = std::fs::create_dir_all(dir);
     }
+    let vision_tower = runtime.vision_tower.clone();
     serve(
         runtime,
         tokenizer,
@@ -2328,6 +2369,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 idle_timeout: http.realtime_idle_timeout,
                 write_timeout: http.realtime_write_timeout,
             },
+            vision_tower,
+            vision_idle_unload: std::time::Duration::from_secs(vision_idle_unload_secs.unwrap_or(0)),
+            vram_reserve_mib,
         },
     )?;
     Ok(())

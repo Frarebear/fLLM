@@ -341,6 +341,8 @@ fn test_config(port: u16) -> crate::server::ServerConfig {
         jump_forward: false,
         slot_save_path: None,
         realtime: crate::server::RealtimeOptions::default(),
+        vision_tower: None,
+        vision_idle_unload: std::time::Duration::ZERO,
     }
 }
 

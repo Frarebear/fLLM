@@ -135,6 +135,50 @@ pub fn load_towers(mapping: &MappedGguf, threads: usize, device: &str) -> Result
     Ok(Some((tower, None)))
 }
 
+/// Reload a tower from its source exactly as the first load did (`--vision-idle-unload`,
+/// docs/vram-elastic.md): the model file's own tower (`InModel`, device `auto` as at
+/// start) or the mmproj file's tower (`Mmproj`, same placeholder ids). Returns the
+/// encoder beside the recogniser twin, as `load_towers` does. `threads` is the loader's
+/// thread count (the start's `--threads`).
+pub fn reload_tower(source: &TowerSource, mapping: &MappedGguf, threads: usize) -> (LoadedTower, Towers) {
+    let loaded = match source {
+        TowerSource::InModel { family } => {
+            let towers = load_towers(mapping, threads, "auto").expect("the tower in the model file loaded at start");
+            let _ = family;
+            LoadedTower { encoder: towers.expect("the tower in the model file loaded at start"), source: source.clone() }
+        }
+        TowerSource::Mmproj { path, image_token_id, video_token_id } => {
+            let encoder = load_mmproj(path, *image_token_id, *video_token_id, threads, "auto").expect("the mmproj tower loaded at start");
+            LoadedTower { encoder: (encoder, None), source: source.clone() }
+        }
+    };
+    let towers = loaded.encoder.clone();
+    (loaded, towers)
+}
+
+/// How a loaded tower can be reloaded after an idle unload (`--vision-idle-unload`,
+/// docs/vram-elastic.md): everything its loader needs, kept beside the tower so the
+/// first picture after an unload loads it again exactly as at start. `None` (the unit
+/// variant `None`) means the tower cannot come back (a test double); the picture then
+/// answers with the recorded reason instead of a hang.
+#[derive(Clone)]
+pub enum TowerSource {
+    /// The tower stored in the model file (`fllm.vision.*`); reload needs the mapping,
+    /// which the caller keeps (the model mapping outlives the server).
+    InModel { family: String },
+    /// An mmproj file (`--mmproj` or one found beside the model): reload needs its
+    /// path and the placeholder ids, exactly as the first load did.
+    Mmproj { path: String, image_token_id: i64, video_token_id: Option<i64> },
+}
+
+/// A loaded tower with the means to load it again (elastic vision, docs/vram-elastic.md):
+/// the encoder the chat path uses, its recogniser twin when it is one, and its source.
+#[derive(Clone)]
+pub struct LoadedTower {
+    pub encoder: Towers,
+    pub source: TowerSource,
+}
+
 /// Loads a llama.cpp mmproj file (`--mmproj FILE`) next to a text model.
 ///
 /// A `qwen3vl_merger` projector (the Qwen3.5 / Qwen3.6 / Flash-Next tower in clip layout)
