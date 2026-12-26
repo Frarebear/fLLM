@@ -1159,6 +1159,15 @@ pub struct ExpertPool {
     /// only overwrite a slot of the same class, never a slot whose kinds differ (a Q4_K_M model
     /// mixes Q4_K and Q5_K experts; their device bytes can coincide while their kinds do not).
     pub class_kinds: Vec<[crate::backend::QuantType; 3]>,
+    /// Elastic VRAM (docs/vram-elastic.md): releasable segments over the global slots and, per
+    /// segment, whether its slots' buffers are allocated right now. A released segment's slots
+    /// keep their shapes and bias row counts but hold no buffers; the policy agrees (their
+    /// experts are made missing before the buffers go), so no kernel can name them while free.
+    pub segments: Vec<crate::gpu_expert_cache::Segment>,
+    pub segment_live: Vec<bool>,
+    /// The `--vram-elastic` switch of this process (see `gpu_expert_cache::elastic_enabled`):
+    /// with it off the pool never releases, exactly as before.
+    pub elastic: bool,
 }
 
 impl ExpertPool {
@@ -1171,6 +1180,15 @@ impl ExpertPool {
     pub fn get(&self, global: usize) -> Option<&PoolSlot> {
         let (class, index) = self.locate(global)?;
         self.slots.get(class).and_then(|c| c.get(index))
+    }
+
+    /// Whether the segment holding global slot `global` is mapped right now (its slots own
+    /// buffers a kernel may read). A pool without segments reports `true` (nothing is ever freed).
+    pub fn segment_live_of(&self, global: usize) -> bool {
+        match self.segments.iter().position(|s| global >= s.first_slot && global < s.first_slot + s.slot_count) {
+            Some(idx) => self.segment_live.get(idx).copied().unwrap_or(true),
+            None => true,
+        }
     }
 }
 

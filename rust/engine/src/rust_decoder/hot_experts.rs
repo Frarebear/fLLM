@@ -192,6 +192,9 @@ impl RustDecoder {
                 policy.note_slot_profiles(slot_file_profiles);
             }
             *self.expert_pool.lock().unwrap_or_else(|e| e.into_inner()) = Some(ExpertPool {
+                segments: crate::gpu_expert_cache::segments_for(&class_bytes, &slot_class),
+                segment_live: Vec::new(),
+                elastic: crate::gpu_expert_cache::elastic_enabled(),
                 slots: class_slots,
                 slot_class,
                 slot_index,
