@@ -23,6 +23,21 @@
 /// segment holding a single slot larger than this may differ).
 pub const SEGMENT_BYTES: u64 = 512 << 20;
 
+/// Segment size in force (tests may shrink it: a tiny model's whole pool is far
+/// below the production segment size).
+pub fn segment_bytes() -> u64 {
+    SEGMENT_OVERRIDE.lock().map_or(SEGMENT_BYTES, |slot| slot.unwrap_or(SEGMENT_BYTES))
+}
+
+static SEGMENT_OVERRIDE: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+/// Force the segment size for the rest of the process (tests only).
+pub fn set_segment_bytes_for_test(bytes: u64) {
+    if let Ok(mut slot) = SEGMENT_OVERRIDE.lock() {
+        *slot = Some(bytes);
+    }
+}
+
 /// Slots that always stay mapped, however large the reserve: the pool never
 /// shrinks below this many slots (or below the whole pool when it is smaller).
 pub const FLOOR_SLOTS: usize = 128;
@@ -49,7 +64,7 @@ pub fn segments_for(class_bytes: &[u64], slot_class: &[usize]) -> Vec<Segment> {
     let mut bytes = 0u64;
     for (slot, &class) in slot_class.iter().enumerate() {
         let b = class_bytes.get(class).copied().unwrap_or(0);
-        if slot > first && bytes + b > SEGMENT_BYTES {
+        if slot > first && bytes + b > segment_bytes() {
             out.push(Segment { first_slot: first, slot_count: slot - first, bytes });
             first = slot;
             bytes = 0;
@@ -120,7 +135,18 @@ pub fn plan_grow(segments: &[Segment], live: &[bool], budget_bytes: u64) -> Vec<
 
 /// The floor in force for a pool of `total_slots` slots.
 pub fn floor_slots(total_slots: usize) -> usize {
-    FLOOR_SLOTS.min(total_slots)
+    let floor = FLOOR_OVERRIDE.lock().map_or(FLOOR_SLOTS, |slot| slot.unwrap_or(FLOOR_SLOTS));
+    floor.min(total_slots)
+}
+
+static FLOOR_OVERRIDE: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
+
+/// Force the floor for the rest of the process (tests only: a tiny model's pool is
+/// far below the production floor, so its tests name their own).
+pub fn set_floor_for_test(slots: usize) {
+    if let Ok(mut slot) = FLOOR_OVERRIDE.lock() {
+        *slot = Some(slots);
+    }
 }
 
 #[cfg(test)]

@@ -299,6 +299,12 @@ impl Backend for CpuBackend {
         Ok(())
     }
 
+    fn synchronize_device(&self) -> Result<(), BackendError> {
+        // The CPU streams run their work synchronously on the calling thread, so
+        // nothing is queued: every kernel that read a buffer has already finished.
+        Ok(())
+    }
+
     fn upload_pointer_table(&self, weights: &[&DeviceWeight]) -> Result<DeviceBuffer, BackendError> {
         let buffers: Vec<&DeviceBuffer> = weights.iter().map(|w| &w.buffer).collect();
         moe::buffer_table(self, &buffers)

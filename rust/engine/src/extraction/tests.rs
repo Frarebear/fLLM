@@ -343,6 +343,7 @@ fn test_config(port: u16) -> crate::server::ServerConfig {
         realtime: crate::server::RealtimeOptions::default(),
         vision_tower: None,
         vision_idle_unload: std::time::Duration::ZERO,
+        vram_reserve_mib: 0,
     }
 }
 

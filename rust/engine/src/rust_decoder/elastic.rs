@@ -68,6 +68,7 @@ pub struct ElasticOutcome {
 }
 
 /// Why a resize was refused, with the HTTP status of the route (`docs/vram-elastic.md`).
+#[derive(Debug)]
 pub struct ElasticRefused {
     pub status: u16,
     pub message: String,
@@ -114,7 +115,8 @@ impl RustDecoder {
         let pool = pool.as_ref()?;
         st.elastic = pool.elastic;
         st.slots_total = pool.slot_class.len();
-        if pool.segments.is_empty() {
+        if pool.segments.is_empty() || pool.segment_live.len() != pool.segments.len() {
+            // No resize yet (segment_live starts empty): every segment is mapped.
             st.slots_live = st.slots_total;
             st.mapped_bytes = pool.total_bytes;
         } else {

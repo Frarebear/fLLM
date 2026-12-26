@@ -179,6 +179,7 @@ fn start_with(gguf: PathBuf, settings: Settings) -> Harness {
             realtime: settings.realtime.clone(),
             vision_tower: None,
             vision_idle_unload: std::time::Duration::ZERO,
+            vram_reserve_mib: 0,
         };
         runtime.set_slot_dir(settings.slot_save_path.clone());
         let Built { state, router, worker_rx, metrics, jump_forward } = build(&runtime, tokenizer, config).unwrap();
@@ -190,6 +191,28 @@ fn start_with(gguf: PathBuf, settings: Settings) -> Harness {
     });
     let (router, state) = receiver.recv_timeout(Duration::from_secs(60)).expect("harness start");
     Harness { router, state }
+}
+
+/// Elastic VRAM route (`POST /v1/vram`, docs/vram-elastic.md) on the dense tiny model:
+/// it has no slot pool, so both verbs answer 400 with the reason named, and a bad
+/// reserve answers 400 as well. (The pool resize itself is proven in the decoder tests
+/// on the CPU stand-in; this harness's model is dense.)
+#[tokio::test]
+async fn vram_route_refuses_a_model_without_a_pool() {
+    let h = shared();
+    let reply = h.post("/v1/vram", json!({"reserve_mib": 512})).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", String::from_utf8_lossy(&reply.body));
+    let text = String::from_utf8_lossy(&reply.body);
+    assert!(text.contains("no hot-expert slot pool"), "{text}");
+    let reply = h.get("/v1/vram").await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", String::from_utf8_lossy(&reply.body));
+    // A fractional reserve is refused before the worker is asked.
+    let reply = h.post("/v1/vram", json!({"reserve_mib": 1.5})).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let reply = h.post("/v1/vram", json!({"reserve_mib": -1})).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let reply = h.post("/v1/vram", json!({})).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
 }
 
 fn shared() -> &'static Harness {

@@ -17235,6 +17235,167 @@ mod slot_pool_tests {
     }
 
 
+    /// Elastic VRAM on the CPU stand-in (docs/vram-elastic.md): shrink and grow during a
+    /// running decode, with text identical to the host reference, no slot lost (the pool's
+    /// slot count and shapes survive, mapped bytes come and go exactly), and the same
+    /// agreement between policy, device tables and pool after every resize.
+    #[test]
+    fn elastic_shrink_and_grow_keep_the_answer_and_the_slots() {
+        let _g = crate::gpu_expert_cache::test_lock();
+        crate::gpu_expert_cache::set_elastic_for_test(true);
+        crate::gpu_expert_cache::set_floor_for_test(2);
+        crate::gpu_expert_cache::set_segment_bytes_for_test(1);
+        let dir = scratch("elastic-basic");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 128, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let prompt: Vec<i64> = (0..6).map(|i| (i * 11 + 5) % 60).collect();
+        let want = decode(&host, &model, &prompt, 40, None).unwrap();
+        let dec = load(&model, total, true);
+        let status0 = dec.elastic_status().expect("elastic status");
+        assert!(status0.elastic, "elastic must be on for this test");
+        assert_eq!(status0.slots_total, total);
+        assert_eq!(status0.slots_live, total);
+        let full_bytes = status0.total_bytes;
+        assert!(full_bytes > 0);
+        let pool_bytes = |dec: &RustDecoder| -> u64 {
+            let pool = dec.expert_pool.lock().unwrap();
+            pool.as_ref()
+                .map(|p| {
+                    if p.segment_live.len() == p.segments.len() {
+                        p.segments.iter().zip(p.segment_live.iter()).filter(|(_, &on)| on).map(|(s, _)| s.bytes).sum()
+                    } else {
+                        p.total_bytes
+                    }
+                })
+                .unwrap_or(0)
+        };
+        assert_eq!(pool_bytes(&dec), full_bytes);
+        // Decode a few tokens, shrink everything above the floor, decode more, grow back.
+        decode(&dec, &model, &prompt, 4, Some(&want.tokens)).unwrap();
+        let shrunk = dec.resize_expert_slots(1 << 62, 0, 1 << 40).expect("shrink");
+        assert!(shrunk.delta_bytes < 0, "shrink must free bytes: {:?}", shrunk.delta_bytes);
+        let live_after = dec.elastic_status().unwrap();
+        assert!(live_after.slots_live < total, "shrink must release slots ({} of {})", live_after.slots_live, total);
+        assert_eq!(pool_bytes(&dec), live_after.mapped_bytes);
+        eprintln!("elastic: shrink {} -> {} slots, delta {} bytes", total, live_after.slots_live, shrunk.delta_bytes);
+        let got = decode(&dec, &model, &prompt, 20, Some(&want.tokens)).unwrap();
+        let worst = got.logits.iter().zip(&want.logits).map(|(g, w)| relative_difference(g, w).0).fold(0f32, f32::max);
+        assert!(worst < 1e-3, "shrunk decode differs by {worst:.3e}");
+        // Grow back with a huge free figure: every byte comes back.
+        let grown = dec.resize_expert_slots(0, u64::MAX / 2, 0).expect("grow");
+        assert!(grown.delta_bytes > 0, "grow must take bytes: {:?}", grown.delta_bytes);
+        let back = dec.elastic_status().unwrap();
+        assert_eq!(back.slots_live, total, "grow-back must map every slot");
+        assert_eq!(back.mapped_bytes, full_bytes, "grow-back must restore every byte");
+        eprintln!("elastic: grow -> {} slots, delta {} bytes", back.slots_live, grown.delta_bytes);
+        let got2 = decode(&dec, &model, &prompt, 20, Some(&want.tokens)).unwrap();
+        let worst2 = got2.logits.iter().zip(&want.logits).map(|(g, w)| relative_difference(g, w).0).fold(0f32, f32::max);
+        assert!(worst2 < 1e-3, "grown-back decode differs by {worst2:.3e}");
+        // No slot lost: the pool shapes are the install shapes (checked by byte counts and
+        // by a second shrink/grow cycle landing on the same figures).
+        let shrunk2 = dec.resize_expert_slots(1 << 62, 0, 1 << 40).unwrap();
+        assert_eq!(shrunk2.delta_bytes, shrunk.delta_bytes);
+        let grown2 = dec.resize_expert_slots(0, u64::MAX / 2, 0).unwrap();
+        assert_eq!(grown2.delta_bytes, grown.delta_bytes);
+        crate::gpu_expert_cache::set_elastic_for_test(false);
+        crate::gpu_expert_cache::set_floor_for_test(crate::gpu_expert_cache::FLOOR_SLOTS);
+        crate::gpu_expert_cache::set_segment_bytes_for_test(crate::gpu_expert_cache::SEGMENT_BYTES);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Thousands of random resizes during a decode: the answer stays the host's, no slot
+    /// is lost, and a final grow-back restores the full pool byte for byte.
+    #[test]
+    fn elastic_thousands_of_random_resizes_keep_the_answer() {
+        let _g = crate::gpu_expert_cache::test_lock();
+        crate::gpu_expert_cache::set_elastic_for_test(true);
+        crate::gpu_expert_cache::set_floor_for_test(2);
+        crate::gpu_expert_cache::set_segment_bytes_for_test(1);
+        let dir = scratch("elastic-random");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x77bb_ccdd_u64);
+        let model = GgufModel::load(gguf.to_str().unwrap(), 128, 1, 2).unwrap();
+        let total = model.config().layers * EXPERTS;
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let prompt: Vec<i64> = (0..6).map(|i| (i * 11 + 5) % 60).collect();
+        let want = decode(&host, &model, &prompt, 30, None).unwrap();
+        let dec = load(&model, total, true);
+        let full = dec.elastic_status().unwrap().total_bytes;
+        let mut state = 0x1234_5678_9abc_def0u64;
+        let mut rand = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let stride = model.table_stride();
+        let table: Vec<i64> = (0..stride as i64).collect();
+        let mut key = vec![0u16; model.key_buffer_len().unwrap()];
+        let mut value = vec![0u16; model.value_buffer_len().unwrap()];
+        let rows = prompt.len();
+        let tables: Vec<i64> = (0..rows).flat_map(|_| table.iter().copied()).collect();
+        let lengths: Vec<i64> = (1..=rows as i64).collect();
+        dec.forward(&prompt, &lengths, &tables, &mut key, &mut value, &[rows - 1], false).unwrap();
+        let mut worst = 0f32;
+        for step in 0..29 {
+            // Random resize between steps: shrink to a random reserve or grow back.
+            match rand() % 3 {
+                0 => {
+                    let _ = dec.resize_expert_slots(1 << 62, 0, 1 << 40);
+                }
+                1 => {
+                    let _ = dec.resize_expert_slots(0, u64::MAX / 2, 0);
+                }
+                _ => {
+                    let target = (rand() % 4) * (1 << 20);
+                    let _ = dec.resize_expert_slots(target, (rand() % 8) * (1 << 20), (target >> 20) as u64);
+                }
+            }
+            let token = want.tokens[step];
+            let length = (rows + step + 1) as i64;
+            let got = dec.forward(&[token], &[length], &table, &mut key, &mut value, &[0], false).unwrap();
+            let (d, _) = relative_difference(&got, &want.logits[step + 1]);
+            worst = worst.max(d);
+            assert!(d < 1e-3, "step {step} after random resizes differs by {d:.3e}");
+        }
+        dec.resize_expert_slots(0, u64::MAX / 2, 0).unwrap();
+        let back = dec.elastic_status().unwrap();
+        assert_eq!(back.slots_live, total);
+        assert_eq!(back.mapped_bytes, full, "a final grow-back must restore every byte");
+        eprintln!("elastic-random: worst difference {worst:.3e} over 30 steps with random resizes");
+        crate::gpu_expert_cache::set_elastic_for_test(false);
+        crate::gpu_expert_cache::set_floor_for_test(crate::gpu_expert_cache::FLOOR_SLOTS);
+        crate::gpu_expert_cache::set_segment_bytes_for_test(crate::gpu_expert_cache::SEGMENT_BYTES);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The refusals of docs/vram-elastic.md, on the decoder directly: elastic off, and a
+    /// model without a slot pool.
+    #[test]
+    fn elastic_refuses_when_off_and_without_a_pool() {
+        let _g = crate::gpu_expert_cache::test_lock();
+        let dir = scratch("elastic-off");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 7);
+        let model = GgufModel::load(gguf.to_str().unwrap(), 128, 1, 2).unwrap();
+        // Elastic off (the default): the pool exists but never releases.
+        crate::gpu_expert_cache::set_elastic_for_test(false);
+        let dec = load(&model, model.config().layers * EXPERTS, true);
+        let refused = dec.resize_expert_slots(1 << 40, 0, 1024).unwrap_err();
+        assert_eq!(refused.status, 400);
+        assert!(refused.message.contains("--vram-elastic"), "{}", refused.message);
+        // No pool (0 slots): nothing to give back.
+        crate::gpu_expert_cache::set_elastic_for_test(true);
+        let dec0 = load(&model, 0, true);
+        assert!(dec0.elastic_status().is_none(), "a pool-less model reports no elastic status");
+        let refused0 = dec0.resize_expert_slots(1 << 40, 0, 1024).unwrap_err();
+        assert_eq!(refused0.status, 400);
+        assert!(refused0.message.contains("no hot-expert slot pool"), "{}", refused0.message);
+        crate::gpu_expert_cache::set_elastic_for_test(false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// After every token of a randomised decode, the policy, the layer table entries themselves
     /// (read back from the device buffers, not `slot_of`), the pool and the answers agree.
     /// Staged promotions that finish late (the stager is still packing when the next token

@@ -33,7 +33,7 @@ mod elastic;
 mod metrics;
 mod switch;
 
-pub use elastic::{floor_slots, plan_grow, plan_shrink, segments_for, Segment, FLOOR_SLOTS, SEGMENT_BYTES};
+pub use elastic::{floor_slots, plan_grow, plan_shrink, segment_bytes, segments_for, set_floor_for_test, set_segment_bytes_for_test, Segment, FLOOR_SLOTS, SEGMENT_BYTES};
 
 pub use metrics::{render_metrics, snapshot, status_json, Snapshot};
 pub use policy::{ExpertKey, Policy, PolicyConfig, Promotion, SlotOf, Stats};
