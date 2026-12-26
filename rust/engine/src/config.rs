@@ -671,6 +671,9 @@ pub struct ModelConfig {
     pub value_scale: f32,
     /// Gemma 4 / Gemma 3n extensions (per-layer embeddings, layer scalars, AltUp ...).
     pub gemma: Option<GemmaConfig>,
+    /// `false` for the non-causal decision graphs (`<arch>.attention.causal = false`): llama.cpp reads
+    /// the whole prompt in one pass with bidirectional attention (see `rust_decoder::decision_pass`).
+    pub causal: bool,
 }
 
 /// Features of the Gemma 4 and Gemma 3n text models beyond the common decoder.
@@ -1467,6 +1470,7 @@ impl ModelConfig {
             value_norm: matches!(a, "gemma4" | "gemma3n"),
             value_scale: float(meta, a, "attention.value_scale").unwrap_or(1.0),
             gemma: gemma_cfg,
+            causal: key(meta, a, "attention.causal").and_then(Value::as_bool).unwrap_or(true),
         };
         if cfg.num_loops > 1 {
             if !cfg.uniform_geometry() {
@@ -1652,7 +1656,7 @@ fn parse_geometry(
             g.value_dim = geoms[source].value_dim;
             g.kv_source = Some(source);
         }
-        if g.heads == 0 || g.kv_heads == 0 || g.head_dim == 0 || g.value_dim == 0 || !g.heads.is_multiple_of(g.kv_heads) {
+        if g.heads == 0 || g.head_dim == 0 || g.value_dim == 0 || (g.kv_heads != 0 && !g.heads.is_multiple_of(g.kv_heads)) {
             return Err(format!(
                 "{arch}: layer {l} has invalid attention geometry ({} heads, {} KV heads, key {}, value {})",
                 g.heads, g.kv_heads, g.head_dim, g.value_dim
@@ -1874,7 +1878,8 @@ fn parse_moe(mapping: &MappedGguf, arch: &str, ff: usize, layers: usize) -> Resu
     // Mixtral-style (llama arch) models always renormalise; others say so in the metadata.
     let normalize = key(meta, arch, "expert_weights_norm")
         .and_then(Value::as_bool)
-        .unwrap_or(matches!(arch, "llama" | "mistral" | "granitemoe" | "gpt-oss" | "inkling2" | "inkling2_loop")); // gpt-oss: softmax over the selected logits
+        // llama.cpp hardcodes norm_w=true for the qwen3vlmoe graph (also used by clef-omni, aliased to qwen3moe)
+        .unwrap_or(matches!(arch, "llama" | "mistral" | "granitemoe" | "gpt-oss" | "inkling2" | "inkling2_loop" | "qwen3moe")); // gpt-oss: softmax over the selected logits
     let weight_norm_p = if arch == "dbrx" {
         float(meta, arch, "expert_weights_norm_p")
     } else {
@@ -2103,6 +2108,7 @@ pub(crate) mod tests_support {
             value_norm: false,
             value_scale: 1.0,
             gemma: None,
+            causal: true,
             hybrid: Default::default(),
         }
     }

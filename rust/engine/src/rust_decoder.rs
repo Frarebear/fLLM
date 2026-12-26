@@ -37,6 +37,8 @@ mod minimax3;
 mod qwen4;
 mod state_api;
 mod zamba;
+pub(crate) mod decision_attn;
+pub(crate) mod decision_pass;
 pub use state_api::{CachedSequenceSnapshot, LayerStateSnapshot, RecurrentState, SequenceSnapshot, VerifySnapshot, state_tier_enabled};
 
 /// Learned scale (and, for LayerNorm, shift) of one normalisation.
@@ -2388,7 +2390,7 @@ fn grouped_rms(x: &mut [f32], weight: &[f32], eps: f32, groups: usize) {
         x.chunks_exact_mut(weight.len()).for_each(one);
     }
 }
-fn layer_norm(x: &mut [f32], weight: &[f32], bias: Option<&[f32]>, eps: f32) {
+pub(crate) fn layer_norm(x: &mut [f32], weight: &[f32], bias: Option<&[f32]>, eps: f32) {
     let one = |row: &mut [f32]| {
         let mean = row.iter().sum::<f32>() / row.len() as f32;
         let var = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / row.len() as f32;
@@ -2487,6 +2489,13 @@ fn persimmon_qkv(
 fn gelu_tanh(x: f32) -> f32 {
     0.5 * x * (1.0 + (0.797_884_6 * (x + 0.044_715 * x * x * x)).tanh())
 }
+pub(crate) fn gelu_erf_pub(x: f32) -> f32 {
+    gelu_erf(x)
+}
+pub(crate) fn gelu_tanh_pub(x: f32) -> f32 {
+    gelu_tanh(x)
+}
+
 fn gelu_erf(x: f32) -> f32 {
     0.5 * x * (1.0 + erf(x * std::f32::consts::FRAC_1_SQRT_2))
 }
@@ -2708,6 +2717,29 @@ impl RustDecoder {
             Some(pool) if rows >= PREFILL_ROWS => pool,
             _ => &self.pool,
         }
+    }
+
+    /// The pool a whole-prompt decision pass runs on: a prompt is a prefill-shaped
+    /// batch, so it takes the prefill pool when there is one. The pass used to run
+    /// on the worker thread outside every pool, where `Linear::forward` and the
+    /// attention collectors read the global rayon pool (every core) whatever
+    /// `--threads` said; installing this pool around the pass is what makes the
+    /// thread choice hold for decision models too.
+    pub(crate) fn decision_pool(&self, rows: usize) -> &rayon::ThreadPool {
+        self.pool_for(rows.max(PREFILL_ROWS))
+    }
+
+    /// The thread ids of this decoder pool's workers (test hook for the
+    /// thread-limit tests): runs `f` broadcast on the pool and collects the ids.
+    #[cfg(test)]
+    pub(crate) fn decision_pool_workers(&self) -> std::collections::HashSet<std::thread::ThreadId> {
+        let seen = std::sync::Mutex::new(std::collections::HashSet::new());
+        self.decision_pool(PREFILL_ROWS).install(|| {
+            self.decision_pool(PREFILL_ROWS).broadcast(|_| {
+                seen.lock().unwrap_or_else(|e| e.into_inner()).insert(std::thread::current().id());
+            });
+        });
+        seen.into_inner().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn load(model: &GgufModel, device: &str) -> Result<Self, String> {
@@ -14526,6 +14558,11 @@ impl RustDecoder {
         }
         self.record_layer_tap_host(layer_idx, &host_x, rows);
         Ok(())
+    }
+
+    /// Whether this decoder has a device backend attached (the CPU decision pass then reports it).
+    pub fn backend_is_some(&self) -> bool {
+        self.backend.is_some()
     }
 
     pub(crate) fn embed_tokens(&self, ids: &[i64]) -> Result<Vec<f32>, String> {

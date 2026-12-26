@@ -66,16 +66,30 @@ where
         pointer: output.as_mut_ptr(),
         len: output.len(),
     };
+    // Guided claims like `row_panels_impl`: one panel per atomic RMW made
+    // the shared counter line a measurable part of a wide projection (the
+    // 151936-row head at batch one claimed 18992 panels). A worker takes up
+    // to `DECODE_CLAIM_ROWS` rows while plenty of work remains and shrinks
+    // towards the tail, so balance on hybrid pools is unchanged.
+    let workers = rayon::current_num_threads().max(1);
+    let max_panels = (DECODE_CLAIM_ROWS / size).max(1);
     dispatch_workers(scoped, || {
         let mut state = init();
         loop {
-            let index = next.fetch_add(1, Ordering::Relaxed);
+            let seen = next.load(Ordering::Relaxed);
+            if seen >= count {
+                break;
+            }
+            let take = ((count - seen) / (workers * GUIDE)).clamp(1, max_panels);
+            let index = next.fetch_add(take, Ordering::Relaxed);
             if index >= count {
                 break;
             }
-            // Atomic ownership proves this panel cannot overlap another worker.
-            unsafe {
-                buffer.panel(index, size, &mut state, &body);
+            // Atomic ownership proves these panels cannot overlap another worker.
+            for panel_index in index..(index + take).min(count) {
+                unsafe {
+                    buffer.panel(panel_index, size, &mut state, &body);
+                }
             }
         }
     });

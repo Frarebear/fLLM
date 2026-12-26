@@ -252,6 +252,10 @@ pub struct SessionConfig {
     pub input_audio_format: Option<AudioFormat>,
     pub output_audio_format: Option<AudioFormat>,
     pub input_transcription_model: Option<String>,
+    /// Forced transcription language code/name (`audio.input.transcription.language`).
+    pub input_transcription_language: Option<String>,
+    /// Transcription prompt/context text (`audio.input.transcription.prompt`).
+    pub input_transcription_prompt: Option<String>,
     pub turn_detection: Option<TurnDetection>,
     pub tools: Vec<ToolDef>,
     pub tool_choice: Option<serde_json::Value>,
@@ -282,6 +286,8 @@ impl Default for SessionConfig {
             input_audio_format: Some(AudioFormat::Pcm),
             output_audio_format: Some(AudioFormat::Pcm),
             input_transcription_model: None,
+            input_transcription_language: None,
+            input_transcription_prompt: None,
             turn_detection: Some(TurnDetection::default()),
             tools: Vec::new(),
             tool_choice: None,
@@ -484,9 +490,37 @@ impl SessionConfig {
                         if let Some(tr) = inp.get("transcription") {
                             if tr.is_null() {
                                 self.input_transcription_model = None;
+                                self.input_transcription_language = None;
+                                self.input_transcription_prompt = None;
                             } else {
-                                self.input_transcription_model =
-                                    tr.get("model").and_then(|m| m.as_str()).map(|s| s.to_string());
+                                let tro = tr.as_object().ok_or_else(|| Error("audio.input.transcription must be an object".into()))?;
+                                for key in tro.keys() {
+                                    if !["model", "language", "prompt"].contains(&key.as_str()) {
+                                        return err(format!("unknown audio.input.transcription field {key:?}"));
+                                    }
+                                }
+                                if tr.get("model").is_some() {
+                                    self.input_transcription_model =
+                                        tr.get("model").and_then(|m| m.as_str()).map(|s| s.to_string());
+                                }
+                                if let Some(lang) = tr.get("language") {
+                                    if lang.is_null() {
+                                        self.input_transcription_language = None;
+                                    } else if let Some(s) = lang.as_str() {
+                                        self.input_transcription_language = Some(s.to_string());
+                                    } else {
+                                        return Err(Error("audio.input.transcription.language must be a string".into()));
+                                    }
+                                }
+                                if let Some(pr) = tr.get("prompt") {
+                                    if pr.is_null() {
+                                        self.input_transcription_prompt = None;
+                                    } else if let Some(s) = pr.as_str() {
+                                        self.input_transcription_prompt = Some(s.to_string());
+                                    } else {
+                                        return Err(Error("audio.input.transcription.prompt must be a string".into()));
+                                    }
+                                }
                             }
                         }
                     }
@@ -580,8 +614,18 @@ impl SessionConfig {
         if let Some(td) = &self.turn_detection {
             audio_in.insert("turn_detection".into(), td.to_wire());
         }
-        if let Some(m) = &self.input_transcription_model {
-            audio_in.insert("transcription".into(), serde_json::json!({"model": m}));
+        if self.input_transcription_model.is_some() || self.input_transcription_language.is_some() || self.input_transcription_prompt.is_some() {
+            let mut tr = serde_json::Map::new();
+            if let Some(m) = &self.input_transcription_model {
+                tr.insert("model".into(), s(m));
+            }
+            if let Some(l) = &self.input_transcription_language {
+                tr.insert("language".into(), s(l));
+            }
+            if let Some(p) = &self.input_transcription_prompt {
+                tr.insert("prompt".into(), s(p));
+            }
+            audio_in.insert("transcription".into(), serde_json::Value::Object(tr));
         }
         let mut audio_out = serde_json::Map::new();
         if let Some(f) = self.output_audio_format {
@@ -2207,18 +2251,23 @@ impl<S: SpeechToText, L: LanguageModel, T: TextToSpeech> RealtimeSession<S, L, T
                 ],
             ));
         }
+        if transcript.is_empty() {
+            // Speech that contains nothing ends the turn without an answer. A client that asked for
+            // one together with the commit (push to talk) is told, or it would wait for ever.
+            if self.waiting_create.take().is_some() {
+                out.push(self.error_event("input_audio_empty", "the committed audio holds no speech, so there is nothing to answer"));
+            }
+            if self.phase == Phase::Speculating {
+                self.cancel_speculation();
+            }
+            return out;
+        }
         if let Some(answer) = self.start_waiting_create() {
             out.extend(answer);
             return out;
         }
         let td = self.config.turn_detection.clone().unwrap_or_default();
         let create = self.turn_detection_on() && td.create_response;
-        if transcript.is_empty() {
-            if self.phase == Phase::Speculating {
-                self.cancel_speculation();
-            }
-            return out;
-        }
         if self.phase == Phase::Speculating {
             if transcript == self.spec_key {
                 self.guess_job = None;
@@ -4424,6 +4473,31 @@ mod old_tests {
             assert!(kinds(&events).contains(&"error"));
             assert_eq!(kinds(&events).contains(&"response.created"), !cancel, "{events:?}");
         }
+    }
+
+    #[test]
+    fn push_to_talk_with_an_empty_transcript_gets_no_answer() {
+        let mut s = sess(SessionConfig { turn_detection: None, ..Default::default() });
+        s.push_client_audio(&vec![0.1f32; 24_000]);
+        s.handle_client_event(ClientEvent::InputAudioCommit);
+        let job = *s.stt.started.last().unwrap();
+        s.handle_client_event(ClientEvent::ResponseCreate { response: None });
+        // The recogniser finishes with no text at all.
+        let events = s.deliver_finished(job);
+        let seen = kinds(&events);
+        assert!(seen.contains(&"input_audio_buffer.committed"), "{seen:?}");
+        assert!(!seen.contains(&"response.created"), "no answer to nothing: {seen:?}");
+        assert!(seen.contains(&"error"), "the client that asked for an answer must hear why none comes: {seen:?}");
+        assert!(!s.is_responding());
+        // And the session is usable again: a following turn answers.
+        s.push_client_audio(&vec![0.1f32; 24_000]);
+        s.handle_client_event(ClientEvent::InputAudioCommit);
+        let job = *s.stt.started.last().unwrap();
+        s.deliver_stt_delta(job, "hi");
+        let events = s.deliver_finished(job);
+        assert!(!kinds(&events).contains(&"response.created"), "manual mode waits for an explicit create: {:?}", kinds(&events));
+        let ev = s.handle_client_event(ClientEvent::ResponseCreate { response: None });
+        assert!(kinds(&ev).contains(&"response.created"), "{ev:?}");
     }
 
     #[test]

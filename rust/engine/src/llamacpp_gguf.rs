@@ -2,6 +2,7 @@
 //! shares every payload: a fused matrix is read as the row ranges it was stacked from.
 use fllm_gguf_probe::MappedGguf;
 use serde_json::Value;
+use std::sync::Arc;
 
 fn dims<'a>(mapping: &'a MappedGguf, name: &str) -> Option<&'a [u64]> {
     mapping.index().tensors.iter().find(|t| t.name == name).map(|t| t.dimensions.as_slice())
@@ -52,10 +53,10 @@ fn lfm2(mapping: MappedGguf, arch: &str) -> Result<MappedGguf, String> {
         Some(v) => vec![v.as_u64().unwrap_or(0); layers],
         None => return Err(format!("missing {kv_key}")),
     };
-    let heads = kv.iter().copied().max().filter(|h| *h > 0).ok_or("LFM2 without attention layers")?;
-    if kv.iter().any(|h| *h != 0 && *h != heads) {
-        return Err("LFM2 layers with different numbers of KV heads are not supported".into());
-    }
+    // The scalar KV-head count describes layer 0 for this program's `ModelConfig`; per-layer geometry
+    // comes from `attention.head_count_kv` as an array (see `config.rs::parse_geometry`), so the
+    // per-layer values are kept. Layers with 0 KV heads are the ShortConv layers.
+    let _ = kv.iter().copied().max().filter(|h| *h > 0).ok_or("LFM2 without attention layers")?;
     let mut renames = Vec::new();
     for tensor in &mapping.index().tensors {
         for (from, to) in [(".shortconv.in_proj.", ".shortconv_in."), (".shortconv.out_proj.", ".shortconv_out."), (".shortconv.conv.", ".shortconv_conv.")] {
@@ -67,11 +68,21 @@ fn lfm2(mapping: MappedGguf, arch: &str) -> Result<MappedGguf, String> {
     if dims(&mapping, "output_norm.weight").is_none() && dims(&mapping, "token_embd_norm.weight").is_some() {
         renames.push(("token_embd_norm.weight".into(), "output_norm.weight".into()));
     }
-    Ok(mapping
+    let viewed = mapping
         .with_renamed_tensors(&renames)?
         .with_metadata_default(&format!("{arch}.shortconv.kernel"), Value::from(kernel))
-        .with_metadata_default(&format!("{arch}.shortconv.layer_flags"), kv.iter().map(|h| Value::Bool(*h == 0)).collect())
-        .with_metadata(&kv_key, Value::from(heads)))
+        .with_metadata_default(&format!("{arch}.shortconv.layer_flags"), kv.iter().map(|h| Value::Bool(*h == 0)).collect());
+    Ok(viewed)
+}
+
+/// The engine view of a borrowed mapping (same renames as `view`, for callers holding an `Arc`).
+pub(crate) fn view_ref(mapping: &Arc<MappedGguf>) -> MappedGguf {
+    let arch = mapping.index().metadata.get("general.architecture").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let owned = mapping.with_tensor_aliases(&[]).unwrap_or_else(|_| mapping.with_metadata("__view_probe__", Value::Null));
+    match arch.as_str() {
+        "lfm2" | "lfm2moe" => lfm2(owned, &arch).unwrap_or_else(|_| mapping.with_metadata("__view_probe__", Value::Null)),
+        _ => owned,
+    }
 }
 
 /// The engine view of `mapping`, whose architecture is already the canonical one.
@@ -156,7 +167,7 @@ mod tests {
         assert_eq!(dims(&view, "blk.0.shortconv_conv.weight"), Some(&[3, 8][..]));
         let metadata = &view.index().metadata;
         assert_eq!(metadata["lfm2.shortconv.layer_flags"], serde_json::json!([true, false]));
-        assert_eq!(metadata["lfm2.attention.head_count_kv"], 2);
+        assert_eq!(metadata["lfm2.attention.head_count_kv"], serde_json::json!([0, 2]), "per-layer KV heads are kept for the geometry parser");
         assert_eq!(metadata["lfm2.shortconv.kernel"], 3);
     }
 }

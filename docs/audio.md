@@ -190,19 +190,32 @@ items and token usage (with cached tokens). A cancelled answer ends
 cut ends `incomplete` (reason `max_output_tokens`); both close their
 output items as `incomplete`.
 
-Sound does not work on this route yet. No recogniser or voice is
-registered in the server binary, so a session that asks for sound gets a
-clear `error` event; text-only sessions (`output_modalities: ["text"]`)
-work completely with any text model. The plug-in surface
-(`AppState::register_voice` with `VoiceWorker` factories, in
-`rust/engine/src/server/api/realtime.rs`) is exercised by test doubles
-only. A worker returns from `start_*` at once and works on a thread of
-its own; a job whose thread ends without a result ends with an error.
+Speech input works when a recogniser is registered: `fllm-rs serve
+--asr-model ...` loads a Qwen3-ASR engine beside the chat model (its own
+runtime and worker, no listener) and registers it as the recogniser;
+when the main model is a recogniser itself it is registered directly.
+Sessions with speech in and text out then work completely: server VAD or
+push to talk, streamed transcript deltas, then the answer. The session's
+`audio.input.transcription.language` and `.prompt` are honoured; an
+unknown language is refused by name before any work starts. Speech that
+contains nothing (empty transcript) ends the turn without an answer.
+A `response.create` that waited for such a turn gets an `error` event
+(`input_audio_empty`).
+Spoken answers need a voice: `--tts-model` ([docs/tts.md](tts.md)).
+Without one a session that asks for sound gets the clear error below, and
+text-only sessions (`output_modalities: ["text"]`) work with any text
+model, with or without a recogniser loaded. The plug-in surface is
+`VoiceRegistry::register_recogniser` (speech input) and
+`register_voice_output` (speech output) in
+`rust/engine/src/server/api/realtime.rs`; the test-only
+`AppState::register_voice` builds both sides on it. A worker returns
+from `start_*` at once and works on a thread of its own; a job whose
+thread ends without a result ends with an error.
 Client messages keep their order: a `commit` or `session.update` sent
 behind a long append applies after all of its sound, and only
 `response.cancel` and `output_audio_buffer.clear` overtake it.
 `response.create` sent together with a `commit` (push to talk) starts
-the answer when the text of that turn is there. There are no `--asr-model` / `--tts-model` flags.
+the answer when the text of that turn is there.
 `serve` accepts `--realtime-max-sessions` (default 8),
 `--realtime-idle-timeout` (default 300 s) and `--realtime-write-timeout`
 (default 10 s).
@@ -235,7 +248,7 @@ id in `error.event_id`.
 
 Session fields: `type`, `model`, `output_modalities`, `instructions`,
 `voice`, `audio` (input/output format, turn detection, transcription
-model), `input_audio_format` / `output_audio_format` (old form),
+model, language and prompt), `input_audio_format` / `output_audio_format` (old form),
 `input_audio_transcription_model` (old form), `turn_detection` (old
 form), `tools`, `tool_choice`, `temperature`, `max_output_tokens`,
 `truncation`. Extensions: `cache_salt`, `speculative_turns`,
@@ -283,11 +296,7 @@ events.
 
 ## What does not exist yet
 
-- Sound on `/v1/realtime`: no recogniser or voice implementation is
-  registered in the server binary yet (separate work). The route
-  compiles and tests against scripted doubles that live only in tests,
-  and answers sessions that ask for sound with a clear `error` event.
 - Encoder streaming is exact for chunk multiples of the 1920-sample frame; arbitrary chunk boundaries follow the reference Mimi padding-cache behavior (documented in `codec`).
 - Real-weights encode matches the reference codes exactly on the LibriSpeech clip (704/704).
 - No microphone/speaker code (that is the desktop app's layer, `cpal`), no jitter buffer, no residual-echo suppressor in the AEC (filter output only, by design).
-- The Qwen3-TTS *talker* (text -> codes) is not in this crate; only the codec (codes <-> waveform) is.
+- The Qwen3-TTS *talker* (text -> codes) is part of the engine ([docs/tts.md](tts.md)); this crate has the codec (codes <-> waveform).

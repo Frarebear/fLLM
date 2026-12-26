@@ -13,6 +13,7 @@ use axum::{
     Json, Router,
 };
 mod api;
+pub use api::serve_speech_only;
 
 /// Realtime voice plug-in surface for future recogniser/voice implementations.
 pub use api::realtime::{SpecStats, VoiceFactory, VoiceImpl, VoiceRegistry, VoiceWorker, WorkerSink};
@@ -113,7 +114,7 @@ struct AppState {
     aliases: std::sync::RwLock<Vec<String>>,
     facts: ModelFacts,
     /// The decision head (`POST /v1/systemone`); the error says why a decision model cannot be served.
-    decision: Option<Result<decision::DecisionModel, String>>,
+    decision: Option<Result<Arc<decision::DecisionModel>, String>>,
     /// `false` while the server is starting or shutting down (`/ready`).
     ready: Arc<AtomicBool>,
     /// Fired by `POST /admin/exit`: the same graceful shutdown as SIGTERM (`http::serve`
@@ -164,18 +165,33 @@ struct AppState {
     /// The model has recurrent layers: only then are the share/boundary checkpoint hints computed (they are useless otherwise,
     /// and computing them re-renders and re-tokenizes the whole history per chat request).
     stateful: bool,
+    /// Qwen3-TTS checkpoint for `POST /v1/audio/speech`: `Some(Ok)` when the
+    /// server was started on a TTS directory, `Some(Err)` when it failed to
+    /// load (the route then answers 500 naming the reason), `None` otherwise.
+    tts: Option<Result<Arc<crate::tts::TtsModel>, String>>,
+    /// Concurrency gate of `/v1/audio/speech` (excess requests get 429).
+    tts_semaphore: Arc<tokio::sync::Semaphore>,
     /// Realtime session limits; see `api::realtime`.
     realtime: RealtimeOptions,
     /// Live realtime sessions and their latency/interruption counters; see `api::realtime`.
     pub(in crate::server) realtime_state: Arc<api::realtime::RealtimeState>,
     /// Registered recogniser/voice implementations for this server.
     pub(in crate::server) realtime_voice: Arc<std::sync::Mutex<api::realtime::VoiceRegistry>>,
+    /// The `--asr-model` sidecar engine (its own runtime, worker thread and
+    /// state, no listener of its own), when one was loaded beside the main
+    /// model. Transcription and realtime speech-to-text run on it while the
+    /// main model keeps serving chat; `None` without the flag.
+    pub(in crate::server) asr_state: Option<Arc<AppState>>,
     /// Live sampler for GET /v1/telemetry (lazy: no thread until the first poll).
     telemetry_sampler: Arc<crate::live_telemetry::Sampler>,
 }
 
 /// One row per requested position of every prompt, and the number of tokens the prompts shared.
 type HiddenStates = Result<(Vec<Vec<Vec<f32>>>, usize), String>;
+
+/// Result of one whole-prompt decision pass: hidden rows after the final norm,
+/// plus a recorded causal prefix when one was asked for.
+type DecisionHidden = Result<(Vec<f32>, Option<crate::rust_decoder::decision_pass::PrefixState>), String>;
 
 enum WorkerCommand {
     Submit {
@@ -220,6 +236,33 @@ enum WorkerCommand {
     Hidden {
         prompts: Vec<(Vec<i64>, Vec<usize>)>,
         output: tokio::sync::oneshot::Sender<HiddenStates>,
+    },
+    /// One whole prompt through the CPU decision pass (non-causal / span heads); no KV cache is touched.
+    DecisionPass {
+        kind: crate::rust_decoder::decision_pass::PassKind,
+        tokens: Vec<i64>,
+        scopes: Vec<i32>,
+        backbone_layers: usize,
+        prefix: Option<crate::rust_decoder::decision_pass::PrefixState>,
+        fill_rows: usize,
+        output: tokio::sync::oneshot::Sender<DecisionHidden>,
+    },
+    /// One whole prompt with granite-switch slots (causal), with the model's own weights.
+    DecisionPassSwitch {
+        tokens: Vec<i64>,
+        slots: Vec<usize>,
+        switch: std::sync::Arc<crate::server::decision::switch::SwitchWeights>,
+        prefix: Option<crate::rust_decoder::decision_pass::PrefixState>,
+        fill_rows: usize,
+        output: tokio::sync::oneshot::Sender<DecisionHidden>,
+    },
+    /// Logits of single hidden rows (byte offsets into the pass output) of a decision pass:
+    /// only those rows go through the LM head, the rest of the prompt is not multiplied
+    /// by the vocabulary.
+    DecisionLogitsRows {
+        hidden: Vec<f32>,
+        rows: Vec<usize>,
+        output: tokio::sync::oneshot::Sender<Result<Vec<f32>, String>>,
     },
     /// `GET /admin/prefix-cache`: what the prefix cache holds right now.
     Stats {
@@ -514,6 +557,16 @@ impl ReasoningRx {
     }
 }
 
+/// The `--asr-model` sidecar: a recogniser engine loaded beside the main
+/// model. Built by `serve.rs` (which owns device planning and therefore the
+/// memory reserve) and started by `serve` on its own worker thread.
+pub struct AsrEngineSpec {
+    pub runtime: InferenceRuntime,
+    pub tokenizer: TokenizerBundle,
+    pub facts: ModelFacts,
+    pub model_name: String,
+}
+
 pub struct ServerConfig {
     pub host: String,
     pub port: u16,
@@ -532,6 +585,8 @@ pub struct ServerConfig {
     pub reasoning_parser: Option<String>,
     /// Jump-forward decoding of grammar-constrained requests (`--no-jump-forward`, `FLLM_JUMP_FORWARD=off`).
     pub jump_forward: bool,
+    /// The opened GGUF mapping, kept for decision heads that Lexical rows need (CLEF).
+    pub mapping: Option<std::sync::Arc<fllm_gguf_probe::MappedGguf>>,
     /// Block-diffusion start defaults (`--diffusion-mode`, `--diffusion-max-passes`, `--diffusion-threshold`):
     /// a request field wins over them, the model defaults win over both being absent.
     pub diffusion_mode: Option<crate::diffusion_lm::DiffusionMode>,
@@ -539,8 +594,21 @@ pub struct ServerConfig {
     pub diffusion_threshold: Option<f32>,
     /// Directory of `POST /slots/{id}` save/restore/erase (`--slot-save-path`); `None`: the actions answer that they are off.
     pub slot_save_path: Option<std::path::PathBuf>,
+    /// A Qwen3-TTS checkpoint directory to serve `POST /v1/audio/speech` from
+    /// (`--tts-model`); `None` when the loaded model itself is not one.
+    pub tts_model_dir: Option<std::path::PathBuf>,
+    /// Codec threads for the TTS model (the serve `--threads` value).
+    pub tts_threads: usize,
+    /// Talker precision storage for the TTS checkpoint (`--tts-quant`).
+    pub tts_kind: crate::tts::talker::LinKind,
+    /// TTS checkpoint already loaded by the binary (so startup does not
+    /// load it twice); takes precedence over `tts_model_dir`.
+    pub tts_model_preloaded: Option<Arc<crate::tts::TtsModel>>,
     /// Realtime voice settings (recogniser/voice models, session limits); see `HttpOptions`.
     pub realtime: RealtimeOptions,
+    /// `--asr-model` sidecar engine; `None` (the default everywhere else)
+    /// leaves every route exactly as it was.
+    pub asr_engine: Option<AsrEngineSpec>,
 }
 
 /// Settings of the `/v1/realtime` route.
@@ -581,7 +649,20 @@ struct Built {
     jump_forward: Option<Arc<crate::structured::JumpForward>>,
 }
 
-fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerConfig) -> Result<Built, String> {
+/// One engine's HTTP state (main model or `--asr-model` sidecar) without a
+/// router: the sidecar runs on this state and its worker channel alone.
+/// `config` is consumed; the caller keeps clones of the few fields the
+/// router still needs (`http` limits).
+/// What one engine's state build hands back: the state, its worker channel,
+/// its metrics and the jump-forward table for its runtime.
+type BuiltState = (Arc<AppState>, std_mpsc::Receiver<WorkerCommand>, Arc<Metrics>, Option<Arc<crate::structured::JumpForward>>);
+
+fn build_state(
+    runtime: &InferenceRuntime,
+    tokenizer: TokenizerBundle,
+    config: ServerConfig,
+    asr_state: Option<Arc<AppState>>,
+) -> Result<BuiltState, String> {
     validate_chat_template(runtime.model.chat_template())?;
     let chat_template = normalize_chat_template(runtime.model.chat_template());
     let tool_chat_template = normalize_chat_template(runtime.model.tool_chat_template());
@@ -660,7 +741,7 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
     );
     let http_context = http::HttpContext::new(config.http.clone());
     let ready = Arc::new(AtomicBool::new(false));
-    let decision = config.facts.decision.as_ref().map(|spec| decision::DecisionModel::new(spec, &tokenizer));
+    let decision = config.facts.decision.as_ref().map(|spec| decision::DecisionModel::new(spec, &tokenizer, config.mapping.clone()).map(Arc::new));
     match &decision {
         Some(Ok(model)) => println!("[fllm] decision model ({}): POST /v1/systemone", model.type_name()),
         Some(Err(message)) => println!("[fllm] warning: {message}"),
@@ -723,11 +804,33 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
         diffusion_threshold: config.diffusion_threshold,
         slot_save_path: config.slot_save_path.clone(),
         stateful: runtime.model.is_stateful(),
+        tts: match &config.tts_model_preloaded {
+            Some(m) => Some(Ok(m.clone())),
+            None => {
+                let dir = config.tts_model_dir.clone();
+                dir.as_ref().map(|d| api::speech::load_for_state(d, config.tts_threads.max(1), config.tts_kind))
+            }
+        },
+        tts_semaphore: Arc::new(tokio::sync::Semaphore::new(api::speech::concurrency())),
         realtime: config.realtime.clone(),
         realtime_state: Arc::new(api::realtime::RealtimeState::new(config.realtime.max_sessions)),
         realtime_voice: Arc::new(std::sync::Mutex::new(api::realtime::VoiceRegistry::default())),
+        asr_state,
         telemetry_sampler: crate::live_telemetry::sampler(),
     });
+    Ok((state, worker_rx, server_metrics, jump_forward))
+}
+
+fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerConfig, asr_state: Option<Arc<AppState>>) -> Result<Built, String> {
+    let max_body_bytes = config.http.max_body_bytes;
+    let (state, worker_rx, server_metrics, jump_forward) = build_state(runtime, tokenizer, config, asr_state)?;
+    let http_context = state.http.clone();
+    // The realtime voice output speaks with the same checkpoint (and
+    // the same concurrency semaphore) as /v1/audio/speech.
+    if let Some(Ok(model)) = &state.tts {
+        let factory = crate::tts::realtime::tts_voice_factory(model.clone(), state.tts_semaphore.clone());
+        security::lock(&state.realtime_voice).register_voice_output(factory);
+    }
     let upload_limit = api::batches::max_upload_bytes();
     // the provider list follows the model FastFlowLM runs on an AMD NPU
     api::amd_npu::install();
@@ -918,6 +1021,7 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
             "/v1/audio/translations",
             post(api::audio::translations).layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
         )
+        .route("/v1/audio/speech", post(api::speech::speech))
         .route("/api/embed", post(api::ollama_extra::embed))
         .route("/api/embeddings", post(embeddings))
         .route("/api/show", post(api::ollama_extra::show))
@@ -948,7 +1052,7 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
         .route("/info", get(api::tgi::info))
         .route("/get_model_info", get(sglang_model_info))
         .route("/get_server_info", get(sglang_server_info))
-        .layer(DefaultBodyLimit::max(config.http.max_body_bytes))
+        .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(axum::middleware::from_fn_with_state(server_metrics.observability.clone(), crate::metrics::observe))
         .layer(axum::middleware::from_fn_with_state(http_context, http::layer))
         .with_state(state.clone());
@@ -965,7 +1069,7 @@ pub(crate) fn http_worker_threads(aux: Option<&[usize]>) -> Option<usize> {
 pub fn serve(
     mut runtime: InferenceRuntime,
     tokenizer: TokenizerBundle,
-    config: ServerConfig,
+    mut config: ServerConfig,
 ) -> Result<(), String> {
     // this thread drives the step work loop below, so it never takes the aux set: its share of a step
     // would compute on an aux core. Only the HTTP runtime thread (spawned below) takes it.
@@ -978,8 +1082,62 @@ pub fn serve(
         Err(error) => tracing::warn!("warm-up skipped: {error}"),
     }
     runtime.set_slot_dir(config.slot_save_path.clone());
-    let Built { state, router, worker_rx, metrics, jump_forward } = build(&runtime, tokenizer, config)?;
+    // The `--asr-model` sidecar: its own state and worker thread, started
+    // before the main build so the main state can hold it. It stops when
+    // the main state drops (its worker channel then disconnects) and is
+    // joined below, after the HTTP side ended.
+    let mut asr_worker: Option<std::thread::JoinHandle<Result<(), String>>> = None;
+    let asr_state: Option<Arc<AppState>> = match config.asr_engine.take() {
+        Some(spec) => {
+            let side_config = ServerConfig {
+                host: config.host.clone(),
+                port: config.port,
+                model_name: spec.model_name.clone(),
+                http: config.http.clone(),
+                facts: spec.facts,
+                default_temperature: None,
+                default_top_p: None,
+                default_top_k: None,
+                sampling_defaults: Default::default(),
+                tool_parser: None,
+                reasoning_parser: None,
+                jump_forward: false,
+                diffusion_mode: None,
+                diffusion_max_passes: None,
+                diffusion_threshold: None,
+                slot_save_path: None,
+                realtime: config.realtime.clone(),
+                asr_engine: None,
+                mapping: None,
+                tts_model_dir: None,
+                tts_threads: 1,
+                tts_kind: crate::tts::talker::LinKind::Bf16,
+                tts_model_preloaded: None,
+            };
+            let (side_state, side_rx, side_metrics, side_jump) = build_state(&spec.runtime, spec.tokenizer, side_config, None)?;
+            let mut side_runtime = spec.runtime;
+            side_runtime.set_jump_forward(side_jump);
+            side_state.ready.store(true, Ordering::Relaxed);
+            let handle = thread::Builder::new()
+                .name("fllm-asr-worker".into())
+                .spawn(move || run_worker_loop(side_runtime, side_rx, side_metrics))
+                .map_err(|e| format!("cannot start ASR worker thread: {e}"))?;
+            asr_worker = Some(handle);
+            tracing::info!("ASR sidecar engine '{}' loaded (context {}, own worker thread)", side_state.model_name, side_state.max_context);
+            Some(side_state)
+        }
+        None => None,
+    };
+    let Built { state, router, worker_rx, metrics, jump_forward } = build(&runtime, tokenizer, config, asr_state.clone())?;
     runtime.set_jump_forward(jump_forward);
+    // Realtime speech input: the sidecar when there is one, else the main model when it is a
+    // recogniser itself.
+    if let Some(engine) = state.asr_engine_state() {
+        state.register_recogniser(api::realtime::asr_voice_factory(&engine));
+    }
+    // The sidecar state now lives in the main state; this local clone must go, or the sidecar worker can never see its
+    // channel close at shutdown and the join below would wait forever.
+    drop(asr_state);
     let ready = state.ready.clone();
     let exit_signal = state.exit_signal.clone();
     let context = state.http.clone();
@@ -1050,8 +1208,18 @@ pub fn serve(
     let http_result = http_thread
         .join()
         .map_err(|_| "HTTP runtime thread panicked".to_owned())?;
+    // The router is gone with the HTTP side, so the main state (and with it
+    // the sidecar state) dropped: the sidecar worker sees its channel close
+    // after its in-flight generation and ends here.
+    let asr_result = match asr_worker {
+        Some(handle) => Some(handle.join().map_err(|_| "ASR worker thread panicked".to_owned())?),
+        None => None,
+    };
     worker_result?;
     http_result?;
+    if let Some(result) = asr_result {
+        result?;
+    }
     Ok(())
 }
 
@@ -1067,6 +1235,97 @@ fn open_browser(url: &str) {
     if result.is_err() {
         println!("Open {url} in your browser.");
     }
+}
+
+/// Speech-only server over the normal HTTP layer: a Qwen3-TTS checkpoint
+/// as `--model` has no text model behind it, so the chat router cannot be
+/// built; this serves `/v1/audio/speech` plus health/models/metrics on
+/// the same `HttpContext` (API keys, CORS, body limit, timeouts), the
+/// same bind rule (a public address without a key is refused by
+/// `listen_address` callers via the warning below and the auth check in
+/// the layer), graceful shutdown and the metrics middleware as the main
+/// server. A checkpoint that failed to load never reaches here (the
+/// caller aborts startup with the load error).
+pub fn serve_tts_only(model: Arc<crate::tts::TtsModel>, model_name: String, host: String, port: u16, http: crate::server::options::HttpOptions, _threads: usize) -> Result<(), String> {
+    let address = listen_address(&host, port)?;
+    let context = http::HttpContext::new(http);
+    if !context.security.auth_required() && !address.ip().is_loopback() {
+        return Err(format!("refusing to listen on {address} without an API key: start with --api-key (or bind 127.0.0.1)"));
+    }
+    use api::speech::TtsOnlyState;
+    let ready = Arc::new(AtomicBool::new(false));
+    let state = Arc::new(TtsOnlyState {
+        tts: Some(Ok(model)),
+        tts_semaphore: Arc::new(tokio::sync::Semaphore::new(api::speech::concurrency())),
+        model_name: model_name.clone(),
+        ready: ready.clone(),
+    });
+    let observability = Arc::new(crate::metrics::Metrics::new());
+    observability.set_model_name(&model_name);
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/ready", get({
+            let st = state.clone();
+            move || {
+                let st = st.clone();
+                async move {
+                    let ok = st.ready.load(Ordering::Relaxed);
+                    let status = if ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
+                    (status, Json(json!({"status": if ok { "ready" } else { "not_ready" }, "model": st.model_name}))).into_response()
+                }
+            }
+        }))
+        .route("/v1/models", get({
+            let st = state.clone();
+            move || {
+                let st = st.clone();
+                async move {
+                    Json(json!({
+                        "object": "list",
+                        "data": [{"id": st.model_name, "object": "model", "created": unix_now(), "owned_by": "fllm", "root": st.model_name, "parent": null}]
+                    }))
+                }
+            }
+        }))
+        .route("/metrics", get({
+            let m = observability.clone();
+            move || {
+                let m = m.clone();
+                async move { m.render() }
+            }
+        }))
+        .route("/v1/telemetry", get(|| async {
+            Json(crate::live_telemetry::snapshot_json(
+                &crate::live_telemetry::empty_sample("speech-only server: no text engine metrics"),
+                std::time::Duration::ZERO,
+                &serde_json::Map::from_iter([("engine".to_string(), json!("fllm")), ("speech_only".to_string(), json!(true))]),
+            ))
+        }))
+        .route("/v1/audio/speech", post(api::speech::speech_tts_only))
+        .layer(DefaultBodyLimit::max(context.options.max_body_bytes))
+        .layer(axum::middleware::from_fn_with_state(observability.clone(), crate::metrics::observe))
+        .layer(axum::middleware::from_fn_with_state(context.clone(), http::layer))
+        .with_state(state);
+    // The speech handler reads its state through `speech_tts_only`, a thin
+    // adapter for this state shape; the handler itself is shared.
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| format!("cannot start HTTP runtime: {e}"))?;
+    let tls = context.options.tls_cert.is_some();
+    runtime.block_on(async move {
+        let listener = tokio::net::TcpListener::bind(address).await.map_err(|e| format!("cannot bind HTTP listener: {e}"))?;
+        println!("{}", crate::version::long_version());
+        println!("fllm-rs listening on http{}://{address} (speech only: Qwen3-TTS)", if tls { "s" } else { "" });
+        ready.store(true, Ordering::Relaxed);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let http_ctx = context.clone();
+        let serve_fut = http::serve(listener, app, http_ctx, ready.clone(), shutdown_signal(shutdown_rx, Arc::new(tokio::sync::Notify::new()), Arc::new(api::realtime::RealtimeState::new(8))));
+        tokio::select! {
+            r = serve_fut => r.map_err(|e| e.to_string()),
+            _ = tokio::signal::ctrl_c() => {
+                let _ = shutdown_tx.send(());
+                Ok(())
+            }
+        }
+    })
 }
 
 /// --host as an address: IPv4, IPv6 (with or without brackets) or a name that resolves to one.
@@ -1148,6 +1407,18 @@ fn record_panic(metrics: &Metrics, what: &str, payload: &(dyn std::any::Any + Se
     metrics.worker_panics.fetch_add(1, Ordering::Relaxed);
     tracing::error!(error_id = %id, "panic while {what}: {}", panic_message(payload));
     format!("internal error while {what} (error id {id}); the failure was logged by the server")
+}
+
+
+/// Log once that a device build runs this decision pass on the CPU (the whole-prompt
+/// non-causal kernels have no device path).
+fn log_decision_cpu_once(runtime: &InferenceRuntime) {
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    if runtime.decision_runs_on_cpu() {
+        LOGGED.call_once(|| {
+            tracing::warn!("decision pass runs on the CPU although a device is attached (no device whole-prompt kernels yet)");
+        });
+    }
 }
 
 fn run_worker_loop(
@@ -1460,6 +1731,45 @@ fn accept_command(
                     let total: usize = prompts.iter().map(|(tokens, _)| tokens.len()).sum();
                     metrics.observability.processed(total - shared * prompts.len().saturating_sub(1));
                 }
+                let _ = output.send(result);
+            }
+        }
+        WorkerCommand::DecisionPass { kind, tokens, scopes, backbone_layers, prefix, fill_rows, output } => {
+            log_decision_cpu_once(runtime);
+            if !output.is_closed() {
+                let fresh = tokens.len();
+                let result = catch_unwind(AssertUnwindSafe(|| runtime.decision_hidden_prefix(kind, &tokens, &scopes, backbone_layers, prefix.as_ref(), fill_rows)))
+                    .unwrap_or_else(|payload| Err(record_panic(metrics, "running a decision pass", payload.as_ref())));
+                if let Ok((_, recorded)) = &result {
+                    // Tokens actually computed: the whole prompt on a plain/record
+                    // pass, only the tail on a continuation.
+                    let computed = match &recorded {
+                        Some(state) => tokens.len().saturating_sub(state.rows),
+                        None if prefix.is_some() => fresh.saturating_sub(prefix.as_ref().map_or(0, |p| p.rows)),
+                        None => fresh,
+                    };
+                    metrics.observability.processed(computed);
+                }
+                let _ = output.send(result);
+            }
+        }
+        WorkerCommand::DecisionPassSwitch { tokens, slots, switch, prefix, fill_rows, output } => {
+            log_decision_cpu_once(runtime);
+            if !output.is_closed() {
+                let fresh = tokens.len();
+                let recycled = prefix.as_ref().map_or(0, |p| p.rows);
+                let result = catch_unwind(AssertUnwindSafe(|| runtime.decision_hidden_switch_prefix(&tokens, &slots, &switch, prefix.as_ref(), fill_rows)))
+                    .unwrap_or_else(|payload| Err(record_panic(metrics, "running a granite-switch pass", payload.as_ref())));
+                if result.is_ok() {
+                    metrics.observability.processed(fresh.saturating_sub(recycled));
+                }
+                let _ = output.send(result);
+            }
+        }
+        WorkerCommand::DecisionLogitsRows { hidden, rows, output } => {
+            if !output.is_closed() {
+                let result = catch_unwind(AssertUnwindSafe(|| runtime.decision_logits_rows(&hidden, &rows)))
+                    .unwrap_or_else(|payload| Err(record_panic(metrics, "computing decision logits", payload.as_ref())));
                 let _ = output.send(result);
             }
         }
@@ -2507,6 +2817,14 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Response {
     ));
         body.push_str(&format!("# TYPE fllm_draft_proposed_tokens_total counter\nfllm_draft_proposed_tokens_total {}\n# TYPE fllm_draft_accepted_tokens_total counter\nfllm_draft_accepted_tokens_total {}\n",state.metrics.draft_proposed.load(Ordering::Relaxed),state.metrics.draft_accepted.load(Ordering::Relaxed)));
         body.push_str(&state.metrics.observability.render());
+        if let Some(side) = state.asr_state.as_ref() {
+            body.push_str(&format!(
+                "# HELP fllm_asr_engine_loaded Whether an --asr-model sidecar engine is loaded (1) or not (0)\n# TYPE fllm_asr_engine_loaded gauge\nfllm_asr_engine_loaded 1\n# HELP fllm_asr_model_bytes Size of the ASR sidecar model file in bytes\n# TYPE fllm_asr_model_bytes gauge\nfllm_asr_model_bytes {}\n",
+                side.facts.size_bytes
+            ));
+            // A name may appear only once per page, so the second engine has its own.
+            body.push_str(&side.metrics.observability.render().replace("fllm_", "fllm_asr_"));
+        }
         body.push_str(&state.realtime_state.prometheus());
         body.push_str(&server_health_metrics(&state));
     }
@@ -2524,6 +2842,18 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Response {
 }
 
 impl AppState {
+    /// The engine that transcribes: the `--asr-model` sidecar when loaded,
+    /// else this state when the main model carries an audio tower.
+    pub(in crate::server) fn asr_engine_state(self: &Arc<AppState>) -> Option<Arc<AppState>> {
+        if self.asr_state.is_some() {
+            return self.asr_state.clone();
+        }
+        if self.asr.is_some() {
+            return Some(self.clone());
+        }
+        None
+    }
+
     /// `Some(503)` while the server is draining.
     fn draining_response(&self) -> Option<Response> {
         if !self.draining.load(Ordering::Relaxed) {
@@ -2587,7 +2917,7 @@ async fn models(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     modalities.extend(video.then_some("video"));
     modalities.extend(audio.then_some("audio"));
     let aliases = state.aliases.read().unwrap();
-    let data: Vec<Value> = std::iter::once(&state.model_name)
+    let mut data: Vec<Value> = std::iter::once(&state.model_name)
         .chain(aliases.iter().filter(|alias| !alias.ends_with('*')))
         .map(|id| {
             json!({"id":id,"object":"model","created":created,"owned_by":"fllm","root":state.model_name,
@@ -2595,6 +2925,13 @@ async fn models(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
                    "capabilities":{"vision":vision,"video":video,"audio":audio,"thinking":state.thinking.to_json()},"modalities":modalities})
         })
         .collect();
+    // The `--asr-model` sidecar is listed under its own id with audio
+    // input; it answers transcription (and realtime speech input), not chat.
+    if let Some(side) = state.asr_state.as_ref() {
+        data.push(json!({"id":side.model_name,"object":"model","created":created,"owned_by":"fllm","root":side.model_name,
+               "parent":null,"max_model_len":side.max_context,
+               "capabilities":{"vision":false,"video":false,"audio":true,"thinking":side.thinking.to_json()},"modalities":["text","audio"]}));
+    }
     Json(json!({"object":"list","data":data})).into_response()
 }
 
@@ -2615,12 +2952,27 @@ async fn ollama_version() -> Json<Value> {
     Json(json!({"version":"0.4.1-rust", "fllm_version": env!("CARGO_PKG_VERSION"), "build": crate::version::long_version()}))
 }
 
+
+/// A decision-only model answers questions, it does not generate text.
+fn decision_only_refusal(state: &AppState) -> Option<Response> {
+    match &state.decision {
+        Some(Ok(model)) if !model.can_generate_text() => Some(api_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "this model is a decision model without text generation, use POST /v1/systemone",
+        )),
+        _ => None,
+    }
+}
+
 async fn completions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
     if let Err(response) = state.resolve_model(&body) {
+        return response;
+    }
+    if let Some(response) = decision_only_refusal(&state) {
         return response;
     }
     let prompt_val = match body.get("prompt") {
@@ -2669,6 +3021,9 @@ async fn chat_completions(
     Json(body): Json<Value>,
 ) -> Response {
     if let Err(response) = state.resolve_model(&body) {
+        return response;
+    }
+    if let Some(response) = decision_only_refusal(&state) {
         return response;
     }
     let Some(messages) = body.get("messages").and_then(Value::as_array) else {
@@ -5614,6 +5969,11 @@ fn submit_request_admitted(
             StatusCode::BAD_REQUEST,
             "prompt token IDs are outside the model vocabulary",
         ));
+    }
+    if let Some(Ok(model)) = &state.decision {
+        if let Some(message) = model.adapter_token_error(&prompt) {
+            return Err(api_error(StatusCode::BAD_REQUEST, &message));
+        }
     }
     if let Some(cfg) = state.diffusion.as_ref() {
         match &admission.diffusion {

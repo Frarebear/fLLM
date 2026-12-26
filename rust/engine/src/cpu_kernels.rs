@@ -1719,22 +1719,112 @@ pub(crate) mod x86 {
                 let stride = nb * 34;
                 let mut a = [_mm256_setzero_ps(); 4];
                 let flip = _mm256_set1_epi8(-128);
-                for (kb, xr) in x.iter().enumerate() {
+                // Two blocks per iteration, integer parts first: the loads and
+                // signs of the second block run while the first block's dot
+                // completes. The scale products and the accumulation order
+                // (block kb, then kb + 1) are unchanged, so the bits are too.
+                macro_rules! ipart {
+                    ($r:literal, $b:expr, $xv:expr, $init:expr) => {{
+                        let ptr = w.as_ptr().add((row0 + $r) * stride + $b * 34);
+                        let u = _mm256_xor_si256(_mm256_loadu_si256(ptr.add(2).cast()), flip);
+                        let dw = half_to_float(std::ptr::read_unaligned(ptr.cast()));
+                        (_mm256_cvtepi32_ps($dot($init, u, $xv)), dw)
+                    }};
+                }
+                let mut kb = 0usize;
+                while kb + 7 < nb {
+                    let xs: [&XSingle; 8] = [&x[kb], &x[kb + 1], &x[kb + 2], &x[kb + 3], &x[kb + 4], &x[kb + 5], &x[kb + 6], &x[kb + 7]];
+                    let xvs: [__m256i; 8] = std::array::from_fn(|j| _mm256_loadu_si256(xs[j].q.as_ptr().cast()));
+                    let inits: [__m256i; 8] = std::array::from_fn(|j| _mm256_set1_epi32(xs[j].init));
+                    macro_rules! octa {
+                        ($r:literal) => {
+                            if $r < R {
+                                let (p0, d0) = ipart!($r, kb, xvs[0], inits[0]);
+                                let (p1, d1) = ipart!($r, kb + 1, xvs[1], inits[1]);
+                                let (p2, d2) = ipart!($r, kb + 2, xvs[2], inits[2]);
+                                let (p3, d3) = ipart!($r, kb + 3, xvs[3], inits[3]);
+                                let (p4, d4) = ipart!($r, kb + 4, xvs[4], inits[4]);
+                                let (p5, d5) = ipart!($r, kb + 5, xvs[5], inits[5]);
+                                let (p6, d6) = ipart!($r, kb + 6, xvs[6], inits[6]);
+                                let (p7, d7) = ipart!($r, kb + 7, xvs[7], inits[7]);
+                                a[$r] = _mm256_fmadd_ps(p0, _mm256_set1_ps(d0 * xs[0].d), a[$r]);
+                                a[$r] = _mm256_fmadd_ps(p1, _mm256_set1_ps(d1 * xs[1].d), a[$r]);
+                                a[$r] = _mm256_fmadd_ps(p2, _mm256_set1_ps(d2 * xs[2].d), a[$r]);
+                                a[$r] = _mm256_fmadd_ps(p3, _mm256_set1_ps(d3 * xs[3].d), a[$r]);
+                                a[$r] = _mm256_fmadd_ps(p4, _mm256_set1_ps(d4 * xs[4].d), a[$r]);
+                                a[$r] = _mm256_fmadd_ps(p5, _mm256_set1_ps(d5 * xs[5].d), a[$r]);
+                                a[$r] = _mm256_fmadd_ps(p6, _mm256_set1_ps(d6 * xs[6].d), a[$r]);
+                                a[$r] = _mm256_fmadd_ps(p7, _mm256_set1_ps(d7 * xs[7].d), a[$r]);
+                            }
+                        };
+                    }
+                    octa!(0);
+                    octa!(1);
+                    octa!(2);
+                    octa!(3);
+                    kb += 8;
+                }
+                while kb + 3 < nb {
+                    let (x0, x1, x2, x3) = (&x[kb], &x[kb + 1], &x[kb + 2], &x[kb + 3]);
+                    let xv0 = _mm256_loadu_si256(x0.q.as_ptr().cast());
+                    let xv1 = _mm256_loadu_si256(x1.q.as_ptr().cast());
+                    let xv2 = _mm256_loadu_si256(x2.q.as_ptr().cast());
+                    let xv3 = _mm256_loadu_si256(x3.q.as_ptr().cast());
+                    let init0 = _mm256_set1_epi32(x0.init);
+                    let init1 = _mm256_set1_epi32(x1.init);
+                    let init2 = _mm256_set1_epi32(x2.init);
+                    let init3 = _mm256_set1_epi32(x3.init);
+                    macro_rules! quad {
+                        ($r:literal) => {
+                            if $r < R {
+                                let (p0, d0) = ipart!($r, kb, xv0, init0);
+                                let (p1, d1) = ipart!($r, kb + 1, xv1, init1);
+                                let (p2, d2) = ipart!($r, kb + 2, xv2, init2);
+                                let (p3, d3) = ipart!($r, kb + 3, xv3, init3);
+                                a[$r] = _mm256_fmadd_ps(p0, _mm256_set1_ps(d0 * x0.d), a[$r]);
+                                a[$r] = _mm256_fmadd_ps(p1, _mm256_set1_ps(d1 * x1.d), a[$r]);
+                                a[$r] = _mm256_fmadd_ps(p2, _mm256_set1_ps(d2 * x2.d), a[$r]);
+                                a[$r] = _mm256_fmadd_ps(p3, _mm256_set1_ps(d3 * x3.d), a[$r]);
+                            }
+                        };
+                    }
+                    quad!(0);
+                    quad!(1);
+                    quad!(2);
+                    quad!(3);
+                    kb += 4;
+                }
+                while kb + 1 < nb {
+                    let (x0, x1) = (&x[kb], &x[kb + 1]);
+                    let xv0 = _mm256_loadu_si256(x0.q.as_ptr().cast());
+                    let xv1 = _mm256_loadu_si256(x1.q.as_ptr().cast());
+                    let init0 = _mm256_set1_epi32(x0.init);
+                    let init1 = _mm256_set1_epi32(x1.init);
+                    macro_rules! pair {
+                        ($r:literal) => {
+                            if $r < R {
+                                let (p0, d0) = ipart!($r, kb, xv0, init0);
+                                let (p1, d1) = ipart!($r, kb + 1, xv1, init1);
+                                a[$r] = _mm256_fmadd_ps(p0, _mm256_set1_ps(d0 * x0.d), a[$r]);
+                                a[$r] = _mm256_fmadd_ps(p1, _mm256_set1_ps(d1 * x1.d), a[$r]);
+                            }
+                        };
+                    }
+                    pair!(0);
+                    pair!(1);
+                    pair!(2);
+                    pair!(3);
+                    kb += 2;
+                }
+                if kb < nb {
+                    let xr = &x[kb];
                     let xv = _mm256_loadu_si256(xr.q.as_ptr().cast());
                     let init = _mm256_set1_epi32(xr.init);
                     macro_rules! row {
                         ($r:literal) => {
                             if $r < R {
-                                let r = $r;
-                                let ptr = w.as_ptr().add((row0 + r) * stride + kb * 34);
-                                let dw = half_to_float(std::ptr::read_unaligned(ptr.cast()));
-                                let u =
-                                    _mm256_xor_si256(_mm256_loadu_si256(ptr.add(2).cast()), flip);
-                                a[r] = _mm256_fmadd_ps(
-                                    _mm256_cvtepi32_ps($dot(init, u, xv)),
-                                    _mm256_set1_ps(dw * xr.d),
-                                    a[r],
-                                );
+                                let (p, d) = ipart!($r, kb, xv, init);
+                                a[$r] = _mm256_fmadd_ps(p, _mm256_set1_ps(d * xr.d), a[$r]);
                             }
                         };
                     }

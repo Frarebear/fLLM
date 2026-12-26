@@ -55,6 +55,13 @@ pub struct SamplingParams {
     pub slot_hint: Option<usize>,
     /// Decision models: report the raw logits of these tokens, in this order, as `logprobs.top` (needs `logprobs`).
     pub read_tokens: Vec<u32>,
+    /// Decision models with `read_tokens`: stop after prefill. The request's
+    /// only product is the label logits at the last prompt token; sampling one
+    /// token (argmax over the whole vocabulary, then a decode step through the
+    /// scheduler) answers nothing and costs a fixed slice of every short
+    /// prompt (measured: about half the short-prompt time of the label kinds).
+    /// Only set together with `read_tokens` and a one-token budget.
+    pub prefill_only: bool,
 }
 
 impl Default for SamplingParams {
@@ -94,6 +101,7 @@ impl Default for SamplingParams {
             boundary_prefix_tokens: 0,
             slot_hint: None,
             read_tokens: Vec::new(),
+            prefill_only: false,
         }
     }
 }

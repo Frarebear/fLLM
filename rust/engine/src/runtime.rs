@@ -1877,6 +1877,139 @@ impl InferenceRuntime {
         })
     }
 
+    /// One whole prompt through the CPU decision pass (see `rust_decoder::decision_pass`): no KV
+    /// cache, zeroed recurrent state. Returns every hidden row after the final norm.
+    pub fn decision_hidden(&mut self, kind: crate::rust_decoder::decision_pass::PassKind, tokens: &[i64], scopes: &[i32]) -> Result<Vec<f32>, String> {
+        self.decision_hidden_layers(kind, tokens, scopes, 0)
+    }
+
+    pub fn decision_hidden_layers(&mut self, kind: crate::rust_decoder::decision_pass::PassKind, tokens: &[i64], scopes: &[i32], backbone_layers: usize) -> Result<Vec<f32>, String> {
+        Ok(self.decision_hidden_prefix(kind, tokens, scopes, backbone_layers, None, 0)?.0)
+    }
+
+    /// Like `decision_hidden_layers`, with a causal-prefix continuation: `prefix`
+    /// (when it covers the prompt start) skips recomputing the shared start, and
+    /// `fill_rows > 0` records that many leading rows into the returned state.
+    /// A refusal (recurrent layer) answers with the plain pass and no state, so
+    /// the caller never sees a wrong answer, only a slower one.
+    pub fn decision_hidden_prefix(
+        &mut self,
+        kind: crate::rust_decoder::decision_pass::PassKind,
+        tokens: &[i64],
+        scopes: &[i32],
+        backbone_layers: usize,
+        prefix: Option<&crate::rust_decoder::decision_pass::PrefixState>,
+        fill_rows: usize,
+    ) -> Result<(Vec<f32>, Option<crate::rust_decoder::decision_pass::PrefixState>), String> {
+        if tokens.is_empty() || tokens.len() > self.model.max_context() {
+            return Err("the decision prompt must fit the model context".into());
+        }
+        let decoder = Self::decoder(&self.decoder)?;
+        // The pass runs on the decoder's own pool: every kernel it calls reads
+        // `rayon::current_num_threads()`, so this install is what honours
+        // `--threads`, `--threads auto`, the container quota and `--pool-cores`.
+        // Decided before the pass: a recurrent layer cannot continue (its
+        // state depends on the whole prompt), so run the plain pass.
+        let recurrent = crate::rust_decoder::decision_pass::has_recurrent_layer(decoder);
+        if let Some(state) = prefix.filter(|s| s.covers(tokens) && s.usable_rows(tokens.len()) > 0).filter(|_| !recurrent) {
+            let opts = crate::rust_decoder::decision_pass::PassOpts { scopes, backbone_layers, overrides: &[], switch_slots: &[], switch: None, prefix: Some(state), fill: None };
+            return match decoder.decision_pool(tokens.len()).install(|| crate::rust_decoder::decision_pass::whole_prompt(decoder, kind, tokens, &opts)) {
+                Ok(hidden) => Ok((hidden, None)),
+                Err(e) => Err(e),
+            };
+        }
+        self.decision_hidden_record(kind, tokens, scopes, backbone_layers, fill_rows)
+    }
+
+    fn decision_hidden_plain(&mut self, kind: crate::rust_decoder::decision_pass::PassKind, tokens: &[i64], scopes: &[i32], backbone_layers: usize) -> Result<Vec<f32>, String> {
+        let decoder = Self::decoder(&self.decoder)?;
+        let opts = crate::rust_decoder::decision_pass::PassOpts { scopes, backbone_layers, overrides: &[], switch_slots: &[], switch: None, prefix: None, fill: None };
+        decoder.decision_pool(tokens.len()).install(|| crate::rust_decoder::decision_pass::whole_prompt(decoder, kind, tokens, &opts))
+    }
+
+    fn decision_hidden_record(
+        &mut self,
+        kind: crate::rust_decoder::decision_pass::PassKind,
+        tokens: &[i64],
+        scopes: &[i32],
+        backbone_layers: usize,
+        fill_rows: usize,
+    ) -> Result<(Vec<f32>, Option<crate::rust_decoder::decision_pass::PrefixState>), String> {
+        let decoder = Self::decoder(&self.decoder)?;
+        if fill_rows == 0 || crate::rust_decoder::decision_pass::has_recurrent_layer(decoder) {
+            return self.decision_hidden_plain(kind, tokens, scopes, backbone_layers).map(|h| (h, None));
+        }
+        let mut state = crate::rust_decoder::decision_pass::PrefixState::new();
+        state.rows = fill_rows;
+        let opts = crate::rust_decoder::decision_pass::PassOpts { scopes, backbone_layers, overrides: &[], switch_slots: &[], switch: None, prefix: None, fill: Some(&mut state) };
+        match decoder.decision_pool(tokens.len()).install(|| crate::rust_decoder::decision_pass::whole_prompt(decoder, kind, tokens, &opts)) {
+            Ok(hidden) => Ok((hidden, (state.rows > 0).then_some(state))),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Like `decision_hidden`, with granite-switch slot weights.
+    pub fn decision_hidden_switch(&mut self, tokens: &[i64], slots: &[usize], switch: &std::sync::Arc<crate::server::decision::switch::SwitchWeights>) -> Result<Vec<f32>, String> {
+        Ok(self.decision_hidden_switch_prefix(tokens, slots, switch, None, 0)?.0)
+    }
+
+    /// The switch twin of `decision_hidden_prefix`: the same exact continuation
+    /// over the switched (slot-LoRA) projections. The recorded K/V already carry
+    /// the slot deltas of the start rows; tail slots ride `slots` directly.
+    pub fn decision_hidden_switch_prefix(
+        &mut self,
+        tokens: &[i64],
+        slots: &[usize],
+        switch: &std::sync::Arc<crate::server::decision::switch::SwitchWeights>,
+        prefix: Option<&crate::rust_decoder::decision_pass::PrefixState>,
+        fill_rows: usize,
+    ) -> Result<(Vec<f32>, Option<crate::rust_decoder::decision_pass::PrefixState>), String> {
+        if tokens.is_empty() || tokens.len() > self.model.max_context() {
+            return Err("the decision prompt must fit the model context".into());
+        }
+        if slots.len() != tokens.len() {
+            return Err("granite-switch slots do not match the prompt length".into());
+        }
+        let decoder = Self::decoder(&self.decoder)?;
+        let recurrent = crate::rust_decoder::decision_pass::has_recurrent_layer(decoder);
+        if let Some(state) = prefix.filter(|s| s.covers(tokens) && s.usable_rows(tokens.len()) > 0).filter(|_| !recurrent) {
+            let opts = crate::rust_decoder::decision_pass::PassOpts { scopes: &[], backbone_layers: 0, overrides: &[], switch_slots: slots, switch: Some(&**switch), prefix: Some(state), fill: None };
+            return match decoder.decision_pool(tokens.len()).install(|| crate::rust_decoder::decision_pass::whole_prompt(decoder, crate::rust_decoder::decision_pass::PassKind::CausalBackbone, tokens, &opts)) {
+                Ok(hidden) => Ok((hidden, None)),
+                Err(e) => Err(e),
+            };
+        }
+        if fill_rows == 0 || recurrent {
+            return self.decision_hidden_switch_plain(tokens, slots, switch).map(|h| (h, None));
+        }
+        let mut state = crate::rust_decoder::decision_pass::PrefixState::new();
+        state.rows = fill_rows;
+        let opts = crate::rust_decoder::decision_pass::PassOpts { scopes: &[], backbone_layers: 0, overrides: &[], switch_slots: slots, switch: Some(&**switch), prefix: None, fill: Some(&mut state) };
+        match decoder.decision_pool(tokens.len()).install(|| crate::rust_decoder::decision_pass::whole_prompt(decoder, crate::rust_decoder::decision_pass::PassKind::CausalBackbone, tokens, &opts)) {
+            Ok(hidden) => Ok((hidden, (state.rows > 0).then_some(state))),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn decision_hidden_switch_plain(&mut self, tokens: &[i64], slots: &[usize], switch: &std::sync::Arc<crate::server::decision::switch::SwitchWeights>) -> Result<Vec<f32>, String> {
+        let decoder = Self::decoder(&self.decoder)?;
+        let opts = crate::rust_decoder::decision_pass::PassOpts { scopes: &[], backbone_layers: 0, overrides: &[], switch_slots: slots, switch: Some(&**switch), prefix: None, fill: None };
+        decoder.decision_pool(tokens.len()).install(|| crate::rust_decoder::decision_pass::whole_prompt(decoder, crate::rust_decoder::decision_pass::PassKind::CausalBackbone, tokens, &opts))
+    }
+
+    /// Logits of the given rows (row indices into a `rows x hidden` hidden tensor).
+    pub fn decision_logits_rows(&mut self, hidden: &[f32], rows: &[usize]) -> Result<Vec<f32>, String> {
+        let decoder = Self::decoder(&self.decoder)?;
+        decoder.decision_pool(rows.len()).install(|| crate::rust_decoder::decision_pass::head_logits_rows(decoder, hidden, rows))
+    }
+
+    /// Whether the whole-prompt decision pass would run on the CPU although a device is attached.
+    /// True exactly when a device backend is loaded: the pass then stays on the CPU (no device
+    /// whole-prompt kernels yet), which the worker logs once.
+    pub fn decision_runs_on_cpu(&self) -> bool {
+        self.decoder.as_ref().is_some_and(|d| d.backend_is_some())
+    }
+
     /// Call `run` with the block table of a temporary sequence of `tokens` tokens.
     fn in_own_blocks<T>(&mut self, tokens: usize, run: impl FnOnce(&mut Self, &[i64]) -> Result<T, String>) -> Result<T, String> {
         let sid = self.next_sequence_id;
@@ -4031,7 +4164,20 @@ impl InferenceRuntime {
             });
             let mut processed_dist: Option<Vec<(usize, f32)>> = None;
             let mut label_logits: Option<crate::sampling::TokenLogprobs> = None;
-            let (token, original_logits) = if let Some((out, compact)) = device_pick {
+            // Read-only requests (`prefill_only` with `read_tokens`): the answer
+            // is the label logits at this row; no token is sampled and the
+            // sequence ends here. `token` stays a sentinel the finish path
+            // below never appends (it checks `sampling.prefill_only`).
+            let (token, original_logits) = if sampling.prefill_only && !sampling.read_tokens.is_empty() {
+                let row = *decode_row.get(&sid).ok_or_else(|| format!("missing decode result for {sid}"))?;
+                let compact_row = logit_rows.binary_search(&row).map_err(|_| format!("missing decode LM-head result for {sid}"))?;
+                let off = compact_row * vocab;
+                if off + vocab > batch_logits.len() {
+                    return Err("LM head returned an invalid vocabulary row".into());
+                }
+                label_logits = Some(crate::sampling::read_logits(&batch_logits[off..off + vocab], &sampling.read_tokens)?);
+                (-1i64, None)
+            } else if let Some((out, compact)) = device_pick {
                 let id = out.ids[compact];
                 if id < 0 {
                     return Err("generation controls leave no valid next token".into());
@@ -4131,8 +4277,13 @@ impl InferenceRuntime {
                 .ok_or_else(|| format!("unknown sequence {sid}"))?;
             let request_id = sequence.req_id.clone();
             let choice_index = sequence.choice_index;
-            sequence.append_token(token);
-            let hit_eos = sampling.stops_on_token(token, &self.eos_ids);
+            // Read-only requests append no token: their budget is the prompt
+            // itself, finished at the prefill row (see `prefill_only` above).
+            let read_only = sampling.prefill_only && !sampling.read_tokens.is_empty();
+            if !read_only {
+                sequence.append_token(token);
+            }
+            let hit_eos = read_only || sampling.stops_on_token(token, &self.eos_ids);
             let cached_prompt_tokens = sequence.cached_prompt_tokens;
             let logprobs = if label_logits.is_some() {
                 label_logits

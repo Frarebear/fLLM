@@ -37,6 +37,12 @@ pub fn decode_wav(bytes: &[u8]) -> Result<AudioBuffer> {
         let id = &bytes[pos..pos + 4];
         let len = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
         pos += 8;
+        // A program that streams a WAV file does not know its length: the size of the sound is then
+        // 0xFFFFFFFF or 0. Such a file, and one that was cut off, has all the sound up to its end.
+        if id == b"data" && (pos + len > bytes.len() || len == 0 && matches!(bytes[4..8], [0, 0, 0, 0] | [255, 255, 255, 255])) {
+            data = Some(&bytes[pos..]);
+            break;
+        }
         if pos + len > bytes.len() {
             return err(format!("WAV chunk {id:?} runs past the end of the file"));
         }
@@ -269,5 +275,24 @@ mod tests {
         let e = decode_wav(&wav).unwrap_err();
         assert!(e.0.contains("unsupported WAV format"), "{e}");
         assert!(decode_wav(b"short").is_err());
+    }
+
+    #[test]
+    fn a_streamed_or_cut_wav_is_read_to_its_end() {
+        let samples = tone(24_000, 2400, 440.0);
+        let whole = encode_wav(&samples, 24_000, PcmFormat::I16);
+        let want = decode_wav(&whole).unwrap();
+        for size in [u32::MAX, 0, 1 << 20] {
+            let mut streamed = whole.clone();
+            streamed[4..8].copy_from_slice(&size.to_le_bytes());
+            streamed[40..44].copy_from_slice(&size.to_le_bytes());
+            let got = decode_wav(&streamed).unwrap();
+            assert_eq!((got.samples, got.sample_rate), (want.samples.clone(), 24_000), "size {size}");
+        }
+        assert_eq!(decode_wav(&whole[..whole.len() - 1001]).unwrap().samples.len(), 2400 - 501);
+        // a damaged header is still refused
+        let mut damaged = whole.clone();
+        damaged[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_wav(&damaged).is_err());
     }
 }

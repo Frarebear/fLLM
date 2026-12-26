@@ -527,9 +527,15 @@ fn conv2d_gelu_batch(inputs: &[Vec<f32>], in_ch: usize, freq: usize, time: usize
     let mut out: Vec<Vec<f32>> = Vec::with_capacity(inputs.len());
     for input in inputs {
         let mut patches = vec![0.0f32; rows_per * cols];
-        for fy in 0..of {
-            for ty in 0..ot {
-                let row = &mut patches[(fy * ot + ty) * cols..][..cols];
+        // The im2col build is pure data movement over independent rows; run
+        // it on the tower pool instead of one serial thread (conv2 copies
+        // about four thousand values per output row). Values are identical.
+        {
+            use rayon::prelude::*;
+            let input: &[f32] = input;
+            patches.par_chunks_mut(cols).enumerate().for_each(|(pos, row)| {
+                let fy = pos / ot;
+                let ty = pos % ot;
                 for ic in 0..in_ch {
                     let src = ic * freq * time;
                     let base = ic * 9;
@@ -548,7 +554,7 @@ fn conv2d_gelu_batch(inputs: &[Vec<f32>], in_ch: usize, freq: usize, time: usize
                         }
                     }
                 }
-            }
+            });
         }
         let mut prod = vec![0.0f32; rows_per * out_ch];
         for tile_start in (0..rows_per).step_by(TILE_ROWS) {
@@ -558,13 +564,17 @@ fn conv2d_gelu_batch(inputs: &[Vec<f32>], in_ch: usize, freq: usize, time: usize
             prod[tile_start * out_ch..(tile_start + tile_rows) * out_ch].copy_from_slice(&tile_out);
         }
         crate::cpu_elementwise::gelu(&mut prod);
-        // [position][out] -> [out][freq][time]
+        // [position][out] -> [out][freq][time]; independent output channels
+        // are transposed in parallel on the tower pool.
         let mut one = vec![0.0f32; out_ch * of * ot];
-        for oc in 0..out_ch {
-            let dst = &mut one[oc * of * ot..(oc + 1) * of * ot];
-            for pos in 0..rows_per {
-                dst[pos] = prod[pos * out_ch + oc];
-            }
+        {
+            use rayon::prelude::*;
+            let prod: &[f32] = &prod;
+            one.par_chunks_mut(of * ot).enumerate().for_each(|(oc, dst)| {
+                for pos in 0..rows_per {
+                    dst[pos] = prod[pos * out_ch + oc];
+                }
+            });
         }
         out.push(one);
     }

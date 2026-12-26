@@ -1,6 +1,8 @@
 // The NEON dot-product and f16 intrinsics were stabilised after the MSRV of the x86 builds (1.89); only aarch64 builds need the newer
 // compiler, so the lint that compares them with the MSRV is silenced there.
 #![cfg_attr(target_arch = "aarch64", allow(clippy::incompatible_msrv))]
+// With the GPU features the server state holds the wgpu device types; proving that a request future is `Send` goes deeper than the default 128.
+#![recursion_limit = "256"]
 pub mod acp;
 pub mod video_gen;
 pub mod agent_auto;
@@ -82,6 +84,10 @@ pub(crate) mod kv_blocks;
 pub mod kv_transfer;
 pub mod speculative;
 pub mod encoder;
+pub(crate) mod decision_attn;
+pub(crate) mod decision_attn_kernel;
+pub mod encoder_laya;
+pub mod encoder_laya_server;
 pub mod extraction;
 pub mod encoder_decoder;
 pub mod encoder_heads;
@@ -107,6 +113,7 @@ pub mod tool_parsers;
 pub mod tools;
 pub mod asr;
 pub mod vision;
+pub mod tts;
 
 pub mod runtime;
 pub mod scheduler;

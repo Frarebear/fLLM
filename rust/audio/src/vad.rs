@@ -54,6 +54,69 @@ pub struct SileroVad {
     head_b: f32,
 }
 
+/// Reused per-frame buffers so the streaming path does not allocate.
+#[derive(Clone, Default)]
+struct Scratch {
+    padded: Vec<f32>,
+    mag: Vec<f32>,
+    cur: Vec<f32>,
+    nxt: Vec<f32>,
+    gates: Vec<f32>,
+    joined: Vec<f32>,
+    /// Im2col panel of one encoder conv layer: `[t_out][cin*3]`.
+    panel: Vec<f32>,
+}
+
+/// Dot product with AVX2+FMA where available (sums in a different order
+/// than the scalar loop; the ONNX tolerance in the tests absorbs it).
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    debug_assert_eq!(a.len(), b.len());
+    #[cfg(target_arch = "x86_64")]
+    if crate::codec::gemm::has_avx2_fma() {
+        // SAFETY: has_avx2_fma() checked avx2+fma at runtime.
+        return unsafe { dot_avx2(a.as_ptr(), b.as_ptr(), a.len()) };
+    }
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn dot_avx2(a: *const f32, b: *const f32, n: usize) -> f32 {
+    use std::arch::x86_64::*;
+    let mut acc0 = _mm256_setzero_ps();
+    let mut acc1 = _mm256_setzero_ps();
+    let mut i = 0usize;
+    while i + 16 <= n {
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(a.add(i)), _mm256_loadu_ps(b.add(i)), acc0);
+        acc1 = _mm256_fmadd_ps(_mm256_loadu_ps(a.add(i + 8)), _mm256_loadu_ps(b.add(i + 8)), acc1);
+        i += 16;
+    }
+    while i + 8 <= n {
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(a.add(i)), _mm256_loadu_ps(b.add(i)), acc0);
+        i += 8;
+    }
+    let mut total = hsum256(_mm256_add_ps(acc0, acc1));
+    while i < n {
+        total += unsafe { *a.add(i) } * unsafe { *b.add(i) };
+        i += 1;
+    }
+    total
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn hsum256(v: std::arch::x86_64::__m256) -> f32 {
+    use std::arch::x86_64::*;
+    let hi = _mm256_extractf128_ps(v, 1);
+    let lo = _mm256_castps256_ps128(v);
+    let sum = _mm_add_ps(lo, hi);
+    let shuf = _mm_movehl_ps(sum, sum);
+    let sums = _mm_add_ps(sum, shuf);
+    let shuf2 = _mm_shuffle_ps(sums, sums, 0b01);
+    let sums2 = _mm_add_ss(sums, shuf2);
+    _mm_cvtss_f32(sums2)
+}
+
 impl SileroVad {
     /// The bundled Silero 16 kHz weights (MIT, snakers4/silero-vad; see
     /// `licenses/Silero-MIT.txt` and THIRD_PARTY.md), embedded at compile
@@ -104,21 +167,24 @@ impl SileroVad {
             h: vec![0.0; 128],
             c: vec![0.0; 128],
             pending: Vec::new(),
+            scratch: Scratch::default(),
         }
     }
 
-    fn reflect_right(x: &[f32], pad: usize) -> Vec<f32> {
+    fn reflect_right_into(x: &[f32], pad: usize, out: &mut Vec<f32>) {
         // The ONNX graph pads 64 reflected samples on the RIGHT of the
         // 576-sample frame (verified against the graph Pad output), not left.
+        out.clear();
         if x.is_empty() || pad == 0 {
-            return x.to_vec();
+            out.extend_from_slice(x);
+            return;
         }
         let n = x.len();
-        let mut out = Vec::with_capacity(pad + n);
+        out.reserve(pad + n);
         out.extend_from_slice(x);
         if n == 1 {
             out.resize(pad + n, x[0]);
-            return out;
+            return;
         }
         let period = (2 * n - 2) as i64;
         for k in n as i64..n as i64 + pad as i64 {
@@ -128,24 +194,24 @@ impl SileroVad {
             }
             out.push(x[i as usize]);
         }
-        out
     }
 
-    fn frame_probability(&self, frame576: &[f32], h: &mut [f32], c: &mut [f32]) -> f32 {
+    fn frame_probability_scratch(&self, frame576: &[f32], h: &mut [f32], c: &mut [f32], scratch: &mut Scratch) -> f32 {
         debug_assert_eq!(frame576.len(), FRAME_SAMPLES + CONTEXT_SAMPLES);
-        let padded = Self::reflect_right(frame576, 64);
+        Self::reflect_right_into(frame576, 64, &mut scratch.padded);
+        let padded = &scratch.padded;
         debug_assert_eq!(padded.len(), 640);
-        // STFT basis conv: magnitude[b] over [129 freq][4 time].
-        let mut mag = vec![0.0f32; 129 * 4];
+        // STFT basis conv: magnitude[b] over [129 freq][4 time]. Each basis
+        // row is dotted against the four 256-sample windows (the windows
+        // overlap by half; the dot is what the scalar loop computed).
+        scratch.mag.clear();
+        scratch.mag.resize(129 * 4, 0.0);
+        let mag = &mut scratch.mag;
         for row in 0..258 {
             let wrow = &self.basis[row * 256..(row + 1) * 256];
             let f = if row < 129 { row } else { row - 129 };
             for t in 0..4 {
-                let base = t * 128;
-                let mut acc = 0.0f32;
-                for k in 0..256 {
-                    acc += padded[base + k] * wrow[k];
-                }
+                let acc = dot(&padded[t * 128..t * 128 + 256], wrow);
                 if row < 129 {
                     mag[f * 4 + t] = acc * acc;
                 } else {
@@ -154,8 +220,11 @@ impl SileroVad {
             }
         }
         // Encoder convs over time: [129x4] -> [128x4] -> [64x2] -> [64x1] -> [128x1].
+        // Ping-pong between the scratch buffers; each output is a K=3 tap dot
+        // over input channels, computed with the same bounds rules as before.
         let strides = [1usize, 2, 2, 1];
-        let mut cur = mag;
+        scratch.cur.clear();
+        scratch.cur.extend_from_slice(&scratch.mag);
         let mut cur_c = 129usize;
         let mut cur_t = 4usize;
         for li in 0..4 {
@@ -163,38 +232,48 @@ impl SileroVad {
             debug_assert_eq!(cin, cur_c);
             let stride = strides[li];
             let t_out = if stride == 1 { cur_t } else { cur_t.div_ceil(stride) };
-            let mut nxt = vec![0.0f32; cout * t_out];
-            for oc in 0..cout {
-                let bias = self.enc_b[li][oc];
-                for t in 0..t_out {
-                    let mut acc = bias;
-                    for ic in 0..cin {
-                        let wbase = (oc * cin + ic) * 3;
-                        for k in 0..3i64 {
-                            let src = (t * stride) as i64 + k - 1;
-                            if src >= 0 && (src as usize) < cur_t {
-                                acc += cur[ic * cur_t + src as usize] * self.enc_w[li][wbase + k as usize];
-                            }
+            // Panel row t: the [cin x 3] taps the conv reads for output time
+            // t (zero outside), in the weight layout [oc][ic][k]. One dot per
+            // (oc, t) then computes exactly the scalar loop's sum.
+            scratch.panel.clear();
+            scratch.panel.resize(t_out * cin * 3, 0.0);
+            for t in 0..t_out {
+                for ic in 0..cin {
+                    let base = ic * cur_t;
+                    for k in 0..3i64 {
+                        let src = (t * stride) as i64 + k - 1;
+                        if src >= 0 && (src as usize) < cur_t {
+                            scratch.panel[(t * cin + ic) * 3 + k as usize] = scratch.cur[base + src as usize];
                         }
                     }
-                    nxt[oc * t_out + t] = acc.max(0.0);
                 }
             }
-            cur = nxt;
+            scratch.nxt.clear();
+            scratch.nxt.resize(cout * t_out, 0.0);
+            for oc in 0..cout {
+                let wrow = &self.enc_w[li][oc * cin * 3..(oc + 1) * cin * 3];
+                let bias = self.enc_b[li][oc];
+                for t in 0..t_out {
+                    let acc = bias + dot(&scratch.panel[t * cin * 3..(t + 1) * cin * 3], wrow);
+                    scratch.nxt[oc * t_out + t] = acc.max(0.0);
+                }
+            }
+            std::mem::swap(&mut scratch.cur, &mut scratch.nxt);
             cur_c = cout;
             cur_t = t_out;
         }
         debug_assert_eq!(cur_t, 1);
-        let feat = &cur[..128];
         // LSTM step (gate order i, f, g, o).
-        let mut gates = vec![0.0f32; 512];
+        scratch.gates.clear();
+        scratch.gates.resize(512, 0.0);
+        let feat = &scratch.cur[..128];
         for g in 0..512 {
-            let mut acc = self.lstm_bih[g] + self.lstm_bhh[g];
-            for i in 0..128 {
-                acc += feat[i] * self.lstm_wih[g * 128 + i] + h[i] * self.lstm_whh[g * 128 + i];
-            }
-            gates[g] = acc;
+            let acc = self.lstm_bih[g] + self.lstm_bhh[g]
+                + dot(feat, &self.lstm_wih[g * 128..(g + 1) * 128])
+                + dot(h, &self.lstm_whh[g * 128..(g + 1) * 128]);
+            scratch.gates[g] = acc;
         }
+        let gates = &scratch.gates;
         let sigmoid = |v: f32| 1.0 / (1.0 + (-v).exp());
         for i in 0..128 {
             let gi = sigmoid(gates[i]);
@@ -205,11 +284,10 @@ impl SileroVad {
             h[i] = go * c[i].tanh();
         }
         // Head (graph nodes 72-77): ReLU on h, 1x1 conv, sigmoid.
-        let mut acc = self.head_b;
         for i in 0..128 {
-            acc += h[i].max(0.0) * self.head_w[i];
+            scratch.cur[i] = h[i].max(0.0);
         }
-        sigmoid(acc)
+        sigmoid(self.head_b + dot(&scratch.cur[..128], &self.head_w))
     }
 }
 
@@ -221,6 +299,7 @@ pub struct VadStream {
     h: Vec<f32>,
     c: Vec<f32>,
     pending: Vec<f32>,
+    scratch: Scratch,
 }
 
 impl VadStream {
@@ -237,11 +316,14 @@ impl VadStream {
         if frame.len() != FRAME_SAMPLES {
             return err(format!("VAD frame must be {FRAME_SAMPLES} samples at 16 kHz, got {}", frame.len()));
         }
-        let mut joined = Vec::with_capacity(CONTEXT_SAMPLES + FRAME_SAMPLES);
+        let mut joined = std::mem::take(&mut self.scratch.joined);
+        joined.clear();
         joined.extend_from_slice(&self.context);
         joined.extend_from_slice(frame);
-        let p = self.weights.frame_probability(&joined, &mut self.h, &mut self.c);
-        self.context = joined[joined.len() - CONTEXT_SAMPLES..].to_vec();
+        let p = self.weights.frame_probability_scratch(&joined, &mut self.h, &mut self.c, &mut self.scratch);
+        self.context.copy_from_slice(&joined[FRAME_SAMPLES..]);
+        joined.clear();
+        self.scratch.joined = joined;
         Ok(p)
     }
 
@@ -250,10 +332,16 @@ impl VadStream {
     pub fn push_samples(&mut self, samples: &[f32]) -> Vec<f32> {
         self.pending.extend_from_slice(samples);
         let mut out = Vec::new();
-        while self.pending.len() >= FRAME_SAMPLES {
-            let frame: Vec<f32> = self.pending.drain(..FRAME_SAMPLES).collect();
+        // Consume by index: draining the front of the buffer per frame
+        // shifts the whole remainder every 32 ms (quadratic on long files).
+        let mut at = 0usize;
+        while self.pending.len() - at >= FRAME_SAMPLES {
+            let mut frame = [0.0f32; FRAME_SAMPLES];
+            frame.copy_from_slice(&self.pending[at..at + FRAME_SAMPLES]);
             out.push(self.push_frame(&frame).unwrap());
+            at += FRAME_SAMPLES;
         }
+        self.pending.drain(..at);
         out
     }
 }

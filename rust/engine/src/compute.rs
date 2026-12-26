@@ -227,6 +227,38 @@ fn dequantize_fp8b(bytes: &[u8], kind: u32, count: usize) -> Result<Vec<f32>, St
     Ok(out)
 }
 
+/// Bytes of one row of a `[cols x rows]` tensor whose rows can be read alone: every block belongs
+/// to one row. `None` for layouts that store something for the whole matrix (a permutation, row
+/// scales, whole-matrix blobs) or whose blocks cross rows.
+fn row_bytes(kind: u32, cols: usize, rows: usize, bytes: usize) -> Option<usize> {
+    let (block, width) = if kind == 0 { (1, 4) } else { quant_layout(kind)? };
+    let row = cols.checked_div(block)? * width;
+    (cols.is_multiple_of(block) && row > 0 && row * rows == bytes).then_some(row)
+}
+
+/// Dequantize the named rows of a `[cols x rows]` tensor. Only these rows are read, unless the
+/// type cannot be cut by row (see [`row_bytes`]).
+pub fn dequantize_rows(bytes: &[u8], kind: u32, cols: usize, rows: usize, wanted: &[usize]) -> Result<Vec<f32>, String> {
+    if let Some(bad) = wanted.iter().find(|&&r| r >= rows) {
+        return Err(format!("row {bad} is outside the {rows} rows"));
+    }
+    let mut out = Vec::with_capacity(wanted.len() * cols);
+    match row_bytes(kind, cols, rows, bytes.len()) {
+        Some(width) => {
+            for &r in wanted {
+                out.extend(dequantize(&bytes[r * width..(r + 1) * width], kind, cols)?);
+            }
+        }
+        None => {
+            let all = dequantize(bytes, kind, cols * rows)?;
+            for &r in wanted {
+                out.extend_from_slice(&all[r * cols..(r + 1) * cols]);
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub fn dequantize(bytes: &[u8], kind: u32, count: usize) -> Result<Vec<f32>, String> {
     if fllm_gguf_probe::exl::is_exl_type(kind) {
         // native EXL2 / EXL3 blobs hold a whole matrix: this is the expand-at-upload fallback of backends without a kernel
@@ -1377,6 +1409,12 @@ impl Linear {
         self.fast_cpu = true;
     }
 
+    /// [`Self::enable_fast_cpu`] for a projection that was just built.
+    pub(crate) fn fast(mut self) -> Self {
+        self.fast_cpu = true;
+        self
+    }
+
     /// Full-precision activations again, as the CPU stand-in for a device computes.
     #[cfg(test)]
     pub(crate) fn disable_fast_cpu(&mut self) {
@@ -1755,6 +1793,29 @@ mod tests {
                 let want = 0.5 * *x * (1.0 + (0.797_884_6 * (*x + 0.044_715 * x * x * x)).tanh());
                 assert!((want - *y).abs() < 2e-6, "gelu_tanh({x}) = {y}, want {want}");
             }
+        }
+    }
+
+    #[test]
+    fn single_rows_equal_the_full_dequantization() {
+        let (cols, rows) = (256, 1000);
+        // F32, F16, Q4_0, Q8_0, Q4_K
+        for (kind, width) in [(0u32, 1024usize), (1, 512), (2, 144), (8, 272), (12, 144)] {
+            assert_eq!(row_bytes(kind, cols, rows, rows * width), Some(width), "kind {kind} is not read by row");
+            let mut seed = 12345u64;
+            let bytes: Vec<u8> = (0..rows * width)
+                .map(|i| {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    // No NaN: the exponent byte of every half and float stays small.
+                    if i % 2 == 1 { (seed >> 33) as u8 & 0x3b } else { (seed >> 33) as u8 }
+                })
+                .collect();
+            let full = dequantize(&bytes, kind, rows * cols).unwrap();
+            let got = dequantize_rows(&bytes, kind, cols, rows, &[999, 0, 17]).unwrap();
+            for (got, r) in got.chunks_exact(cols).zip([999, 0, 17]) {
+                assert_eq!(got, &full[r * cols..(r + 1) * cols], "kind {kind} row {r}");
+            }
+            assert!(dequantize_rows(&bytes, kind, cols, rows, &[1000]).is_err());
         }
     }
 

@@ -171,6 +171,14 @@ const ARCHITECTURE_ALIASES: &[(&str, &str)] = &[
     ("minicpm5_moe", "glm4moe"),
     // MiMo-V2-Flash: the metadata keys and tensor names of the converter's `mimo_v2` (per-layer KV heads, sinks, value scale)
     ("mimo2", "mimo_v2"),
+    // Decision models (see `server/decision.rs`): the backbone layout is one this program implements
+    // under another name; the decision head tensors (`dec.*`, `decision.*`, `cls.*`) are read by the
+    // decision code, not by the decoder loader.
+    ("vllm-decision2", "qwen3"),
+    ("mistral3", "llama"),
+    ("graniteswitch", "granite"),
+    ("clef", "qwen35"),
+    ("clef-omni", "qwen3moe"),
 ];
 
 /// llama.cpp architectures of layouts this program does not implement: the loader says why instead of listing the supported names.

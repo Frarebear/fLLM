@@ -157,7 +157,14 @@ pub fn parse_output(raw: &str, forced: Option<&str>) -> (String, String) {
         return (String::new(), String::new());
     }
     if let Some(lang) = forced {
-        return (lang.to_owned(), s.to_owned());
+        // The forced prompt ends with the `<asr_text>` marker; a model that
+        // echoes it (small or random weights do) must not leak the marker
+        // into the transcript. A real transcript never starts with it.
+        let mut text = s;
+        while let Some(rest) = text.strip_prefix("<asr_text>") {
+            text = rest.trim_start();
+        }
+        return (lang.to_owned(), text.to_owned());
     }
     let Some(at) = s.find("<asr_text>") else {
         return (String::new(), s.to_owned());
@@ -209,6 +216,8 @@ pub struct IncrementalPieceDecoder<'a> {
     raw_shown: String,
     visible: String,
     prefix_done: bool,
+    /// Forced mode: the leading `<asr_text>` echo decision was made.
+    stripped: bool,
     forced: Option<String>,
 }
 
@@ -223,6 +232,7 @@ impl<'a> IncrementalPieceDecoder<'a> {
             raw_shown: String::new(),
             visible: String::new(),
             prefix_done: forced.is_some(),
+            stripped: false,
             forced: forced.map(str::to_owned),
         }
     }
@@ -259,8 +269,33 @@ impl<'a> IncrementalPieceDecoder<'a> {
         // whole raw text here would trim the tail at the end of EVERY
         // push, so a character completed by a later token could never be
         // the prefix of `visible` again and would be lost.
-        let delta = chunk.trim_end_matches('\u{FFFD}');
-        let delta = delta.to_owned();
+        if self.forced.is_some() && !self.stripped {
+            // Forced prompt echo: drop leading `<asr_text>` markers exactly
+            // as `parse_output` does, so streamed and finished text agree.
+            // Suppression stays active until real text arrives: a degenerate
+            // model may echo the marker many times, and each echo (complete
+            // or split across chunks) is held back. Only the first
+            // character that cannot belong to a marker ends suppression.
+            let mut combined = self.raw_shown.as_str();
+            loop {
+                let trimmed = combined.trim_start();
+                match trimmed.strip_prefix("<asr_text>") {
+                    Some(rest) => combined = rest,
+                    None => {
+                        combined = trimmed;
+                        break;
+                    }
+                }
+            }
+            if combined.is_empty() || "<asr_text>".starts_with(combined) {
+                return Ok(String::new());
+            }
+            self.stripped = true;
+            let delta = combined.trim_end_matches('\u{FFFD}').to_owned();
+            self.visible = delta.clone();
+            return Ok(delta);
+        }
+        let delta = chunk.trim_end_matches('\u{FFFD}').to_owned();
         self.visible.push_str(&delta);
         Ok(delta)
     }
@@ -425,9 +460,9 @@ pub fn transcribe_decoded(tower: &Qwen3AsrEncoder, tokenizer: &TokenizerBundle, 
         audio_tokens += embeddings.len() / tower.cfg.output_dim;
         let this_budget = if budget_left == 0 { usize::MAX } else { budget_left.max(1) };
         let sampling = sampling_for(options);
-        let gen_timer = crate::asr::profile::span("tokens");
+        // The generator times its own decoder split (`prefill`/`tokens`);
+        // a span here would cover the whole generation a second time.
         let (ids, logprobs) = gen.generate(&prompt, media, this_budget, sampling, cancel)?;
-        drop(gen_timer);
         completion_tokens += ids.len();
         let raw = decode_output(tokenizer, &ids).map_err(|e| format!("decoding the transcript: {e}"))?;
         let (lang, text) = parse_output(&raw, forced.as_deref());
