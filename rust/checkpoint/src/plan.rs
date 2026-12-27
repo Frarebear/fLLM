@@ -1496,7 +1496,7 @@ impl Plan {
                 Meta::Bool(true),
             ));
         }
-        if arch == "baichuan" && baichuan_alibi(&cfg) {
+        if arch == "baichuan" && baichuan_alibi(cfg) {
             // Baichuan 13B has no rotary embedding: its reference model adds an ALiBi mask with the
             // interleave slopes (classic::alibi_slopes, the one formula for a non-power-of-two head
             // count). No rope.freq_base is written below for this variant.
@@ -1532,7 +1532,7 @@ impl Plan {
             let dim = head_dim as f64;
             theta *= alpha.powf(dim / (dim - 2.0));
         }
-        if !(arch == "baichuan" && baichuan_alibi(&cfg)) {
+        if !(arch == "baichuan" && baichuan_alibi(cfg)) {
             f!("rope.freq_base", theta);
         }
         if arch == "olmo3" || raw == "mellum" {
