@@ -222,11 +222,7 @@ pub fn helper_plan(primary_spec: &str, helper_switch: &crate::parallel::helper::
     }
     let budget = planning.budget_bytes;
     let room = budget.saturating_sub(crate::parallel::helper::HELPER_RESERVE_BYTES);
-    let mut slots = if avg_expert_bytes == 0 {
-        0
-    } else {
-        ((room / avg_expert_bytes) as usize).min(total_experts)
-    };
+    let mut slots = room.checked_div(avg_expert_bytes).map_or(0, |n| (n as usize).min(total_experts));
     if let Some(cap) = cap {
         slots = slots.min(*cap);
     }

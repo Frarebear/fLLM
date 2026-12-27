@@ -184,7 +184,7 @@ pub const HELPER_RESERVE_BYTES: u64 = 512 << 20;
 /// one card is half and half), never beyond the cap.
 pub fn plan_split_same_device(budget_bytes: u64, avg_expert_bytes: u64, total_experts: usize, primary_speed_gbs: f64, helper_speed_gbs: f64) -> (usize, usize) {
     if !helper_pays_by_speed(helper_speed_gbs) {
-        let cap = if avg_expert_bytes == 0 { 0 } else { ((budget_bytes / avg_expert_bytes) as usize).min(total_experts) };
+        let cap = budget_bytes.checked_div(avg_expert_bytes).map_or(0, |n| (n as usize).min(total_experts));
         return (cap, 0);
     }
     plan_split(budget_bytes, budget_bytes, avg_expert_bytes, total_experts, primary_speed_gbs, helper_speed_gbs)
@@ -484,7 +484,7 @@ mod tests {
     fn switch_parsing() {
         assert_eq!(parse_switch("auto").unwrap(), HelperSwitch::Auto);
         assert_eq!(parse_switch("off").unwrap(), HelperSwitch::Off);
-        assert_eq!(parse_switch("0").is_err(), true);
+        assert!(parse_switch("0").is_err());
         assert_eq!(parse_switch("on").unwrap(), HelperSwitch::On { device: None, slots: None });
         assert_eq!(parse_switch("4096").unwrap(), HelperSwitch::On { device: None, slots: Some(4096) });
         assert_eq!(parse_switch("cuda:1").unwrap(), HelperSwitch::On { device: Some("cuda:1".into()), slots: None });

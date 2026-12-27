@@ -3218,7 +3218,6 @@ mod tests {
         let _one = crate::gpu_expert_cache::test_lock();
         std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
         use crate::backend::cpu::CpuBackend;
-        use crate::backend::Backend;
         let dir = scratch("moe-helper-fail");
         let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
@@ -3234,7 +3233,7 @@ mod tests {
         let mut dec = RustDecoder::load(&model, "cpu").unwrap();
         // Fail helper stream creation from the next batch on (armed after the
         // load, whose own stream creations must succeed).
-        let (stand_in, batches, fail, uploads, fail_uploads) = HelperStandIn::new(1, 0);
+        let (stand_in, batches, _fail, uploads, fail_uploads) = HelperStandIn::new(1, 0);
         dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
         dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
         // Fail uploads from the next batch on (the load's uploads succeeded).

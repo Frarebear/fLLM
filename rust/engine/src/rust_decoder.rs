@@ -4800,7 +4800,8 @@ impl RustDecoder {
             // pool stay with this thread. A panic in the thread joins as an error, never as
             // a silent empty sum.
             let helper_experts: Vec<usize> = chosen.iter().copied().filter(|&e| helper_expert(e)).collect();
-            let (streamed, cpu_out, helper_out): (Option<crate::backend::DeviceBuffer>, Option<Result<Vec<f32>, String>>, Option<Result<Vec<f32>, String>>) = std::thread::scope(|scope| -> Result<_, String> {
+            type HostScopeOut = (Option<crate::backend::DeviceBuffer>, Option<Result<Vec<f32>, String>>, Option<Result<Vec<f32>, String>>);
+            let (streamed, cpu_out, helper_out): HostScopeOut = std::thread::scope(|scope| -> Result<_, String> {
                 let handle = if shared_experts.is_empty() {
                     None
                 } else {
@@ -4848,10 +4849,7 @@ impl RustDecoder {
                     }
                     None => None,
                 };
-                let helper_out: Option<Result<Vec<f32>, String>> = match helper_handle {
-                    Some(h) => Some(h.join().map_err(|_| "the expert helper thread panicked".to_string()).and_then(|r| r)),
-                    None => None,
-                };
+                let helper_out: Option<Result<Vec<f32>, String>> = helper_handle.map(|h| h.join().map_err(|_| "the expert helper thread panicked".to_string()).and_then(|r| r));
                 Ok((streamed, cpu_out, helper_out))
             })?;
             // Fixed addition order: primary buffer, helper sum, processor sums, streamed
