@@ -474,14 +474,66 @@ pub async fn fetch_sum(plan: &Plan) -> Result<String, String> {
     selfupdate::parse_sum(&text).ok_or_else(|| "The checksum file of the release is not readable.".to_string())
 }
 
-/// Fetches `plan` into `root/&lt;version&gt;` with resume: a part file that is
-/// already there (a paused or broken earlier run) is continued with a
-/// `Range` request; a server that answers without `Content-Range` restarts
-/// the file. `stop` asks the run to pause between chunks: the part file and
-/// its sidecar stay, and the error names the resume. A server that sends
-/// more than the release size, or a checksum that does not match, throws
-/// the file away.
-pub async fn stage_resume(plan: &Plan, root: &Path, version: &str, stop: Arc<AtomicBool>, mut progress: impl FnMut(Phase)) -> Result<PathBuf, String> {
+/// The shared controls of one download run: pause and cancel flags plus the
+/// generation of the run that may write. A caller starts a run with a new
+/// generation; every older run sees the mismatch at its next chunk and
+/// stops without touching the part file or its sidecar.
+#[derive(Debug, Default)]
+pub struct RunControl {
+    pub stop: AtomicBool,
+    pub cancelled: AtomicBool,
+    pub generation: std::sync::atomic::AtomicU64,
+}
+
+impl RunControl {
+    /// Begins run `run`: clears pause and cancel and stamps its generation.
+    pub fn begin(&self, run: u64) {
+        self.stop.store(false, Ordering::Relaxed);
+        self.cancelled.store(false, Ordering::Relaxed);
+        self.generation.store(run, Ordering::Relaxed);
+    }
+    /// Whether run `run` still owns the part file.
+    pub fn owns(&self, run: u64) -> bool {
+        self.generation.load(Ordering::Relaxed) == run
+    }
+}
+
+/// Hashes a file by streaming it (never the whole file in memory).
+pub fn hash_file(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| format!("The file could not be read: {e}"))?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("The file could not be read: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Parses a `Content-Range: bytes <start>-<end>/<total>` header (`*` total
+/// reads as `None`).
+pub fn parse_content_range(value: &str) -> Option<(u64, u64, Option<u64>)> {
+    let v = value.trim().strip_prefix("bytes ")?.trim();
+    let (range, total) = v.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    Some((start.trim().parse().ok()?, end.trim().parse().ok()?, total.trim().parse().ok()))
+}
+
+/// Fetches `plan` into `root/<version>` with resume. The part file is
+/// truncated to the sidecar's byte count before anything is appended, the
+/// sidecar is written at the start and during the run (so a closed app
+/// resumes where it stopped), and the finished file is hashed from disk
+/// before it is unpacked: only bytes that were read back and matched may
+/// be unpacked and started. A complete part file skips the download and
+/// goes to the check directly. `ctl.stop` pauses between chunks (part and
+/// sidecar stay); `ctl.cancelled` deletes them; a run whose generation was
+/// superseded stops at its next chunk without touching anything.
+#[allow(clippy::too_many_lines)]
+pub async fn stage_resume(plan: &Plan, root: &Path, version: &str, ctl: &Arc<RunControl>, run: u64, mut progress: impl FnMut(Phase)) -> Result<PathBuf, String> {
     let dest = root.join(version);
     let part = root.join(format!("{}{PART_SUFFIX}", plan.name));
     let meta_path = root.join(format!("{}{PART_SUFFIX}{PART_META_SUFFIX}", plan.name));
@@ -489,8 +541,6 @@ pub async fn stage_resume(plan: &Plan, root: &Path, version: &str, stop: Arc<Ato
     let client = reqwest::Client::builder().user_agent(concat!("fllm-app/", env!("CARGO_PKG_VERSION"))).connect_timeout(Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
 
     let want = fetch_sum(plan).await?;
-    // an existing part file with its sidecar resumes; a sidecar of another
-    // plan (or a torn one) starts over, because its bytes are not this file
     let mut have: u64 = 0;
     let mut meta = PartMeta { name: plan.name.clone(), url: plan.url.clone(), sum_url: plan.sum_url.clone(), size: plan.size, sum: want.clone(), written: 0 };
     if let Some(old) = read_part_meta(&meta_path) {
@@ -498,34 +548,70 @@ pub async fn stage_resume(plan: &Plan, root: &Path, version: &str, stop: Arc<Ato
             let on_disk = tokio::fs::metadata(&part).await.map_or(0, |m| m.len());
             have = on_disk.min(old.written).min(plan.size);
             meta.written = have;
+            // the tail beyond the sidecar's count is not trusted (a killed
+            // run may have written past it): cut the file back to `have`
+            if on_disk > have {
+                if let Ok(f) = tokio::fs::OpenOptions::new().write(true).open(&part).await {
+                    let _ = f.set_len(have).await;
+                }
+            }
         }
     }
     if have > 0 {
         progress(Phase::Download { written: have, total: plan.size.max(have) });
     }
-    // no room for the rest of the file plus its unpacked copy: refuse before
-    // a byte is fetched (the page shows this before the button is enabled)
     if let Some(free) = selfupdate::free_bytes(root) {
         let need = plan.size.saturating_sub(have).saturating_mul(2).max(16 * 1024 * 1024);
         if free < need {
             return Err(crate::firststart_strings::no_space(need as f64 / 1_000_000.0, free as f64 / 1_000_000.0));
         }
     }
+    // the sidecar stands from the start, so a kill at any point resumes
+    let _ = write_part_meta(&meta_path, &meta);
 
-    let mut request = client.get(&plan.url);
-    if have > 0 {
-        request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
+    if have > 0 && have == plan.size && plan.size > 0 {
+        // complete part file (paused at the last chunk): check it directly,
+        // no range request behind the end of the file
+        progress(Phase::Verify);
+        verify_part(plan, &want, &part, &meta_path).await?;
+        return unpack_part(part, dest, &plan.name).await;
     }
-    let resp = request.send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("The download failed: {e}"))?;
-    let resumed = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-    if have > 0 && !resumed {
-        // the server ignored Range and sends the whole file: start over
-        have = 0;
-        meta.written = 0;
+
+    let mut resp_opt = None;
+    let mut resumed = false;
+    for attempt in 0..2 {
+        let use_range = have > 0 && attempt == 0;
+        let mut request = client.get(&plan.url);
+        if use_range {
+            request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
+        }
+        let resp = request.send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("The download failed: {e}"))?;
+        if use_range {
+            let is206 = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+            let cr = resp.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).and_then(parse_content_range);
+            match cr {
+                Some((start, _end, total)) if is206 && start == have && total.is_none_or(|t| t == plan.size) => {
+                    resumed = true;
+                    resp_opt = Some(resp);
+                    break;
+                }
+                _ => {
+                    have = 0;
+                    meta.written = 0;
+                    let _ = write_part_meta(&meta_path, &meta);
+                    continue;
+                }
+            }
+        } else {
+            resp_opt = Some(resp);
+            break;
+        }
     }
+    let Some(resp) = resp_opt else {
+        return Err("The download failed: the server did not answer the resume request.".into());
+    };
     let total = if resumed { plan.size } else { resp.content_length().unwrap_or(plan.size) };
     if total > plan.size && plan.size > 0 {
-        // a server that lies about the size: more bytes than the release says
         let _ = tokio::fs::remove_file(&part).await;
         let _ = tokio::fs::remove_file(&meta_path).await;
         return Err(crate::firststart_strings::size_lie().to_string());
@@ -537,89 +623,130 @@ pub async fn stage_resume(plan: &Plan, root: &Path, version: &str, stop: Arc<Ato
         tokio::fs::File::create(&part).await
     }
     .map_err(|e| format!("The download could not be saved: {e}"))?;
-    // the checksum of the part we already hold is recomputed from the head;
-    // a range answer continues the same file, so the hash covers head + tail
-    let mut hash = Sha256::new();
-    if have > 0 && resumed {
-        let head = tokio::fs::read(&part).await.map_err(|e| e.to_string())?;
-        hash.update(&head[..have as usize]);
-    }
     let mut written = have;
-    let mut last = 0u64;
+    let mut last = written;
     let mut body = resp.bytes_stream();
     while let Some(chunk) = body.next().await {
+        if !ctl.owns(run) || ctl.cancelled.load(Ordering::Relaxed) {
+            // superseded or cancelled: the newer run owns the file now; a
+            // cancel deletes it here, where the handle is certainly closed
+            if ctl.cancelled.load(Ordering::Relaxed) && ctl.owns(run) {
+                drop(file);
+                let _ = tokio::fs::remove_file(&part).await;
+                let _ = tokio::fs::remove_file(&meta_path).await;
+            }
+            return Err(crate::firststart_strings::paused_line().to_string());
+        }
         let chunk = match chunk {
             Ok(c) => c,
             Err(e) => {
-                // the bytes so far stay, with their sidecar: the next run resumes
                 let _ = file.flush().await;
                 drop(file);
-                meta.written = written;
-                let _ = write_part_meta(&meta_path, &meta);
+                if ctl.owns(run) {
+                    meta.written = written;
+                    let _ = write_part_meta(&meta_path, &meta);
+                }
                 return Err(format!("{}: {e}", crate::firststart_strings::broken_download()));
             }
         };
         if written + chunk.len() as u64 > plan.size.max(total) && plan.size > 0 {
+            drop(file);
             let _ = tokio::fs::remove_file(&part).await;
             let _ = tokio::fs::remove_file(&meta_path).await;
             return Err(crate::firststart_strings::size_lie().to_string());
         }
-        hash.update(&chunk);
-        file.write_all(&chunk).await.map_err(|e| format!("The download could not be saved: {e}"))?;
-        written += chunk.len() as u64;
-        if stop.load(Ordering::Relaxed) {
-            file.flush().await.map_err(|e| e.to_string())?;
-            drop(file);
-            meta.written = written;
-            let _ = write_part_meta(&meta_path, &meta);
-            return Err(crate::firststart_strings::paused_line().to_string());
+        match file.write_all(&chunk).await {
+            Ok(()) => {}
+            Err(e) => {
+                // a write error (disk full) keeps its state too: the sidecar
+                // says how much is really there, the next run resumes
+                drop(file);
+                if ctl.owns(run) {
+                    meta.written = written;
+                    let _ = write_part_meta(&meta_path, &meta);
+                }
+                return Err(format!("The download could not be saved: {e}"));
+            }
         }
+        written += chunk.len() as u64;
         if written - last >= (total / 100).max(65_536) {
             last = written;
+            if ctl.owns(run) {
+                meta.written = written;
+                let _ = write_part_meta(&meta_path, &meta);
+            }
             progress(Phase::Download { written, total: total.max(written) });
+        }
+        if ctl.stop.load(Ordering::Relaxed) {
+            file.flush().await.map_err(|e| e.to_string())?;
+            drop(file);
+            if ctl.owns(run) {
+                meta.written = written;
+                let _ = write_part_meta(&meta_path, &meta);
+            }
+            return Err(crate::firststart_strings::paused_line().to_string());
         }
     }
     file.flush().await.map_err(|e| e.to_string())?;
     drop(file);
+    if ctl.cancelled.load(Ordering::Relaxed) && ctl.owns(run) {
+        let _ = tokio::fs::remove_file(&part).await;
+        let _ = tokio::fs::remove_file(&meta_path).await;
+        return Err(crate::firststart_strings::paused_line().to_string());
+    }
     progress(Phase::Download { written, total: total.max(written) });
 
     progress(Phase::Verify);
-    let got = format!("{:x}", hash.finalize());
+    verify_part(plan, &want, &part, &meta_path).await?;
+    unpack_part(part, dest, &plan.name).await
+}
+
+/// Hashes the finished part file FROM DISK and compares it with the
+/// release checksum (and, when the plan knows the size, with the length):
+/// a mismatch throws the file away. Only bytes read back and matched pass.
+pub async fn verify_part(plan: &Plan, want: &str, part: &Path, meta_path: &Path) -> Result<(), String> {
+    let p = part.to_path_buf();
+    let got = tokio::task::spawn_blocking(move || hash_file(&p)).await.map_err(|e| e.to_string())??;
     if got != want {
-        let _ = tokio::fs::remove_file(&part).await;
-        let _ = tokio::fs::remove_file(&meta_path).await;
+        let _ = tokio::fs::remove_file(part).await;
+        let _ = tokio::fs::remove_file(meta_path).await;
         return Err(crate::firststart_strings::wrong_checksum().to_string());
     }
-    if written != plan.size && plan.size > 0 {
-        // the checksum matched, so this cannot be a lie about the size; if
-        // it ever is, the unpack below refuses a truncated archive anyway
-        let _ = tokio::fs::remove_file(&part).await;
-        let _ = tokio::fs::remove_file(&meta_path).await;
-        return Err(crate::firststart_strings::size_lie().to_string());
-    }
-    let _ = tokio::fs::remove_file(&meta_path).await;
-
-    progress(Phase::Unpack);
-    let (a, d) = (part.clone(), dest.clone());
-    let unpacked = tokio::task::spawn_blocking(move || {
-        if d.exists() {
-            std::fs::remove_dir_all(&d).map_err(|e| e.to_string())?;
+    if plan.size > 0 {
+        let len = tokio::fs::metadata(part).await.map_or(0, |m| m.len());
+        if len != plan.size {
+            let _ = tokio::fs::remove_file(part).await;
+            let _ = tokio::fs::remove_file(meta_path).await;
+            return Err(crate::firststart_strings::size_lie().to_string());
         }
-        std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-        // the archive kind comes from the plan name: the part file on disk is
-        // named `<name>.part`, which hides the format from `unpack`
-        let named = d.join("..").join(a.file_name().and_then(|n| n.to_str()).unwrap_or("bundle.tar.gz").trim_end_matches(PART_SUFFIX));
-        unpack_named(&a, &named, &d)?;
-        std::fs::write(d.join(".complete"), b"").map_err(|e| e.to_string())
+    }
+    let _ = tokio::fs::remove_file(meta_path).await;
+    Ok(())
+}
+
+/// Unpacks a verified part file into `dest` (the archive kind comes from
+/// the plan name, which the `.part` suffix hides from `unpack`).
+async fn unpack_part(part: PathBuf, dest: PathBuf, plan_name: &str) -> Result<PathBuf, String> {
+    let named = part.with_file_name(plan_name);
+    let out = dest.clone();
+    let task_part = part.clone();
+    let unpacked = tokio::task::spawn_blocking(move || {
+        let part = &task_part;
+        if dest.exists() {
+            std::fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
+        }
+        std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+        unpack_named(part, &named, &dest)?;
+        std::fs::write(dest.join(".complete"), b"").map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?;
     let _ = tokio::fs::remove_file(&part).await;
     unpacked.map_err(|e| {
-        let _ = std::fs::remove_dir_all(&dest);
+        let _ = std::fs::remove_dir_all(&out);
         format!("The download could not be unpacked: {e}")
     })?;
-    Ok(dest)
+    Ok(out)
 }
 
 /// Removes a part file and its sidecar (the *Cancel* of a download).
@@ -785,8 +912,11 @@ pub enum FsEvent {
     ToggleMore,
     /// *Download the engine* (or *Download* behind *More*).
     Download(selfupdate::Variant),
-    /// A download phase of `selfupdate::stage_resume`.
-    Phase(Phase),
+    /// A download phase of `stage_resume`, tagged with its run number: a
+    /// phase of an older (cancelled or superseded) run is ignored.
+    Phase(u64, Phase),
+    /// The run that owns the part file right now (its phases count).
+    Run(u64),
     /// *Pause*.
     Pause,
     /// *Resume*.
@@ -805,8 +935,8 @@ pub enum FsEvent {
     ContinueWithout,
     /// *Continue* of the ready state.
     Continue,
-    /// An async step finished.
-    Done(Result<(), String>),
+    /// An async step finished (tagged with its run where a run owns it).
+    Done(u64, Result<(), String>),
 }
 
 /// The first-start pane: the offer, the state, and the run of a download.
@@ -827,6 +957,10 @@ pub struct FirstStart {
     pub dismissed: bool,
     /// Set when the new engine is in place: the page may close.
     pub done: bool,
+    /// The generation of the current download run. Every Download, Resume,
+    /// Cancel and Continue-without-during-a-run advances it; events of an
+    /// older run are ignored, so a cancelled download can never install.
+    pub run: u64,
 }
 
 impl Default for FirstStart {
@@ -842,6 +976,7 @@ impl Default for FirstStart {
             detail: String::new(),
             dismissed: false,
             done: false,
+            run: 0,
         }
     }
 }
@@ -940,12 +1075,20 @@ impl FirstStart {
                 None
             }
             FsEvent::Download(variant) => {
+                self.run += 1;
                 self.downloading = Some(variant);
                 let total = self.plan_of(variant).map_or(0, |p| p.size);
                 self.state = FsState::Downloading { written: 0, total, paused: false };
                 Some("download")
             }
-            FsEvent::Phase(Phase::Download { written, total }) => {
+            FsEvent::Run(r) => {
+                self.run = r;
+                None
+            }
+            FsEvent::Phase(run, Phase::Download { written, total }) => {
+                if run != self.run {
+                    return None;
+                }
                 if let FsState::Downloading { written: w, total: t, .. } = &mut self.state {
                     *w = written;
                     if *t == 0 {
@@ -954,11 +1097,17 @@ impl FirstStart {
                 }
                 None
             }
-            FsEvent::Phase(Phase::Verify) => {
+            FsEvent::Phase(run, Phase::Verify) => {
+                if run != self.run {
+                    return None;
+                }
                 self.state = FsState::Verifying;
                 None
             }
-            FsEvent::Phase(Phase::Unpack) => {
+            FsEvent::Phase(run, Phase::Unpack) => {
+                if run != self.run {
+                    return None;
+                }
                 self.state = FsState::Unpacking;
                 None
             }
@@ -969,19 +1118,22 @@ impl FirstStart {
                 Some("pause")
             }
             FsEvent::Resume => {
+                self.run += 1;
                 match &mut self.state {
                     FsState::Downloading { paused, .. } => *paused = false,
                     FsState::Failed { can_resume: true, .. } => {
                         let variant = self.downloading.unwrap_or(self.offer.as_ref().map(|o| o.decision.recommended).unwrap_or(selfupdate::Variant::Base));
                         let total = self.plan_of(variant).map_or(0, |p| p.size);
                         self.state = FsState::Downloading { written: 0, total, paused: false };
-                        return Some("download");
                     }
                     _ => {}
                 }
                 Some("download")
             }
             FsEvent::CancelDownload => {
+                // the run number advances at once: every late phase or Done
+                // of the cancelled run is ignored by the guards above
+                self.run += 1;
                 self.downloading = None;
                 self.state = FsState::Offer;
                 Some("cancel")
@@ -1007,14 +1159,20 @@ impl FirstStart {
                 Some("release")
             }
             FsEvent::ContinueWithout => {
+                // leaving during a run retires that run too: its late events
+                // must never install an engine behind the user's back
+                self.run += 1;
                 self.dismissed = true;
-                None
+                Some("cancel")
             }
             FsEvent::Continue => {
                 self.done = true;
                 None
             }
-            FsEvent::Done(Ok(())) => {
+            FsEvent::Done(run, Ok(())) => {
+                if run != self.run {
+                    return None;
+                }
                 match self.state {
                     FsState::Downloading { .. } | FsState::Verifying | FsState::Unpacking => self.state = FsState::Testing,
                     FsState::Testing => self.state = FsState::Installing,
@@ -1027,7 +1185,10 @@ impl FirstStart {
                 }
                 None
             }
-            FsEvent::Done(Err(e)) => {
+            FsEvent::Done(run, Err(e)) => {
+                if run != self.run {
+                    return None;
+                }
                 let can_resume = matches!(self.state, FsState::Downloading { .. } | FsState::Verifying | FsState::Unpacking);
                 self.detail = e.clone();
                 self.state = FsState::Failed { message: e, can_resume };
@@ -1133,14 +1294,14 @@ mod tests {
         assert!(matches!(fs.state, FsState::Offer), "{:?}", fs.state);
         assert_eq!(fs.on(FsEvent::Download(selfupdate::Variant::Cuda)), Some("download"));
         assert!(matches!(fs.state, FsState::Downloading { paused: false, .. }));
-        fs.on(FsEvent::Phase(Phase::Download { written: 400, total: 1000 }));
+        { let r = fs.run; fs.on(FsEvent::Phase(r, Phase::Download { written: 400, total: 1000 })); }
         assert!(matches!(fs.state, FsState::Downloading { written: 400, .. }));
         assert_eq!(fs.on(FsEvent::Pause), Some("pause"));
         assert!(matches!(fs.state, FsState::Downloading { paused: true, .. }));
         assert_eq!(fs.on(FsEvent::Resume), Some("download"));
-        fs.on(FsEvent::Phase(Phase::Verify));
+        { let r = fs.run; fs.on(FsEvent::Phase(r, Phase::Verify)); }
         assert_eq!(fs.state, FsState::Verifying);
-        fs.on(FsEvent::Done(Err("broken".into())));
+        { let r = fs.run; fs.on(FsEvent::Done(r, Err("broken".into()))); }
         assert!(matches!(&fs.state, FsState::Failed { can_resume: true, .. }), "a failure while verifying can resume from the part file: {:?}", fs.state);
         // offline is its own state, with the file path open
         let mut fs2 = FirstStart::default();
@@ -1150,6 +1311,40 @@ mod tests {
         assert_eq!(fs2.state, FsState::FileChoice);
         fs2.on(FsEvent::UseFile);
         assert!(matches!(fs2.state, FsState::Failed { .. }), "an empty path is refused in the page, no step runs");
+    }
+
+    #[test]
+    fn cancel_ends_the_run_and_late_events_of_that_run_are_ignored() {
+        let mut fs = FirstStart::default();
+        let r = release(&["fllm-desktop-linux-x86_64-cuda.tar.gz", "fllm-desktop-linux-x86_64-cuda.tar.gz.sha256"]);
+        fs.on(FsEvent::Looked(Ok(machine())));
+        fs.on(FsEvent::ReleaseRead(Ok(Some(r))));
+        fs.on(FsEvent::Build);
+        assert_eq!(fs.on(FsEvent::Download(selfupdate::Variant::Cuda)), Some("download"));
+        let run = fs.run;
+        assert_eq!(fs.on(FsEvent::CancelDownload), Some("cancel"));
+        assert!(matches!(fs.state, FsState::Offer), "after Cancel the offer stands, not a download: {:?}", fs.state);
+        // the cancelled run still reporting (Verify, then Done) must not move the page
+        { let r = fs.run - 1; fs.on(FsEvent::Phase(r, Phase::Verify)); }
+        assert!(matches!(fs.state, FsState::Offer), "a late Verify of the cancelled run is ignored: {:?}", fs.state);
+        { let r = fs.run - 1; fs.on(FsEvent::Done(r, Ok(()))); }
+        assert!(matches!(fs.state, FsState::Offer), "a late Done of the cancelled run is ignored: {:?}", fs.state);
+        assert_ne!(fs.run, run, "a cancel advances the run number");
+    }
+
+    #[test]
+    fn a_second_download_run_supersedes_the_first() {
+        let mut fs = FirstStart::default();
+        let r = release(&["fllm-desktop-linux-x86_64-cuda.tar.gz", "fllm-desktop-linux-x86_64-cuda.tar.gz.sha256"]);
+        fs.on(FsEvent::Looked(Ok(machine())));
+        fs.on(FsEvent::ReleaseRead(Ok(Some(r))));
+        fs.on(FsEvent::Build);
+        fs.on(FsEvent::Download(selfupdate::Variant::Cuda));
+        let first = fs.run;
+        fs.on(FsEvent::Pause);
+        // Pause then Resume at once: the resume is a new run on the same part file
+        assert_eq!(fs.on(FsEvent::Resume), Some("download"));
+        assert_ne!(fs.run, first);
     }
 
     #[test]

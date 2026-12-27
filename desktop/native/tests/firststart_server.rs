@@ -6,13 +6,13 @@
 //! whole. The server is a thread on a loopback socket; the bundle is a
 //! small tar.gz built here, its checksum computed from its bytes.
 
-use fllm_app::firststart::{cancel_part, stage_file, stage_resume};
+use fllm_app::firststart::{cancel_part, stage_file, stage_resume, RunControl};
 use fllm_app::selfupdate::{Phase, Plan};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 /// Bytes that do not compress: a bundle is then as large as its files, and
@@ -121,16 +121,18 @@ fn a_download_that_breaks_off_resumes_from_the_part_file() {
     let root = dir.path().join("stage");
     let run = rt();
     // first run: breaks off after 3000 bytes
-    let stop = Arc::new(AtomicBool::new(false));
-    let err = run.block_on(stage_resume(&plan, &root, "0.3.0", stop, |_| {})).unwrap_err();
+    let ctl = Arc::new(RunControl::default());
+    ctl.begin(1);
+    let err = run.block_on(stage_resume(&plan, &root, "0.3.0", &ctl, 1, |_| {})).unwrap_err();
     assert!(err.contains("broke off"), "{err}");
     let part = root.join("bundle.tar.gz.part");
     assert!(part.is_file(), "the bytes so far stay for the resume");
     assert!(!root.join("0.3.0/.complete").exists(), "nothing staged as whole");
     // second run without the break marker: resumes with Range and finishes
     let plan2 = plan_for(&base, "", body.len() as u64, &good);
-    let stop2 = Arc::new(AtomicBool::new(false));
-    let staged = run.block_on(stage_resume(&plan2, &root, "0.3.0", stop2, |p: Phase| {
+    let ctl2 = Arc::new(RunControl::default());
+    ctl2.begin(2);
+    let staged = run.block_on(stage_resume(&plan2, &root, "0.3.0", &ctl2, 2, |p: Phase| {
         let _ = p;
     }));
     let staged = staged.expect("the resume finishes");
@@ -147,8 +149,9 @@ fn a_server_that_lies_about_the_size_is_refused() {
     let plan = plan_for(&base, "lie", body.len() as u64, &good);
     let root = dir.path().join("stage");
     let run = rt();
-    let stop = Arc::new(AtomicBool::new(false));
-    let err = run.block_on(stage_resume(&plan, &root, "0.3.0", stop, |_| {})).unwrap_err();
+    let ctl = Arc::new(RunControl::default());
+    ctl.begin(1);
+    let err = run.block_on(stage_resume(&plan, &root, "0.3.0", &ctl, 1, |_| {})).unwrap_err();
     // Content-Length bigger than the release size: the client refuses the lie
     assert!(err.contains("more bytes") || err.contains("checksum") || err.contains("broke off"), "{err}");
     assert!(!root.join("0.3.0/.complete").exists());
@@ -163,8 +166,9 @@ fn a_wrong_checksum_throws_the_file_away() {
     let plan = plan_for(&base, "wrongsum", body.len() as u64, &good);
     let root = dir.path().join("stage");
     let run = rt();
-    let stop = Arc::new(AtomicBool::new(false));
-    let err = run.block_on(stage_resume(&plan, &root, "0.3.0", stop, |_| {})).unwrap_err();
+    let ctl = Arc::new(RunControl::default());
+    ctl.begin(1);
+    let err = run.block_on(stage_resume(&plan, &root, "0.3.0", &ctl, 1, |_| {})).unwrap_err();
     assert!(err.contains("does not match the checksum"), "{err}");
     assert!(!root.join("bundle.tar.gz.part").exists(), "the wrong file is gone");
     assert!(!root.join("0.3.0/.complete").exists());
@@ -181,8 +185,11 @@ fn a_paused_download_keeps_its_part_file_and_cancel_removes_it() {
     let root = dir.path().join("stage");
     let run = rt();
     // stop already set: the run pauses at the first chunk, part file stays
-    let stop = Arc::new(AtomicBool::new(true));
-    let err = run.block_on(stage_resume(&plan, &root, "0.3.0", stop, |_| {})).unwrap_err();
+    let stop = Arc::new(RunControl::default());
+    stop.begin(1);
+    stop.stop.store(true, Ordering::Relaxed);
+    let stop = &stop;
+    let err = run.block_on(stage_resume(&plan, &root, "0.3.0", stop, 1, |_| {})).unwrap_err();
     assert!(err.contains("Paused"), "{err}");
     let part = root.join("bundle.tar.gz.part");
     assert!(part.is_file() && part.metadata().unwrap().len() > 0, "paused bytes stay");
@@ -212,6 +219,74 @@ fn a_file_the_user_already_has_is_checked_like_a_download() {
     let err = run.block_on(stage_file(&plan, &wrong, &root, "0.3.1")).unwrap_err();
     assert!(err.contains("does not match the checksum"), "{err}");
     assert!(!root.join("0.3.1/.complete").exists());
+}
+
+#[test]
+fn a_resume_with_a_sidecar_behind_the_file_truncates_before_appending() {
+    // measured defect: part file 200k, sidecar says 100k. The old code hashed
+    // head[..100k] + tail (which matched) but appended behind byte 200k, so
+    // what was verified was not what lay on disk.
+    let dir = tempfile::tempdir().unwrap();
+    let data = noise(30_000);
+    let body = bundle(&[("fllm-rs", &data), ("lib.txt", b"lib")]);
+    let good = sha(&body);
+    let (base, _hits) = fault_server(body.clone(), good.clone());
+    let plan = plan_for(&base, "", body.len() as u64, &good);
+    let root = dir.path().join("stage");
+    std::fs::create_dir_all(&root).unwrap();
+    // the first 100_000 bytes are real, then garbage up to 200_000
+    let mut on_disk = body.clone();
+    on_disk.resize(body.len().max(200_000), 0xFF);
+    std::fs::write(root.join("bundle.tar.gz.part"), &on_disk).unwrap();
+    let meta = serde_json::json!({"name":"bundle.tar.gz","url":plan.url,"sum_url":plan.sum_url,"size":body.len(),"sum":good,"written":100_000});
+    std::fs::write(root.join("bundle.tar.gz.part.meta.json"), meta.to_string()).unwrap();
+    let run = rt();
+    let ctl = Arc::new(RunControl::default());
+    ctl.begin(1);
+    let staged = run.block_on(stage_resume(&plan, &root, "0.3.0", &ctl, 1, |_| {})).expect("the truncated resume finishes");
+    assert_eq!(std::fs::read(staged.join("fllm-rs")).unwrap(), data, "the unpacked engine is the verified file");
+    assert!(staged.join(".complete").is_file());
+}
+
+#[test]
+fn a_complete_part_file_goes_straight_to_the_check() {
+    // pause at the last chunk: part == plan size. The old code asked for
+    // bytes=size- and failed with 416 forever.
+    let dir = tempfile::tempdir().unwrap();
+    let data = noise(8_000);
+    let body = bundle(&[("fllm-rs", &data)]);
+    let good = sha(&body);
+    let (base, _hits) = fault_server(body.clone(), good.clone());
+    let plan = plan_for(&base, "", body.len() as u64, &good);
+    let root = dir.path().join("stage");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("bundle.tar.gz.part"), &body).unwrap();
+    let meta = serde_json::json!({"name":"bundle.tar.gz","url":plan.url,"sum_url":plan.sum_url,"size":body.len(),"sum":good,"written":body.len()});
+    std::fs::write(root.join("bundle.tar.gz.part.meta.json"), meta.to_string()).unwrap();
+    let run = rt();
+    let ctl = Arc::new(RunControl::default());
+    ctl.begin(1);
+    let staged = run.block_on(stage_resume(&plan, &root, "0.3.0", &ctl, 1, |_| {})).expect("the complete part checks and unpacks without a range request");
+    assert_eq!(std::fs::read(staged.join("fllm-rs")).unwrap(), data);
+}
+
+#[test]
+fn a_cancelled_run_deletes_its_part_file_and_writes_no_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = noise(40_000);
+    let body = bundle(&[("fllm-rs", &data)]);
+    let good = sha(&body);
+    let (base, _hits) = fault_server(body.clone(), good.clone());
+    let plan = plan_for(&base, "", body.len() as u64, &good);
+    let root = dir.path().join("stage");
+    let run = rt();
+    let ctl = Arc::new(RunControl::default());
+    ctl.begin(1);
+    ctl.cancelled.store(true, Ordering::Relaxed);
+    let err = run.block_on(stage_resume(&plan, &root, "0.3.0", &ctl, 1, |_| {})).unwrap_err();
+    assert!(err.contains("Paused"), "{err}");
+    assert!(!root.join("bundle.tar.gz.part").exists(), "the cancelled run removes its part file");
+    assert!(!root.join("0.3.0/.complete").exists());
 }
 
 #[test]

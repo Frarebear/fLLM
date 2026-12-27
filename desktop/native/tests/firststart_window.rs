@@ -24,7 +24,7 @@ fn fresh_app() -> (App, tempfile::TempDir) {
 
 fn nvidia_machine() -> Machine {
     Machine {
-        cards: vec![Card { name: "NVIDIA GeForce RTX 4070".into(), kind: CardKind::Nvidia, vendor: "10de".into(), target: None, driver: Some((575, 51, 2)) }],
+        cards: vec![Card { name: "NVIDIA GeForce RTX 4070".into(), kind: CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: Some((8, 9)), driver: Some((575, 51, 2)), hip_runtime: None }],
         os: "linux".into(),
         arch: "x86_64".into(),
         gui: true,
@@ -93,7 +93,7 @@ fn downloading_shows_progress_and_pause_and_resume() {
     to_offer(&mut app);
     let _ = app.update(Message::Fs(FsEvent::Download(Variant::Cuda)));
     // the download task the app started is not run by the test; phases are fed as they arrive
-    let _ = app.update(Message::FsPhase(Phase::Download { written: 60_000_000, total: 240_000_000 }));
+    let _ = app.update(Message::FsPhase(app.fs.run, Phase::Download { written: 60_000_000, total: 240_000_000 }));
     let mut ui = sim(&app);
     assert!(ui.find(fllm_app::firststart_strings::downloading()).is_ok());
     assert!(ui.find(fllm_app::firststart_strings::progress_line(60.0, 240.0, 25)).is_ok());
@@ -104,7 +104,7 @@ fn downloading_shows_progress_and_pause_and_resume() {
     assert!(ui.find(fllm_app::firststart_strings::paused_line()).is_ok());
     assert!(ui.find(fllm_app::firststart_strings::resume()).is_ok());
     drop(ui);
-    let _ = app.update(Message::FsPhase(Phase::Verify));
+    let _ = app.update(Message::FsPhase(app.fs.run, Phase::Verify));
     let mut ui = sim(&app);
     assert!(ui.find(fllm_app::firststart_strings::verifying()).is_ok());
 }
@@ -155,11 +155,11 @@ fn a_failed_download_can_be_resumed_and_a_finished_one_ends_ready() {
     let (mut app, _dir) = fresh_app();
     to_offer(&mut app);
     let _ = app.update(Message::Fs(FsEvent::Download(Variant::Cuda)));
-    let _ = app.update(Message::FsDone(Err(fllm_app::firststart_strings::broken_download().into())));
+    let _ = app.update(Message::FsDone(app.fs.run, Err(fllm_app::firststart_strings::broken_download().into())));
     assert!(matches!(&app.fs.state, FsState::Failed { can_resume: true, .. }), "{:?}", app.fs.state);
     let _ = app.update(Message::Fs(FsEvent::Resume));
     assert!(matches!(app.fs.state, FsState::Downloading { .. }));
-    let _ = app.update(Message::FsDone(Ok(())));
+    let _ = app.update(Message::FsDone(app.fs.run, Ok(())));
     assert_eq!(app.fs.state, FsState::Testing, "the staged engine is started once before it replaces anything");
     let mut ui = sim(&app);
     assert!(ui.find(fllm_app::firststart_strings::testing()).is_ok());

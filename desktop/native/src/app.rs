@@ -686,7 +686,7 @@ pub struct App {
     /// The first-start engine page (`firststart`): the card, the offer and the download.
     pub fs: crate::firststart::FirstStart,
     /// The pause flag of the running engine download.
-    fs_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    fs_ctl: std::sync::Arc<crate::firststart::RunControl>,
     /// The stage folder of the running engine download.
     fs_stage_root: std::path::PathBuf,
     /// The file the probe start of a downloaded engine checks (engine binary, log).
@@ -851,10 +851,10 @@ pub enum Message {
     RestartServer,
     /// The first-start engine page (`firststart::FsEvent`).
     Fs(crate::firststart::FsEvent),
-    /// A download of `firststart::stage_resume` reported a phase.
-    FsPhase(crate::selfupdate::Phase),
+    /// A download of `firststart::stage_resume` reported a phase (with its run).
+    FsPhase(u64, crate::selfupdate::Phase),
     /// A first-start step (download, probe, install, file) finished.
-    FsDone(Result<(), String>),
+    FsDone(u64, Result<(), String>),
     RestartDone(Result<(), String>),
     TogglePicker,
     ClosePicker,
@@ -1857,7 +1857,7 @@ impl App {
             sidecar_stdin: None,
             sidecar_note: None,
             fs: crate::firststart::FirstStart::default(),
-            fs_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            fs_ctl: std::sync::Arc::new(crate::firststart::RunControl::default()),
             fs_stage_root: data_file_stage.with_file_name("engine-stage"),
             fs_probe: None,
             fs_pending: None,
@@ -2249,11 +2249,11 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Fs(event) => self.fs_event(event),
-            Message::FsPhase(phase) => {
-                self.fs.on(crate::firststart::FsEvent::Phase(phase));
+            Message::FsPhase(run, phase) => {
+                self.fs.on(crate::firststart::FsEvent::Phase(run, phase));
                 Task::none()
             }
-            Message::FsDone(result) => self.fs_done(result),
+            Message::FsDone(run, result) => self.fs_done(run, result),
             Message::Connected(Ok(model)) => {
                 self.server = Server::Ready(model);
                 self.switching = false;
@@ -11567,12 +11567,14 @@ impl App {
             }
             Some("download") => self.fs_download(),
             Some("pause") => {
-                self.fs_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.fs_ctl.stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 Task::none()
             }
             Some("cancel") => {
-                crate::firststart::cancel_part(&self.fs_stage_root);
-                self.fs_stop.store(false, std::sync::atomic::Ordering::Relaxed);
+                // stop the run first (it deletes its own part file where its
+                // handle is closed); never delete under a running writer
+                self.fs_ctl.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.fs_ctl.stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 Task::none()
             }
             Some("file") => self.fs_file(),
@@ -11582,22 +11584,23 @@ impl App {
 
     /// Starts (or resumes) the download of the variant the pane named.
     fn fs_download(&mut self) -> Task<Message> {
+        let run = self.fs.run;
         let Some(variant) = self.fs.downloading.or_else(|| self.fs.offer.as_ref().map(|o| o.decision.recommended)) else { return Task::none() };
         let Some(plan) = self.fs.plan_of(variant).cloned() else {
-            self.fs.on(crate::firststart::FsEvent::Done(Err("This release has no engine bundle for this system. Try again later, or choose a downloaded file.".into())));
+            self.fs.on(crate::firststart::FsEvent::Done(run, Err("This release has no engine bundle for this system. Try again later, or choose a downloaded file.".into())));
             return Task::none();
         };
-        self.fs_stop.store(false, std::sync::atomic::Ordering::Relaxed);
-        let stop = self.fs_stop.clone();
+        self.fs_ctl.begin(run);
+        let ctl = self.fs_ctl.clone();
         let root = self.fs_stage_root.clone();
         let version = self.fs.release.as_ref().map_or_else(|| env!("CARGO_PKG_VERSION").to_string(), |r| r.tag.trim_start_matches('v').to_string());
         let stream = iced::stream::channel(32, move |mut out: futures::channel::mpsc::Sender<Message>| async move {
             use futures::SinkExt;
             let mut progress = out.clone();
-            let result = crate::firststart::stage_resume(&plan, &root, &version, stop, |phase| {
-                let _ = progress.try_send(Message::FsPhase(phase));
+            let result = crate::firststart::stage_resume(&plan, &root, &version, &ctl, run, |phase| {
+                let _ = progress.try_send(Message::FsPhase(run, phase));
             }).await;
-            let _ = out.send(match result { Ok(_) => Message::FsDone(Ok(())), Err(e) => Message::FsDone(Err(e)) }).await;
+            let _ = out.send(match result { Ok(_) => Message::FsDone(run, Ok(())), Err(e) => Message::FsDone(run, Err(e)) }).await;
         });
         Task::run(stream, std::convert::identity)
     }
@@ -11606,18 +11609,19 @@ impl App {
     fn fs_file(&mut self) -> Task<Message> {
         let variant = self.fs.downloading.unwrap_or_else(|| self.fs.offer.as_ref().map_or(crate::selfupdate::Variant::Base, |o| o.decision.recommended));
         let Some(plan) = self.fs.plan_of(variant).cloned().or_else(|| self.fs.offer.as_ref().and_then(|o| o.plan.clone())) else {
-            self.fs.on(crate::firststart::FsEvent::Done(Err(crate::firststart_strings::no_release_body().into())));
+            self.fs.on(crate::firststart::FsEvent::Done(self.fs.run, Err(crate::firststart_strings::no_release_body().into())));
             return Task::none();
         };
         let file = std::path::PathBuf::from(self.fs.file_path.trim());
         let root = self.fs_stage_root.clone();
         let version = self.fs.release.as_ref().map_or_else(|| env!("CARGO_PKG_VERSION").to_string(), |r| r.tag.trim_start_matches('v').to_string());
-        Task::perform(async move { crate::firststart::stage_file(&plan, &file, &root, &version).await.map(|_| ()) }, Message::FsDone)
+        let run = self.fs.run;
+        Task::perform(async move { crate::firststart::stage_file(&plan, &file, &root, &version).await.map(|_| ()) }, move |r| Message::FsDone(run, r))
     }
 
     /// A first-start step finished: probe, then swap, then restart the sidecar.
-    pub fn fs_done(&mut self, result: Result<(), String>) -> Task<Message> {
-        let _ = self.fs.on(crate::firststart::FsEvent::Done(result));
+    pub fn fs_done(&mut self, run: u64, result: Result<(), String>) -> Task<Message> {
+        let _ = self.fs.on(crate::firststart::FsEvent::Done(run, result));
         match &self.fs.state {
             crate::firststart::FsState::Testing => self.fs_probe_step(),
             crate::firststart::FsState::Installing => self.fs_install_step(),
@@ -11632,7 +11636,8 @@ impl App {
         let binary = stage.join(if cfg!(windows) { "fllm-rs.exe" } else { "fllm-rs" });
         let log = self.data_file.with_file_name("engine-probe.log");
         self.fs_probe = Some((binary.clone(), log.clone()));
-        Task::perform(async move { crate::firststart::probe_start(&binary, &log).await.map(|_| ()) }, Message::FsDone)
+        let run = self.fs.run;
+        Task::perform(async move { crate::firststart::probe_start(&binary, &log).await.map(|_| ()) }, move |r| Message::FsDone(run, r))
     }
 
     fn fs_install_step(&mut self) -> Task<Message> {
@@ -11645,7 +11650,7 @@ impl App {
         let result = crate::firststart::apply_engine(&stage, &dir, variant, &current, &version);
         match result {
             Ok(_) => {
-                self.fs.on(crate::firststart::FsEvent::Done(Ok(())));
+                self.fs.on(crate::firststart::FsEvent::Done(self.fs.run, Ok(())));
                 // the running engine is stopped only now that the new one is in
                 // place and answered /health once: the sidecar on the new binary
                 self.sidecar = None;
@@ -11665,7 +11670,7 @@ impl App {
                 Task::none()
             }
             Err(e) => {
-                self.fs.on(crate::firststart::FsEvent::Done(Err(e)));
+                self.fs.on(crate::firststart::FsEvent::Done(self.fs.run, Err(e)));
                 Task::none()
             }
         }
