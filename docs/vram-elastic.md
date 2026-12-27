@@ -55,8 +55,8 @@ range): stable addresses across a shrink/grow cycle would buy nothing here, beca
 pointer tables are rewritten on every promotion already, and separate allocations free and
 reallocate through the one allocation call on every backend (Strata's virtual-memory
 segments are the design reference; see THIRD_PARTY.md). A path that never ran on a card is
-not chosen by default: `--vram-elastic` is off by default, and the CUDA path is proven by
-the card plan (`docs/card-plan-vram-tune.md`), not by the CPU stand-in alone.
+not chosen by default: `--vram-elastic` is off by default (the CPU stand-in proves the
+logic; a card run proves the CUDA path).
 
 State after an error in the middle: consistent, nothing leaked. Each segment lands wholly
 or not at all; a segment whose table rewrite fails keeps its buffers and its experts
@@ -102,5 +102,4 @@ unload still frees it. Off by default (0).
 A shrink costs decode speed exactly in proportion to the experts it takes off the card:
 their host time replaces the card time. There is no cheaper floor to prove for the shrink
 itself (the bytes freed are the bytes freed); the grow-back cost is one allocation per
-segment plus the refills adaptation chooses, bounded by the round byte budget. The budget
-table for the card run is in `docs/card-plan-vram-tune.md`.
+segment plus the refills adaptation chooses, bounded by the round byte budget.

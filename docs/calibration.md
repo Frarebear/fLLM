@@ -76,8 +76,10 @@ without stored values (only in a terminal, only when asking).
 
 ## What it costs
 
-One engine start per candidate session, several candidates per knob. `--quick` (3 sweep
-rounds, 3 confirmation rounds, at least 1 s per measurement) takes a few minutes for a
-small model; the default (5 rounds) longer; `--thorough` (7 rounds, 2 s) longest. The
-budget table for the real runs is in the calibration report itself (every round's rate)
-and in `docs/card-plan-vram-tune.md` for the card side.
+One engine start per candidate session, several candidates per knob (both confirmation
+servers stay alive when memory allows). On the quiet host used for the real runs below,
+`--quick` (3 sweep rounds, 3 confirmation rounds, the fixed prompt corpus) took about
+eleven minutes for the 0.5 B model, `--rounds` with two rounds about seven; the default
+profile (5 rounds) roughly doubles that. The walk from a winner adds one confirming
+pair per step. Every round's rate and the measurement count are in the calibration
+report itself.
