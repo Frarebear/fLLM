@@ -766,10 +766,11 @@ impl InferenceRuntime {
     }
 
     /// Elastic VRAM resize (`docs/vram-elastic.md`), between steps on the worker
-    /// thread: see `RustDecoder::resize_expert_slots`.
-    pub fn resize_expert_slots(&self, target_free_bytes: u64, free_bytes_now: u64, reserve_mib: u64) -> Result<crate::rust_decoder::ElasticOutcome, crate::rust_decoder::ElasticRefused> {
+    /// thread: see `RustDecoder::resize_expert_slots` (the free figure comes from
+    /// the model's backend, asked there at the moment of the resize).
+    pub fn resize_expert_slots(&self, target_free_bytes: u64, reserve_mib: u64) -> Result<crate::rust_decoder::ElasticOutcome, crate::rust_decoder::ElasticRefused> {
         match self.decoder.as_ref() {
-            Some(decoder) => decoder.resize_expert_slots(target_free_bytes, free_bytes_now, reserve_mib),
+            Some(decoder) => decoder.resize_expert_slots(target_free_bytes, reserve_mib),
             None => Err(crate::rust_decoder::ElasticRefused::from_parts(
                 400,
                 "this model has no hot-expert slot pool, so there is no VRAM to give back".to_string(),

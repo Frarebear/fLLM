@@ -14,6 +14,10 @@ behaviour between versions).
   them again and adaptation refills them. `{"reserve_mib": N}` keeps N MiB free; 0 takes
   everything back; `GET /v1/vram` reports the state. Admin rights as the other `/admin/*`
   routes; 409 while a resize runs; a model without a slot pool answers 400 with the reason.
+  A resize sizes itself from the model's own backend free-memory figure, asked on the
+  worker thread at the moment of the call (a backend that cannot report it, 0, refuses a
+  grow-back by name; a shrink needs no figure). The `device` field of the call is the
+  ordinal inside the model's backend (the number in `cuda:N`).
   `--vision-idle-unload SECONDS` drops the vision tower after that idle time and reloads it
   at the next picture. Off by default. See [docs/vram-elastic.md](docs/vram-elastic.md).
 - **Calibration (`fllm-rs calibrate`):** measures the machine-dependent settings of one model

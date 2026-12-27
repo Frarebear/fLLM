@@ -154,14 +154,19 @@ impl RustDecoder {
 
     /// Take the pool to the size that keeps `target_free_bytes` of device memory free:
     /// shrink (release the coldest segments above the slot floor) or grow back (map
-    /// released segments again while `free_bytes_now` of device memory is reported
-    /// free). Runs between steps on the step thread (the worker loop calls it).
+    /// released segments again within the model's own backend's free figure). Runs
+    /// between steps on the step thread (the worker loop calls it).
     ///
-    /// `free_bytes_now` is the free device memory now (the route reads it from the
-    /// device inventory; `0` means unknown: a grow-back then maps nothing, a shrink
-    /// frees `target_free_bytes` of mapped bytes). `reserve_mib` is recorded for the
-    /// status field only; the byte math is exact from the two figures.
-    pub fn resize_expert_slots(&self, target_free_bytes: u64, free_bytes_now: u64, reserve_mib: u64) -> Result<ElasticOutcome, ElasticRefused> {
+    /// The free figure is asked from the backend this decoder runs on
+    /// (`Backend::free_device_bytes`), at the moment of the resize — never from the
+    /// device inventory: the inventory numbers every backend's devices in one list
+    /// with the CPU host row at index 0, while a backend's `device_id` is the ordinal
+    /// inside that backend (`cuda:0 -> 0`), so the two numberings coincide only by
+    /// accident and an inventory row would size a grow-back from host RAM. A backend
+    /// answering 0 (unknown) refuses a grow-back by name (a shrink needs no figure:
+    /// it frees the reserve of mapped bytes). `reserve_mib` is recorded for the status
+    /// field only; the byte math is exact from the two figures.
+    pub fn resize_expert_slots(&self, target_free_bytes: u64, reserve_mib: u64) -> Result<ElasticOutcome, ElasticRefused> {
         let started = std::time::Instant::now();
         let Some(shared) = self.gpu_experts() else {
             return Err(ElasticRefused::new(400, "this model has no hot-expert slot pool, so there is no VRAM to give back"));
@@ -185,7 +190,7 @@ impl RustDecoder {
             }
             st.resizing = true;
         }
-        let result = self.resize_inner(&shared, &backend, target_free_bytes, free_bytes_now);
+        let result = self.resize_inner(&shared, &backend, target_free_bytes);
         {
             let mut st = self.elastic_state.lock().unwrap_or_else(|e| e.into_inner());
             st.resizing = false;
@@ -220,7 +225,7 @@ impl RustDecoder {
         }
     }
 
-    fn resize_inner(&self, shared: &Arc<crate::gpu_expert_cache::Shared>, backend: &Arc<dyn crate::backend::Backend>, target_free_bytes: u64, free_bytes_now: u64) -> Result<ElasticOutcome, ElasticRefused> {
+    fn resize_inner(&self, shared: &Arc<crate::gpu_expert_cache::Shared>, backend: &Arc<dyn crate::backend::Backend>, target_free_bytes: u64) -> Result<ElasticOutcome, ElasticRefused> {
         let weights = self.backend_weights.clone().ok_or_else(|| ElasticRefused::new(400, "elastic VRAM: the device weights are not built"))?;
         let (segments, live, live_slots, _mapped_bytes) = {
             let pool = self.expert_pool.lock().unwrap_or_else(|e| e.into_inner());
@@ -239,15 +244,27 @@ impl RustDecoder {
         };
         let total_slots = shared.policy.lock().unwrap_or_else(|e| e.into_inner()).slot_count();
         let floor = crate::gpu_expert_cache::floor_slots(total_slots);
-        // Free device memory after the call would be `free_now + freed`; keeping
-        // `target_free_bytes` free needs `target - free_now` mapped bytes freed (at
-        // least the target itself when the free figure is unknown).
-        let free_now = if free_bytes_now > 0 { free_bytes_now } else { 0 };
+        // The free figure of the model's own device, asked now (see
+        // `resize_expert_slots`): it sizes both directions. Free memory after the
+        // call would be `free_now + freed`; keeping `target_free_bytes` free needs
+        // `target - free_now` mapped bytes freed (at least the target itself when
+        // the figure is unknown, 0).
+        let free_now = backend.free_device_bytes();
         let need_free = target_free_bytes.saturating_sub(free_now);
         if need_free > 0 {
             return self.resize_shrink(shared, backend, &weights, &segments, &live, live_slots, floor, need_free);
         }
-        let free_now = if free_bytes_now > 0 { free_bytes_now } else { backend.free_device_bytes() };
+        if free_now == 0 {
+            // Unknown: never guess a grow-back budget from any other figure.
+            return Err(ElasticRefused::new(
+                400,
+                format!(
+                    "elastic VRAM: the {} backend cannot report the free memory of device {} (free_device_bytes is 0), so a grow-back is refused; a shrink needs no figure",
+                    backend.name(),
+                    backend.device_id()
+                ),
+            ));
+        }
         let budget = free_now.saturating_sub(target_free_bytes);
         let take = crate::gpu_expert_cache::plan_grow(&segments, &live, budget);
         if take.is_empty() {

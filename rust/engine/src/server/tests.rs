@@ -249,25 +249,6 @@ async fn vram_route_refuses_a_model_without_a_pool() {
     assert!(text.contains("999"), "{text}");
 }
 
-/// Point 7: the free figure a resize is sized from is the **model's** device,
-/// never the GPU with the most free memory (two fake devices).
-#[test]
-fn vram_free_figure_is_the_models_device_not_the_freest_gpu() {
-    let dev = |index: usize, free_gib: u64| crate::devices::DeviceInfo {
-        index,
-        name: format!("gpu-{index}"),
-        description: String::new(),
-        dev_type: crate::devices::DeviceType::Gpu,
-        free_memory_bytes: free_gib << 30,
-        total_memory_bytes: 16 << 30,
-    };
-    let devices = vec![dev(0, 2), dev(1, 14)];
-    // The model runs on device 0: its 2 GiB is the figure, not the freer device 1.
-    assert_eq!(device_free_bytes(&devices, 0), 2 << 30);
-    assert_eq!(device_free_bytes(&devices, 1), 14 << 30);
-    assert_eq!(device_free_bytes(&devices, 7), 0, "an unknown device reads 0, never another GPU's figure");
-}
-
 /// The tiny converted Qwen3-ASR fixture path (committed random weights).
 fn asr_fixture_gguf() -> PathBuf {
     std::env::var_os("FLLM_ASR_FIXTURE").map(PathBuf::from).filter(|d| d.join("tiny.gguf").is_file()).map(|d| d.join("tiny.gguf")).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/asr-parity/tiny.gguf"))

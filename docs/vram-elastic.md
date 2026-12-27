@@ -18,8 +18,19 @@ GET  /v1/vram                                what is mapped right now
 `--vram-reserve-mib N` at start applies the same reserve once the model is up. The route
 takes the same rights as the other `/admin/*` routes (this machine, or a key with the admin
 right). `reserve_mib` must be a whole number of MiB; anything else is a 400. A `device`
-field naming another device than the model's is refused with its value named (this server
-serves one device).
+field, when present, is the ordinal inside the model's backend (the number shown
+to the user as `cuda:N`), and naming another device than the model's is refused
+with its value named (this server serves one device). The free figure a resize
+sizes itself from is asked from the model's own backend on the worker thread at
+the moment of the resize (`Backend::free_device_bytes`), never from the device
+inventory: the inventory numbers every backend's devices in one list with the CPU
+host row at index 0, while a backend's device number is the ordinal inside that
+backend, so an inventory row would size a grow-back from host RAM. Only CUDA and
+the CPU stand-in can hold a slot pool at all; CUDA reports its free memory, the
+CPU stand-in (and every other backend, which refuses elastic resizes above)
+answers 0: a grow-back then refuses with 400 naming the backend and device
+("cannot report the free memory"), never a guessed figure, while a shrink needs
+no figure and still frees the reserve.
 
 Answers:
 

@@ -17336,12 +17336,24 @@ mod slot_pool_tests {
     use crate::tiny_models::{build_gguf, decode, relative_difference, scratch, Arch, Encoding, EXPERTS};
 
     fn load(model: &GgufModel, slots: usize, adapt: bool) -> RustDecoder {
+        load_with_backend(model, slots, adapt).0
+    }
+
+    fn load_with_backend(model: &GgufModel, slots: usize, adapt: bool) -> (RustDecoder, Arc<CpuBackend>) {
         set_gpu_expert_slots(model.config().layers, slots);
         crate::gpu_expert_cache::set_adapt_for_test(adapt);
+        let backend = Arc::new(CpuBackend::new());
         let mut dec = RustDecoder::load(model, "cpu").unwrap();
-        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        dec.init_backend(backend.clone() as Arc<dyn crate::backend::Backend>).unwrap();
         clear_gpu_expert_slots();
-        dec
+        (dec, backend)
+    }
+
+    /// The free figure a decoder's own backend answers (`free_device_bytes`):
+    /// a grow-back is sized from it, so the elastic tests set it on the backend
+    /// they built the decoder over instead of passing a figure per call.
+    fn set_backend_free_figure(backend: &CpuBackend, bytes: u64) {
+        backend.set_free_bytes_for_test(Some(bytes));
     }
 
     /// The processor computes the routed experts with full-precision activations, like the stand-in for the card.
@@ -17460,7 +17472,10 @@ mod slot_pool_tests {
     /// Elastic VRAM on the CPU stand-in (docs/vram-elastic.md): shrink and grow during a
     /// running decode, with text identical to the host reference, no slot lost (the pool's
     /// slot count and shapes survive, mapped bytes come and go exactly), and the same
-    /// agreement between policy, device tables and pool after every resize.
+    /// agreement between policy, device tables and pool after every resize. The free
+    /// figure a grow-back is sized from comes from the backend (`free_device_bytes`),
+    /// never from a device inventory: this decoder's backend is built over a
+    /// `CpuBackend`, so the test sets its figure before each grow-back.
     #[test]
     fn elastic_shrink_and_grow_keep_the_answer_and_the_slots() {
         let _g = crate::gpu_expert_cache::test_lock();
@@ -17475,7 +17490,7 @@ mod slot_pool_tests {
         let host = RustDecoder::load(&model, "cpu").unwrap();
         let prompt: Vec<i64> = (0..6).map(|i| (i * 11 + 5) % 60).collect();
         let want = decode(&host, &model, &prompt, 40, None).unwrap();
-        let dec = load(&model, total, true);
+        let (dec, backend) = load_with_backend(&model, total, true);
         let status0 = dec.elastic_status().expect("elastic status");
         assert!(status0.elastic, "elastic must be on for this test");
         assert_eq!(status0.slots_total, total);
@@ -17496,8 +17511,11 @@ mod slot_pool_tests {
         };
         assert_eq!(pool_bytes(&dec), full_bytes);
         // Decode a few tokens, shrink everything above the floor, decode more, grow back.
+        // The backend figure stays 0 (unknown) for the shrinks, so the huge reserve
+        // always stands against the pool alone; only the grow-backs set it.
+        set_backend_free_figure(&backend, 0);
         decode(&dec, &model, &prompt, 4, Some(&want.tokens)).unwrap();
-        let shrunk = dec.resize_expert_slots(1 << 62, 0, 1 << 40).expect("shrink");
+        let shrunk = dec.resize_expert_slots(1 << 62, 1 << 40).expect("shrink");
         assert!(shrunk.delta_bytes < 0, "shrink must free bytes: {:?}", shrunk.delta_bytes);
         let live_after = dec.elastic_status().unwrap();
         assert!(live_after.slots_live < total, "shrink must release slots ({} of {})", live_after.slots_live, total);
@@ -17507,7 +17525,8 @@ mod slot_pool_tests {
         let worst = got.logits.iter().zip(&want.logits).map(|(g, w)| relative_difference(g, w).0).fold(0f32, f32::max);
         assert!(worst < 1e-3, "shrunk decode differs by {worst:.3e}");
         // Grow back with a huge free figure: every byte comes back.
-        let grown = dec.resize_expert_slots(0, u64::MAX / 2, 0).expect("grow");
+        set_backend_free_figure(&backend, u64::MAX / 2);
+        let grown = dec.resize_expert_slots(0, 0).expect("grow");
         assert!(grown.delta_bytes > 0, "grow must take bytes: {:?}", grown.delta_bytes);
         let back = dec.elastic_status().unwrap();
         assert_eq!(back.slots_live, total, "grow-back must map every slot");
@@ -17518,10 +17537,76 @@ mod slot_pool_tests {
         assert!(worst2 < 1e-3, "grown-back decode differs by {worst2:.3e}");
         // No slot lost: the pool shapes are the install shapes (checked by byte counts and
         // by a second shrink/grow cycle landing on the same figures).
-        let shrunk2 = dec.resize_expert_slots(1 << 62, 0, 1 << 40).unwrap();
+        set_backend_free_figure(&backend, 0);
+        let shrunk2 = dec.resize_expert_slots(1 << 62, 1 << 40).unwrap();
         assert_eq!(shrunk2.delta_bytes, shrunk.delta_bytes);
-        let grown2 = dec.resize_expert_slots(0, u64::MAX / 2, 0).unwrap();
+        set_backend_free_figure(&backend, u64::MAX / 2);
+        let grown2 = dec.resize_expert_slots(0, 0).unwrap();
         assert_eq!(grown2.delta_bytes, grown.delta_bytes);
+        crate::gpu_expert_cache::set_elastic_for_test(false);
+        crate::gpu_expert_cache::set_floor_for_test(crate::gpu_expert_cache::FLOOR_SLOTS);
+        crate::gpu_expert_cache::set_segment_bytes_for_test(crate::gpu_expert_cache::SEGMENT_BYTES);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Elastic VRAM sizing (docs/vram-elastic.md): the free figure comes from the
+    /// model's own backend (`free_device_bytes`), asked at the moment of the resize —
+    /// never from the device inventory, whose index 0 is the CPU host row while a
+    /// backend's `device_id` is the ordinal inside that backend (`cuda:0 -> 0`), so
+    /// the two numberings overlap only by accident. This test builds the decoder on a
+    /// `CpuBackend` whose test figure is 64 MiB (far below host RAM, which is the
+    /// whole point): after a full shrink, a grow-back to a zero reserve maps only what
+    /// 64 MiB of backend free memory pays for, and a backend answering 0 (unknown)
+    /// refuses to grow at all while a shrink still frees the reserve.
+    #[test]
+    fn elastic_grow_is_sized_by_the_models_backend_free_figure() {
+        let _g = crate::gpu_expert_cache::test_lock();
+        crate::gpu_expert_cache::set_elastic_for_test(true);
+        crate::gpu_expert_cache::set_floor_for_test(2);
+        crate::gpu_expert_cache::set_segment_bytes_for_test(1);
+        let dir = scratch("elastic-backend-figure");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 128, 1, 2).unwrap();
+        let total = model.config().layers * EXPERTS;
+        let backend = Arc::new(CpuBackend::new());
+        backend.set_free_bytes_for_test(Some(64 << 20));
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        set_gpu_expert_slots(model.config().layers, total);
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        dec.init_backend(backend.clone() as Arc<dyn crate::backend::Backend>).unwrap();
+        clear_gpu_expert_slots();
+        let before = dec.elastic_status().expect("elastic status");
+        assert_eq!(before.slots_live, total);
+        let shrunk = dec.resize_expert_slots(1 << 62, 1 << 40).expect("shrink");
+        assert!(shrunk.delta_bytes < 0, "shrink must free: {:?}", shrunk.delta_bytes);
+        let mid = dec.elastic_status().unwrap();
+        assert!(mid.slots_live < total, "shrink releases slots ({} of {})", mid.slots_live, total);
+        // Grow-back to a zero reserve: the budget is the backend's 64 MiB, not the
+        // host's free RAM (gigabytes here) — only segments fitting 64 MiB return.
+        let grown = dec.resize_expert_slots(0, 0).expect("grow sized by the backend figure");
+        assert!(grown.delta_bytes >= 0, "grow-back never frees: {:?}", grown.delta_bytes);
+        let after = dec.elastic_status().unwrap();
+        assert!(
+            after.mapped_bytes <= mid.mapped_bytes + (64 << 20),
+            "mapped {} exceeds the shrunk pool {} plus the backend's 64 MiB figure (mapped {}, shrunk {})",
+            after.mapped_bytes,
+            mid.mapped_bytes,
+            after.mapped_bytes,
+            mid.mapped_bytes
+        );
+        assert!(
+            (grown.delta_bytes as u64) <= (64 << 20),
+            "grew by {} bytes on a 64 MiB backend figure",
+            grown.delta_bytes
+        );
+        // A backend that cannot report free memory (0 = unknown) refuses to grow,
+        // and says why; a shrink on the same backend still frees the reserve.
+        backend.set_free_bytes_for_test(Some(0));
+        let refused = dec.resize_expert_slots(0, 0).unwrap_err();
+        assert_eq!(refused.status, 400);
+        assert!(refused.message.contains("cannot report"), "{}", refused.message);
+        let shrunk2 = dec.resize_expert_slots(1 << 62, 1 << 40).expect("shrink needs no figure");
+        assert!(shrunk2.delta_bytes <= 0, "shrink frees or keeps: {:?}", shrunk2.delta_bytes);
         crate::gpu_expert_cache::set_elastic_for_test(false);
         crate::gpu_expert_cache::set_floor_for_test(crate::gpu_expert_cache::FLOOR_SLOTS);
         crate::gpu_expert_cache::set_segment_bytes_for_test(crate::gpu_expert_cache::SEGMENT_BYTES);
@@ -17543,7 +17628,7 @@ mod slot_pool_tests {
         let host = RustDecoder::load(&model, "cpu").unwrap();
         let prompt: Vec<i64> = (0..6).map(|i| (i * 11 + 5) % 60).collect();
         let want = decode(&host, &model, &prompt, 30, None).unwrap();
-        let dec = load(&model, total, true);
+        let (dec, backend) = load_with_backend(&model, total, true);
         let full = dec.elastic_status().unwrap().total_bytes;
         let mut state = 0x1234_5678_9abc_def0u64;
         let mut rand = || {
@@ -17565,14 +17650,16 @@ mod slot_pool_tests {
             // Random resize between steps: shrink to a random reserve or grow back.
             match rand() % 3 {
                 0 => {
-                    let _ = dec.resize_expert_slots(1 << 62, 0, 1 << 40);
+                    let _ = dec.resize_expert_slots(1 << 62, 1 << 40);
                 }
                 1 => {
-                    let _ = dec.resize_expert_slots(0, u64::MAX / 2, 0);
+                    set_backend_free_figure(&backend, u64::MAX / 2);
+                    let _ = dec.resize_expert_slots(0, 0);
                 }
                 _ => {
                     let target = (rand() % 4) * (1 << 20);
-                    let _ = dec.resize_expert_slots(target, (rand() % 8) * (1 << 20), target >> 20);
+                    set_backend_free_figure(&backend, (rand() % 8) * (1 << 20));
+                    let _ = dec.resize_expert_slots(target, target >> 20);
                 }
             }
             let token = want.tokens[step];
@@ -17582,7 +17669,8 @@ mod slot_pool_tests {
             worst = worst.max(d);
             assert!(d < 1e-3, "step {step} after random resizes differs by {d:.3e}");
         }
-        dec.resize_expert_slots(0, u64::MAX / 2, 0).unwrap();
+        set_backend_free_figure(&backend, u64::MAX / 2);
+        dec.resize_expert_slots(0, 0).unwrap();
         let back = dec.elastic_status().unwrap();
         assert_eq!(back.slots_live, total);
         assert_eq!(back.mapped_bytes, full, "a final grow-back must restore every byte");
@@ -17604,14 +17692,14 @@ mod slot_pool_tests {
         // Elastic off (the default): the pool exists but never releases.
         crate::gpu_expert_cache::set_elastic_for_test(false);
         let dec = load(&model, model.config().layers * EXPERTS, true);
-        let refused = dec.resize_expert_slots(1 << 40, 0, 1024).unwrap_err();
+        let refused = dec.resize_expert_slots(1 << 40, 1024).unwrap_err();
         assert_eq!(refused.status, 400);
         assert!(refused.message.contains("--vram-elastic"), "{}", refused.message);
         // No pool (0 slots): nothing to give back.
         crate::gpu_expert_cache::set_elastic_for_test(true);
         let dec0 = load(&model, 0, true);
         assert!(dec0.elastic_status().is_none(), "a pool-less model reports no elastic status");
-        let refused0 = dec0.resize_expert_slots(1 << 40, 0, 1024).unwrap_err();
+        let refused0 = dec0.resize_expert_slots(1 << 40, 1024).unwrap_err();
         assert_eq!(refused0.status, 400);
         assert!(refused0.message.contains("no hot-expert slot pool"), "{}", refused0.message);
         crate::gpu_expert_cache::set_elastic_for_test(false);
@@ -17646,7 +17734,7 @@ mod slot_pool_tests {
         clear_gpu_expert_slots();
         let before = dec.elastic_status().expect("elastic status");
         assert_eq!(before.slots_live, total);
-        let outcome = dec.resize_expert_slots(1 << 62, 0, 1 << 40).expect("a failed sync keeps the segment, it does not refuse the call");
+        let outcome = dec.resize_expert_slots(1 << 62, 1 << 40).expect("a failed sync keeps the segment, it does not refuse the call");
         assert_eq!(outcome.delta_bytes, 0, "nothing may be freed when the sync fails: {outcome:?}");
         let note = outcome.note.expect("the kept segment is named");
         assert!(note.contains("kept"), "{note}");
@@ -17655,7 +17743,7 @@ mod slot_pool_tests {
         assert_eq!(after.mapped_bytes, before.total_bytes);
         // The pool is usable again once synchronization works: a normal shrink frees.
         backend.set_sync_failure_for_test(None);
-        let shrunk = dec.resize_expert_slots(1 << 62, 0, 1 << 40).expect("shrink after recovery");
+        let shrunk = dec.resize_expert_slots(1 << 62, 1 << 40).expect("shrink after recovery");
         assert!(shrunk.delta_bytes < 0, "shrink must free once sync works: {:?}", shrunk.delta_bytes);
         let got = decode(&dec, &model, &prompt, 8, Some(&want.tokens)).unwrap();
         let worst = got.logits.iter().zip(&want.logits).map(|(g, w)| relative_difference(g, w).0).fold(0f32, f32::max);
