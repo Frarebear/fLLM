@@ -305,7 +305,7 @@ fn replay(policy: &mut Policy, rounds_every: usize) -> (u64, u64) {
     for (i, (layer, chosen)) in trace().iter().enumerate() {
         for &e in chosen {
             match policy.slot_of(key(*layer, e)) {
-                SlotOf::Resident(_) => hits += 1,
+                SlotOf::Resident(_) | SlotOf::Helper(_) => hits += 1,
                 SlotOf::Missing => misses += 1,
             }
         }
@@ -650,7 +650,7 @@ fn the_flat_scan_matches_a_naive_reference_and_memory_stays_bounded() {
             assert_eq!(p.slot_of(promo.incoming), SlotOf::Missing, "step {step}: staged incoming already resident");
             if !promo.fill {
                 assert_ne!(p.slot_of(promo.victim), SlotOf::Missing, "step {step}: staged victim not resident");
-                assert_eq!(promo.victim_slot, match p.slot_of(promo.victim) { SlotOf::Resident(s) => s, SlotOf::Missing => usize::MAX });
+                assert_eq!(promo.victim_slot, match p.slot_of(promo.victim) { SlotOf::Resident(s) | SlotOf::Helper(s) => s, SlotOf::Missing => usize::MAX });
                 named_victim.push(promo.victim);
             }
             assert!(!named_in.contains(&promo.incoming));
@@ -830,7 +830,7 @@ fn adaptation_pays_its_price_on_skewed_changing_and_uniform_traces() {
         for chosen in &trace {
             for &e in chosen {
                 match adapt.slot_of(key(0, e)) {
-                    SlotOf::Resident(_) => ah += 1,
+                    SlotOf::Resident(_) | SlotOf::Helper(_) => ah += 1,
                     SlotOf::Missing => am += 1,
                 }
             }
@@ -851,7 +851,7 @@ fn adaptation_pays_its_price_on_skewed_changing_and_uniform_traces() {
         for chosen in &trace {
             for &e in chosen {
                 match fixed_policy.slot_of(key(0, e)) {
-                    SlotOf::Resident(_) => fh += 1,
+                    SlotOf::Resident(_) | SlotOf::Helper(_) => fh += 1,
                     SlotOf::Missing => fm += 1,
                 }
             }

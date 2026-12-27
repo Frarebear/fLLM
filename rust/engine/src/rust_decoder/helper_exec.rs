@@ -275,6 +275,8 @@ impl RustDecoder {
         self.helper_scratch = Some(std::sync::Mutex::new(scratch));
         *self.helper_gate.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::parallel::helper::Gate::new());
         crate::parallel::helper::note_loaded(device_label, 0, 0);
+        crate::parallel::helper::note_rearmed();
+        self.note_helper_staging_backend();
         Ok(())
     }
 
@@ -327,7 +329,7 @@ impl RustDecoder {
         let shared = self.gpu_experts().ok_or("expert helper layer without a policy")?;
         let pos = self.gpu_policy_pos_of(layer).ok_or("expert helper layer not in the policy")?;
         let backend = self.helper_backend.clone().ok_or("expert helper without a backend")?;
-        self.install_helper_pool()?;
+        self.install_helper_pool().map_err(|e| format!("helper pool install failed: {e}"))?;
         // Helper residents of this layer from the policy.
         let helper_residents: Vec<(usize, usize)> = {
             let policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
@@ -338,6 +340,14 @@ impl RustDecoder {
                 .collect()
         };
         // Upload each resident through the helper conversion into its pool slot.
+        if self.helper_pool.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            // No helper slots were planned (zero count): no residents either, so
+            // the layer simply has no helper tables. (The policy's helper pool is
+            // empty exactly then.)
+            let kinds = [crate::backend::QuantType::F32; 3];
+            let ff = moe.experts.first().map(|e| e.up.rows).unwrap_or(0);
+            return Ok((None, kinds, ff));
+        }
         {
             let mut pool_guard = self.helper_pool.lock().unwrap_or_else(|e| e.into_inner());
             let Some(pool) = pool_guard.as_mut() else { return Err("helper pool missing at layer install".into()) };

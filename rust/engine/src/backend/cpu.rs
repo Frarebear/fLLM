@@ -187,6 +187,13 @@ pub(crate) fn cpu_activate_code(mode: i32, x: f32) -> Result<f32, BackendError> 
 /// Host CPU backend device.
 pub struct CpuBackend {
     capabilities: BackendCapabilities,
+    /// Identity of a stand-in device (two CPU stand-ins with different budgets
+    /// and storage types pass through here: expert uploads are converted by the
+    /// owning backend's `expert_device_part`, so a stand-in that stores a
+    /// different type converts differently and the helper path must compare by
+    /// content after every promotion). 0 for the real CPU backend.
+    #[cfg(test)]
+    pub(crate) device_id_override: usize,
 }
 
 impl Default for CpuBackend {
@@ -240,6 +247,8 @@ impl CpuBackend {
         ];
         all_quants.extend(QuantType::mlx_affine_common());
         Self {
+            #[cfg(test)]
+            device_id_override: 0,
             capabilities: BackendCapabilities {
                 name: "CPU".to_string(),
                 supported_quants: all_quants,
@@ -273,7 +282,14 @@ impl Backend for CpuBackend {
     }
 
     fn device_id(&self) -> usize {
-        0
+        #[cfg(test)]
+        {
+            self.device_id_override
+        }
+        #[cfg(not(test))]
+        {
+            0
+        }
     }
 
     fn capabilities(&self) -> &BackendCapabilities {
