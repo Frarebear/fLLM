@@ -1,6 +1,6 @@
 //! Media parts of chat requests (images, video clips): collection from the message list, encoding
 //! on blocking threads under the vision admission limit, and prompt construction.
-use super::{chat_environment, AppState};
+use super::{chat_environment, AppState, VisionTowerReply};
 use crate::vision::pipeline::{self, MediaInputs};
 use crate::vision::preprocess::{self, MediaLimits};
 use crate::vision::{EncodedMedia, MediaKind, MultimodalEncoder};
@@ -145,7 +145,15 @@ async fn encode(state: &AppState, requests: Vec<MediaRequest>) -> Result<Vec<Enc
     if requests.is_empty() {
         return Ok(Vec::new());
     }
-    let encoder = state.vision.clone().ok_or("this server has no vision model loaded")?;
+    // The tower is already held by the caller's hand-out (`prepare_media_chat`):
+    // encode borrows it for the blocking pass and keeps no clone of its own.
+    let encoder = state
+        .vision
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|weak| weak.upgrade())
+        .ok_or("this server has no vision model loaded")?;
     for request in &requests {
         if encoder.marker(request.kind()).is_none() {
             return Err(format!("{} models do not accept {:?} input", encoder.family(), request.kind()));
@@ -260,8 +268,77 @@ fn encode_one(encoder: &dyn MultimodalEncoder, request: &MediaRequest) -> Result
     }
 }
 
-/// Encodes one image for `/v1/images/embeddings`.
-pub(super) async fn encode_single_image(state: &AppState, url: &str) -> Result<Vec<Vec<f32>>, String> {
+/// One encode in flight: hands the tower out and marks it in use until dropped. The
+/// idle-unload thread never drops the tower while one of these lives (an encoding in
+/// progress is not idle), and `last_used` is bumped at the hand-out.
+pub(super) struct VisionInUse {
+    state: Arc<AppState>,
+}
+
+impl VisionInUse {
+    fn begin(state: &Arc<AppState>) -> Self {
+        *state.vision_in_use.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        *state.vision_last_used.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
+        Self { state: Arc::clone(state) }
+    }
+}
+
+impl Drop for VisionInUse {
+    fn drop(&mut self) {
+        let mut in_use = self.state.vision_in_use.lock().unwrap_or_else(|e| e.into_inner());
+        *in_use = in_use.saturating_sub(1);
+        *self.state.vision_last_used.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
+    }
+}
+
+/// The encoder for a picture (`--vision-idle-unload`, docs/vram-elastic.md): the
+/// loaded tower, or the tower reloaded from its source after an idle unload. With the
+/// unload off this is the loaded tower exactly as before. The returned guard keeps
+/// the tower in use for the caller's whole encode.
+async fn vision_encoder(state: &Arc<AppState>) -> Result<(Arc<dyn MultimodalEncoder>, VisionInUse), String> {
+    let guard = VisionInUse::begin(state);
+    // Upgrade first, in its own scope: the mirror lock is not held across the
+    // (test) hold below or any later await.
+    let upgraded = {
+        let mirror = state.vision.lock().unwrap_or_else(|e| e.into_inner());
+        mirror.as_ref().and_then(|weak| weak.upgrade())
+    };
+    if let Some(encoder) = upgraded {
+        // Test hook (the unload-race test): hold this encode here until released, so
+        // the idle-unload ask can be fired deterministically behind the upgrade.
+        #[cfg(test)]
+        if let Some(gate) = state.metrics.vision_hold.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            let (lock, cvar) = &*gate;
+            let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !*held {
+                held = cvar.wait(held).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        return Ok((encoder, guard));
+    }
+    if state.vision_source.is_none() {
+        return Err("this server has no vision model loaded".into());
+    }
+    // Reload on the worker thread (it owns the model mapping the reload reads), off
+    // this async task; a failed reload answers its reason, never a silent no-picture.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    state
+        .worker
+        .send(crate::server::WorkerCommand::VisionTower { output: tx })
+        .map_err(|_| "the model worker is gone".to_string())?;
+    let (encoder, asr, generation): VisionTowerReply = rx.await.map_err(|_| "the model worker did not answer".to_string())??;
+    *state.vision.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::downgrade(&encoder));
+    *state.vision_gen.lock().unwrap_or_else(|e| e.into_inner()) = generation;
+    // The weak ASR handle is fixed at start (`AppState.asr`); a reload of the same
+    // tower upgrades through it, so nothing to refresh here (`asr` is its twin).
+    let _ = asr;
+    Ok((encoder, guard))
+}
+
+/// Encodes one image for `/v1/images/embeddings`. Takes the tower through the same
+/// hand-out as chat (reload after an unload, in-use guard for the encode).
+pub(super) async fn encode_single_image(state: &Arc<AppState>, url: &str) -> Result<Vec<Vec<f32>>, String> {
+    let (_encoder, _in_use) = vision_encoder(state).await?;
     let mut encoded = encode(state, vec![MediaRequest::Image { url: url.to_owned() }]).await?;
     Ok(encoded.remove(0).embeddings)
 }
@@ -269,10 +346,10 @@ pub(super) async fn encode_single_image(state: &AppState, url: &str) -> Result<V
 /// Renders the chat template for messages with media and returns the expanded prompt, its token
 /// ids and the embeddings / position ids that go with it.
 pub(super) async fn prepare_media_chat(
-    state: &AppState,
+    state: &Arc<AppState>,
     messages: &[Value],
 ) -> Result<(String, Vec<i64>, MediaInputs), String> {
-    let encoder: Arc<dyn MultimodalEncoder> = state.vision.clone().ok_or("vision model is not loaded")?;
+    let (encoder, _in_use) = vision_encoder(state).await?;
     let (normalized, requests) = collect(messages)?;
     let rendered = chat_environment()
         .render_str(&state.chat_template, json!({"messages":normalized,"add_generation_prompt":true}))

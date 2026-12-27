@@ -135,6 +135,135 @@ pub fn load_towers(mapping: &MappedGguf, threads: usize, device: &str) -> Result
     Ok(Some((tower, None)))
 }
 
+/// Loads a tower from its source exactly as the first load did (`--vision-idle-unload`,
+/// docs/vram-elastic.md): the model file's own tower (`InModel`, `device` as at
+/// start) or the mmproj file's tower (`Mmproj`, same placeholder ids). Returns the
+/// encoder beside the recogniser twin, as `load_towers` does. `threads` is the loader's
+/// thread count (the start's `--threads`). A tower that no longer loads (a deleted or
+/// replaced mmproj file) is an `Err` naming the source: the picture that asked for the
+/// reload is refused with it, never a panic on the worker thread.
+pub fn reload_tower(source: &TowerSource, mapping: &MappedGguf, threads: usize, device: &str) -> Result<Towers, String> {
+    match source {
+        TowerSource::InModel { family } => load_towers(mapping, threads, device)
+            .map_err(|e| format!("the vision tower in the model file no longer loads ({family}): {e}"))?
+            .ok_or_else(|| format!("the vision tower in the model file is gone ({family}); the model file changed since the start")),
+        TowerSource::Mmproj { path, image_token_id, video_token_id } => {
+            let encoder = load_mmproj(path, *image_token_id, *video_token_id, threads, device)
+                .map_err(|e| format!("the mmproj {path} no longer loads: {e}"))?;
+            Ok((encoder, None))
+        }
+        TowerSource::Fixed { reason } => Err(format!("the vision tower cannot be reloaded after its idle unload: {reason}")),
+    }
+}
+
+/// How a loaded tower can be reloaded after an idle unload (`--vision-idle-unload`,
+/// docs/vram-elastic.md): everything its loader needs, kept beside the tower so the
+/// first picture after an unload loads it again exactly as at start. `Fixed` covers a
+/// tower built in memory (a test double, or one without a reloadable file): the picture
+/// then answers with the recorded reason instead of a hang.
+#[derive(Clone)]
+pub enum TowerSource {
+    /// The tower stored in the model file (`fllm.vision.*`); reload needs the mapping,
+    /// which the caller keeps (the model mapping outlives the server).
+    InModel { family: String },
+    /// An mmproj file (`--mmproj` or one found beside the model): reload needs its
+    /// path and the placeholder ids, exactly as the first load did.
+    Mmproj { path: String, image_token_id: i64, video_token_id: Option<i64> },
+    /// No reloadable source: the tower was built in memory. The reason names what is missing.
+    Fixed { reason: String },
+}
+
+/// A loaded tower with the means to load it again (elastic vision, docs/vram-elastic.md):
+/// the encoder the chat path uses, its recogniser twin when it is one, and its source.
+/// The runtime's session slot is the one strong owner between requests; the HTTP
+/// state holds only [`WeakTowers`] of it, so dropping the slot frees the tower.
+#[derive(Clone)]
+pub struct LoadedTower {
+    pub encoder: Towers,
+    pub source: TowerSource,
+}
+
+/// The tensor-name prefixes a tower's weights live under in its file, per family:
+/// in-model towers store `v.hf.*`; mmproj towers store clip names (`v.*`,
+/// `a.blk.*`, `mm.*`). Used to page the tower's ranges out of the model mapping
+/// on an idle unload (the mapping itself stays for the language model).
+pub fn tower_tensor_prefixes(family: &str) -> &'static [&'static str] {
+    match family {
+        "qwen3_asr" => &["v.hf.", "a.", "mm."],
+        "qwen2_vl" | "qwen2_5_vl" | "qwen3_vl" | "qwen35_vl" | "qwen4_vl" => &["v.hf.", "v.transformer.", "v.merger.", "v.deepstack_merger_list.", "v.visual."],
+        "paligemma" | "gemma3" | "mllama" | "llava" => &["v.hf."],
+        _ => &["v.hf.", "v.", "a.", "mm."],
+    }
+}
+
+/// Page out the tower's tensor ranges of `mapping` (the expert cache's eviction
+/// ranges inward: pages shared with language weights stay). Returns the bytes
+/// advised. Used for an in-model tower at its idle unload: the mapping itself
+/// stays for the language model, only the tower's pages leave.
+pub fn evict_tower_ranges(mapping: &MappedGguf, family: &str) -> u64 {
+    let prefixes = tower_tensor_prefixes(family);
+    let mut advised = 0u64;
+    for tensor in &mapping.index().tensors {
+        if !prefixes.iter().any(|p| tensor.name.starts_with(p)) {
+            continue;
+        }
+        if let Ok(bytes) = mapping.owned_tensor_bytes(&tensor.name) {
+            if crate::expert_cache::release_mapped_pages(&bytes) {
+                advised += tensor.payload_len;
+            }
+        }
+    }
+    advised
+}
+
+/// Return freed heap to the OS (glibc `malloc_trim`): encoders' activation
+/// buffers otherwise sit in arenas and keep the RSS up long after the drop.
+pub fn trim_heap() {
+    #[cfg(all(unix, target_env = "gnu"))]
+    // SAFETY: malloc_trim(0) only releases free top-of-heap memory.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+    #[cfg(not(all(unix, target_env = "gnu")))]
+    {
+    }
+}
+
+/// Make later frees return memory promptly (glibc only): with the trim
+/// threshold at 64 KiB every freed top-of-arena run above that goes back to the
+/// OS instead of sitting in a per-thread arena until reuse — the difference
+/// between an idle unload that frees ~500 MiB of encoder buffers and one that
+/// only frees the file mapping. The mmap threshold at 128 KiB routes the
+/// encoder's large transient buffers to mmap, so they munmap on free instead of
+/// fragmenting a thread arena. Called once at server start when
+/// `--vision-idle-unload` is on.
+pub fn vision_memory_tuning() {
+    #[cfg(all(unix, target_env = "gnu"))]
+    // SAFETY: mallopt only tunes the allocator's own thresholds.
+    unsafe {
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 64 * 1024);
+        libc::mallopt(libc::M_TOP_PAD, 0);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+        libc::mallopt(libc::M_MMAP_MAX, 0);
+    }
+    #[cfg(not(all(unix, target_env = "gnu")))]
+    {
+    }
+}
+
+/// [`Towers`] held weakly: `upgrade` while an encode runs.
+pub type WeakTowers = (std::sync::Weak<dyn MultimodalEncoder>, Option<std::sync::Weak<crate::asr::Qwen3AsrEncoder>>);
+
+impl LoadedTower {
+    /// The weak mirror of this tower (what the HTTP state keeps).
+    pub fn weak(&self) -> WeakTowers {
+        (
+            std::sync::Arc::downgrade(&self.encoder.0),
+            self.encoder.1.as_ref().map(std::sync::Arc::downgrade),
+        )
+    }
+}
+
 /// Loads a llama.cpp mmproj file (`--mmproj FILE`) next to a text model.
 ///
 /// A `qwen3vl_merger` projector (the Qwen3.5 / Qwen3.6 / Flash-Next tower in clip layout)

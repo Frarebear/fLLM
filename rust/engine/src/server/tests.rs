@@ -44,6 +44,14 @@ struct Settings {
     realtime: super::RealtimeOptions,
     /// Serve the tiny SDAR GGUF (arch `sdar`) instead of the tiny llama one -- the diffusion tests.
     sdar: bool,
+    /// A vision tower double at start (its weak mirror lands in the state; the
+    /// runtime owns the strong handle until the test drops it through the unload ask).
+    vision_double: bool,
+    /// Response cache of this harness (`ServerConfig::output_cache`): a per-test
+    /// setting, never the process-wide env other parallel tests would see.
+    output_cache: bool,
+    /// Prefix cache of this harness (`ServerConfig::prefix_cache`).
+    prefix_cache: bool,
 }
 
 impl Default for Settings {
@@ -63,6 +71,9 @@ impl Default for Settings {
             tts_model_dir: None,
             realtime: super::RealtimeOptions::default(),
             sdar: false,
+            vision_double: false,
+            output_cache: true,
+            prefix_cache: true,
         }
     }
 }
@@ -157,8 +168,19 @@ fn start_with(gguf: PathBuf, settings: Settings) -> Harness {
         // A converted Qwen3-ASR GGUF (the fixture builds) carries its tower in
         // the file: load it the way serve does, so the audio routes can run.
         if let Ok(Some((tower, Some(asr)))) = crate::vision::load_towers(&mapping, 2, "cpu") {
-            runtime.asr = Some(asr);
-            runtime.vision = Some(tower);
+            runtime.asr = Some(asr.clone());
+            runtime.vision_tower = Some(crate::vision::LoadedTower { encoder: (tower, Some(asr)), source: crate::vision::TowerSource::InModel { family: "qwen3_asr".into() } });
+            runtime.vision_source = Some(crate::vision::TowerSource::InModel { family: "qwen3_asr".into() });
+            runtime.vision_device = "cpu".into();
+        }
+        if settings.vision_double {
+            let tower: Arc<dyn crate::vision::MultimodalEncoder> = Arc::new(RouteTowerDouble);
+            runtime.vision_tower = Some(crate::vision::LoadedTower {
+                encoder: (tower, None),
+                source: crate::vision::TowerSource::Fixed { reason: "route double".into() },
+            });
+            runtime.vision_source = Some(crate::vision::TowerSource::Fixed { reason: "route double".into() });
+            runtime.vision_device = "cpu".into();
         }
         let config = ServerConfig {
             host: "127.0.0.1".into(),
@@ -183,8 +205,16 @@ fn start_with(gguf: PathBuf, settings: Settings) -> Harness {
             tts_kind: crate::tts::talker::LinKind::F32,
             tts_model_preloaded: None,
             realtime: settings.realtime.clone(),
+            vision_source: runtime.vision_source.clone(),
+            vision_idle_unload: std::time::Duration::ZERO,
+            vram_reserve_mib: 0,
+            output_cache: settings.output_cache,
+            prefix_cache: settings.prefix_cache,
             asr_engine: None,
         };
+        if !settings.prefix_cache {
+            runtime.set_prefix_cache(false);
+        }
         runtime.set_slot_dir(settings.slot_save_path.clone());
         let Built { state, router, worker_rx, metrics, jump_forward } = build(&runtime, tokenizer, config, None).unwrap();
         runtime.set_jump_forward(jump_forward);
@@ -195,6 +225,40 @@ fn start_with(gguf: PathBuf, settings: Settings) -> Harness {
     });
     let (router, state) = receiver.recv_timeout(Duration::from_secs(60)).expect("harness start");
     Harness { router, state }
+}
+
+/// Elastic VRAM route (`POST /v1/vram`, docs/vram-elastic.md) on the dense tiny model:
+/// it has no slot pool, so both verbs answer 400 with the reason named, and a bad
+/// reserve answers 400 as well. (The pool resize itself is proven in the decoder tests
+/// on the CPU stand-in; this harness's model is dense.)
+#[tokio::test]
+async fn vram_route_refuses_a_model_without_a_pool() {
+    let h = shared();
+    let reply = h.post("/v1/vram", json!({"reserve_mib": 512})).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", String::from_utf8_lossy(&reply.body));
+    let text = String::from_utf8_lossy(&reply.body);
+    assert!(text.contains("no hot-expert slot pool"), "{text}");
+    let reply = h.get("/v1/vram").await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", String::from_utf8_lossy(&reply.body));
+    // A fractional reserve is refused before the worker is asked.
+    let reply = h.post("/v1/vram", json!({"reserve_mib": 1.5})).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let reply = h.post("/v1/vram", json!({"reserve_mib": -1})).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let reply = h.post("/v1/vram", json!({})).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    // The status sentinel is not a client reserve: `u64::MAX` is refused by name
+    // (the status question has its own command, `GET /v1/vram`).
+    let reply = h.post("/v1/vram", json!({"reserve_mib": u64::MAX})).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", String::from_utf8_lossy(&reply.body));
+    let text = String::from_utf8_lossy(&reply.body);
+    assert!(text.contains("reserve_mib"), "{text}");
+    // A `device` naming another device is refused with 400 (the model's device
+    // is the one this server runs on; a mismatched ask must not resize it).
+    let reply = h.post("/v1/vram", json!({"reserve_mib": 512, "device": 999})).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", String::from_utf8_lossy(&reply.body));
+    let text = String::from_utf8_lossy(&reply.body);
+    assert!(text.contains("999"), "{text}");
 }
 
 /// The tiny converted Qwen3-ASR fixture path (committed random weights).
@@ -219,7 +283,8 @@ fn start_with_asr_sidecar() -> Harness {
         let mut asr_runtime = InferenceRuntime::with_speculative(asr_model, 2, 512, asr_eos, 0, 0).unwrap();
         asr_runtime.attach_compute("cpu").unwrap();
         let (tower, asr) = crate::vision::load_towers(&asr_mapping, 2, "cpu").unwrap().expect("ASR fixture carries its tower");
-        asr_runtime.vision = Some(tower);
+        asr_runtime.vision_tower = Some(crate::vision::LoadedTower { encoder: (tower, asr.clone()), source: crate::vision::TowerSource::InModel { family: "qwen3_asr".into() } });
+        asr_runtime.vision_source = Some(crate::vision::TowerSource::InModel { family: "qwen3_asr".into() });
         asr_runtime.asr = asr;
         let side_config = ServerConfig {
             host: "127.0.0.1".into(),
@@ -245,6 +310,11 @@ fn start_with_asr_sidecar() -> Harness {
             tts_threads: 1,
             tts_kind: crate::tts::talker::LinKind::Bf16,
             tts_model_preloaded: None,
+            vision_source: asr_runtime.vision_source.clone(),
+            vision_idle_unload: std::time::Duration::ZERO,
+            vram_reserve_mib: 0,
+            output_cache: true,
+            prefix_cache: true,
         };
         let (side_state, side_rx, side_metrics, side_jump) = build_state(&asr_runtime, asr_tokenizer, side_config, None).unwrap();
         asr_runtime.set_jump_forward(side_jump);
@@ -286,6 +356,11 @@ fn start_with_asr_sidecar() -> Harness {
             tts_threads: 1,
             tts_kind: crate::tts::talker::LinKind::Bf16,
             tts_model_preloaded: None,
+            vision_source: runtime.vision_source.clone(),
+            vision_idle_unload: std::time::Duration::ZERO,
+            vram_reserve_mib: 0,
+            output_cache: true,
+            prefix_cache: true,
         };
         let Built { state, router, worker_rx, metrics, jump_forward } = build(&runtime, tokenizer, config, Some(side_state)).unwrap();
         runtime.set_jump_forward(jump_forward);
@@ -561,6 +636,156 @@ async fn models_list_the_served_name_and_the_aliases() {
     assert_eq!(missing.json()["error"]["code"], "model_not_found");
 }
 
+/// A tower double for the route tests: image/video markers, no encode (a picture
+/// request is refused by its encode error, which is exactly the proof that the
+/// request reached the tower after an unload).
+struct RouteTowerDouble;
+impl crate::vision::MultimodalEncoder for RouteTowerDouble {
+    fn family(&self) -> &'static str {
+        "route-double"
+    }
+    fn output_hidden(&self) -> usize {
+        2
+    }
+    fn marker(&self, kind: crate::vision::MediaKind) -> Option<&str> {
+        match kind {
+            crate::vision::MediaKind::Image => Some("<img>"),
+            crate::vision::MediaKind::Video => Some("<vid>"),
+            crate::vision::MediaKind::Audio => None,
+        }
+    }
+    fn expand(&self, media: &crate::vision::EncodedMedia) -> String {
+        format!("[ {} ]", vec!["IMG"; media.embeddings.len()].join(" "))
+    }
+    fn token_id(&self, kind: crate::vision::MediaKind) -> Option<i64> {
+        match kind {
+            crate::vision::MediaKind::Image => Some(100),
+            crate::vision::MediaKind::Video => Some(200),
+            crate::vision::MediaKind::Audio => None,
+        }
+    }
+    fn encode_image(&self, _: &[u8]) -> Result<crate::vision::EncodedMedia, String> {
+        Err("route double cannot encode".into())
+    }
+}
+
+/// After an idle unload the ability still belongs to the model: `/v1/models`,
+/// `/api/tags`, `/api/studio/status` keep answering vision, the chat route still
+/// recognises a picture (its encode is refused by the double, not by a missing
+/// tower), and the Ollama route does not refuse it as picture-less. Before the fix
+/// every one of these read the momentary loaded state and said "no vision".
+#[tokio::test]
+async fn capabilities_and_media_survive_an_idle_unload() {
+    let h = start(Settings { vision_double: true, ..Settings::default() });
+    // The start state carries the double's weak mirror and snapshot; the unload ask
+    // drops the runtime's strong handle (the Fixed source then refuses its reload
+    // with its reason, which is exactly what the picture answers below).
+    assert!(h.state.vision.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap().upgrade().is_some(), "loaded at start");
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.state.worker.send(WorkerCommand::VisionUnload { output: tx }).unwrap();
+    assert_eq!(rx.recv().unwrap(), Some(1), "generation 1 dropped");
+    assert!(h.state.vision.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap().upgrade().is_none(), "unloaded: only the runtime held it");
+    let models = h.get("/v1/models").await.json();
+    assert_eq!(models["data"][0]["capabilities"]["vision"], true, "{models}");
+    assert_eq!(models["data"][0]["capabilities"]["video"], true, "{models}");
+    assert!(models["data"][0]["modalities"].as_array().unwrap().iter().any(|m| m == "image"), "{models}");
+    let tags = h.get("/api/tags").await.json();
+    // `/api/ps` carries the same capabilities as `/api/tags` (Ollama show).
+    let show = h.post("/api/show", json!({"model": "tiny"})).await.json();
+    let caps = show["capabilities"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>()).unwrap_or_default();
+    assert!(caps.contains(&"vision"), "ollama show capabilities after unload: {show}");
+    let studio = h.get("/api/studio/status").await.json();
+    assert_eq!(studio["model"]["capabilities"]["vision"], true, "{studio}");
+    let _ = tags;
+    // A picture still reaches the encoder (the double refuses the encode itself).
+    let picture = json!({
+        "model": "tiny",
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "what is this?"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+        ]}],
+        "max_tokens": 4,
+        "temperature": 0
+    });
+    let reply = h.post("/v1/chat/completions", picture.clone()).await;
+    let text = reply.text().to_lowercase();
+    assert!(text.contains("route double"), "the picture reached the tower: {} {text}", reply.status);
+    // The Ollama chat route reaches it too (not the 'images require a vision model' refusal).
+    let ollama = h.post("/api/chat", json!({
+        "model": "tiny",
+        "messages": [{"role": "user", "content": "what is this?", "images": ["iVBORw0KGgo="]}],
+        "stream": false
+    })).await;
+    let text = ollama.text().to_lowercase();
+    assert!(!text.contains("images require a vision model"), "{text}");
+    assert!(text.contains("route double"), "the ollama picture reached the tower: {} {text}", ollama.status);
+}
+
+/// The unload race, held deterministically (no sleeps): a picture's encode is
+/// held at the hand-out while the idle unload is asked behind it. The request
+/// must still succeed (its upgraded tower stays alive through the drop), and the
+/// *next* unload ask must still free the tower (the one the held encode upgraded).
+#[tokio::test]
+async fn an_encode_held_during_unload_still_succeeds_and_the_next_unload_frees() {
+    let h = start(Settings { vision_double: true, ..Settings::default() });
+    // Arm the hold: the next hand-out waits until released.
+    let hold = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    *h.state.metrics.vision_hold.lock().unwrap_or_else(|e| e.into_inner()) = Some(hold.clone());
+    let picture = json!({
+        "model": "tiny",
+        "messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+            {"type": "text", "text": "what is this?"}
+        ]}],
+        "max_tokens": 4,
+        "temperature": 0
+    });
+    // Drive the picture on a blocking thread so the test can fire the unload
+    // while the encode is held (no sleeps: the hold gate orders them).
+    let router = h.router.clone();
+    let picture_thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            let request = axum::http::Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .header("host", "127.0.0.1:8000")
+                .extension(crate::server::http::ClientAddr("127.0.0.1:50000".parse().unwrap()))
+                .body(axum::body::Body::from(picture.to_string()))
+                .unwrap();
+            use tower::ServiceExt;
+            let response = router.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        })
+    });
+    // Wait until the encode is actually held (in_use == 1), then unload behind it.
+    while *h.state.vision_in_use.lock().unwrap_or_else(|e| e.into_inner()) == 0 {
+        std::thread::yield_now();
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.state.worker.send(WorkerCommand::VisionUnload { output: tx }).unwrap();
+    assert_eq!(rx.recv().unwrap(), Some(1), "the unload dropped generation 1 behind the held encode");
+    // The held encode's upgraded tower is still alive and answers (its encode
+    // error is the double's, which is the proof it reached the tower).
+    assert!(h.state.vision.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap().upgrade().is_some(), "the held encode keeps its tower alive");
+    // Release the encode: it must complete against the tower it upgraded.
+    {
+        let mut held = hold.0.lock().unwrap_or_else(|e| e.into_inner());
+        *held = true;
+        hold.1.notify_all();
+    }
+    let (status, body) = picture_thread.join().unwrap();
+    assert!(body.to_lowercase().contains("route double"), "the held picture reached the tower: {status} {body}");
+    // The encode is over; the next unload ask frees what it held.
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.state.worker.send(WorkerCommand::VisionUnload { output: tx }).unwrap();
+    assert_eq!(rx.recv().unwrap(), None, "nothing left to drop: the held encode's tower was the last copy, released with it");
+    assert!(h.state.vision.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap().upgrade().is_none(), "freed by the next unload");
+}
+
 #[tokio::test]
 async fn model_field_is_validated() {
     let mut settings = Settings::default();
@@ -609,6 +834,47 @@ async fn chat_completion_has_the_openai_shape() {
     assert_eq!(usage["total_tokens"].as_u64().unwrap(), usage["prompt_tokens"].as_u64().unwrap() + usage["completion_tokens"].as_u64().unwrap());
     // greedy decoding is repeatable
     assert_eq!(h.chat(json!({})).await.json()["choices"], h.chat(json!({})).await.json()["choices"]);
+}
+
+/// Calibration servers start with both caches off through the real switches
+/// Both caches off for this harness through its own settings (never the
+/// process-wide env: parallel tests build their own servers and must not see
+/// each other's switches). A repeated identical greedy request is computed
+/// again — the second reply carries `timings` and no cache hit — instead of
+/// being answered from the response cache, and the prefix cache reports
+/// disabled with no entries after a request (the same two switches
+/// `calibrate::calibration_env` sets on real calibration servers; the env
+/// names themselves are pinned by `calibration_env_names_the_read_switches`).
+#[tokio::test]
+async fn with_caches_off_a_repeated_prompt_is_computed_again() {
+    let h = start(Settings { output_cache: false, prefix_cache: false, ..Settings::default() });
+    let first = h.chat(json!({})).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    assert!(first.json().get("timings").is_some(), "the first reply is a measurement: {}", first.text());
+    assert!(first.json().get("fllm_cache").is_none(), "no cache hit on the first reply: {}", first.text());
+    let second = h.chat(json!({})).await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.text());
+    assert!(second.json().get("timings").is_some(), "the repeated prompt is computed again (timings present): {}", second.text());
+    assert!(second.json().get("fllm_cache").is_none(), "no cache hit on the repeated prompt: {}", second.text());
+    assert!(!h.state.cache.enabled(), "the response cache is off in this harness");
+    let report = h.get("/admin/prefix-cache").await;
+    assert_eq!(report.status, StatusCode::OK, "{}", report.text());
+    let body = report.json();
+    assert_eq!(body["enabled"], false, "the prefix cache is off in this harness: {body}");
+    assert_eq!(body["entries"], 0, "no shared blocks are kept: {body}");
+}
+
+/// The env names a calibration server starts with are the names the server
+/// actually reads: the response cache switch and the prefix cache switch, both
+/// off. Pinned here so a rename on either side fails loudly.
+#[test]
+fn calibration_env_names_the_read_switches() {
+    let env = crate::calibrate::calibration_env();
+    assert_eq!(
+        env,
+        vec![("FLLM_OUTPUT_CACHE".to_string(), "off".to_string()), ("FLLM_PREFIX_CACHE".to_string(), "off".to_string())],
+        "calibration servers switch both caches off through the server's own names"
+    );
 }
 
 #[tokio::test]

@@ -96,6 +96,40 @@ pub fn set_adapt_for_test(v: bool) {
 
 static VALUE: Mutex<Option<Switch>> = Mutex::new(None);
 
+/// Whether elastic VRAM is on (`--vram-elastic`, `FLLM_VRAM_ELASTIC=1`): the pool's segments may
+/// be released and taken again at runtime (`POST /v1/vram`). Off (the default) the pool never
+/// releases and behaves exactly as before this feature existed.
+pub fn elastic_enabled() -> bool {
+    if let Ok(slot) = ELASTIC_TEST_OVERRIDE.lock() {
+        if let Some(v) = *slot {
+            return v;
+        }
+    }
+    if let Ok(slot) = ELASTIC.lock() {
+        if let Some(v) = *slot {
+            return v;
+        }
+    }
+    matches!(std::env::var("FLLM_VRAM_ELASTIC").map(|v| v.trim().to_ascii_lowercase()), Ok(v) if matches!(v.as_str(), "1" | "true" | "on" | "yes"))
+}
+
+static ELASTIC: Mutex<Option<bool>> = Mutex::new(None);
+static ELASTIC_TEST_OVERRIDE: Mutex<Option<bool>> = Mutex::new(None);
+
+/// Set the elastic VRAM choice from the command line (`--vram-elastic` / `--no-vram-elastic`).
+pub fn configure_elastic(on: bool) {
+    if let Ok(mut slot) = ELASTIC.lock() {
+        *slot = Some(on);
+    }
+}
+
+/// Force the elastic choice for the rest of the process (tests only).
+pub fn set_elastic_for_test(v: bool) {
+    if let Ok(mut slot) = ELASTIC_TEST_OVERRIDE.lock() {
+        *slot = Some(v);
+    }
+}
+
 /// How many experts of `Switch` are worth: `Auto` takes `auto_slots` (the planner's number), `Bytes`
 /// divides by the average expert size, `Percent` takes that share of all experts, `Off` none.
 pub fn switch_slots(value: Switch, total_experts: usize, avg_expert_bytes: u64, auto_slots: usize) -> usize {

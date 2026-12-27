@@ -9,6 +9,7 @@ pub mod server_client;
 pub mod steering;
 pub mod connect_cli;
 pub mod autotune;
+pub mod calibrate;
 pub mod beam;
 pub mod backend;
 pub mod cache;

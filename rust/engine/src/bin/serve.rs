@@ -102,7 +102,7 @@ fn usage(error: &str) -> ! {
     if !error.is_empty() {
         eprintln!("{error}");
     }
-    eprintln!("usage: fllm-rs [serve] --model MODEL [--quant TYPE] [--outtype preserve|f16|f32] [--device auto|cpu|cuda|hip|metal|vulkan|dx12|sycl|npu|tpu|BACKEND:N|DEV,DEV,...] [--gpu-memory-utilization 0.90] [--gpu-layers auto|N] [--strict-device] [--expert-cache-mb auto|SIZE|off] [--gpu-expert-cache auto|SIZE|off] [--moe-cpu-share auto|off|0..1] [--kv-resident auto|off|N] [--kv-cache-type TYPE | --kv-cache-dtype TYPE] [--cache-type-k TYPE] [--cache-type-v TYPE] [--speculative off|ngram|draft|dspine|dflash|mtp|medusa|eagle|eagle3|suffix|N] [--speculative-lookup N] [--speculative-window W] [--pin-cores N] [--pool-cores LIST] [--aux-cpus LIST] [--table-io auto|cached|direct|ram] [--expert-io auto|faults|direct|sequential] [--warm-start] [--speculative-model PATH_OR_HF] [--tts-model DIR_OR_HF] [--tts-quant f32|bf16|q8_0] [--num-speculative-tokens N] [--host 127.0.0.1] [--port 8000] [--ctx auto|N] [--max-seqs 16] [--max-batched-tokens 512] [--threads auto|N] [--tensor-parallel N|auto | --tensor-parallel-size N | -tp N] [--tensor-split 3,1] [--pipeline-parallel-size N | -pp N] [--expert-parallel] [--devices 0,1,..] [--distributed-backend nccl|p2p|local] [--nnodes N --node-rank R --master-addr HOST --master-port P] [--api-key KEY] [--model-name NAME[,ALIAS...]] [--tool-parser auto|ID] [--reasoning-parser auto|ID] [--no-repack] [--no-jump-forward] [--diffusion-mode autoregressive|diffusion|self_speculation] [--diffusion-max-passes N] [--diffusion-threshold F] [--temp T] [--top-p P] [--top-k K]");
+    eprintln!("usage: fllm-rs [serve] --model MODEL [--quant TYPE] [--outtype preserve|f16|f32] [--device auto|cpu|cuda|hip|metal|vulkan|dx12|sycl|npu|tpu|BACKEND:N|DEV,DEV,...] [--gpu-memory-utilization 0.90] [--gpu-layers auto|N] [--strict-device] [--expert-cache-mb auto|SIZE|off] [--gpu-expert-cache auto|SIZE|off] [--moe-cpu-share auto|off|0..1] [--kv-resident auto|off|N] [--kv-cache-type TYPE | --kv-cache-dtype TYPE] [--cache-type-k TYPE] [--cache-type-v TYPE] [--speculative off|ngram|draft|dspine|dflash|mtp|medusa|eagle|eagle3|suffix|N] [--speculative-lookup N] [--speculative-window W] [--pin-cores N] [--pool-cores LIST] [--aux-cpus LIST] [--table-io auto|cached|direct|ram] [--expert-io auto|faults|direct|sequential] [--warm-start] [--speculative-model PATH_OR_HF] [--tts-model DIR_OR_HF] [--tts-quant f32|bf16|q8_0] [--num-speculative-tokens N] [--host 127.0.0.1] [--port 8000] [--ctx auto|N] [--max-seqs 16] [--max-batched-tokens 512] [--threads auto|N] [--prefill-threads auto|N] [--tensor-parallel N|auto | --tensor-parallel-size N | -tp N] [--tensor-split 3,1] [--pipeline-parallel-size N | -pp N] [--expert-parallel] [--devices 0,1,..] [--distributed-backend nccl|p2p|local] [--nnodes N --node-rank R --master-addr HOST --master-port P] [--api-key KEY] [--model-name NAME[,ALIAS...]] [--tool-parser auto|ID] [--reasoning-parser auto|ID] [--no-repack] [--no-jump-forward] [--diffusion-mode autoregressive|diffusion|self_speculation] [--diffusion-max-passes N] [--diffusion-threshold F] [--temp T] [--top-p P] [--top-k K]");
     eprintln!("       --multi-step N (alias --num-scheduler-steps): up to N decode rounds per scheduler round while the batch does not change; off by default, CPU backend only until verified elsewhere");
     eprintln!("       --device A,B,C (two or more devices of any backends, the CPU too): the model is split over them by layers in proportion to their free memory and speed (`fllm-rs devices --split MODEL --device A,B,C` shows the plan); --tensor-parallel N|auto groups N same-backend devices per stage, --tensor-split 3,1 sets the shares");
     eprintln!("       --device: BACKEND:N counts the devices of that backend from 0 (vulkan:1 = second Vulkan device; `fllm-rs devices` prints the value to use); auto = best GPU (CUDA > ROCm > Metal > Vulkan > DX12 > SYCL), else CPU");
@@ -683,6 +683,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut parallel = fllm_engine::parallel::ParallelConfig::default();
     let mut no_vision = false;
     let mut media_limits = fllm_engine::vision::preprocess::MediaLimits::get();
+    // Elastic VRAM (`POST /v1/vram`, docs/vram-elastic.md) and the vision idle unload.
+    let mut no_calibration = false;
+    let mut threads_explicit = false;
+    let mut prefill_threads_explicit = false;
+    let mut prefill_threads_request: Option<usize> = None;
+    let mut spec_tokens_explicit = false;
+    let mut kv_resident_explicit = false;
+    let mut gpu_cache_explicit = false;
+    let mut vram_elastic = false;
+    let mut vram_reserve_mib: u64 = 0;
+    let mut vision_idle_unload_secs: Option<u64> = None;
 
     while i < args.len() {
         match args[i].as_str() {
@@ -756,6 +767,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .unwrap_or_else(|| usage("--asr-ctx needs a context of at least 512 tokens"));
             }
             "--no-vision" => no_vision = true,
+            "--no-calibration" => no_calibration = true,
+            "--vram-elastic" => vram_elastic = true,
+            "--no-vram-elastic" => vram_elastic = false,
+            "--vram-reserve-mib" => {
+                vram_reserve_mib = value(&args, &mut i, "--vram-reserve-mib")
+                    .parse()
+                    .unwrap_or_else(|_| usage("--vram-reserve-mib needs a whole number of MiB"));
+            }
+            "--vision-idle-unload" => {
+                vision_idle_unload_secs = Some(
+                    value(&args, &mut i, "--vision-idle-unload")
+                        .parse()
+                        .ok()
+                        .filter(|&n: &u64| n > 0)
+                        .unwrap_or_else(|| usage("--vision-idle-unload needs a positive number of seconds (0 leaves the tower loaded)")),
+                );
+            }
             "--strict-device" => fllm_engine::placement::set_strict(true),
             "--max-image-pixels" => {
                 media_limits.max_image_pixels = value(&args, &mut i, "--max-image-pixels")
@@ -876,7 +904,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     threads = given.parse().ok().filter(|n| *n > 0).unwrap_or_else(|| usage("invalid --threads"));
                     threads_auto = false;
+                    threads_explicit = true;
                 }
+            }
+            "--prefill-threads" => {
+                let flag = args[i].clone();
+                let given = value(&args, &mut i, &flag);
+                prefill_threads_explicit = true;
+                prefill_threads_request = if given.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(given.parse().ok().filter(|n| *n > 0).unwrap_or_else(|| usage("invalid --prefill-threads")))
+                };
             }
             "--device" => device = value(&args, &mut i, "--device").to_lowercase(),
             // `all`: the NPU computes every matrix product it can (the defaults send only long prompt blocks to it; the native AMD XDNA engine takes its three FLLM_XDNA_MIN_* settings)
@@ -946,6 +985,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let flag = args[i].clone();
                 let switch = fllm_engine::gpu_expert_cache::parse_switch(&value(&args, &mut i, &flag)).unwrap_or_else(|e| usage(&e));
                 fllm_engine::gpu_expert_cache::configure(switch);
+                gpu_cache_explicit = true;
             }
             "--moe-cpu-share" => {
                 // the processor's share of a prompt piece (docs/moe-prompt.md): auto (measured
@@ -1050,6 +1090,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let text = value(&args, &mut i, &flag);
                 kv_resident_request = fllm_engine::kv_resident::KvResidentRequest::parse(&text)
                     .unwrap_or_else(|e| usage(&e));
+                kv_resident_explicit = true;
             }
             "--speculative" => {
                 let source = value(&args, &mut i, "--speculative");
@@ -1078,6 +1119,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 draft_model = Some(value(&args, &mut i, "--speculative-model"));
             }
             "--num-speculative-tokens" => {
+                spec_tokens_explicit = true;
                 num_speculative_tokens = Some(
                     value(&args, &mut i, "--num-speculative-tokens")
                         .parse()
@@ -1160,6 +1202,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         i += 1;
     }
+    fllm_engine::gpu_expert_cache::configure_elastic(vram_elastic);
     http.apply_environment();
     if let Some(list) = model_name.take() {
         // --model-name NAME[,ALIAS...]: the first is the served name, the others are accepted in the `model` field
@@ -1213,6 +1256,98 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         None if env::var_os("FLLM_STUDIO").is_some() => return Err("--model is required".into()),
         None => usage("--model is required"),
     };
+    if no_calibration {
+        fllm_engine::calibrate::set_disabled(true);
+    }
+    // Stored calibration (`fllm-rs calibrate`) for this model file on this hardware:
+    // applied before the model loads, one log line, and only where the user did not
+    // type the setting (a typed option always wins). `--no-calibration` ignores it.
+    // An explicit `--vram-elastic` start wins over a stored `gpu-expert-cache`: the
+    // elastic pool resizes at runtime on top of the planner's leftover, so a stored
+    // share from a non-elastic calibration must not shrink it (the typed flag and
+    // the environment both count as user choices; the log line names the skip).
+    let calibration_applied: Vec<String> = if fllm_engine::calibrate::disabled() {
+        Vec::new()
+    } else {
+        let model_file = std::path::Path::new(&model_path);
+        match fllm_engine::calibrate::load(model_file) {
+            Some(calibration) => {
+                let mut applied = Vec::new();
+                for (key, value) in &calibration.settings {
+                    let user_wins = match key.as_str() {
+                        "threads" => threads_explicit,
+                        "prefill-threads" => prefill_threads_explicit,
+                        "max-batched-tokens" => batch_explicit,
+                        // `--vram-elastic` in force (typed flag, or FLLM_VRAM_ELASTIC)
+                        // wins over a stored cache size.
+                        "gpu-expert-cache" => gpu_cache_explicit || fllm_engine::gpu_expert_cache::elastic_enabled(),
+                        "num-speculative-tokens" => spec_tokens_explicit,
+                        "kv-resident" => kv_resident_explicit,
+                        _ => false,
+                    };
+                    if user_wins {
+                        continue;
+                    }
+                    match key.as_str() {
+                        "threads" => {
+                            if let Ok(n) = value.parse::<i32>() {
+                                if n > 0 {
+                                    threads = n;
+                                    threads_auto = false;
+                                    threads_explicit = true;
+                                    applied.push(format!("threads={n}"));
+                                }
+                            }
+                        }
+                        "prefill-threads" => {
+                            if let Ok(n) = value.parse::<usize>() {
+                                if n > 0 {
+                                    prefill_threads_request = Some(n);
+                                    applied.push(format!("prefill-threads={n}"));
+                                }
+                            }
+                        }
+                        "max-batched-tokens" => {
+                            if let Ok(n) = value.parse::<usize>() {
+                                if n > 0 {
+                                    max_batched_tokens = n;
+                                    batch_explicit = true;
+                                    applied.push(format!("max-batched-tokens={n}"));
+                                }
+                            }
+                        }
+                        "gpu-expert-cache" => {
+                            if let Ok(switch) = fllm_engine::gpu_expert_cache::parse_switch(value) {
+                                fllm_engine::gpu_expert_cache::configure(switch);
+                                applied.push(format!("gpu-expert-cache={value}"));
+                            }
+                        }
+                        "num-speculative-tokens" => {
+                            if let Ok(n) = value.parse::<usize>() {
+                                if (1..=32).contains(&n) {
+                                    num_speculative_tokens = Some(n);
+                                    applied.push(format!("num-speculative-tokens={n}"));
+                                }
+                            }
+                        }
+                        "kv-resident" => {
+                            if let Ok(request) = fllm_engine::kv_resident::KvResidentRequest::parse(value) {
+                                kv_resident_request = request;
+                                applied.push(format!("kv-resident={value}"));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                applied
+            }
+            None => Vec::new(),
+        }
+    };
+    if !calibration_applied.is_empty() {
+        eprintln!("[fllm-rs] calibration for this model on this machine: {} (remove with `fllm-rs calibrate --model {} --undo`, ignore with --no-calibration)", calibration_applied.join(", "), model_path);
+    }
+
     if asr_model_ref.is_none() && asr_mmproj.is_some() {
         usage("--asr-mmproj needs --asr-model");
     }
@@ -1280,6 +1415,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     tts_kind: fllm_engine::tts::talker::LinKind::F32,
                     tts_model_preloaded: None,
                     realtime: fllm_engine::server::RealtimeOptions::default(),
+                    vision_source: None,
+                    vision_idle_unload: std::time::Duration::ZERO,
+                    vram_reserve_mib: 0,
+                    output_cache: !matches!(std::env::var("FLLM_OUTPUT_CACHE").unwrap_or_else(|_| "exact".to_owned()).to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false" | "none"),
+                    prefix_cache: !matches!(std::env::var("FLLM_PREFIX_CACHE").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false"),
                     asr_engine: None,
                 },
             )
@@ -1524,6 +1664,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 tts_kind: fllm_engine::tts::talker::LinKind::Bf16,
                 tts_model_preloaded: None,
                 asr_engine: None,
+                vision_source: None,
+                vision_idle_unload: std::time::Duration::ZERO,
+                vram_reserve_mib: 0,
+                    output_cache: !matches!(std::env::var("FLLM_OUTPUT_CACHE").unwrap_or_else(|_| "exact".to_owned()).to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false" | "none"),
+                    prefix_cache: !matches!(std::env::var("FLLM_PREFIX_CACHE").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false"),
             })
             .map_err(Into::into);
         }
@@ -1569,6 +1714,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     idle_timeout: http.realtime_idle_timeout,
                     write_timeout: http.realtime_write_timeout,
                 },
+                vision_source: None,
+                vision_idle_unload: std::time::Duration::ZERO,
+                vram_reserve_mib: 0,
+                    output_cache: !matches!(std::env::var("FLLM_OUTPUT_CACHE").unwrap_or_else(|_| "exact".to_owned()).to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false" | "none"),
+                    prefix_cache: !matches!(std::env::var("FLLM_PREFIX_CACHE").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false"),
                 asr_engine: None,
             },
         )
@@ -1656,7 +1806,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let topology = fllm_engine::cpu_topology::detect();
         // --pool-cores wins over every other choice of the thread count: the list is then exactly the workers,
         // one per core, pinned. --threads N with --pool-cores M uses M (the list is the stronger statement).
-        let choice = if let Some(cores) = &pool_cores {
+        let mut choice = if let Some(cores) = &pool_cores {
             if pin_cores.is_some() {
                 tracing::warn!("--pin-cores and --pool-cores both given: --pool-cores places the workers, --pin-cores restricts the whole process");
             }
@@ -1671,6 +1821,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             { let mut c = thread_choice(topology, threads as usize, "policy", "not running on the CPU, or --pin-cores given".into(), Vec::new(), "none".to_owned(), threads as usize); c.prefill = threads as usize; c }
         };
+        // --prefill-threads (typed, or a stored calibration value): the prompt pool is exactly this count.
+        // The model keeps at least the decode count (`prefill_threads()` clamps), so a smaller value still
+        // lands on the decode count it runs with.
+        if let Some(n) = prefill_threads_request {
+            choice.prefill = n;
+            choice.detail = format!("{}; --prefill-threads {}", choice.detail, n);
+        }
         // record the placement before the runtime is built (it builds the pools), including the aux set
         if pool_cores.is_some() {
             fllm_engine::cpu_placement::record(fllm_engine::cpu_placement::Placement {
@@ -2469,6 +2626,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Err(error) => tracing::warn!("the vision projector of the model repository could not be fetched: {error}"),
         }
     }
+    let mut tower_load_device = device.clone();
     let tower_in_model = mmproj.is_none() && !no_vision && {
         // a GGUF written by `fllm-rs convert` carries the vision tower of a multimodal checkpoint
         // the tower runs on the CPU unless a wgpu build can take its projections (CUDA builds keep it on the host)
@@ -2476,18 +2634,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let towers = match load(&device) {
             Err(error) if !matches!(device.as_str(), "cpu" | "auto") => {
                 eprintln!("[fllm-rs] vision tower on {device} unavailable ({error}); running it on the CPU");
+                tower_load_device.clone_from(&"cpu".to_string());
                 load("cpu")?
             }
             other => other?,
         };
-        if let Some((vision, asr)) = towers {
+        if let Some(towers) = towers {
+            let (vision, asr) = (towers.0.clone(), towers.1.clone());
             if vision.output_hidden() != runtime.model.hidden_size() {
                 return Err("the tower in the model file does not match its language model".into());
             }
             let kind = if asr.is_some() { "audio" } else { "vision" };
             eprintln!("[fllm-rs] Own Rust {} {kind} encoder enabled (tower from the model file; --no-vision turns it off)", vision.family());
+            runtime.vision_tower = Some(fllm_engine::vision::LoadedTower { encoder: towers, source: fllm_engine::vision::TowerSource::InModel { family: vision.family().to_string() } });
+            runtime.vision_source = Some(fllm_engine::vision::TowerSource::InModel { family: vision.family().to_string() });
+            runtime.vision_device = tower_load_device.clone();
             runtime.asr = asr;
-            runtime.vision = Some(vision);
             true
         } else {
             false
@@ -2504,6 +2666,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         fllm_engine::vision::find_mmproj_beside(&std::path::PathBuf::from(&path), runtime.model.hidden_size())
             .map(|p| (p.to_string_lossy().into_owned(), false))
     };
+    let mut mmproj_ids: Option<(i64, Option<i64>)> = None;
     if let Some((projector, explicit)) = projector_choice {
         // placeholder ids of the language model (`<|image_pad|>`, `<|video_pad|>`)
         let placeholder = |text: &str| -> Option<i64> {
@@ -2531,6 +2694,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 _ => return Err(format!("the tokenizer has no single-token `<|image_pad|>` placeholder, so a {projector} projector cannot be placed").into()),
             };
             let vision = fllm_engine::vision::load_mmproj(&projector, image_id, video_id, threads.max(1) as usize, &device)?;
+            mmproj_ids = Some((image_id, video_id));
             if vision.output_hidden() != runtime.model.hidden_size() {
                 return Err("projector does not match this multimodal decoder".into());
             }
@@ -2544,8 +2708,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok((vision, asr)) => {
                 let kind = if asr.is_some() { "audio" } else { "vision" };
                 eprintln!("[fllm-rs] Own Rust {} {kind} encoder enabled (mmproj {projector})", vision.family());
+                if let Some((image_id, video_id)) = mmproj_ids {
+                    let source = fllm_engine::vision::TowerSource::Mmproj { path: projector.clone(), image_token_id: image_id, video_token_id: video_id };
+                    runtime.vision_tower = Some(fllm_engine::vision::LoadedTower { encoder: (vision.clone(), asr.clone()), source: source.clone() });
+                    runtime.vision_source = Some(source);
+                    runtime.vision_device = tower_load_device.clone();
+                }
                 runtime.asr = asr;
-                runtime.vision = Some(vision);
             }
             Err(error) if explicit => return Err(error),
             Err(error) => eprintln!("[fllm-rs] warning: ignoring mmproj {projector}: {error}; the model starts without pictures"),
@@ -2652,7 +2821,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("--asr-model: the audio tower does not match its language model".into());
             }
             eprintln!("[fllm-rs] Own Rust {} audio encoder enabled for --asr-model ({})", vision.family(), asr_inferred);
-            asr_runtime.vision = Some(vision);
+            asr_runtime.vision_tower = Some(fllm_engine::vision::LoadedTower { encoder: (vision, Some(asr_tower.clone())), source: fllm_engine::vision::TowerSource::InModel { family: "qwen3_asr".into() } });
+            asr_runtime.vision_source = Some(fllm_engine::vision::TowerSource::InModel { family: "qwen3_asr".into() });
             asr_runtime.asr = Some(asr_tower);
             Some(fllm_engine::server::AsrEngineSpec {
                 model_name: asr_inferred,
@@ -2691,6 +2861,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(dir) = &slot_save_path {
         let _ = std::fs::create_dir_all(dir);
     }
+    let vision_source = runtime.vision_source.clone();
     serve(
         runtime,
         tokenizer,
@@ -2721,6 +2892,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 idle_timeout: http.realtime_idle_timeout,
                 write_timeout: http.realtime_write_timeout,
             },
+            vision_source,
+            vision_idle_unload: std::time::Duration::from_secs(vision_idle_unload_secs.unwrap_or(0)),
+            vram_reserve_mib,
+            output_cache: !matches!(std::env::var("FLLM_OUTPUT_CACHE").unwrap_or_else(|_| "exact".to_owned()).to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false" | "none"),
+            prefix_cache: !matches!(std::env::var("FLLM_PREFIX_CACHE").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false"),
             asr_engine,
         },
     )?;
