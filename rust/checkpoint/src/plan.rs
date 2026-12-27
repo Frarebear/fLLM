@@ -3336,6 +3336,14 @@ impl Plan {
                 "self_attn.W_pack.bias" => Some(("attn_qkv.bias", false)),
                 "attn.c_attn.weight" => Some(("attn_qkv.weight", false)),
                 "attn.c_attn.bias" => Some(("attn_qkv.bias", false)),
+                // the released nanochat checkpoints (Karpathy's GPT-2-style layout) name the
+                // separate query/key/value projections c_q/c_k/c_v
+                "attn.c_q.weight" => Some(("attn_q.weight", false)),
+                "attn.c_k.weight" => Some(("attn_k.weight", false)),
+                "attn.c_v.weight" => Some(("attn_v.weight", false)),
+                "attn.c_q.bias" => Some(("attn_q.bias", false)),
+                "attn.c_k.bias" => Some(("attn_k.bias", false)),
+                "attn.c_v.bias" => Some(("attn_v.bias", false)),
                 "attn.c_proj.weight" => Some(("attn_output.weight", false)),
                 "attn.c_proj.bias" => Some(("attn_output.bias", false)),
                 "ln_1.weight" => Some(("attn_norm.weight", true)),
@@ -3479,6 +3487,41 @@ mod tests {
     fn base(model_type: &str) -> Value {
         json!({"model_type": model_type, "hidden_size": 32, "num_attention_heads": 4,
                "num_hidden_layers": 4, "intermediate_size": 64, "num_key_value_heads": 2})
+    }
+
+    #[test]
+    fn nanochat_released_gpt2_layout_maps_to_the_same_tensors() {
+        // The released nanochat checkpoints (Karpathy's d20/d32 and mirrors) ship GPT-2 tensor
+        // names under a `nanochat` config: `transformer.h.N.attn.c_q/c_k/c_v` and
+        // `mlp.c_fc/c_proj`, with no norm tensors (the norms are parameter-free). The plan must
+        // map those names, or every released nanochat file is refused as unrecognized.
+        let plan = Plan::from_config(&base("nanochat")).unwrap();
+        assert_eq!(plan.arch, "nanochat");
+        for (src, dst) in [
+            ("attn.c_q.weight", "attn_q.weight"),
+            ("attn.c_k.weight", "attn_k.weight"),
+            ("attn.c_v.weight", "attn_v.weight"),
+            ("attn.c_proj.weight", "attn_output.weight"),
+            // the released MLP has a single projection before the squared ReLU, like the
+            // transformers layout's fc1, which the generic arm maps to ffn_up
+            ("mlp.c_fc.weight", "ffn_up.weight"),
+            ("mlp.c_proj.weight", "ffn_down.weight"),
+        ] {
+            assert_eq!(
+                plan.map(&format!("transformer.h.0.{src}")).unwrap(),
+                Mapped::Tensor { name: format!("blk.0.{dst}"), add: 0.0 },
+                "{src}"
+            );
+        }
+        // the transformers layout keeps working beside it
+        assert_eq!(
+            plan.map("model.layers.0.self_attn.q_proj.weight").unwrap(),
+            Mapped::Tensor { name: "blk.0.attn_q.weight".into(), add: 0.0 }
+        );
+        assert_eq!(
+            plan.map("model.layers.0.mlp.gate_proj.weight").unwrap(),
+            Mapped::Tensor { name: "blk.0.ffn_gate.weight".into(), add: 0.0 }
+        );
     }
 
     #[test]
