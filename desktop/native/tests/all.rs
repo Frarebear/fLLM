@@ -53,6 +53,10 @@ mod engine_live;
 mod general_window;
 #[path = "gpucheck.rs"]
 mod gpucheck;
+#[path = "firststart_server.rs"]
+mod firststart_server;
+#[path = "firststart_window.rs"]
+mod firststart_window;
 #[path = "hardware_window.rs"]
 mod hardware_window;
 #[path = "hero_window.rs"]

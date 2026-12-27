@@ -214,24 +214,25 @@ pub fn hip_has_target(target: &str) -> bool {
     if HIP_TARGETS.contains(&t.as_str()) {
         return true;
     }
-    // a family generic (gfx9-generic, gfx10-3-generic, ...) covers its members
-    let family: String = t.chars().take_while(|c| c.is_ascii_alphabetic() || c.is_ascii_digit()).collect();
-    let prefix = if family.starts_with("gfx9") {
+    // a family generic (`gfx9-generic`, `gfx10-3-generic`, ...) only covers
+    // its own family, and only when the target really is in that family:
+    // `gfx9999` is in none, however its first letters read
+    let generic = if t.starts_with("gfx9") && !t.starts_with("gfx9-") && t.len() == 6 {
         "gfx9-generic"
-    } else if family.starts_with("gfx10-1") || family.starts_with("gfx101") {
+    } else if t.starts_with("gfx101") {
         "gfx10-1-generic"
-    } else if family.starts_with("gfx10-3") || family.starts_with("gfx103") {
+    } else if t.starts_with("gfx103") {
         "gfx10-3-generic"
-    } else if family.starts_with("gfx11") {
+    } else if t.starts_with("gfx11") {
         "gfx11-generic"
-    } else if family.starts_with("gfx12-5") || family.starts_with("gfx125") {
+    } else if t.starts_with("gfx125") {
         "gfx12-5-generic"
-    } else if family.starts_with("gfx12") {
+    } else if t.starts_with("gfx12") {
         "gfx12-generic"
     } else {
         ""
     };
-    !prefix.is_empty() && HIP_TARGETS.contains(&prefix)
+    !generic.is_empty() && HIP_TARGETS.contains(&generic)
 }
 
 /// The targets of the Linux HIP build (`rust/engine/hip/default_archs.txt`).
@@ -317,7 +318,18 @@ pub fn decide(machine: &Machine) -> Decision {
     // the rest in build order; a build that cannot start never comes first
     offers.sort_by_key(|o| offer_rank(o));
     let recommended = offers.iter().find(|o| o.can_start).map_or(Variant::Base, |o| o.variant);
-    let reason = first.map_or(Reason::StandardOnly, |c| reason_for(recommended, Some(c), &machine.os));
+    let reason = match first {
+        None => Reason::StandardOnly,
+        Some(c) if recommended == Variant::Base && c.kind == CardKind::Nvidia => match &c.driver {
+            Some(d) if driver_fits(*d, CUDA_MIN_DRIVER) => Reason::NvidiaFits { driver: *d },
+            have => Reason::NvidiaDriverTooOld { have: *have, need: CUDA_MIN_DRIVER },
+        },
+        Some(c) if recommended == Variant::Base && c.kind == CardKind::Amd => match c.target.as_deref().filter(|t| hip_has_target(t)) {
+            Some(t) => Reason::AmdFits { target: t.to_string() },
+            None => Reason::AmdNoKernels { target: c.target.clone() },
+        },
+        Some(c) => reason_for(recommended, Some(c), &machine.os),
+    };
     Decision { recommended, offers, reason }
 }
 

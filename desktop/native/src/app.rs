@@ -684,7 +684,7 @@ pub struct App {
     /// The tour waits for the hardware that is being read (set by that first answer).
     tour_pending: bool,
     /// The first-start engine page (`firststart`): the card, the offer and the download.
-    fs: crate::firststart::FirstStart,
+    pub fs: crate::firststart::FirstStart,
     /// The pause flag of the running engine download.
     fs_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The stage folder of the running engine download.

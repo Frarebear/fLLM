@@ -548,14 +548,17 @@ pub async fn stage_resume(plan: &Plan, root: &Path, version: &str, stop: Arc<Ato
     let mut last = 0u64;
     let mut body = resp.bytes_stream();
     while let Some(chunk) = body.next().await {
-        if stop.load(Ordering::Relaxed) {
-            file.flush().await.map_err(|e| e.to_string())?;
-            drop(file);
-            meta.written = written;
-            let _ = write_part_meta(&meta_path, &meta);
-            return Err(crate::firststart_strings::paused_line().to_string());
-        }
-        let chunk = chunk.map_err(|e| format!("The download broke off: {e}"))?;
+        let chunk = match chunk {
+            Ok(c) => c,
+            Err(e) => {
+                // the bytes so far stay, with their sidecar: the next run resumes
+                let _ = file.flush().await;
+                drop(file);
+                meta.written = written;
+                let _ = write_part_meta(&meta_path, &meta);
+                return Err(format!("{}: {e}", crate::firststart_strings::broken_download()));
+            }
+        };
         if written + chunk.len() as u64 > plan.size.max(total) && plan.size > 0 {
             let _ = tokio::fs::remove_file(&part).await;
             let _ = tokio::fs::remove_file(&meta_path).await;
@@ -564,6 +567,13 @@ pub async fn stage_resume(plan: &Plan, root: &Path, version: &str, stop: Arc<Ato
         hash.update(&chunk);
         file.write_all(&chunk).await.map_err(|e| format!("The download could not be saved: {e}"))?;
         written += chunk.len() as u64;
+        if stop.load(Ordering::Relaxed) {
+            file.flush().await.map_err(|e| e.to_string())?;
+            drop(file);
+            meta.written = written;
+            let _ = write_part_meta(&meta_path, &meta);
+            return Err(crate::firststart_strings::paused_line().to_string());
+        }
         if written - last >= (total / 100).max(65_536) {
             last = written;
             progress(Phase::Download { written, total: total.max(written) });
@@ -596,7 +606,10 @@ pub async fn stage_resume(plan: &Plan, root: &Path, version: &str, stop: Arc<Ato
             std::fs::remove_dir_all(&d).map_err(|e| e.to_string())?;
         }
         std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-        selfupdate::unpack(&a, &d)?;
+        // the archive kind comes from the plan name: the part file on disk is
+        // named `<name>.part`, which hides the format from `unpack`
+        let named = d.join("..").join(a.file_name().and_then(|n| n.to_str()).unwrap_or("bundle.tar.gz").trim_end_matches(PART_SUFFIX));
+        unpack_named(&a, &named, &d)?;
         std::fs::write(d.join(".complete"), b"").map_err(|e| e.to_string())
     })
     .await
@@ -618,6 +631,20 @@ pub fn cancel_part(root: &Path) {
         if name.ends_with(PART_SUFFIX) || name.ends_with(&format!("{PART_SUFFIX}{PART_META_SUFFIX}")) {
             let _ = std::fs::remove_file(&p);
         }
+    }
+}
+
+/// Unpacks an archive file whose name is `named` (the part file carries the
+/// suffix `.part`): `selfupdate::unpack` dispatches on the name, so it is
+/// given a path with the real name, in the same folder as the part file.
+fn unpack_named(archive: &Path, named: &Path, dest: &Path) -> Result<(), String> {
+    if named != archive && !named.exists() {
+        std::fs::hard_link(archive, named).or_else(|_| std::fs::copy(archive, named).map(|_| ())).map_err(|e| e.to_string())?;
+        let out = selfupdate::unpack(named, dest);
+        let _ = std::fs::remove_file(named);
+        out
+    } else {
+        selfupdate::unpack(archive, dest)
     }
 }
 
@@ -1110,7 +1137,7 @@ mod tests {
         fs.on(FsEvent::Phase(Phase::Verify));
         assert_eq!(fs.state, FsState::Verifying);
         fs.on(FsEvent::Done(Err("broken".into())));
-        assert!(matches!(&fs.state, FsState::Failed { can_resume: false, .. }), "{:?}", fs.state);
+        assert!(matches!(&fs.state, FsState::Failed { can_resume: true, .. }), "a failure while verifying can resume from the part file: {:?}", fs.state);
         // offline is its own state, with the file path open
         let mut fs2 = FirstStart::default();
         fs2.on(FsEvent::ReleaseRead(Err("Could not look for updates: offline (no route)".into())));
