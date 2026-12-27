@@ -3303,7 +3303,7 @@ mod tests {
             crate::rust_decoder::set_gpu_expert_slots(layers, total / 2);
             crate::gpu_expert_cache::set_adapt_for_test(true);
             crate::backend::cpu::PROBE_MODE.store(PROBE_F16_AS_BF16, std::sync::atomic::Ordering::Relaxed);
-            let dec = RustDecoder::load(&model, "cpu").unwrap();
+            let mut dec = RustDecoder::load(&model, "cpu").unwrap();
             dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
             let run = decode(&dec, &model, &prompt, 60, Some(&reference.tokens)).unwrap();
             crate::rust_decoder::clear_gpu_expert_slots();
