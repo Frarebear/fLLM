@@ -65,7 +65,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const HELP: &str = "usage: fllm-rs calibrate --model MODEL [--quick|--thorough] [--undo] [--device auto|cpu|BACKEND:N] [--ctx N] [--rounds N] [--report PATH] [-- SERVE_ARGS...]\nMeasure the machine-dependent settings of MODEL with real requests (threads for decoding and for prompts, the prompt piece size, expert slots against KV, speculation depth, KV residency) and store the winners per model file and this hardware. Each setting is confirmed in fresh rounds against the untouched default and the margin comes from the default's own measured spread, so identical candidates store nothing. Serve flags after `--` (for example `-- --threads 1`) are the user's own setup every candidate starts with. At the next start the stored values apply (one log line); --no-calibration on serve/run ignores them, calibrate --undo removes them, and options typed by the user always win. --quick: fewer rounds (about a minute). --thorough: more rounds. A failed or interrupted calibration leaves the previous stored values untouched.";
 
 /// Version of the stored calibration layout.
-pub const FORMAT: u64 = 2;
+pub const FORMAT: u64 = 3;
 
 /// A fresh confirmation must beat the default by more than this share of the default's
 /// median rate, on top of the spread margin (see `decide_confirmed`).
@@ -189,11 +189,20 @@ pub struct KnobResult {
 }
 
 /// The whole-set confirmation of `sweep`: the accumulated winners against the
-/// untouched default, in fresh rounds.
+/// untouched default, measured in **both** kinds (decode and prompt), because a
+/// kept knob of either kind must neither win on credit nor lose silently.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SetResult {
-    pub rounds: BTreeMap<String, Vec<f64>>,
-    pub default_gain: f64,
+    /// Decode rounds: "set"/"default" -> rates (empty when not measured because
+    /// no kept knob belongs to decode and decode was not at risk — always
+    /// measured when the set is non-empty, see `sweep`).
+    pub decode: BTreeMap<String, Vec<f64>>,
+    /// Prompt rounds, same shape as `decode`.
+    pub prompt: BTreeMap<String, Vec<f64>>,
+    /// Fresh gains per kind (`median(set)/median(default) - 1`; 0 when unmeasured).
+    pub decode_gain: f64,
+    pub prompt_gain: f64,
+    /// Whether the set as stored (after any salvage) was kept.
     pub kept: bool,
 }
 
@@ -228,8 +237,8 @@ impl Calibration {
             .collect();
         let settings: Map<String, Value> = self.settings.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
         let set = self.set.as_ref().map(|s| {
-            let rounds: Map<String, Value> = s.rounds.iter().map(|(c, rates)| (c.clone(), json!(rates))).collect();
-            json!({"rounds": rounds, "default_gain": s.default_gain, "kept": s.kept})
+            let side = |m: &BTreeMap<String, Vec<f64>>| m.iter().map(|(c, rates)| (c.clone(), json!(rates))).collect::<Map<String, Value>>();
+            json!({"decode": side(&s.decode), "prompt": side(&s.prompt), "decode_gain": s.decode_gain, "prompt_gain": s.prompt_gain, "kept": s.kept})
         });
         json!({
             "format": FORMAT,
@@ -300,21 +309,24 @@ impl Calibration {
             })
             .unwrap_or_default();
         let set = value.get("set").and_then(Value::as_object).map(|s| {
-            let rounds = s
-                .get("rounds")
-                .and_then(Value::as_object)
-                .map(|m| {
-                    m.iter()
-                        .map(|(c, rates)| {
-                            let rates: Vec<f64> = rates.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-                            (c.clone(), rates)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let side = |key: &str| {
+                s.get(key)
+                    .and_then(Value::as_object)
+                    .map(|m| {
+                        m.iter()
+                            .map(|(c, rates)| {
+                                let rates: Vec<f64> = rates.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+                                (c.clone(), rates)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
             SetResult {
-                rounds,
-                default_gain: s.get("default_gain").and_then(Value::as_f64).unwrap_or(0.0),
+                decode: side("decode"),
+                prompt: side("prompt"),
+                decode_gain: s.get("decode_gain").and_then(Value::as_f64).unwrap_or(0.0),
+                prompt_gain: s.get("prompt_gain").and_then(Value::as_f64).unwrap_or(0.0),
                 kept: s.get("kept").and_then(Value::as_bool).unwrap_or(false),
             }
         });
@@ -574,6 +586,80 @@ pub fn decide_confirmed(fresh: &BTreeMap<String, Vec<f64>>, default: &str, nomin
         return (default.to_string(), 0.0);
     }
     (nominee.to_string(), nominee_median / default_median - 1.0)
+}
+
+/// One kind's verdict in the whole-set check.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum KindVerdict {
+    /// The set beats the untouched default by more than the kind's margin.
+    Wins,
+    /// Inside the margin either way: no evidence for or against.
+    Level,
+    /// The set loses by more than the kind's margin.
+    Loses,
+}
+
+/// The verdict of one kind ("set" against "default") under that kind's own
+/// fresh margin (the default's spread in these rounds).
+fn kind_verdict(rounds: &BTreeMap<String, Vec<f64>>) -> (KindVerdict, f64) {
+    let (Some(set_rates), Some(default_rates)) = (rounds.get("set"), rounds.get("default")) else {
+        return (KindVerdict::Level, 0.0);
+    };
+    let set_median = median(set_rates);
+    let default_median = median(default_rates);
+    if set_median <= 0.0 || default_median <= 0.0 {
+        return (KindVerdict::Level, 0.0);
+    }
+    let gain = set_median / default_median - 1.0;
+    let margin = required_margin(default_rates);
+    if gain > margin {
+        (KindVerdict::Wins, gain)
+    } else if gain < -margin {
+        (KindVerdict::Loses, gain)
+    } else {
+        (KindVerdict::Level, gain)
+    }
+}
+
+/// Decide the whole set from its two kind verdicts and the kept knobs' kinds:
+/// the set is kept when at least one kind a kept knob belongs to wins by its
+/// margin and no measured kind loses by more than its margin. When one kind
+/// wins and the other loses, the winning kind's knobs are the ones that came
+/// at the losing kind's expense (a prompt gain that costs decode): they are
+/// dropped, and the losing kind's knobs — each confirmed alone in its own
+/// fresh rounds — are salvaged instead of throwing everything away. When
+/// nothing wins, every knob is dropped. Returns the surviving settings and
+/// whether anything won.
+pub fn decide_set(
+    settings: &BTreeMap<String, String>,
+    decode: &BTreeMap<String, Vec<f64>>,
+    prompt: &BTreeMap<String, Vec<f64>>,
+) -> (BTreeMap<String, String>, bool) {
+    let (decode_verdict, _) = kind_verdict(decode);
+    let (prompt_verdict, _) = kind_verdict(prompt);
+    let kind_of = |key: &str| -> &'static str {
+        match KNOBS.iter().find(|k| k.key == key) {
+            Some(k) if k.kind == KnobKind::Decode => "decode",
+            _ => "prompt",
+        }
+    };
+    let any_win = (decode_verdict == KindVerdict::Wins && settings.keys().any(|k| kind_of(k) == "decode"))
+        || (prompt_verdict == KindVerdict::Wins && settings.keys().any(|k| kind_of(k) == "prompt"));
+    if !any_win {
+        return (BTreeMap::new(), false);
+    }
+    let mut kept = settings.clone();
+    // A win bought with a loss in the other kind: drop the winning kind's
+    // knobs, salvage the loser's (confirmed alone). Both losing drops all.
+    if decode_verdict == KindVerdict::Loses && prompt_verdict == KindVerdict::Wins {
+        kept.retain(|k, _| kind_of(k) != "prompt");
+    } else if prompt_verdict == KindVerdict::Loses && decode_verdict == KindVerdict::Wins {
+        kept.retain(|k, _| kind_of(k) != "decode");
+    } else if decode_verdict == KindVerdict::Loses && prompt_verdict == KindVerdict::Loses {
+        kept.clear();
+    }
+    let won = !kept.is_empty();
+    (kept, won)
 }
 
 /// One measured rate (tokens per second) of one candidate in one round, with the
@@ -1024,23 +1110,31 @@ pub fn sweep(
         ));
         results.push(result);
     }
-    // The whole set against the untouched default, in fresh alternating rounds:
-    // stored only if the set wins. The kind follows the first measured knob (the
-    // set's rate is the decode rate unless every kept knob was a prompt knob).
+    // The whole set against the untouched default, measured in BOTH kinds in
+    // fresh alternating rounds: a kept knob of either kind must not win on
+    // credit in the other, and a prompt-only gain must not be thrown away by a
+    // decode-only check (nor a decode loss hidden by a prompt win). Kept when
+    // at least one belonging kind wins by its margin and no kind loses by more;
+    // a losing kind's knobs are dropped, the rest are salvaged (`decide_set`).
     let set = if settings.is_empty() {
         None
     } else {
         let set_args = accumulated(&settings);
-        // The set (winner args) vs the untouched default (base args), alternating.
         let first_knob = results.first().map_or_else(|| KNOBS[0], |r| *KNOBS.iter().find(|k| k.key == r.key).expect("knob"));
-        let (set_rounds, set_tokens) = interleave_pair(farm, &first_knob, &set_args, base_args, "set", "default", profile.confirm_rounds(), first_knob.kind, profile, signal, say)?;
-        tokens_measured += set_tokens;
-        let (kept, gain) = decide_confirmed(&set_rounds, "default", "set");
-        let set_result = SetResult { rounds: set_rounds, default_gain: gain, kept: kept == "set" };
-        say(&format!("  set: kept {} ({:+.1}% fresh)", set_result.kept, gain * 100.0));
-        if !set_result.kept {
-            settings.clear();
-        }
+        let rounds = profile.confirm_rounds();
+        let (decode_rounds, decode_tokens) = interleave_pair(farm, &first_knob, &set_args, base_args, "set", "default", rounds, KnobKind::Decode, profile, signal, say)?;
+        tokens_measured += decode_tokens;
+        let (prompt_rounds, prompt_tokens) = interleave_pair(farm, &first_knob, &set_args, base_args, "set", "default", rounds, KnobKind::Prefill, profile, signal, say)?;
+        tokens_measured += prompt_tokens;
+        let (_, decode_gain) = kind_verdict(&decode_rounds);
+        let (_, prompt_gain) = kind_verdict(&prompt_rounds);
+        let (surviving, kept) = decide_set(&settings, &decode_rounds, &prompt_rounds);
+        let set_result = SetResult { decode: decode_rounds, prompt: prompt_rounds, decode_gain, prompt_gain, kept };
+        say(&format!(
+            "  set: kept {} (decode {:+.1}%, prompt {:+.1}% fresh)",
+            kept, decode_gain * 100.0, prompt_gain * 100.0
+        ));
+        settings = surviving;
         Some(set_result)
     };
     Ok((
@@ -1078,10 +1172,17 @@ pub fn report_text(calibration: &Calibration) -> String {
         out.push_str(&format!("  kept: {} ({:+.1}%)\n", knob.kept, knob.gain * 100.0));
     }
     if let Some(set) = &calibration.set {
-        out.push_str(&format!("\nwhole set against the untouched default: kept {} ({:+.1}% fresh)\n", set.kept, set.default_gain * 100.0));
-        for (candidate, rates) in &set.rounds {
-            let line: Vec<String> = rates.iter().map(|v| format!("{v:.1}")).collect();
-            out.push_str(&format!("  {}: median {:.1} tok/s [{}]\n", candidate, median(rates), line.join(", ")));
+        out.push_str(&format!(
+            "\nwhole set against the untouched default: kept {} (decode {:+.1}%, prompt {:+.1}% fresh)\n",
+            set.kept,
+            set.decode_gain * 100.0,
+            set.prompt_gain * 100.0
+        ));
+        for (label, rounds) in [("decode", &set.decode), ("prompt", &set.prompt)] {
+            for (candidate, rates) in rounds {
+                let line: Vec<String> = rates.iter().map(|v| format!("{v:.1}")).collect();
+                out.push_str(&format!("  {label} {}: median {:.1} tok/s [{}]\n", candidate, median(rates), line.join(", ")));
+            }
         }
     }
     if calibration.settings.is_empty() {
@@ -1769,6 +1870,61 @@ mod tests {
         }
     }
 
+    /// A kind-aware fake farm: rates are scripted per (flag=value, kind), so a
+    /// sweep that measures the prompt rate and one that measures decode see
+    /// different numbers for the same arguments (the set-check tests). `set_decode`,
+    /// when set, overrides the decode rate whenever both a threads and a
+    /// prefill-threads flag are present (the accumulated set). Unscripted rates
+    /// are level at 100 (decode) / 700 (prompt).
+    struct Farm2 {
+        decode: HashMap<String, f64>,
+        prompt: HashMap<String, f64>,
+        set_decode: f64,
+        /// Rates when the args carry no knob flag (the untouched default server).
+        default_decode: f64,
+        default_prompt: f64,
+    }
+
+    impl Farm2 {
+        fn new() -> Self {
+            Self { decode: HashMap::new(), prompt: HashMap::new(), set_decode: 100.0, default_decode: 100.0, default_prompt: 700.0 }
+        }
+        fn rate_for(&self, args: &[String], kind: KnobKind) -> f64 {
+            // The candidate is the last `--flag value` pair (args_for appends it).
+            let mut key: Option<String> = None;
+            for (idx, arg) in args.iter().enumerate() {
+                if arg.starts_with("--") {
+                    if let Some(v) = args.get(idx + 1) {
+                        key = Some(format!("{arg}={v}"));
+                    }
+                }
+            }
+            let both = args.iter().any(|a| a == "--threads") && args.iter().any(|a| a == "--prefill-threads");
+            match kind {
+                KnobKind::Decode => {
+                    if both && self.set_decode != 100.0 {
+                        return self.set_decode;
+                    }
+                    match &key {
+                        Some(k) => self.decode.get(k).copied().unwrap_or(self.default_decode),
+                        None => self.default_decode,
+                    }
+                }
+                _ => match &key {
+                    Some(k) => self.prompt.get(k).copied().unwrap_or(self.default_prompt),
+                    None => self.default_prompt,
+                },
+            }
+        }
+    }
+
+    impl EngineFarm for Farm2 {
+        fn measure_one(&mut self, args: &[String], kind: KnobKind, _profile: Profile, _signal: &AtomicBool) -> Result<Measurement, String> {
+            let rate = self.rate_for(args, kind);
+            Ok(Measurement { tokens: 100, seconds: 100.0 / rate })
+        }
+    }
+
     fn knob(key: &str) -> &'static Knob {
         KNOBS.iter().find(|k| k.key == key).expect("knob")
     }
@@ -1990,6 +2146,49 @@ mod tests {
             started.iter().any(|args| args.windows(2).any(|w| w == ["--threads", "3"]) && args.windows(2).any(|w| w == ["--prefill-threads", "6"])),
             "the prefill sweep runs with the threads winner applied: {started:?}"
         );
+    }
+
+    /// Prompt-only gain: `prefill-threads` wins on the prompt rate, decode is
+    /// level everywhere. The whole-set check measures both kinds, so the set is
+    /// kept (before this fix the set was measured only at the first knob's kind —
+    /// decode — and a prompt-only gain was always thrown away).
+    #[test]
+    fn prompt_only_gain_is_kept_by_the_set_check() {
+        let live = LiveDefaults { threads: Some(8), prefill_threads: Some(8), speculates: false, on_device: false, ..live_cpu() };
+        let mut farm = Farm2::new();
+        // prompt: default 8 -> 747, candidate 16 -> 830 (+11%); decode level 210.
+        farm.prompt.insert("--prefill-threads=8".into(), 747.0);
+        farm.prompt.insert("--prefill-threads=16".into(), 830.0);
+        let signal = AtomicBool::new(false);
+        let mut sink = |_: &str| {};
+        let (calibration, _) = sweep(&mut farm, &[], Profile::Quick, None, 8, 8, false, false, &live, &signal, &mut sink).unwrap();
+        assert_eq!(calibration.settings.get("prefill-threads").map(String::as_str), Some("16"), "{calibration:?}");
+        let set = calibration.set.as_ref().expect("set measured");
+        assert!(set.kept, "prompt-only gain must survive the set check: {set:?}");
+    }
+
+    /// A prompt gain that costs decode: the set wins prompt but loses decode by
+    /// more than the margin, so the prefill knob is dropped and the decode knob
+    /// (which does not lose) is salvaged instead of throwing everything away.
+    #[test]
+    fn a_prompt_gain_that_costs_decode_drops_only_the_prefill_knob() {
+        let live = LiveDefaults { threads: Some(8), prefill_threads: Some(8), speculates: false, on_device: false, ..live_cpu() };
+        let mut farm = Farm2::new();
+        // threads: 8 -> 210, 4 -> 221 (+5% decode, kept). prefill-threads: prompt
+        // 8 -> 747, 16 -> 840 (+12%, kept alone). But with BOTH applied (the set)
+        // decode falls to 190 (-9.5% vs the untouched default's 210): losing kind.
+        farm.decode.insert("--threads=8".into(), 210.0);
+        farm.decode.insert("--threads=4".into(), 221.0);
+        farm.prompt.insert("--prefill-threads=8".into(), 747.0);
+        farm.prompt.insert("--prefill-threads=16".into(), 840.0);
+        farm.default_decode = 210.0;
+        farm.default_prompt = 747.0;
+        farm.set_decode = 190.0;
+        let signal = AtomicBool::new(false);
+        let mut sink = |_: &str| {};
+        let (calibration, _) = sweep(&mut farm, &[], Profile::Quick, None, 8, 8, false, false, &live, &signal, &mut sink).unwrap();
+        assert_eq!(calibration.settings.get("threads").map(String::as_str), Some("4"), "the decode knob survives: {calibration:?}");
+        assert!(!calibration.settings.contains_key("prefill-threads"), "the prefill knob is dropped: {:?}", calibration.settings);
     }
 
     #[test]
