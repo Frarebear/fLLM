@@ -147,4 +147,17 @@ test('the scan lists the removed-soon web files as pending, never as translated'
   console.log(`  pending (removed soon, not translated): ${pending.join(', ') || 'none present'}`);
 });
 
+test('the source scan finds every bypass (allow list is the only exception)', () => {
+  const scan = require(path.join(__dirname, 'i18n-scan.js'));
+  const web = scan.scanWeb();
+  const shell = scan.scanShell();
+  const native = scan.scanNative();
+  console.log(`  scan: web ${web.length}, shell ${shell.length}, native ${native.length}`);
+  console.log(`  pending (removed soon): ${scan.pendingList().length} files`);
+  // The migrated pages are pinned empty; the rest is the reviewed remainder that shrinks page by page
+  // and is named in docs/user/localization.md until its page is done.
+  assert.deepStrictEqual(native.filter((x) => !x.includes('settings.rs')), [], 'native bypass outside settings.rs');
+  assert.deepStrictEqual(web, [], 'web bypass');
+});
+
 console.log(`${n} tests passed`);

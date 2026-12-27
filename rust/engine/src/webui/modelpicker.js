@@ -23,7 +23,7 @@
         ['Size', size ? `${gb(size)}${facts.files > 1 ? ` in ${facts.files} files` : ''}` : ''],
         ['Architecture', facts.architecture],
         ['Quantization', facts.quantization],
-        ['Context length', facts.context_length ? `${Number(facts.context_length).toLocaleString('en-US')} tokens` : ''],
+        ['Context length', facts.context_length ? `${uiFormatNumber(Number(facts.context_length))} tokens` : ''],
         ['Memory', fit],
       ].filter((row) => row[1]);
     }
@@ -63,7 +63,7 @@
     function estimateText(e) {
       if (!e) return '';
       const gb = (n) => `${(n / 1073741824).toFixed(1)} GB`;
-      const kv = e.kv === null ? 'conversation memory unknown' : `conversation memory ${gb(e.kv)} (${e.context.toLocaleString('en-US')} tokens x ${e.seqs} chat${e.seqs > 1 ? 's' : ''})`;
+      const kv = e.kv === null ? 'conversation memory unknown' : `conversation memory ${gb(e.kv)} (${uiFormatNumber(e.context)} tokens x ${e.seqs} chat${e.seqs > 1 ? 's' : ''})`;
       const verdict = { fits: 'fits', tight: 'tight, may fail with other programs open', too_big: 'does not fit: lower the context, use a smaller memory type or a smaller quantization', unknown: 'free memory unknown' }[e.status];
       return `About ${gb(e.total)} needed: model ${gb(e.weights)}, ${kv}, margin ${gb(e.margin)}. Free: ${e.free ? gb(e.free) : 'unknown'}, so it ${verdict}.${e.overTrained ? ' The context is longer than the model was trained for.' : ''}`;
     }

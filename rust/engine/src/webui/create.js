@@ -497,7 +497,7 @@
           const text = (data.text || '').trim();
           if (text) {
             $('recipeRawText').value = $('recipeRawText').value.trim() ? `${$('recipeRawText').value.trim()}\n\n${text}` : text;
-            toast(`Imported ${file.name} (${text.length.toLocaleString()} chars)`);
+            toast(`Imported ${file.name} (${uiFormatNumber(text.length)} chars)`);
           }
         } catch (err) {
           toast(err.message || 'Could not extract document');

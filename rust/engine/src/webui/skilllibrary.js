@@ -90,7 +90,7 @@
           dlist.innerHTML = skills.map((k) =>
             '<div style="display:flex;gap:8px;align-items:flex-start;border-bottom:1px solid var(--border);padding:6px 0;">' +
             '  <div style="flex:1;"><div class="app-item-title" style="font-size:12px;">' + escapeHtml(k.name) + '</div>' +
-            '    <div class="app-item-desc">' + escapeHtml(k.id) + (k.installs ? ' · ' + Number(k.installs).toLocaleString() + ' installs' : '') + '</div></div>' +
+            '    <div class="app-item-desc">' + escapeHtml(k.id) + (k.installs ? ' · ' + uiFormatNumber(Number(k.installs)) + ' installs' : '') + '</div></div>' +
             '  <button class="btn btn-xs ' + (k.installed ? 'btn-ghost' : 'btn-secondary') + '" data-dir-install="' + escapeHtml(k.id) + '"' + (k.installed ? ' disabled' : '') + '>' + (k.installed ? 'installed' : 'Install') + '</button>' +
             '</div>').join('');
         } catch (err) {

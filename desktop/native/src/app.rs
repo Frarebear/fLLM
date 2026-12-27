@@ -12363,7 +12363,7 @@ impl App {
                                 } else if !p.notes.is_empty() {
                                     line = line.push(text(p.notes.clone()).size(11).color(t.fg_soft));
                                 } else {
-                                    line = line.push(text("(nothing relevant)").size(11).color(t.muted));
+                                    line = line.push(text(crate::i18n::tr("(nothing relevant)", &[])).size(11).color(t.muted));
                                 }
                                 list = list.push(line);
                             }

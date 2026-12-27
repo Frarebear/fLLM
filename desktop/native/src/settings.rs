@@ -1476,7 +1476,7 @@ pub fn page<'a>(
     pers = pers.push(
         column![
             text(crate::i18n::tr("Remembered facts", &[])).size(14),
-            text("The assistant saves durable facts about you on its own (a card with Undo appears in the chat). You can also start a message with \"remember that ...\" or press Remember under a message. Memories are added to the system prompt of every chat (up to 3,000 characters, fewer for small models), kept on this computer with a copy on the server, and can be switched off for one chat in the chat menu.").size(12).color(t.muted),
+            text(crate::i18n::tr("The assistant saves durable facts about you on its own (a card with Undo appears in the chat). You can also start a message with \"remember that ...\" or press Remember under a message. Memories are added to the system prompt of every chat (up to 3,000 characters, fewer for small models), kept on this computer with a copy on the server, and can be switched off for one chat in the chat menu.", &[])).size(12).color(t.muted),
         ]
         .spacing(3),
     );

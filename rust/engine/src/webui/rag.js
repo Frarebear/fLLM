@@ -238,12 +238,12 @@
         const used = t.docs.reduce((s, d) => s + d.text.length, 0);
         const room = Math.min(RAG_MAX_DOC_CHARS, RAG_MAX_CHAT_CHARS - used);
         if (room < 2000) {
-          toast(`${p.name} was not added: the documents of this chat already use the storage limit (${RAG_MAX_CHAT_CHARS.toLocaleString('en-US')} characters). Remove one first.`);
+          toast(`${p.name} was not added: the documents of this chat already use the storage limit (${uiFormatNumber(RAG_MAX_CHAT_CHARS)} characters). Remove one first.`);
           continue;
         }
         if (text.length > room) {
           text = text.slice(0, room);
-          toast(`${p.name} is long: only its first ${room.toLocaleString('en-US')} characters are kept in this chat.`);
+          toast(`${p.name} is long: only its first ${uiFormatNumber(room)} characters are kept in this chat.`);
         } else if (p.truncated) {
           toast(`${p.name} is very long: only the first part was read.`);
         }
@@ -368,7 +368,7 @@
     /** Chips above the composer for the documents of this chat. */
     function ragDocsChipsHtml() {
       const t = currentThread();
-      return (t?.docs || []).map((d) => `<div class="file-chip removable doc-chip" title="${escapeHtml(d.name)}: ${d.chars.toLocaleString('en-US')} characters${d.pages ? `, ${d.pages} pages` : ''}. Searched for every question in this chat.">${svgIcon('file')}<span>${escapeHtml(d.name)}</span><button class="att-x" data-rm-doc="${d.id}" title="Remove the document from this chat">✕</button></div>`).join('');
+      return (t?.docs || []).map((d) => `<div class="file-chip removable doc-chip" title="${escapeHtml(d.name)}: ${uiFormatNumber(d.chars)} characters${d.pages ? `, ${d.pages} pages` : ''}. Searched for every question in this chat.">${svgIcon('file')}<span>${escapeHtml(d.name)}</span><button class="att-x" data-rm-doc="${d.id}" title="Remove the document from this chat">✕</button></div>`).join('');
     }
 
     // ---- reading files ---------------------------------------------------------------------------

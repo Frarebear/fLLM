@@ -222,7 +222,7 @@
         if (!page) return fail('Error: the page has no readable text.');
         const n = ctSourceNumber(env.sources, json.url || url, ctHost(url), true);
         const text = spend(ctClip(`[${n}] ${json.url || url}\n${page}`, room()));
-        return { text, card: { label: label(args, true), status: 'done', detail: `${page.length.toLocaleString('en-US')} characters` } };
+        return { text, card: { label: label(args, true), status: 'done', detail: `${uiFormatNumber(page.length)} characters` } };
       }
 
       if (name === 'memory') {

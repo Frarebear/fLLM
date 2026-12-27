@@ -132,7 +132,7 @@
       if (!isRemoteSelected()) return false;
       $('ctxFill').style.width = '0%';
       $('ctxFill').parentElement.parentElement.classList.remove('is-high');
-      $('ctxText').textContent = `${Number(used || 0).toLocaleString('en-US')} tokens`;
+      $('ctxText').textContent = `${uiFormatNumber(Number(used || 0))} tokens`;
       return true;
     };
 

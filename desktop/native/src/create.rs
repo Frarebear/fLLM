@@ -1215,7 +1215,7 @@ pub fn page<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
             row![
                 text(crate::i18n::tr("Studio Create & Workbench", &[])).size(22).font(Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT }).color(t.fg),
                 Space::new().width(Length::Fill),
-                text("100% Pure Rust · Zero Python").size(12).color(t.muted),
+                text(crate::i18n::tr("100% Pure Rust · Zero Python", &[])).size(12).color(t.muted),
             ]
             .align_y(Alignment::Center),
             tabs,

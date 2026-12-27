@@ -2,7 +2,7 @@
     // Models: what is loaded, what is on this computer, search and download from Hugging Face,
     // and switching the loaded model (the server restarts itself with the new model).
     // ==========================================================================
-    const nf = (n) => Number(n || 0).toLocaleString('en-US');
+    const nf = (n) => uiFormatNumber(Number(n || 0));
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
     /** One line about the computer: processor, graphics cards and the memory a model can use. */

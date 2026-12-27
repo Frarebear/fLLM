@@ -289,10 +289,10 @@
       if (!t.trim()) return { error: `${name} has no readable text.` };
       const roomProject = PRJ_LIMITS.project - prjUsed(project);
       const roomTotal = PRJ_LIMITS.total - projects.reduce((s, p) => s + prjUsed(p), 0);
-      if (roomProject < PRJ_LIMITS.minRoom) return { error: `${name} was not added: the knowledge of this project is full (${PRJ_LIMITS.project.toLocaleString('en-US')} characters). Remove a document first.` };
-      if (roomTotal < PRJ_LIMITS.minRoom) return { error: `${name} was not added: the browser storage kept for projects is full (${PRJ_LIMITS.total.toLocaleString('en-US')} characters in all projects). Remove a document first.` };
+      if (roomProject < PRJ_LIMITS.minRoom) return { error: `${name} was not added: the knowledge of this project is full (${uiFormatNumber(PRJ_LIMITS.project)} characters). Remove a document first.` };
+      if (roomTotal < PRJ_LIMITS.minRoom) return { error: `${name} was not added: the browser storage kept for projects is full (${uiFormatNumber(PRJ_LIMITS.total)} characters in all projects). Remove a document first.` };
       const room = Math.min(PRJ_LIMITS.doc, roomProject, roomTotal);
-      if (t.length > room) return { text: t.slice(0, room), note: `${name} is long: only its first ${room.toLocaleString('en-US')} characters are kept in the project.` };
+      if (t.length > room) return { text: t.slice(0, room), note: `${name} is long: only its first ${uiFormatNumber(room)} characters are kept in the project.` };
       return { text: t };
     }
 
@@ -727,7 +727,7 @@
       $('prjTitle').textContent = p.name;
       if (document.activeElement !== $('prjInstr')) $('prjInstr').value = p.instructions;
       const used = prjUsed(p);
-      $('prjUsage').textContent = `${used.toLocaleString('en-US')} of ${PRJ_LIMITS.project.toLocaleString('en-US')} characters used. Only the extracted text is stored, in this browser.`;
+      $('prjUsage').textContent = `${uiFormatNumber(used)} of ${uiFormatNumber(PRJ_LIMITS.project)} characters used. Only the extracted text is stored, in this browser.`;
       $('prjDocs').innerHTML = p.docs.length ? p.docs.map((d) => `
         <div class="prj-doc">${prjIcon('<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5z"/><path d="M14 2v6h6"/>')}
           <span class="prj-doc-name" title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</span>
@@ -736,7 +736,7 @@
         </div>`).join('') : '<div class="thread-empty">No documents yet. Add files that every chat of this project should be able to search.</div>';
       const chats = prjChatsOf(p.id);
       $('prjChats').innerHTML = chats.length ? chats.map((t) => `
-        <button class="nav-item" data-prj-chat="${t.id}"><span class="prj-chat-title">${escapeHtml(t.title)}</span><span class="quant-chip" style="margin-left:auto;">${t.archived ? 'archived · ' : ''}${new Date(t.updatedAt).toLocaleDateString('en-US')}</span></button>`).join('')
+        <button class="nav-item" data-prj-chat="${t.id}"><span class="prj-chat-title">${escapeHtml(t.title)}</span><span class="quant-chip" style="margin-left:auto;">${t.archived ? 'archived · ' : ''}${uiFormatDate(t.updatedAt)}</span></button>`).join('')
         : '<div class="thread-empty">No chats in this project yet.</div>';
     }
 
@@ -1075,7 +1075,7 @@
       const remote = Boolean(window.fllmRemoteSelected && window.fllmRemoteSelected());
       $('spSizeInfo').textContent = remote ? 'An external provider reads the prompt on its own servers: the full prompt is used.'
         : pf.rate > 0
-          ? `This computer read the last prompt of ${model.name || 'this model'} at ${pf.rate.toLocaleString('en-US')} tokens/s. ${spSize(model) === 'full' ? 'The full prompt is used.' : 'The short prompt is used, so the wait before the first word is shorter.'}${spSlowestReader(model) ? ' Memory and chat search are not offered to the model at this speed.' : ''}`
+          ? `This computer read the last prompt of ${model.name || 'this model'} at ${uiFormatNumber(pf.rate)} tokens/s. ${spSize(model) === 'full' ? 'The full prompt is used.' : 'The short prompt is used, so the wait before the first word is shorter.'}${spSlowestReader(model) ? ' Memory and chat search are not offered to the model at this speed.' : ''}`
           : 'The speed is measured at the first reply and remembered for this model.';
     }
     $('spSize').addEventListener('change', () => {
@@ -1095,10 +1095,10 @@
       $('chkUseMemory').checked = per.useMemory;
       const sel = memSelect(per.memories, PRJ_LIMITS.memoryPrompt);
       $('memUsage').textContent = per.memories.length
-        ? `${per.memories.length} of ${PRJ_LIMITS.memories} entries. ${sel.dropped ? `The ${sel.dropped} oldest do not fit into the ${PRJ_LIMITS.memoryPrompt.toLocaleString('en-US')} characters sent to the model and are skipped.` : 'All of them are sent to the model.'}`
+        ? `${per.memories.length} of ${PRJ_LIMITS.memories} entries. ${sel.dropped ? `The ${sel.dropped} oldest do not fit into the ${uiFormatNumber(PRJ_LIMITS.memoryPrompt)} characters sent to the model and are skipped.` : 'All of them are sent to the model.'}`
         : 'Nothing remembered yet.';
       $('memList').innerHTML = per.memories.map((m) => `
-        <div class="mem-row"><input type="text" class="ui-input" maxlength="${PRJ_LIMITS.memory}" data-mem-edit="${m.id}" value="${escapeHtml(m.text)}" title="${escapeHtml(`${m.category ? `${m.category}, ` : ''}saved ${m.createdAt ? new Date(m.createdAt).toLocaleDateString('en-US') : 'earlier'}${m.updatedAt && m.updatedAt !== m.createdAt ? `, changed ${new Date(m.updatedAt).toLocaleDateString('en-US')}` : ''}`)}">
+        <div class="mem-row"><input type="text" class="ui-input" maxlength="${PRJ_LIMITS.memory}" data-mem-edit="${m.id}" value="${escapeHtml(m.text)}" title="${escapeHtml(`${m.category ? `${m.category}, ` : ''}saved ${m.createdAt ? uiFormatDate(m.createdAt) : 'earlier'}${m.updatedAt && m.updatedAt !== m.createdAt ? `, changed ${uiFormatDate(m.updatedAt)}` : ''}`)}">
           ${m.category ? `<span class="quant-chip">${escapeHtml(m.category)}</span>` : ''}<button class="btn-icon btn-icon-xs" data-mem-del="${m.id}" title="Delete">${prjIcon(PRJ_SVG.x)}</button></div>`).join('');
       $('plibList').innerHTML = P.prompts.length ? P.prompts.map((p) => `
         <div class="plib-row"><input type="text" class="ui-input" maxlength="${PRJ_LIMITS.promptTitle}" data-plib-title="${p.id}" value="${escapeHtml(p.title)}" placeholder="Title">

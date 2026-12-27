@@ -396,7 +396,7 @@
       const ratio = Math.min(1, used / Math.max(1, max));
       $(fillId).style.width = `${(ratio * 100).toFixed(0)}%`;
       $(fillId).parentElement.parentElement.classList.toggle('is-high', ratio > 0.8);
-      $(textId).textContent = `${approx ? '~' : ''}${used.toLocaleString('en-US')} / ${max.toLocaleString('en-US')}`;
+      $(textId).textContent = `${approx ? '~' : ''}${uiFormatNumber(used)} / ${uiFormatNumber(max)}`;
     }
 
     function updateContextMeter() {

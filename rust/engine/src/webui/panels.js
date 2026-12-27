@@ -120,7 +120,7 @@
     function updateHero(data) {
       const m = data.model || {};
       const mt = data.metrics || {};
-      const nf = (value, digits = 1) => value.toLocaleString('en-US', { maximumFractionDigits: digits });
+      const nf = (value, digits = 1) => new Intl.NumberFormat(uiLocaleTag(), { maximumFractionDigits: digits }).format(value);
       const params = Number(m.parameters || 0);
       const size = params >= 1e9 ? `${nf(params / 1e9)} billion parameters` : params > 0 ? `${nf(params / 1e6, 0)} million parameters` : '';
       const facts = [size, m.quantization, m.max_context ? `${nf(m.max_context, 0)} tokens of context` : ''].filter(Boolean);
@@ -222,7 +222,7 @@
         $('providerModelFacts').innerHTML = state.setup ? `
           <div class="app-card-item"><div class="app-item-info"><div class="app-item-title">Model</div><div class="app-item-desc">No local model loaded yet. Open Models to load one.</div></div></div>
         ` : `
-          <div class="app-card-item"><div class="app-item-info"><div class="app-item-title">Model</div><div class="app-item-desc mono">${escapeHtml(m.arch)} · ${escapeHtml(m.parameter_size)} (${Number(m.parameters || 0).toLocaleString()} parameters) · ${formatBytes(m.size_bytes)}</div></div><span class="quant-chip">${escapeHtml(m.quantization)}</span></div>
+          <div class="app-card-item"><div class="app-item-info"><div class="app-item-title">Model</div><div class="app-item-desc mono">${escapeHtml(m.arch)} · ${escapeHtml(m.parameter_size)} (${uiFormatNumber(Number(m.parameters || 0))} parameters) · ${formatBytes(m.size_bytes)}</div></div><span class="quant-chip">${escapeHtml(m.quantization)}</span></div>
           <div class="app-card-item"><div class="app-item-info"><div class="app-item-title">Conversation length</div><div class="app-item-desc mono">${m.max_context} tokens now (the model was trained for ${m.trained_context}) · ${m.vocab_size} known word pieces</div></div></div>
         `;
         $('providerAliasesList').innerHTML = (m.aliases || []).map((a) => `
