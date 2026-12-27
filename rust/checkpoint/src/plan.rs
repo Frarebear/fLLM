@@ -1201,11 +1201,17 @@ impl Plan {
         {
             return Err("MoE models with dense layers mixed in are unsupported".into());
         }
-        let hidden = num(cfg, "hidden_size").ok_or("config.json requires valid hidden_size")?;
+        // the authors' nanochat spellings (`n_embd`, `n_head`, `n_layer`, `n_kv_head`)
+        let hidden = num(cfg, "hidden_size")
+            .or_else(|| num(cfg, "n_embd"))
+            .ok_or("config.json requires valid hidden_size")?;
         let heads = num(cfg, "num_attention_heads")
+            .or_else(|| num(cfg, "n_head"))
             .ok_or("config.json requires valid num_attention_heads")?;
-        let layers =
-            num(cfg, "num_hidden_layers").or_else(|| num(cfg, "num_layers")).ok_or("config.json requires valid num_hidden_layers")?;
+        let layers = num(cfg, "num_hidden_layers")
+            .or_else(|| num(cfg, "num_layers"))
+            .or_else(|| num(cfg, "n_layer"))
+            .ok_or("config.json requires valid num_hidden_layers")?;
         let inter = num(cfg, "intermediate_size")
             .or_else(|| num(cfg, "ffn_hidden_size"))
             .or_else(|| num(cfg, "first_dense_intermediate_size"))
@@ -1216,9 +1222,15 @@ impl Plan {
         let kv_heads = if raw == "persimmon" {
             heads
         } else {
-            num(cfg, "num_key_value_heads").or_else(|| num(cfg, "multi_query_group_num")).unwrap_or(heads)
+            num(cfg, "num_key_value_heads")
+                .or_else(|| num(cfg, "multi_query_group_num"))
+                .or_else(|| num(cfg, "n_kv_head"))
+                .unwrap_or(heads)
         };
-        let ctx = num(cfg, "max_position_embeddings").or_else(|| num(cfg, "seq_length")).unwrap_or(40960);
+        let ctx = num(cfg, "max_position_embeddings")
+            .or_else(|| num(cfg, "seq_length"))
+            .or_else(|| num(cfg, "sequence_len"))
+            .unwrap_or(40960);
         let (nope, rope_dims, value_dim) = (
             num(cfg, "qk_nope_head_dim").unwrap_or(0),
             num(cfg, "qk_rope_head_dim").unwrap_or(0),
@@ -2232,6 +2244,16 @@ impl Plan {
                 ));
                 meta.push((format!("{arch}.rope.flipped"), Meta::Bool(true)));
                 meta.push((format!("{arch}.embedding_norm"), Meta::Bool(true)));
+                // The newer nanochat checkpoints (the authors' gpt.py family) add learned
+                // per-layer residual scalars and value embeddings. Their presence is decided
+                // by the tensors, so the plan only names the window pattern here: the config
+                // reads the tensors themselves and refuses a partial set.
+                if let Some(pattern) = cfg.get("window_pattern").and_then(Value::as_str) {
+                    meta.push((
+                        format!("{arch}.attention.window_pattern"),
+                        Meta::Str(pattern.to_owned()),
+                    ));
+                }
                 // parameter-free RMS norms: identity weights keep the generic decoder
                 let ones = |n: u64| vec![1.0f32; n as usize];
                 synthesized.push(("output_norm.weight".to_owned(), ones(hidden)));
@@ -3123,6 +3145,24 @@ impl Plan {
             "model.embedding_norm.weight" if matches!(self.arch.as_str(), "lfm2" | "lfm2moe") => {
                 return Ok(plain("output_norm.weight"))
             }
+            // nanochat scalars of the newer checkpoints: per-layer residual scales, the smear
+            // gate and the backout scalar (bare names in the GPT-2 layout, `model.`-prefixed
+            // in the transformers layout)
+            "resid_lambdas" | "model.resid_lambdas" if self.arch == "nanochat" => {
+                return Ok(plain("resid_lambdas.weight"))
+            }
+            "x0_lambdas" | "model.x0_lambdas" if self.arch == "nanochat" => {
+                return Ok(plain("x0_lambdas.weight"))
+            }
+            "smear_gate.weight" | "model.smear_gate.weight" if self.arch == "nanochat" => {
+                return Ok(plain("smear_gate.weight"))
+            }
+            "smear_lambda" | "model.smear_lambda" if self.arch == "nanochat" => {
+                return Ok(plain("smear_lambda.weight"))
+            }
+            "backout_lambda" | "model.backout_lambda" if self.arch == "nanochat" => {
+                return Ok(plain("backout_lambda.weight"))
+            }
             "model.final_norm.weight" if self.arch == "recurrent_gemma" => return Ok(norm("output_norm.weight")),
             "model.embed_tokens.weight"
             | "model.word_embeddings.weight"
@@ -3142,6 +3182,19 @@ impl Plan {
             "lm_head.weight" | "transformer.output_layer.weight" => return Ok(plain("output.weight")),
             "transformer.rotary_pos_emb.inv_freq" => return Ok(Mapped::Skip),
             _ => {}
+        }
+        // nanochat value embeddings: one embedding table per layer with a gated value
+        // residual, named by layer index at the top level
+        if self.arch == "nanochat" {
+            if let Some(rest) = n
+                .strip_prefix("value_embeds.")
+                .or_else(|| n.strip_prefix("model.value_embeds."))
+            {
+                if let Some(index) = rest.strip_suffix(".weight").and_then(|i| i.parse::<u64>().ok()) {
+                    return Ok(plain(&format!("value_embeds.{index}.weight")));
+                }
+                return Err(format!("malformed nanochat value embedding tensor {n:?}"));
+            }
         }
         let layer_rest = n.strip_prefix("model.layers.")
             .or_else(|| n.strip_prefix("transformer.layers."))
@@ -3347,6 +3400,7 @@ impl Plan {
                 "attn.c_attn.bias" => Some(("attn_qkv.bias", false)),
                 // the released nanochat checkpoints (Karpathy's GPT-2-style layout) name the
                 // separate query/key/value projections c_q/c_k/c_v
+                "attn.ve_gate.weight" => Some(("attn_ve_gate.weight", false)),
                 "attn.c_q.weight" => Some(("attn_q.weight", false)),
                 "attn.c_k.weight" => Some(("attn_k.weight", false)),
                 "attn.c_v.weight" => Some(("attn_v.weight", false)),
@@ -3558,6 +3612,39 @@ mod tests {
         assert_eq!(
             plan.map("model.layers.0.mlp.gate_proj.weight").unwrap(),
             Mapped::Tensor { name: "blk.0.ffn_gate.weight".into(), add: 0.0 }
+        );
+    }
+
+    #[test]
+    fn nanochat_newer_variant_tensors_map_and_drive_the_meta() {
+        // The newer checkpoints (Karpathy's gpt.py family, e.g. Nekochu/nanochat-d24) add
+        // per-layer scalars and value embeddings. They must map to tensors, and the plan must
+        // carry the lambdas, the smear/backout scalars and the window pattern as metadata;
+        // silently dropping them would answer with a different model.
+        let plan = Plan::from_config(&base("nanochat")).unwrap();
+        for (src, dst) in [
+            ("resid_lambdas", "resid_lambdas.weight"),
+            ("x0_lambdas", "x0_lambdas.weight"),
+            ("smear_gate.weight", "smear_gate.weight"),
+            ("smear_lambda", "smear_lambda.weight"),
+            ("backout_lambda", "backout_lambda.weight"),
+            ("value_embeds.0.weight", "value_embeds.0.weight"),
+            ("value_embeds.2.weight", "value_embeds.2.weight"),
+        ] {
+            assert_eq!(
+                plan.map(src).unwrap(),
+                Mapped::Tensor { name: dst.into(), add: 0.0 },
+                "{src}"
+            );
+        }
+        assert_eq!(
+            plan.map("transformer.h.0.attn.ve_gate.weight").unwrap(),
+            Mapped::Tensor { name: "blk.0.attn_ve_gate.weight".into(), add: 0.0 }
+        );
+        // the transformers spelling of the value embeddings maps to the same tensors
+        assert_eq!(
+            plan.map("model.value_embeds.0.weight").unwrap(),
+            Mapped::Tensor { name: "value_embeds.0.weight".into(), add: 0.0 }
         );
     }
 

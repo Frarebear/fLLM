@@ -3007,6 +3007,10 @@ fn expected_shape(
         "output.bias" => vec![vocab],
         "output.weight" => vec![vocab, h],
         "hc_head_read.weight" => vec![3],
+        "resid_lambdas.weight" | "x0_lambdas.weight" => return Ok(None),
+        "smear_gate.weight" => return Ok(None),
+        "smear_lambda.weight" | "backout_lambda.weight" => vec![1],
+        _ if n.starts_with("value_embeds.") => return Ok(None),
         "zaya_input_scale.weight" | "zaya_input_bias.weight" => vec![h],
         _ => {
             let tail = n.strip_prefix("blk.").ok_or("bad mapped tensor")?;

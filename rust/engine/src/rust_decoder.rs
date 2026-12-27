@@ -35,6 +35,7 @@ mod inkling2_device;
 mod inkling_device;
 mod minimax3;
 mod nemochonk;
+mod nanochat;
 mod qwen4;
 mod state_api;
 mod zamba;
@@ -2239,6 +2240,10 @@ pub struct RustDecoder {
     ngram_store: std::sync::Mutex<NgramStore>,
     /// Inkling weights.
     inkling: Option<Box<inkling::InklingModel>>,
+    /// nanochat variant weights (value embeddings and the smear gate).
+    nanochat: Option<Box<nanochat::NanoModel>>,
+    /// Last embedding of a nanochat variant's previous pass (the smear source).
+    nanochat_smear: std::sync::Mutex<Option<Vec<f32>>>,
     /// Inkling 2 / Inkling2-Loop weights.
     inkling2: Option<Box<inkling2::Ink2Model>>,
     /// Hyper-connection weights of Hy4 and GLM-5-Next.
@@ -3863,6 +3868,7 @@ impl RustDecoder {
         let nemo = if cfg.nemochonk.is_some() && mtp_prefix.is_none() { Some(Box::new(nemochonk::NemoModel::load_with_cache(model, &cfg, expert_cache.as_ref())?)) } else { None };
         let hc = if cfg.hc.is_some() { Some(Box::new(hc::HcModel::load(mapping, &cfg)?)) } else { None };
         let inkling = if cfg.inkling.is_some() { Some(Box::new(inkling::InklingModel::load(model, &cfg)?)) } else { None };
+        let nanochat = if cfg.nanochat.is_some() { Some(Box::new(nanochat::NanoModel::load(model, &cfg)?)) } else { None };
         let inkling2 = if cfg.inkling2.is_some() { Some(Box::new(inkling2::Ink2Model::load(model, &cfg)?)) } else { None };
         let minimax3 = if cfg.minimax3.is_some() { Some(Box::new(minimax3::Minimax3Model::load(model, &cfg)?)) } else { None };
         let qwen4 = if cfg.qwen4.is_some() { Some(Box::new(qwen4::Qwen4Model::load(model, &cfg)?)) } else { None };
@@ -3997,6 +4003,8 @@ impl RustDecoder {
             v4,
             nemo,
             inkling,
+            nanochat,
+            nanochat_smear: std::sync::Mutex::new(None),
             inkling2,
             output_res,
             minimax3,
@@ -8972,6 +8980,11 @@ impl RustDecoder {
         mut graph: GraphMode<'_>,
     ) -> Result<Vec<f32>, String> {
         use crate::backend::{AttentionParams, RopeParams};
+        // The nanochat variant's smear, value residuals and backout have no device kernels
+        // yet; refuse instead of answering without those tensors.
+        if self.cfg.nanochat.is_some() {
+            return Err("nanochat variant (value embeddings, smear, backout) runs on the host only".into());
+        }
         let rows = ids.len();
         // Visible lengths as i64, built once for this pass: the CUDA library caches host length
         // arrays by their address during a step, so a fresh vector per layer defeats that cache.
@@ -14876,12 +14889,14 @@ impl RustDecoder {
 
     /// The packed storage of the output head, if it is packed (`kind`, byte length); a test and
     /// load-time invariant hook proving the NormHead path never unpacks the head.
+    #[allow(dead_code)]
     pub(crate) fn head_is_packed(&self) -> Option<(u32, usize)> {
         self.head.packed_weights().map(|(k, b)| (k, b.len()))
     }
 
     /// Baichuan2 NormHead row factors 1/|w_i| for this decoder's head rows, or `None` when the
     /// head needs no row scaling.
+    #[allow(dead_code)]
     pub(crate) fn head_logit_scales(&self) -> Option<&[f32]> {
         self.head_scales.as_deref()
     }
@@ -15288,6 +15303,10 @@ impl RustDecoder {
                 x = self.qwen4_layers(&x, ids, &positions, tables, lengths, key, value)?;
             } else if cfg.nemochonk.is_some() {
                 x = self.nemo_layers(&x, &positions, tables, lengths, key, value)?;
+            } else if cfg.nanochat.is_some() {
+                let mut smear = self.nanochat_smear.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                self.nano_layers(&mut x, &mut smear, ids, &positions, tables, lengths, key, value)?;
+                *self.nanochat_smear.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = smear;
             } else if cfg.hc.is_some() {
                 x = self.hc_layers(&x, &positions, tables, lengths, key, value)?;
             } else {
