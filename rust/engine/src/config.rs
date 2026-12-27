@@ -15,10 +15,22 @@ pub enum NormKind {
 pub enum Activation {
     Silu,
     GeluTanh,
+    /// Tanh GELU rounded through the F16 table llama.cpp's CPU kernel uses for every
+    /// input type (its `GGML_GELU_FP16` path): files of that writer only.
+    GeluTanhTable,
     GeluErf,
     Relu,
     /// `relu(x)^2`
     ReluSquared,
+}
+
+impl Activation {
+    /// The activation an accelerator runs. The F16 table belongs to llama.cpp's CPU kernel; its GPU
+    /// kernels compute the exact tanh form, and so do the ones here, with their merged and
+    /// half-precision paths.
+    pub fn on_device(self) -> Self {
+        if self == Activation::GeluTanhTable { Activation::GeluTanh } else { self }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +147,8 @@ pub struct MoeConfig {
     /// `groups_used` groups may be chosen from. `groups <= 1` disables it.
     pub groups: usize,
     pub groups_used: usize,
+    /// Rank groups by the sum of their two best scores instead of the best one.
+    pub group_top2: bool,
     /// The router score scales the expert's input instead of its output (Llama 4).
     pub input_scaled: bool,
     /// GPT-OSS clamped SwiGLU: `(alpha, limit)`.
@@ -425,6 +439,7 @@ impl Minimax3Config {
             dense_layers: self.sparse_mlp.iter().take_while(|&&sparse| !sparse).count(),
             groups: 1,
             groups_used: 1,
+            group_top2: false,
             input_scaled: false,
             swiglu_oai: Some((self.alpha, self.limit)),
             swiglu_clamp: None,
@@ -727,6 +742,35 @@ fn key<'a>(meta: &'a Map<String, Value>, arch: &str, name: &str) -> Option<&'a V
         .or_else(|| meta.get(name))
 }
 
+/// `key` through the mapping, so the coverage audit sees the touch. Used by the config reader below
+/// (`from_gguf_metadata_inner`) where the mapping is at hand; the free helpers above stay for the
+/// many callers that only carry the metadata map.
+fn mkey<'a>(mapping: &'a MappedGguf, arch: &str, name: &str) -> Option<&'a Value> {
+    mapping
+        .meta_get(&format!("{arch}.{name}"))
+        .or_else(|| mapping.meta_get(name))
+}
+
+fn muint(mapping: &MappedGguf, arch: &str, name: &str) -> Option<usize> {
+    mkey(mapping, arch, name).and_then(Value::as_u64).map(|v| v as usize)
+}
+
+fn mfloat(mapping: &MappedGguf, arch: &str, name: &str) -> Option<f32> {
+    mkey(mapping, arch, name).and_then(Value::as_f64).map(|v| v as f32)
+}
+
+fn muniform(mapping: &MappedGguf, arch: &str, name: &str) -> Option<usize> {
+    match mkey(mapping, arch, name)? {
+        Value::Array(values) => values
+            .iter()
+            .filter_map(Value::as_u64)
+            .find(|&v| v > 0)
+            .or_else(|| values.first().and_then(Value::as_u64))
+            .map(|v| v as usize),
+        value => value.as_u64().map(|v| v as usize),
+    }
+}
+
 fn uint(meta: &Map<String, Value>, arch: &str, name: &str) -> Option<usize> {
     key(meta, arch, name)
         .and_then(Value::as_u64)
@@ -743,19 +787,6 @@ fn has(mapping: &MappedGguf, name: &str) -> bool {
     mapping.index().tensors.iter().any(|t| t.name == name)
 }
 
-/// First non-zero element when GGUF stores a per-layer array (hybrid models put 0 on layers without
-/// the feature), otherwise the scalar itself.
-fn uniform(meta: &Map<String, Value>, arch: &str, name: &str) -> Option<usize> {
-    match key(meta, arch, name)? {
-        Value::Array(values) => values
-            .iter()
-            .filter_map(Value::as_u64)
-            .find(|&v| v > 0)
-            .or_else(|| values.first().and_then(Value::as_u64))
-            .map(|v| v as usize),
-        value => value.as_u64().map(|v| v as usize),
-    }
-}
 
 impl ModelConfig {
     pub fn from_gguf(mapping: &MappedGguf) -> Result<Self, String> {
@@ -820,25 +851,25 @@ impl ModelConfig {
             .to_owned();
         let name = arch.clone();
         let a = name.as_str();
-        let hidden = uint(meta, a, "embedding_length").ok_or("missing embedding_length")?;
-        let phys_layers = uint(meta, a, "block_count").ok_or("missing block_count")?;
+        let hidden = muint(mapping, a, "embedding_length").ok_or("missing embedding_length")?;
+        let phys_layers = muint(mapping, a, "block_count").ok_or("missing block_count")?;
         // state-space models have no attention; a one-head dummy keeps the cache tiny
         let state_space = matches!(a, "mamba2" | "mamba" | "rwkv6" | "rwkv7");
         let heads = if state_space {
             1
         } else {
-            uniform(meta, a, "attention.head_count").ok_or("missing head_count")?
+            muniform(mapping, a, "attention.head_count").ok_or("missing head_count")?
         };
-        let kv_heads = uniform(meta, a, "attention.head_count_kv").unwrap_or(heads);
-        let head_dim = uint(meta, a, "attention.key_length")
-            .or_else(|| uint(meta, a, "attention.head_dim"))
+        let kv_heads = muniform(mapping, a, "attention.head_count_kv").unwrap_or(heads);
+        let head_dim = muint(mapping, a, "attention.key_length")
+            .or_else(|| muint(mapping, a, "attention.head_dim"))
             .unwrap_or(if state_space {
                 2
             } else {
                 hidden / heads.max(1)
             });
-        let value_dim = uint(meta, a, "attention.value_length").unwrap_or(head_dim);
-        let ff = uniform(meta, a, "feed_forward_length").unwrap_or(hidden * 4);
+        let value_dim = muint(mapping, a, "attention.value_length").unwrap_or(head_dim);
+        let ff = muniform(mapping, a, "feed_forward_length").unwrap_or(hidden * 4);
         // NemoChonk GDP layers carry head_count_kv 0 (no KV cache); llama.cpp files start
         // with such a layer, so the uniform kv count is 0 there by design.
         let kv_heads = if a == "nemochonk" && kv_heads == 0 { 1 } else { kv_heads };
@@ -852,14 +883,14 @@ impl ModelConfig {
         }
         let (vocab, tied) = if matches!(a, "dspine" | "dflash") {
             (
-                uint(meta, a, "vocab_size")
+                muint(mapping, a, "vocab_size")
                     .or_else(|| (a == "dflash").then_some(0))
                     .ok_or("missing vocab_size for DSpine/DFlash draft")?,
                 false,
             )
         } else if matches!(a, "inkling2" | "inkling2_loop") {
-            let padded = uint(meta, a, "vocab_size").ok_or("missing vocab_size")?;
-            let unpadded = uint(meta, a, "vocab_size_unpadded").ok_or("missing vocab_size_unpadded")?;
+            let padded = muint(mapping, a, "vocab_size").ok_or("missing vocab_size")?;
+            let unpadded = muint(mapping, a, "vocab_size_unpadded").ok_or("missing vocab_size_unpadded")?;
             if unpadded == 0 || unpadded > padded {
                 return Err(format!("invalid inkling2 vocab_size_unpadded={unpadded} > vocab_size={padded}"));
             }
@@ -892,8 +923,8 @@ impl ModelConfig {
             (vocab, tied)
         };
         let inkling2 = if matches!(a, "inkling2" | "inkling2_loop") {
-            let need = |k: &str| uint(meta, a, k).ok_or_else(|| format!("inkling2: missing {a}.{k}"));
-            let needf = |k: &str| float(meta, a, k).ok_or_else(|| format!("inkling2: missing {a}.{k}"));
+            let need = |k: &str| muint(mapping, a, k).ok_or_else(|| format!("inkling2: missing {a}.{k}"));
+            let needf = |k: &str| mfloat(mapping, a, k).ok_or_else(|| format!("inkling2: missing {a}.{k}"));
             let attn_res_block = need("attn_res.block_size")?;
             let conv_taps = need("shortconv.l_cache")?;
             let (loop_start, loop_end, loop_passes, gate_rank, varying) = if a == "inkling2_loop" {
@@ -901,7 +932,7 @@ impl ModelConfig {
                 let le = need("loop.end")?;
                 let lp = need("loop.count")?;
                 let gr = need("loop.gate_rank")?;
-                let var = key(meta, a, "loop.varying").and_then(Value::as_bool).unwrap_or(false);
+                let var = mkey(mapping, a, "loop.varying").and_then(Value::as_bool).unwrap_or(false);
                 if lp < if var { 1 } else { 2 }
                     || gr == 0
                     || ls == 0
@@ -925,14 +956,14 @@ impl ModelConfig {
                 qk_clip: needf("attention.qk_clip")?,
                 rel_clip: needf("attention.relative_clip")?,
                 log_floor: need("attention.log_scale_floor")?,
-                log_alpha: float(meta, a, "attention.log_scale_alpha").unwrap_or(0.0),
+                log_alpha: mfloat(mapping, a, "attention.log_scale_alpha").unwrap_or(0.0),
                 situ_beta: needf("activation.situ_beta")?,
                 situ_linear_beta: needf("activation.situ_linear_beta")?,
                 routed: need("expert_count")?,
                 used: need("expert_used_count")?,
-                ff_exp: uint(meta, a, "expert_feed_forward_length").unwrap_or(ff),
-                route_scale: float(meta, a, "expert_weights_scale").unwrap_or(1.0),
-                vocab_padded: uint(meta, a, "vocab_size").unwrap_or(vocab),
+                ff_exp: muint(mapping, a, "expert_feed_forward_length").unwrap_or(ff),
+                route_scale: mfloat(mapping, a, "expert_weights_scale").unwrap_or(1.0),
+                vocab_padded: muint(mapping, a, "vocab_size").unwrap_or(vocab),
                 loop_start,
                 loop_end,
                 loop_passes,
@@ -944,12 +975,19 @@ impl ModelConfig {
         };
         let layers = match &inkling2 {
             Some(i2) if i2.is_looped() => i2.phys_layers + (i2.loop_passes - 1) * (i2.loop_end - i2.loop_start),
-            // llama.cpp's Qwen3.5 files count the multi-token-prediction block (`blk.N.nextn.*`, after the trunk) in block_count;
-            // the trunk stops before it, the block is the MTP draft (`--speculative mtp`). The qwen4exp view already
+            // llama.cpp's Qwen3.5 and GLM-4-MoE files count the multi-token-prediction block
+            // (`blk.N.nextn.*`, after the trunk) in block_count; the trunk stops before it,
+            // the block is the MTP draft (`--speculative mtp`). The qwen4exp view already
             // reports only trunk layers in block_count (and no nextn_predict_layers), so its count stands as-is.
-            _ if matches!(a, "qwen35" | "qwen35moe" | "bailingmoe3") => {
-                let nextn = uint(meta, a, "nextn_predict_layers").unwrap_or(0);
-                if nextn > 0 && nextn < phys_layers && has(mapping, &format!("blk.{}.nextn.eh_proj.weight", phys_layers - nextn)) {
+            _ if matches!(a, "qwen35" | "qwen35moe" | "glm4moe" | "bailingmoe3") => {
+                let nextn = muint(mapping, a, "nextn_predict_layers").unwrap_or(0);
+                if nextn > 0 && nextn < phys_layers
+                    && (has(mapping, &format!("blk.{}.nextn.eh_proj.weight", phys_layers - nextn))
+                        // llama.cpp's GLM-4-MoE converter counts the MTP block even when the checkpoint
+                        // carries none and writes no tensor for it. A block with tensors is a trunk
+                        // layer: files of this converter name the count without counting the block.
+                        || !mapping.index().tensors.iter().any(|t| t.name.starts_with(&format!("blk.{}.", phys_layers - nextn))))
+                {
                     phys_layers - nextn
                 } else {
                     phys_layers
@@ -957,8 +995,8 @@ impl ModelConfig {
             }
             _ => phys_layers,
         };
-        let eps = float(meta, a, "attention.layer_norm_rms_epsilon")
-            .or_else(|| float(meta, a, "attention.layer_norm_epsilon"))
+        let eps = mfloat(mapping, a, "attention.layer_norm_rms_epsilon")
+            .or_else(|| mfloat(mapping, a, "attention.layer_norm_epsilon"))
             .unwrap_or(1e-6);
         let norm = if has(mapping, "blk.0.attn_norm.bias")
             || has(mapping, "output_norm.bias")
@@ -970,13 +1008,22 @@ impl ModelConfig {
         } else {
             NormKind::Rms
         };
-        let rope_dims = uint(meta, a, "rope.dimension_count").unwrap_or(head_dim);
+        // Cohere2 files name a partial rotary width (rotary_pct of the old checkpoint), but
+        // the reference model rotates the whole head; files of this converter omit the key
+        // now, and llama.cpp's files keep their partial width (its graph rotates that many).
+        let rope_dims = if matches!(a, "cohere2" | "cohere2_moe")
+            && !fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta)
+        {
+            head_dim
+        } else {
+            muint(mapping, a, "rope.dimension_count").unwrap_or(head_dim)
+        };
         let rope = RopeConfig {
             dims: rope_dims,
-            base: float(meta, a, "rope.freq_base").unwrap_or_else(|| fllm_checkpoint::gguf_layout::default_rope_base(meta)),
+            base: mfloat(mapping, a, "rope.freq_base").unwrap_or_else(|| fllm_checkpoint::gguf_layout::default_rope_base(meta)),
             // Gemma 3 GGUFs do not store the sliding-window layers' base; llama.cpp hardcodes 10000 for them
-            local_base: float(meta, a, "rope.freq_base_swa").or((a == "gemma3").then_some(10_000.0)),
-            local_dims: uint(meta, a, "rope.dimension_count_swa"),
+            local_base: mfloat(mapping, a, "rope.freq_base_swa").or((a == "gemma3").then_some(10_000.0)),
+            local_dims: muint(mapping, a, "rope.dimension_count_swa"),
             neox: fllm_checkpoint::gguf_layout::split_rotary_pairs(meta, a),
             scaling: {
                 let mut scaling = parse_scaling(meta, a)?;
@@ -985,19 +1032,19 @@ impl ModelConfig {
                 if matches!(scaling, RopeScaling::None)
                     && a == "phi3"
                     && has(mapping, "rope_factors_long.weight")
-                    && float(meta, a, "rope.scaling.attn_factor").is_some()
+                    && mfloat(mapping, a, "rope.scaling.attn_factor").is_some()
                 {
-                    if let Some(original_context) = uint(meta, a, "rope.scaling.original_context_length") {
+                    if let Some(original_context) = muint(mapping, a, "rope.scaling.original_context_length") {
                         scaling = RopeScaling::LongRope {
                             original_context,
-                            attention: float(meta, a, "rope.scaling.attn_factor").unwrap_or(1.0),
+                            attention: mfloat(mapping, a, "rope.scaling.attn_factor").unwrap_or(1.0),
                             long: Vec::new(),
                         };
                     }
                 }
                 scaling
             },
-            flipped: key(meta, a, "rope.flipped")
+            flipped: mkey(mapping, a, "rope.flipped")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             factors: if read_payloads {
@@ -1035,6 +1082,12 @@ impl ModelConfig {
                 .map_or(0, |t| t.dimensions.iter().product::<u64>() as usize);
             if width == heads * head_dim && width != head_dim {
                 QkNorm::Full
+            } else if a == "olmoe" && width == heads * head_dim {
+                // OLMoE's reference normalises the whole projected query in one RMSNorm but
+                // the key over its kv heads in one (together heads*head_dim and kv_heads*head_dim);
+                // both files here carry the projections in that shape, so the full-width
+                // reading reproduces both sides.
+                QkNorm::Full
             } else {
                 QkNorm::PerHead
             }
@@ -1043,8 +1096,8 @@ impl ModelConfig {
         };
         let post_norms = has(mapping, "blk.0.post_attention_norm.weight")
             && has(mapping, "blk.0.post_ffw_norm.weight");
-        let sliding_window = uint(meta, a, "attention.sliding_window").filter(|&w| w > 0);
-        let window_flags = match key(meta, a, "attention.sliding_window_pattern") {
+        let sliding_window = muint(mapping, a, "attention.sliding_window").filter(|&w| w > 0);
+        let window_flags = match mkey(mapping, a, "attention.sliding_window_pattern") {
             Some(Value::Array(values)) if values.len() == phys_layers => {
                 let base = values
                     .iter()
@@ -1058,11 +1111,33 @@ impl ModelConfig {
             }
             _ => None,
         };
+        // llama.cpp's Laguna graph derives its sliding pattern when the file omits it: period 4,
+        // dense first (full attention at layers 0, 4, 8, ...); its converter writes no pattern key
+        let window_flags = window_flags.or((a == "laguna" && muint(mapping, a, "attention.sliding_window").is_some_and(|w| w > 0))
+            .then(|| (0..phys_layers).map(|il| il % 4 != 0).collect()));
+        // llama.cpp's Cohere2 graph derives its pattern the same way when the file omits it:
+        // period 4 with the first layer sliding (`load_swa_pattern(ml, 4)` in cohere2.cpp,
+        // non-dense-first: layers with il % 4 < 3 slide). Its converter writes no pattern key.
+        // The MoE graph passes dense_first=true (`load_swa_pattern(ml, 4, true)` in
+        // cohere2moe.cpp), so there the full layers are il % 4 == 0 instead.
+        let window_flags = window_flags.or_else(|| {
+            if muint(mapping, a, "attention.sliding_window").is_none_or(|w| w == 0) {
+                return None;
+            }
+            match a {
+                "cohere2" => Some((0..phys_layers).map(|il| il % 4 < 3).collect::<Vec<bool>>()),
+                "cohere2_moe" => Some((0..phys_layers).map(|il| il % 4 != 0).collect::<Vec<bool>>()),
+                _ => None,
+            }
+        });
         let gemma = a.starts_with("gemma") || a == "vaultgemma";
-        let window_pattern = uint(meta, a, "attention.sliding_window_pattern")
+        let window_pattern = muint(mapping, a, "attention.sliding_window_pattern")
             .unwrap_or(match a {
                 "gemma2" | "vaultgemma" => 2,
                 "gemma3" => 6,
+                // GPT-OSS alternates sliding and global attention; llama.cpp's converter writes no
+                // pattern key and its graph alternates starting with a sliding layer
+                "gpt-oss" => 2,
                 _ => 1,
             })
             .max(1);
@@ -1072,57 +1147,57 @@ impl ModelConfig {
         let mla_layer = (0..layers).find(|i| has(mapping, &format!("blk.{i}.attn_kv_a_mqa.weight")));
         let mla = if let Some(first_mla) = mla_layer {
             let rope = rope_dims;
-            let key_width = uint(meta, a, "attention.key_length_mla")
-                .or_else(|| uint(meta, a, "attention.key_length"))
+            let key_width = muint(mapping, a, "attention.key_length_mla")
+                .or_else(|| muint(mapping, a, "attention.key_length"))
                 .ok_or("MLA model needs attention.key_length")?;
             Some(MlaConfig {
                 q_lora: has(mapping, &format!("blk.{first_mla}.attn_q_a.weight"))
-                    .then(|| uint(meta, a, "attention.q_lora_rank"))
+                    .then(|| muint(mapping, a, "attention.q_lora_rank"))
                     .flatten(),
-                kv_lora: uint(meta, a, "attention.kv_lora_rank").ok_or("missing kv_lora_rank")?,
+                kv_lora: muint(mapping, a, "attention.kv_lora_rank").ok_or("missing kv_lora_rank")?,
                 nope: key_width
                     .checked_sub(rope)
                     .filter(|&n| n > 0)
                     .ok_or("invalid MLA key width")?,
                 rope,
-                value: uint(meta, a, "attention.value_length_mla")
-                    .or_else(|| uint(meta, a, "attention.value_length"))
+                value: muint(mapping, a, "attention.value_length_mla")
+                    .or_else(|| muint(mapping, a, "attention.value_length"))
                     .ok_or("MLA model needs attention.value_length")?,
-                rotary: !key(meta, a, "attention.mla_no_rope").and_then(Value::as_bool).unwrap_or(false),
+                rotary: !mkey(mapping, a, "attention.mla_no_rope").and_then(Value::as_bool).unwrap_or(false),
             })
         } else {
             None
         };
-        let indexer = match (&mla, uint(meta, a, "attention.indexer.head_count"), uint(meta, a, "attention.indexer.key_length"), uint(meta, a, "attention.indexer.top_k")) {
+        let indexer = match (&mla, muint(mapping, a, "attention.indexer.head_count"), muint(mapping, a, "attention.indexer.key_length"), muint(mapping, a, "attention.indexer.top_k")) {
             (Some(m), Some(heads), Some(dim), Some(topk)) if heads > 0 && topk > 0 && dim >= m.rope => Some(IndexerConfig {
                 heads,
                 dim,
                 topk,
-                neox: key(meta, a, "attention.indexer.rope_neox").and_then(Value::as_bool).unwrap_or(false),
-                rope_last: key(meta, a, "attention.indexer.rope_last").and_then(Value::as_bool).unwrap_or(false),
-                norm_eps: float(meta, a, "attention.indexer.norm_eps").unwrap_or(1e-6),
-                kpool: uint(meta, a, "attention.indexer.kpool").unwrap_or(1).max(1),
-                always_tail: key(meta, a, "attention.indexer.kpool_always_tail").and_then(Value::as_bool).unwrap_or(true),
+                neox: mkey(mapping, a, "attention.indexer.rope_neox").and_then(Value::as_bool).unwrap_or(false),
+                rope_last: mkey(mapping, a, "attention.indexer.rope_last").and_then(Value::as_bool).unwrap_or(false),
+                norm_eps: mfloat(mapping, a, "attention.indexer.norm_eps").unwrap_or(1e-6),
+                kpool: muint(mapping, a, "attention.indexer.kpool").unwrap_or(1).max(1),
+                always_tail: mkey(mapping, a, "attention.indexer.kpool_always_tail").and_then(Value::as_bool).unwrap_or(true),
             }),
             _ => None,
         };
         let v4 = if a == "deepseek4" {
-            let ratios: Vec<usize> = match key(meta, a, "v4.compress_ratio") {
+            let ratios: Vec<usize> = match mkey(mapping, a, "v4.compress_ratio") {
                 Some(Value::Array(values)) if values.len() == layers => values.iter().filter_map(|v| v.as_u64().map(|n| n as usize)).collect(),
                 _ => return Err("DeepSeek-V4 needs v4.compress_ratio with one entry per layer".into()),
             };
-            let hash: Vec<bool> = match key(meta, a, "v4.hash_layers") {
+            let hash: Vec<bool> = match mkey(mapping, a, "v4.hash_layers") {
                 Some(Value::Array(values)) if values.len() == layers => values.iter().map(|v| v.as_bool().unwrap_or(false)).collect(),
                 _ => vec![false; layers],
             };
-            let need = |name: &str| uint(meta, a, name).ok_or_else(|| format!("DeepSeek-V4 needs {a}.{name}"));
+            let need = |name: &str| muint(mapping, a, name).ok_or_else(|| format!("DeepSeek-V4 needs {a}.{name}"));
             Some(V4Config {
                 head_dim,
                 q_lora: need("attention.q_lora_rank")?,
                 window: need("v4.window")?,
                 hc_mult: need("v4.hc_mult")?,
                 hc_iters: need("v4.hc_sinkhorn_iters")?,
-                hc_eps: float(meta, a, "v4.hc_eps").unwrap_or(1e-6),
+                hc_eps: mfloat(mapping, a, "v4.hc_eps").unwrap_or(1e-6),
                 o_groups: need("v4.o_groups")?,
                 o_lora: need("v4.o_lora_rank")?,
                 index_heads: need("v4.index_head_count")?,
@@ -1136,12 +1211,12 @@ impl ModelConfig {
         };
         let inkling = if a == "inkling" {
             let flags = |name: &str| -> Result<Vec<bool>, String> {
-                match key(meta, a, name) {
+                match mkey(mapping, a, name) {
                     Some(Value::Array(values)) if values.len() == layers => Ok(values.iter().map(|v| v.as_bool().unwrap_or(false)).collect()),
                     _ => Err(format!("Inkling needs {a}.{name} with one entry per layer")),
                 }
             };
-            let need = |name: &str| uint(meta, a, name).ok_or_else(|| format!("Inkling needs {a}.{name}"));
+            let need = |name: &str| muint(mapping, a, name).ok_or_else(|| format!("Inkling needs {a}.{name}"));
             Some(InklingConfig {
                 kv_heads,
                 head_dim,
@@ -1151,33 +1226,33 @@ impl ModelConfig {
                 window: need("swa.window")?,
                 d_rel: need("rel.dim")?,
                 rel_extent: need("rel.extent")?,
-                log_floor: uint(meta, a, "log_scaling_floor").unwrap_or(0),
-                log_alpha: float(meta, a, "log_scaling_alpha").unwrap_or(0.1),
+                log_floor: muint(mapping, a, "log_scaling_floor").unwrap_or(0),
+                log_alpha: mfloat(mapping, a, "log_scaling_alpha").unwrap_or(0.1),
                 conv_kernel: need("conv_kernel")?,
                 block_conv_kernel: need("block_conv_kernel")?,
                 sliding: flags("layer_sliding")?,
                 sparse: flags("layer_sparse")?,
-                routed: uint(meta, a, "moe.routed").unwrap_or(0),
-                used: uint(meta, a, "moe.used").unwrap_or(0),
-                moe_ff: uint(meta, a, "moe.feed_forward_length").unwrap_or(0),
-                shared: uint(meta, a, "moe.shared").unwrap_or(0),
-                route_scale: float(meta, a, "moe.route_scale").unwrap_or(1.0),
+                routed: muint(mapping, a, "moe.routed").unwrap_or(0),
+                used: muint(mapping, a, "moe.used").unwrap_or(0),
+                moe_ff: muint(mapping, a, "moe.feed_forward_length").unwrap_or(0),
+                shared: muint(mapping, a, "moe.shared").unwrap_or(0),
+                route_scale: mfloat(mapping, a, "moe.route_scale").unwrap_or(1.0),
             })
         } else {
             None
         };
-        let qwen4 = if matches!(a, "qwen3next" | "qwen35" | "qwen35moe") && uint(meta, a, "hc.count").is_some() {
-            let need = |name: &str| uint(meta, a, name).ok_or_else(|| format!("Qwen3.8-Flash-Next needs {a}.{name}"));
-            let indexer = match uint(meta, a, "indexer.heads") {
+        let qwen4 = if matches!(a, "qwen3next" | "qwen35" | "qwen35moe") && muint(mapping, a, "hc.count").is_some() {
+            let need = |name: &str| muint(mapping, a, name).ok_or_else(|| format!("Qwen3.8-Flash-Next needs {a}.{name}"));
+            let indexer = match muint(mapping, a, "indexer.heads") {
                 Some(heads) => Some((heads, need("indexer.head_dim")?, need("indexer.budget")?, need("indexer.compress_ratio")?)),
                 None => None,
             };
-            let ple = match key(meta, a, "ple.layer_flags") {
+            let ple = match mkey(mapping, a, "ple.layer_flags") {
                 Some(Value::Array(values)) if values.len() == layers => values.iter().map(|v| v.as_bool().unwrap_or(false)).collect(),
                 _ => vec![false; layers],
             };
             let any_ple = ple.iter().any(|&f| f);
-            let list = |name: &str| match key(meta, a, name) {
+            let list = |name: &str| match mkey(mapping, a, name) {
                 Some(Value::Array(values)) => Some(values.clone()),
                 _ => None,
             };
@@ -1190,7 +1265,7 @@ impl ModelConfig {
                 _ => None,
             };
             // a file that carries the hash constants needs none of the values they are derived from
-            let ple_key = |name: &str| if !any_ple { Ok(0) } else if tables.is_some() { Ok(uint(meta, a, name).unwrap_or(0)) } else { need(name) };
+            let ple_key = |name: &str| if !any_ple { Ok(0) } else if tables.is_some() { Ok(muint(mapping, a, name).unwrap_or(0)) } else { need(name) };
             Some(Qwen4Config {
                 hc: need("hc.count")?,
                 lowrank: need("hc.lowrank")?,
@@ -1212,29 +1287,29 @@ impl ModelConfig {
         };
         let minimax3 = if a == "minimax3" {
             let flags = |name: &str| -> Result<Vec<bool>, String> {
-                match key(meta, a, name) {
+                match mkey(mapping, a, name) {
                     Some(Value::Array(values)) if values.len() == layers => Ok(values.iter().map(|v| v.as_bool().unwrap_or(false)).collect()),
                     _ => Err(format!("MiniMax-M3 needs {a}.{name} with one entry per layer")),
                 }
             };
-            let need = |name: &str| uint(meta, a, name).ok_or_else(|| format!("MiniMax-M3 needs {a}.{name}"));
+            let need = |name: &str| muint(mapping, a, name).ok_or_else(|| format!("MiniMax-M3 needs {a}.{name}"));
             Some(Minimax3Config {
                 kv_heads,
                 head_dim,
                 rot: rope_dims,
-                theta: float(meta, a, "rope.freq_base").unwrap_or(10000.0),
+                theta: mfloat(mapping, a, "rope.freq_base").unwrap_or(10000.0),
                 idx_heads: need("index.head_count")?,
                 idx_dim: need("index.head_dim")?,
                 block: need("index.block_size")?,
                 topk: need("index.topk_blocks")?,
                 local: need("index.local_blocks")?,
-                alpha: float(meta, a, "swiglu_alpha").unwrap_or(1.702),
-                limit: float(meta, a, "swiglu_limit").unwrap_or(7.0),
+                alpha: mfloat(mapping, a, "swiglu_alpha").unwrap_or(1.702),
+                limit: mfloat(mapping, a, "swiglu_limit").unwrap_or(7.0),
                 experts: need("moe.experts")?,
                 used: need("moe.used")?,
                 moe_ff: need("moe.feed_forward_length")?,
                 shared_ff: need("moe.shared_feed_forward_length")?,
-                route_scale: float(meta, a, "moe.route_scale").unwrap_or(1.0),
+                route_scale: mfloat(mapping, a, "moe.route_scale").unwrap_or(1.0),
                 sparse_attn: flags("layer_sparse_attention")?,
                 sparse_mlp: flags("layer_sparse_mlp")?,
             })
@@ -1324,7 +1399,20 @@ impl ModelConfig {
             None => layer_geoms,
         };
         let gemma_cfg = parse_gemma(meta, a, mapping, layers);
-        let mut attention_scale = float(meta, a, "attention.scale");
+        let alibi_slopes = match mkey(mapping, a, "attention.alibi_slopes") {
+            Some(Value::Array(values)) if values.len() == heads => Some(
+                values
+                    .iter()
+                    .map(|v| v.as_f64().map(|f| f as f32))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or("invalid attention.alibi_slopes".to_string())?,
+            ),
+            // llama.cpp's converter writes no slopes: its BLOOM graph sets the maximum bias to 8, its
+            // MPT files name the maximum bias, and both derive the slopes from the head count
+            _ if a == "bloom" => Some(fllm_checkpoint::alibi_slopes(heads, 8.0)),
+            _ => mfloat(mapping, a, "attention.max_alibi_bias").filter(|&b| b > 0.0).map(|b| fllm_checkpoint::alibi_slopes(heads, f64::from(b))),
+        };
+        let mut attention_scale = mfloat(mapping, a, "attention.scale");
         // llama.cpp does not write the key for these models: their queries are normalized and the scores are not scaled
         if attention_scale.is_none() && matches!(a, "gemma4" | "gemma3n") {
             attention_scale = Some(1.0);
@@ -1333,8 +1421,8 @@ impl ModelConfig {
         // (1 + 0.1 ln f) / (1 + 0.1 m ln f). `rope::build` supplies the numerator. A file that also names
         // `yarn_attn_factor` has the quotient in it (fLLM's converter), and older files of that converter
         // store 0.1 m here, so the explicit factor wins.
-        if mla.is_none() && key(meta, a, "rope.scaling.yarn_attn_factor").is_none() {
-            let m = float(meta, a, "rope.scaling.yarn_log_multiplier").unwrap_or(0.0);
+        if mla.is_none() && mkey(mapping, a, "rope.scaling.yarn_attn_factor").is_none() {
+            let m = mfloat(mapping, a, "rope.scaling.yarn_log_multiplier").unwrap_or(0.0);
             if let RopeScaling::Yarn { factor, extrapolation, attention, .. } = &mut rope.scaling {
                 if *extrapolation != 0.0 && *factor > 1.0 {
                     *attention /= 1.0 + 0.1 * m * factor.ln();
@@ -1343,7 +1431,7 @@ impl ModelConfig {
         }
         if mla.is_some() {
             // ggml folds the YaRN magnitude into the softmax scale for DeepSeek models
-            let multiplier = float(meta, a, "rope.scaling.yarn_log_multiplier").unwrap_or(0.0);
+            let multiplier = mfloat(mapping, a, "rope.scaling.yarn_log_multiplier").unwrap_or(0.0);
             let mut mscale = 1.0f32;
             if let RopeScaling::Yarn {
                 factor, attention, ..
@@ -1365,21 +1453,46 @@ impl ModelConfig {
             value_dim,
             ff,
             eps,
-            post_eps: float(meta, a, "attention.layer_norm_post_epsilon")
+            post_eps: mfloat(mapping, a, "attention.layer_norm_post_epsilon")
                 .unwrap_or(if a == "muse-glimmer" { 1e-8 } else { eps }),
             norm,
             rope,
             qk_norm,
             activation: match a {
-                _ if gemma || a == "recurrent_gemma" => Activation::GeluTanh,
-                "starcoder2" | "gpt2" | "starcoder" | "gpt_neo" | "gptj" | "bloom" | "phi" => {
-                    Activation::GeluTanh
+                _ if gemma || a == "recurrent_gemma" => {
+                    // llama.cpp's CPU GELU rounds through its F16 table (GGML_GELU_FP16 in
+                    // ggml-cpu/vec.h); its converter's files get that rounding, this
+                    // converter's files keep the exact tanh form.
+                    if fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta) {
+                        Activation::GeluTanhTable
+                    } else {
+                        Activation::GeluTanh
+                    }
                 }
-                "falcon" | "mpt" | "zamba2" => Activation::GeluErf,
+                "starcoder2" | "gpt2" | "starcoder" | "gpt_neo" | "gptj" | "bloom" | "phi" => {
+                    // llama.cpp's CPU GELU rounds through its F16 table for every input
+                    // type (GGML_GELU_FP16 in ggml-cpu/vec.h); its converter's files get
+                    // that rounding, this converter's files keep the exact form.
+                    if fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta) {
+                        Activation::GeluTanhTable
+                    } else {
+                        Activation::GeluTanh
+                    }
+                }
+                "falcon" | "mpt" | "zamba2" => {
+                    // llama.cpp's graphs run the tanh-form GELU (LLM_FFN_GELU) through its
+                    // F16 table on its converter's files; this converter's files keep the
+                    // reference model's erf form.
+                    if fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta) {
+                        Activation::GeluTanhTable
+                    } else {
+                        Activation::GeluErf
+                    }
+                }
                 "opt" => Activation::Relu,
                 // llama.cpp's `bitnet` is the SiLU model of 1bitLLM; the squared ReLU of BitNet b1.58 2B-4T comes from the fork's
                 // `bitnet-b1.58` files (the view names it) and from this program's converter
-                "bitnet" if fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta) && key(meta, a, "hidden_act").and_then(Value::as_str) != Some("relu2") => {
+                "bitnet" if fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta) && mkey(mapping, a, "hidden_act").and_then(Value::as_str) != Some("relu2") => {
                     Activation::Silu
                 }
                 "arcee" | "bitnet" | "nemotron" | "nemotron_h" | "nemotron_h_moe" | "jais2" | "nanochat"
@@ -1388,52 +1501,51 @@ impl ModelConfig {
                 _ => Activation::Silu,
             },
             gated_ffn,
-            parallel_residual: key(meta, a, "use_parallel_residual")
+            parallel_residual: mkey(mapping, a, "use_parallel_residual")
                 .and_then(Value::as_bool)
-                .unwrap_or(matches!(a, "command-r" | "cohere" | "cohere2" | "cohere2_moe")),
+                // Phi-1/2 is a parallel-residual model in its reference code (one norm feeds
+                // attention and FFN, both branches add to the input); llama.cpp's converter
+                // writes no key for it and its phi2 graph is parallel too
+                // (llama.cpp src/models/phi2.cpp: the FFN reads attn_norm_output), so the
+                // default follows it; this converter writes the key explicitly.
+                .unwrap_or(matches!(a, "command-r" | "cohere" | "cohere2" | "cohere2_moe" | "falcon" | "phi")),
             post_norms,
             attention_scale,
-            global_attention_scale: float(meta, a, "attention.global_scale")
+            global_attention_scale: mfloat(mapping, a, "attention.global_scale")
                 .filter(|s| s.is_finite() && *s > 0.0),
-            attention_softcap: float(meta, a, "attn_logit_softcapping"),
-            logit_softcap: float(meta, a, "final_logit_softcapping"),
+            attention_softcap: mfloat(mapping, a, "attn_logit_softcapping"),
+            logit_softcap: mfloat(mapping, a, "final_logit_softcapping"),
             sliding_window,
             window_pattern,
             window_flags,
-            embedding_scale: float(meta, a, "embedding_scale").unwrap_or(if gemma {
+            embedding_scale: mfloat(mapping, a, "embedding_scale").unwrap_or(if gemma {
                 (hidden as f32).sqrt()
             } else {
                 1.0
             }),
             // Granite divides the logits, Cohere multiplies them.
-            logit_scale: match (float(meta, a, "logit_scale"), a) {
+            logit_scale: match (mfloat(mapping, a, "logit_scale"), a) {
                 (Some(v), "granite" | "granitemoe" | "granitehybrid") if v != 0.0 => 1.0 / v,
                 (Some(v), _) => v,
                 (None, _) => 1.0,
             },
-            residual_scale: float(meta, a, "residual_scale").unwrap_or(1.0),
+            residual_scale: mfloat(mapping, a, "residual_scale").unwrap_or(1.0),
             tied_embeddings: tied,
             moe: match &minimax3 {
                 Some(m) => Some(m.moe_config()),
                 None => parse_moe(mapping, a, ff, layers)?,
             },
-            position_offset: uint(meta, a, "position_embedding_offset").unwrap_or(0),
-            alibi_slopes: match key(meta, a, "attention.alibi_slopes") {
-                Some(Value::Array(values)) if values.len() == heads => values
-                    .iter()
-                    .map(|v| v.as_f64().map(|f| f as f32))
-                    .collect(),
-                _ => None,
-            },
-            qkv_clip: float(meta, a, "attention.clip_qkv"),
-            embedding_norm: key(meta, a, "embedding_norm")
+            position_offset: muint(mapping, a, "position_embedding_offset").unwrap_or(0),
+            alibi_slopes,
+            qkv_clip: mfloat(mapping, a, "attention.clip_qkv").or_else(|| mfloat(mapping, a, "attention.clamp_kqv")),
+            embedding_norm: mkey(mapping, a, "embedding_norm")
                 .and_then(Value::as_bool)
                 .unwrap_or(a == "muse-glimmer"),
             mla,
             indexer,
-            mla_q_gate: key(meta, a, "attention.q_gate").and_then(Value::as_bool).unwrap_or(false),
-            gated_norm_rank: uint(meta, a, "gated_norm_rank").unwrap_or(0),
-            mla_scales: match (float(meta, a, "attention.q_lora_scale"), float(meta, a, "attention.kv_lora_scale")) {
+            mla_q_gate: mkey(mapping, a, "attention.q_gate").and_then(Value::as_bool).unwrap_or(false),
+            gated_norm_rank: muint(mapping, a, "gated_norm_rank").unwrap_or(0),
+            mla_scales: match (mfloat(mapping, a, "attention.q_lora_scale"), mfloat(mapping, a, "attention.kv_lora_scale")) {
                 (Some(q), Some(kv)) => Some((q, kv)),
                 _ => None,
             },
@@ -1443,106 +1555,113 @@ impl ModelConfig {
             inkling2,
             minimax3,
             qwen4,
-            situ: float(meta, a, "situ_beta")
-                .or_else(|| float(meta, a, "activation.situ_beta"))
-                .map(|b| (b, float(meta, a, "situ_linear_beta").or_else(|| float(meta, a, "activation.situ_linear_beta")).unwrap_or(0.0))),
+            situ: mfloat(mapping, a, "situ_beta")
+                .or_else(|| mfloat(mapping, a, "activation.situ_beta"))
+                .map(|b| (b, mfloat(mapping, a, "situ_linear_beta").or_else(|| mfloat(mapping, a, "activation.situ_linear_beta")).unwrap_or(0.0))),
             clamp_after_silu: matches!(a, "bailingmoe3" | "step35"),
-            attn_res: uint(meta, a, "attention_residual_block_size").filter(|&n| n > 0),
-            longcat_ngram: match (uint(meta, a, "ngram.neighbor"), uint(meta, a, "ngram.split"), uint(meta, a, "ngram.vocab_ratio")) {
+            attn_res: muint(mapping, a, "attention_residual_block_size").filter(|&n| n > 0),
+            longcat_ngram: match (muint(mapping, a, "ngram.neighbor"), muint(mapping, a, "ngram.split"), muint(mapping, a, "ngram.vocab_ratio")) {
                 (Some(neighbor), Some(split), Some(ratio)) if neighbor >= 2 && split > 0 => {
-                    Some(LongcatNgram { neighbor, split, ratio, eos: uint(meta, a, "ngram.eos").unwrap_or(2) as i64 })
+                    Some(LongcatNgram { neighbor, split, ratio, eos: muint(mapping, a, "ngram.eos").unwrap_or(2) as i64 })
                 }
                 _ => None,
             },
-            hc: uint(meta, a, "hc_mult").filter(|&n| n > 0).map(|hc_mult| HcConfig {
+            hc: muint(mapping, a, "hc_mult").filter(|&n| n > 0).map(|hc_mult| HcConfig {
                 hc_mult,
-                magnitude: float(meta, a, "hc_magnitude"),
-                iters: uint(meta, a, "hc_sinkhorn_iters").unwrap_or(20),
-                eps: float(meta, a, "hc_eps").unwrap_or(1e-6),
-                head_mean: key(meta, a, "hc_head_mean").and_then(Value::as_bool).unwrap_or(false),
+                magnitude: mfloat(mapping, a, "hc_magnitude"),
+                iters: muint(mapping, a, "hc_sinkhorn_iters").unwrap_or(20),
+                eps: mfloat(mapping, a, "hc_eps").unwrap_or(1e-6),
+                head_mean: mkey(mapping, a, "hc_head_mean").and_then(Value::as_bool).unwrap_or(false),
             }),
             shortconv: parse_shortconv(meta, a, layers)?,
             rglru: parse_rglru(meta, a, layers)?,
             doge: parse_doge(meta, a)?,
             zaya: parse_zaya(meta, a)?,
-            xlstm: (a == "xlstm").then(|| XlstmConfig { gate_cap: float(meta, a, "gate_soft_cap").unwrap_or(15.0), eps: float(meta, a, "cell_epsilon").unwrap_or(1e-6) }),
+            xlstm: (a == "xlstm").then(|| XlstmConfig { gate_cap: mfloat(mapping, a, "gate_soft_cap").unwrap_or(15.0), eps: mfloat(mapping, a, "cell_epsilon").unwrap_or(1e-6) }),
             delta: parse_delta(meta, a),
             mamba: parse_mamba(meta, a),
             rwkv: matches!(a, "rwkv6" | "rwkv7")
                 .then(|| {
-                    let head_size = uint(meta, a, "wkv.head_size").unwrap_or(64);
+                    let head_size = muint(mapping, a, "wkv.head_size").unwrap_or(64);
                     Some(RwkvConfig {
                         v7: a == "rwkv7",
                         head_size,
-                        group_eps: float(meta, a, "attention.group_norm_epsilon").unwrap_or(1e-5 * 64.0),
-                        rescale_every: uint(meta, a, "rescale_every_n_layers").unwrap_or(0),
+                        group_eps: mfloat(mapping, a, "attention.group_norm_epsilon").unwrap_or(1e-5 * 64.0),
+                        rescale_every: muint(mapping, a, "rescale_every_n_layers").unwrap_or(0),
                     })
                 })
                 .flatten(),
             mamba1: matches!(a, "mamba" | "jamba")
                 .then(|| {
                     Some(Mamba1Config {
-                        conv_kernel: uint(meta, a, "ssm.conv_kernel")?,
-                        inner: uint(meta, a, "ssm.inner_size")?,
-                        state: uint(meta, a, "ssm.state_size")?,
-                        rank: uint(meta, a, "ssm.time_step_rank")?,
-                        bc_rms_eps: float(meta, a, "ssm.dt_b_c_rms_eps"),
+                        conv_kernel: muint(mapping, a, "ssm.conv_kernel")?,
+                        inner: muint(mapping, a, "ssm.inner_size")?,
+                        state: muint(mapping, a, "ssm.state_size")?,
+                        rank: muint(mapping, a, "ssm.time_step_rank")?,
+                        bc_rms_eps: mfloat(mapping, a, "ssm.dt_b_c_rms_eps"),
                     })
                 })
                 .flatten(),
-            rope_layers: match key(meta, a, "rope.layer_flags") {
+            rope_layers: match mkey(mapping, a, "rope.layer_flags").or_else(|| mkey(mapping, a, "attention.rope_pattern")) {
                 Some(Value::Array(values)) if values.len() == layers => {
                     values.iter().map(Value::as_bool).collect()
                 }
                 // llama.cpp's Granite files switch the rotary embedding off with this key (Granite 4 hybrids have no position encoding)
-                _ if matches!(a, "granite" | "granitemoe" | "granitehybrid") && key(meta, a, "rope.scaling.finetuned").and_then(Value::as_bool) == Some(false) => {
+                _ if matches!(a, "granite" | "granitemoe" | "granitehybrid") && mkey(mapping, a, "rope.scaling.finetuned").and_then(Value::as_bool) == Some(false) => {
                     Some(vec![false; layers])
                 }
                 _ => None,
             },
-            layer_rope_bases: match key(meta, a, "rope.layer_bases") {
+            layer_rope_bases: match mkey(mapping, a, "rope.layer_bases") {
                 Some(Value::Array(values)) if values.len() == layers => values.iter().map(|v| v.as_f64().map(|f| f as f32)).collect(),
                 _ => None,
             },
-            qk_norm_after_rope: key(meta, a, "attention.qk_norm_after_rope")
+            qk_norm_after_rope: mkey(mapping, a, "attention.qk_norm_after_rope")
+                .and_then(Value::as_bool)
+                .unwrap_or(matches!(a, "hunyuan-dense" | "hunyuan-moe")),
+            temperature_offset: muint(mapping, a, "attention.temperature_offset").unwrap_or(0),
+            temperature_nope_only: mkey(mapping, a, "attention.temperature_nope_only")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            temperature_offset: uint(meta, a, "attention.temperature_offset").unwrap_or(0),
-            temperature_nope_only: key(meta, a, "attention.temperature_nope_only")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            attention_chunk: uint(meta, a, "attention.chunk_size"),
+            attention_chunk: muint(mapping, a, "attention.chunk_size"),
             attn_gate: if is_k2(a) {
                 AttnGate::Softplus(std::f32::consts::LN_2)
-            } else if matches!(a, "laguna" | "step35") && !key(meta, a, "attention.gate_sigmoid").and_then(Value::as_bool).unwrap_or(a == "step35") {
+            } else if matches!(a, "laguna" | "step35") && !mkey(mapping, a, "attention.gate_sigmoid").and_then(Value::as_bool).unwrap_or(a == "step35") {
                 // Laguna gates with softplus; Step-3.5 files (same layers) say `attention.gate_sigmoid`
                 AttnGate::Softplus(1.0)
             } else {
                 AttnGate::Sigmoid
             },
-            gate_per_element: key(meta, a, "attention.gate_per_element")
+            gate_per_element: mkey(mapping, a, "attention.gate_per_element")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            num_loops: uint(meta, a, "num_loops").unwrap_or(1).max(1),
-            skip_loop_final_norm: key(meta, a, "skip_loop_final_norm")
+            num_loops: muint(mapping, a, "num_loops").unwrap_or(1).max(1),
+            skip_loop_final_norm: mkey(mapping, a, "skip_loop_final_norm")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             hybrid: crate::hybrid_config::parse(meta, a, layers)?,
-            value_experts: uint(meta, a, "attention.value_expert_count")
+            value_experts: muint(mapping, a, "attention.value_expert_count")
                 .filter(|&n| n > 0)
                 .map(|count| ValueExperts {
                     count,
-                    used: uint(meta, a, "attention.value_expert_used_count").unwrap_or(1).clamp(1, count),
+                    used: muint(mapping, a, "attention.value_expert_used_count").unwrap_or(1).clamp(1, count),
                 }),
-            attn_temperature: float(meta, a, "attention.temperature_beta").map(|beta| {
+            attn_temperature: mfloat(mapping, a, "attention.temperature_beta")
+                .or_else(|| mfloat(mapping, a, "attention.temperature_scale"))
+                .map(|beta| {
                 (
                     beta,
-                    uint(meta, a, "attention.temperature_context").unwrap_or(8192),
+                    // llama.cpp's Mistral3 graph floors the position by the YaRN original context
+                    // (`n_attn_temp_floor_scale = n_ctx_orig_yarn`); files of this converter name
+                    // the floor explicitly. The 8192 default is the Llama 4 key's own convention.
+                    muint(mapping, a, "attention.temperature_context")
+                        .or(muint(mapping, a, "rope.scaling.original_context_length"))
+                        .unwrap_or(8192),
                 )
             }),
             layer_geoms,
             value_norm: matches!(a, "gemma4" | "gemma3n"),
-            value_scale: float(meta, a, "attention.value_scale").unwrap_or(1.0),
+            value_scale: mfloat(mapping, a, "attention.value_scale").unwrap_or(1.0),
             gemma: gemma_cfg,
             causal: key(meta, a, "attention.causal").and_then(Value::as_bool).unwrap_or(true),
         };
@@ -1634,8 +1753,10 @@ impl ModelConfig {
             Some(flags) => flags.get(layer).copied().unwrap_or(true),
             None => match self.arch.as_str() {
                 "smollm3" => !(layer + 1).is_multiple_of(4),
-                // Nemotron-H attention has no positional encoding (llama.cpp files still carry rope.dimension_count)
-                "nemotron_h" | "nemotron_h_moe" => false,
+                // architectures whose attention carries no rotary embedding in llama.cpp's graph
+                // (learned positions or ALiBi instead; files of this converter mark it with
+                // rope.layer_flags, llama.cpp files rely on the architecture)
+                "nemotron_h" | "nemotron_h_moe" | "bloom" | "gpt2" | "mpt" | "jamba" | "starcoder" => false,
                 // Muse Glimmer: the global-attention layers have no position encoding
                 "muse-glimmer" if self.sliding_window.is_some() => self.layer_window(layer).is_some(),
                 "exaone4" | "exaone_moe" | "cohere2" | "cohere2_moe" if self.sliding_window.is_some() => {
@@ -1858,7 +1979,9 @@ fn parse_mamba(meta: &Map<String, Value>, arch: &str) -> Option<MambaConfig> {
         state: uint(meta, arch, "ssm.state_size")?,
         heads: uint(meta, arch, "ssm.time_step_rank")?,
         groups,
-        norm_groups: uint(meta, arch, "ssm.norm_groups").unwrap_or(groups),
+        // the gated norm of these models always runs over the groups of the mixer; earlier files of
+        // this converter name one group by mistake
+        norm_groups: if matches!(arch, "mamba2" | "granitehybrid" | "bamba") { groups } else { uint(meta, arch, "ssm.norm_groups").unwrap_or(groups) },
         step_min: float(meta, arch, "ssm.time_step_min").unwrap_or(0.0),
         step_max: float(meta, arch, "ssm.time_step_max").unwrap_or(f32::INFINITY),
         norm_eps: float(meta, arch, "ssm.norm_eps"),
@@ -1916,6 +2039,11 @@ fn parse_delta(meta: &Map<String, Value>, arch: &str) -> Option<DeltaConfig> {
         sigmoid_gate: key(meta, arch, "delta.gate_sigmoid").and_then(Value::as_bool).unwrap_or(false),
         // llama.cpp writes these models as arch `qwen35`/`qwen35moe` with tiled heads; the
         // converter (and every HF checkpoint) writes arch `qwen3next` with grouped heads.
+        // Tiled order permutes the value heads as [ratio][key head] in the gate rows, the
+        // value rows of qkv and of the convolution, the beta/alpha rows, A and dt, and the
+        // out-projection columns, consistently: the recurrence pairs value head j with key
+        // head j % key_heads and the gate stream is read in the same order, so no other
+        // permutation is needed.
         tiled_heads: arch.starts_with("qwen35"),
     })
 }
@@ -1956,15 +2084,27 @@ fn parse_moe(mapping: &MappedGguf, arch: &str, ff: usize, layers: usize) -> Resu
         },
         // llama.cpp defaults K2 Horizon and Inkling2 to sigmoid scores with normalization
         None if is_k2(arch) || matches!(arch, "inkling2" | "inkling2_loop") => Gating::Sigmoid,
+        // llama.cpp's OLMoE graph scores with softmax and never renormalises, and its
+        // converter writes no gating key for it either
+        None if arch == "olmoe" => Gating::Softmax,
         _ => Gating::Softmax,
     };
     // Mixtral-style (llama arch) models always renormalise; others say so in the metadata.
+    // llama.cpp's Qwen3-MoE and Qwen3.5 graphs renormalise unconditionally (their converters
+    // never write the key; `qwen35moe.cpp` passes `norm_w = true` to `build_moe_ffn`),
+    // while Qwen2-MoE and OLMoE graphs never do; the missing key therefore means renormalise
+    // for qwen3moe/qwen35moe/qwen35 and not for the others.
     let normalize = key(meta, arch, "expert_weights_norm")
         .and_then(Value::as_bool)
         // llama.cpp hardcodes norm_w=true for the qwen3vlmoe graph (also used by clef-omni, aliased to qwen3moe)
-        .unwrap_or(matches!(arch, "llama" | "mistral" | "granitemoe" | "gpt-oss" | "inkling2" | "inkling2_loop" | "qwen3moe")); // gpt-oss: softmax over the selected logits
+        .unwrap_or(matches!(arch, "llama" | "mistral" | "granitemoe" | "gpt-oss" | "inkling2" | "inkling2_loop" | "qwen3moe" | "qwen35moe" | "qwen35" | "minimax-m2")); // gpt-oss: softmax over the selected logits
     let weight_norm_p = if arch == "dbrx" {
-        float(meta, arch, "expert_weights_norm_p")
+        // The choice follows the file: this converter writes the reference model's p
+        // (its config's `moe_normalize_expert_weights`, 2.0 for the released DBRX);
+        // llama.cpp's DBRX graph divides the top-k weights by their sum and its
+        // converter writes no key (llama-graph.cpp build_moe_ffn, norm_w branch),
+        // which is the p=1 norm, so a file without the key uses 1.0.
+        Some(float(meta, arch, "expert_weights_norm_p").unwrap_or(1.0))
     } else {
         None
     };
@@ -2033,6 +2173,21 @@ fn parse_moe(mapping: &MappedGguf, arch: &str, ff: usize, layers: usize) -> Resu
         input_scaled: key(meta, arch, "expert_weights_apply_to_input")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        // Group ranking: DeepSeek-V2 ranks groups by their best score, V3 by the sum of the
+        // two best. llama.cpp's graph always uses the sum, and its converter stores the MLA
+        // down-projections split (attn_k_b/attn_v_b) for that graph, while this converter
+        // stores them fused (attn_kv_b). A file without the explicit key therefore follows
+        // the layout it carries: split tensors rank by the sum (llama.cpp's graph), fused
+        // tensors by the best score (the reference model). Files converted earlier by this
+        // program carry the fused tensor and keep the reference behaviour.
+        group_top2: key(meta, arch, "expert_group_top2").and_then(Value::as_bool).unwrap_or_else(|| {
+            arch == "deepseek2"
+                && mapping
+                    .index()
+                    .tensors
+                    .iter()
+                    .any(|t| t.name == "blk.0.attn_k_b.weight")
+        }),
         latent: uint(meta, arch, "moe_latent_size").filter(|&n| n > 0),
         zero_experts: uint(meta, arch, "expert_zero_count").unwrap_or(0),
         router_softcap: float(meta, arch, "router_logit_softcapping").filter(|c| *c > 0.0),
@@ -2073,9 +2228,14 @@ fn parse_scaling(meta: &Map<String, Value>, arch: &str) -> Result<RopeScaling, S
             attention: float(meta, arch, "rope.scaling.yarn_attn_factor").unwrap_or(1.0),
             beta_fast: float(meta, arch, "rope.scaling.yarn_beta_fast").unwrap_or(32.0),
             beta_slow: float(meta, arch, "rope.scaling.yarn_beta_slow").unwrap_or(1.0),
-            truncate: key(meta, arch, "rope.scaling.yarn_truncate")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
+            // llama.cpp's graph never reads the file's yarn_truncate key: its rope op
+            // truncates the correction dims to integers by default, so a file of that
+            // writer always gets the truncated range. Files of this converter carry the
+            // reference model's flag and keep it.
+            truncate: fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta)
+                || key(meta, arch, "rope.scaling.yarn_truncate")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
         }),
         other => Err(format!("unsupported rope scaling type {other:?}")),
     }
@@ -2252,6 +2412,7 @@ mod tests {
 
     fn config_of(arch: &str, extra: Vec<(&str, Meta)>) -> ModelConfig {
         let mut meta = base_meta(arch);
+        meta.retain(|(k, _)| !extra.iter().any(|(e, _)| e == k));
         meta.extend(extra.into_iter().map(|(k, v)| (k.to_owned(), v)));
         ModelConfig::from_gguf(&write_test_gguf(meta, vec![f32_tensor("token_embd.weight", vec![32, 16], &vec![0.0f32; 32 * 16])])).unwrap()
     }
@@ -2371,6 +2532,108 @@ mod tests {
     }
 
     #[test]
+    fn a_llama_cpp_gemma_file_keeps_the_fast_gelu_kernels_on_a_device() {
+        for arch in ["gemma", "gemma3", "starcoder2"] {
+            let foreign = config_of(arch, vec![("general.file_type", Meta::U32(15))]).activation;
+            assert_eq!((foreign, foreign.on_device()), (Activation::GeluTanhTable, Activation::GeluTanh), "{arch}");
+            assert_eq!(config_of(arch, vec![]).activation, Activation::GeluTanh, "{arch}");
+        }
+        for a in [Activation::Silu, Activation::GeluTanh, Activation::GeluErf, Activation::Relu, Activation::ReluSquared] {
+            assert_eq!(a.on_device(), a);
+        }
+    }
+
+    #[test]
+    fn alibi_slopes_follow_the_reference_for_every_head_count() {
+        // build_alibi_tensor of transformers and ggml's ALiBi mask
+        use fllm_checkpoint::alibi_slopes;
+        assert_eq!(alibi_slopes(4, 8.0), [0.25, 0.0625, 0.015625, 0.00390625]);
+        let twelve = alibi_slopes(12, 8.0);
+        assert_eq!(twelve.len(), 12);
+        for (h, want) in [(0, 0.5f32), (7, 0.00390625), (8, 0.707_106_77), (9, 0.353_553_38), (11, 0.088_388_346)] {
+            assert!((twelve[h] - want).abs() < 1e-6, "head {h}: {} instead of {want}", twelve[h]);
+        }
+        assert_eq!(alibi_slopes(112, 8.0).len(), 112);
+        assert_eq!(config_of("bloom", vec![("bloom.attention.head_count", Meta::U32(12))]).alibi_slopes, Some(twelve.clone()));
+        // llama.cpp's MPT files name the maximum bias only
+        let mpt = |bias: f32| config_of("mpt", vec![("mpt.attention.head_count", Meta::U32(12)), ("mpt.attention.max_alibi_bias", Meta::F32(bias))]).alibi_slopes;
+        assert_eq!((mpt(8.0), mpt(0.0)), (Some(twelve), None));
+    }
+
+    #[test]
+    fn only_a_block_without_tensors_is_an_empty_draft_block() {
+        let emb = vec![0.0f32; 32 * 16];
+        let layers = |arch: &str, last_block: bool| {
+            let mut meta = base_meta(arch);
+            meta.push((format!("{arch}.nextn_predict_layers"), Meta::U32(1)));
+            let mut tensors = vec![f32_tensor("token_embd.weight", vec![32, 16], &emb)];
+            if last_block {
+                tensors.push(f32_tensor("blk.1.attn_norm.weight", vec![32], &emb[..32]));
+            }
+            ModelConfig::from_gguf(&write_test_gguf(meta, tensors)).unwrap().layers
+        };
+        for arch in ["qwen35", "glm4moe"] {
+            assert_eq!(layers(arch, true), 2, "{arch}: a dense trunk layer is no draft block");
+            assert_eq!(layers(arch, false), 1, "{arch}: the counted draft block has no tensors");
+        }
+    }
+
+    #[test]
+    fn the_gated_mamba_norm_runs_over_the_groups_of_the_mixer() {
+        for arch in ["mamba2", "granitehybrid", "nemotron_h"] {
+            let mut meta = serde_json::Map::new();
+            for (k, v) in [("conv_kernel", 4u64), ("inner_size", 64), ("state_size", 16), ("time_step_rank", 8), ("group_count", 8), ("norm_groups", 1)] {
+                meta.insert(format!("{arch}.ssm.{k}"), Value::from(v));
+            }
+            let want = if arch == "nemotron_h" { 1 } else { 8 };
+            assert_eq!(parse_mamba(&meta, arch).unwrap().norm_groups, want, "{arch}");
+        }
+    }
+
+    #[test]
+    fn deepseek_group_ranking_follows_the_file_layout_without_an_explicit_key() {
+        // llama.cpp's graph ranks expert groups by the sum of their two best scores and
+        // its converter stores the MLA projections split; a fused attn_kv_b tensor and an
+        // explicit expert_group_top2=false keep the best-score ranking.
+        let emb = vec![0.0f32; 32 * 16];
+        let meta = |extra: Vec<(String, Meta)>| {
+            let mut m = base_meta("deepseek2");
+            m.extend([
+                ("deepseek2.expert_count".into(), Meta::U32(4)),
+                ("deepseek2.expert_used_count".into(), Meta::U32(2)),
+                ("deepseek2.expert_group_count".into(), Meta::U32(2)),
+                ("deepseek2.expert_group_used_count".into(), Meta::U32(1)),
+            ]);
+            m.extend(extra);
+            m
+        };
+        let split = write_test_gguf(
+            meta(vec![]),
+            vec![
+                f32_tensor("token_embd.weight", vec![32, 16], &emb),
+                f32_tensor("blk.0.attn_k_b.weight", vec![16, 16, 4], &vec![0.0f32; 4 * 16 * 16]),
+            ],
+        );
+        assert!(ModelConfig::from_gguf(&split).unwrap().moe.unwrap().group_top2);
+        let fused = write_test_gguf(
+            meta(vec![]),
+            vec![
+                f32_tensor("token_embd.weight", vec![32, 16], &emb),
+                f32_tensor("blk.0.attn_kv_b.weight", vec![16, 128], &vec![0.0f32; 16 * 128]),
+            ],
+        );
+        assert!(!ModelConfig::from_gguf(&fused).unwrap().moe.unwrap().group_top2);
+        let explicit = write_test_gguf(
+            meta(vec![("deepseek2.expert_group_top2".into(), Meta::Bool(false))]),
+            vec![
+                f32_tensor("token_embd.weight", vec![32, 16], &emb),
+                f32_tensor("blk.0.attn_k_b.weight", vec![16, 16, 4], &vec![0.0f32; 4 * 16 * 16]),
+            ],
+        );
+        assert!(!ModelConfig::from_gguf(&explicit).unwrap().moe.unwrap().group_top2);
+    }
+
+    #[test]
     fn yarn_log_multiplier_sets_the_rotation_magnitude() {
         let ln = 16.0f32.ln();
         let plain = 1.0 + 0.1 * ln;
@@ -2406,6 +2669,38 @@ mod tests {
             let got = tables.cos[0].hypot(tables.sin[0]);
             assert!((got - want).abs() < 1e-6, "m {m:?}, factor {explicit:?}, extrapolation {extrapolation:?}: {got}, want {want}");
         }
+    }
+
+    #[test]
+    fn yarn_truncate_follows_the_writer_when_the_file_names_it() {
+        // llama.cpp's rope op truncates the YaRN correction dims to integers and its graph
+        // never reads the file's yarn_truncate key, so a file carrying that writer's marks
+        // truncates even when the key says false. A file without the marks keeps its flag.
+        let emb = vec![0.0f32; 32 * 16];
+        let meta = |marks: bool| {
+            let mut m = base_meta("llama");
+            if marks {
+                m.push(("general.quantization_version".into(), Meta::U32(2)));
+            }
+            m.extend([
+                ("llama.rope.dimension_count".into(), Meta::U32(16)),
+                ("llama.rope.freq_base".into(), Meta::F32(150_000.0)),
+                ("llama.rope.scaling.type".into(), Meta::Str("yarn".into())),
+                ("llama.rope.scaling.factor".into(), Meta::F32(4.0)),
+                ("llama.rope.scaling.original_context_length".into(), Meta::U32(64)),
+                ("llama.rope.scaling.yarn_truncate".into(), Meta::Bool(false)),
+            ]);
+            m
+        };
+        let truncate_of = |marks: bool| {
+            let mapped = write_test_gguf(meta(marks), vec![f32_tensor("token_embd.weight", vec![32, 16], &emb)]);
+            match ModelConfig::from_gguf(&mapped).unwrap().rope.scaling {
+                RopeScaling::Yarn { truncate, .. } => truncate,
+                _ => panic!("expected yarn scaling"),
+            }
+        };
+        assert!(truncate_of(true));
+        assert!(!truncate_of(false));
     }
 
     #[test]

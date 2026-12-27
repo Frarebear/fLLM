@@ -50,9 +50,53 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let tokenizer = TokenizerBundle::from_gguf(model.mapping())?;
     let text = input["text"].as_str().unwrap_or("hello");
+    // FLLM_VERIFY_UNREAD=1 lists the tensors and <arch>.* metadata keys of the file that no load
+    // path touched (the coverage audit; keys read through a borrowed map may be over-reported,
+    // tensors are exact)
+    let unread = (!std::env::var_os("FLLM_VERIFY_UNREAD").is_none()).then(|| {
+        let index = model.mapping().index();
+        let (touched_tensors, touched_keys): (Vec<String>, Vec<String>) = model.mapping().touched();
+        let mut tensors: Vec<String> = index
+            .tensors
+            .iter()
+            .map(|t| t.name.clone())
+            .filter(|name| !touched_tensors.contains(name))
+            .collect();
+        tensors.sort();
+        tensors.dedup();
+        let arch = index
+            .metadata
+            .get("general.architecture")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let prefix = format!("{arch}.");
+        let mut keys: Vec<_> = index
+            .metadata
+            .keys()
+            .filter(|k| k.starts_with(&prefix) && !touched_keys.iter().any(|t| t == *k))
+            .cloned()
+            .collect();
+        keys.sort();
+        // a viewed (alias-renamed) file reports views under another architecture name; list those too
+        let mut extra: Vec<String> = index
+            .metadata
+            .keys()
+            .filter(|k| {
+                !k.starts_with(&prefix)
+                    && !k.starts_with("tokenizer.")
+                    && !k.starts_with("general.")
+                    && !k.starts_with("GGUF.")
+                    && !touched_keys.iter().any(|t| t == *k)
+            })
+            .cloned()
+            .collect();
+        extra.sort();
+        json!({ "tensors": tensors, "keys": keys, "other_keys": extra })
+    });
     println!(
         "{}",
-        json!({"logits":logits,"encoded":tokenizer.encode(text)?,"vocab_size":model.vocab_size()})
+        json!({"logits":logits,"encoded":tokenizer.encode(text)?,"vocab_size":model.vocab_size(),"unread":unread})
     );
     Ok(())
 }

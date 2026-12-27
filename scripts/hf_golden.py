@@ -43,8 +43,8 @@ if not hasattr(DynamicCache, "to_legacy_cache"):
     DynamicCache.to_legacy_cache = lambda self: ()
 
 
-TOKENS = int(__import__("os").environ.get("TOKENS", "12"))
-SPECIALS = ["<unk>", "<s>", "</s>", "<pad>", "<|im_start|>", "<|im_end|>"]
+TOKENS = int(__import__("os").environ.get("TOKENS", "40"))
+SPECIALS = ["<unk>", "<s>", "</s>", "<pad>", "<|im_start|>", "<|im_end|>", "[gMASK]", "<|endoftext|>", "<|user|>", "<|observation|>"]
 # Fixtures for aliased architectures are built with the closest native config; the
 # saved config.json is then rewritten to the real model_type / config keys.
 CONFIG_PATCH = {
@@ -76,6 +76,16 @@ CONFIG_PATCH = {
     },
     "qwen4_moe": {"model_type": "qwen4_moe_text"},
     "qwen4": {"model_type": "qwen4_text", "set": {"num_experts": 0}},
+    # llama.cpp's Command-R converter reads rotary_pct from the saved config (real Cohere configs carry it)
+    "cohere2": {"set": {"rotary_pct": 0.25}},
+    # llama.cpp's GPT-2 converter reads n_ctx
+    "gpt2": {"set": {"n_ctx": 256}},
+    # llama.cpp's Phi2 converter hardcodes feed_forward_length = 4 * hidden_size, which
+    # is also the released Phi-2 config's ffn_dim; the fixture builds with that ratio
+    # (see the phi lambda), so the saved config needs no patch for it
+    # llama.cpp's Phi3 loader requires <s> to be marked EOG; its converter takes the EOG
+    # ids from the tokenizer's eos ids, so keep bos/eos on the fixture's special slots
+    "phi3": {"set": {"bos_token_id": 1, "eos_token_id": 2}},
 }
 CORPUS = [
     "The quick brown fox jumps over the lazy dog.",
@@ -84,6 +94,69 @@ CORPUS = [
     "fLLM runs language models in pure Rust, on CPU and GPU.",
     "Zahlen: 0123456789 und Sonderzeichen: !?;:,.-_()[]{}",
 ] * 8
+
+
+def write_sentencepiece_model(out: Path, tok: Tokenizer) -> None:
+    """Write `tokenizer.model` with the fixture vocabulary as SentencePiece pieces (ids unchanged).
+
+    llama.cpp's Gemma/Ernie/Phi-3 converters read pieces from this file; the fixture tokenizer is
+    byte-level BPE, so each token's decoded text becomes a piece with spaces as U+2581. Duplicate
+    texts (byte-alphabet collisions) become UNUSED pieces; the 256 byte pieces are appended.
+    """
+    from sentencepiece import sentencepiece_model_pb2 as pb
+
+    vocab = tok.get_vocab()
+    inv = {i: t for t, i in vocab.items()}
+    n = max(inv) + 1
+    # byte-level alphabet: char -> byte value, so single-char pieces become SPM byte pieces
+    # (sentencepiece requires all 256 when byte_fallback is on). GPT-2's bytes_to_unicode order:
+    bs = list(range(ord("!"), ord("~") + 1)) + list(range(ord("¡"), ord("¬") + 1)) + list(range(ord("®"), ord("ÿ") + 1))
+    cs = bs[:]
+    extra = 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + extra)
+            extra += 1
+    byte_of = {chr(c): b for b, c in zip(bs, cs)}
+    m = pb.ModelProto()
+    m.trainer_spec.model_type = pb.TrainerSpec.BPE
+    m.trainer_spec.byte_fallback = True
+    m.trainer_spec.unk_id = 0
+    m.trainer_spec.bos_id = 1
+    m.trainer_spec.eos_id = 2
+    m.trainer_spec.pad_id = 3
+    seen = set()
+    for i in range(n):
+        piece = m.pieces.add()
+        piece.score = -float(i + 1)
+        if len(inv[i]) == 1 and inv[i] in byte_of:
+            # single byte-level char: an SPM byte piece (its decoded text is not faithful for >= 0x80)
+            piece.piece = f"<0x{byte_of[inv[i]]:02X}>"
+            piece.type = pb.ModelProto.SentencePiece.BYTE
+            continue
+        text = tok.decode([i])
+        piece_text = text.replace(" ", "▁") if text else inv[i]
+        if piece_text in seen:
+            # sentencepiece refuses duplicate piece strings; an unused dummy keeps the id aligned
+            piece.piece = f"<unused{i}>"
+            piece.type = pb.ModelProto.SentencePiece.UNUSED
+            continue
+        seen.add(piece_text)
+        piece.piece = piece_text
+        if inv[i].startswith("<0x"):
+            piece.type = pb.ModelProto.SentencePiece.BYTE
+        elif inv[i].startswith("<"):
+            piece.type = pb.ModelProto.SentencePiece.USER_DEFINED
+        else:
+            piece.type = pb.ModelProto.SentencePiece.NORMAL
+    # the byte-level alphabet already covers all 256 bytes as pieces; appending SPM byte pieces
+    # would grow the piece list past the config vocabulary, which the converters index strictly
+    (out / "tokenizer.model").write_bytes(m.SerializeToString())
+
+
+# architectures whose llama.cpp converter reads the SentencePiece `tokenizer.model`
+SPM_TOKENIZER_ARCHS = {"gemma", "gemma2", "ernie4_5", "phi3"}
 
 
 def make_tokenizer(out: Path, vocab: int) -> Tokenizer:
@@ -281,9 +354,9 @@ def config_for(arch: str, vocab: int):
     cfg = {
         "dbrx": dbrx_config,
         "lfm2_moe": lambda: T.Lfm2MoeConfig(
-            **{**common, "num_hidden_layers": 4}, **dense, norm_eps=1e-5,
+            **{**common, "num_hidden_layers": 4}, **{**dense, "tie_word_embeddings": True}, norm_eps=1e-5,
             layer_types=["conv", "full_attention", "conv", "full_attention"],
-            conv_L_cache=4, conv_bias=True, num_dense_layers=1,
+            conv_L_cache=4, conv_bias=False, num_dense_layers=1,
             num_experts=4, num_experts_per_tok=2, moe_intermediate_size=48,
             use_expert_bias=True, norm_topk_prob=True, routed_scaling_factor=1.7,
             rope_parameters={"rope_type": "default", "rope_theta": 10000.0},
@@ -291,7 +364,7 @@ def config_for(arch: str, vocab: int):
         "lfm2": lambda: T.Lfm2Config(
             **{**common, "num_hidden_layers": 4}, **dense, norm_eps=1e-5,
             layer_types=["conv", "full_attention", "conv", "full_attention"],
-            conv_L_cache=3, conv_bias=True, block_auto_adjust_ff_dim=True,
+            conv_L_cache=3, conv_bias=False, block_auto_adjust_ff_dim=True,
             block_multiple_of=16, block_ffn_dim_multiplier=1.25,
             rope_parameters={"rope_type": "default", "rope_theta": 10000.0},
         ),
@@ -405,7 +478,7 @@ def config_for(arch: str, vocab: int):
             num_experts=4, num_experts_per_tok=2, moe_intermediate_size=48, norm_topk_prob=True,
         ),
         "olmoe": lambda: T.OlmoeConfig(
-            **common, **dense, rms_norm_eps=1e-5, rope_theta=10000.0, num_experts=4,
+            **common, **{**dense, "num_key_value_heads": 4}, rms_norm_eps=1e-5, rope_theta=10000.0, num_experts=4,
             num_experts_per_tok=2, norm_topk_prob=False,
         ),
         "phi3": lambda: T.Phi3Config(**common, **dense, rms_norm_eps=1e-5, rope_theta=10000.0),
@@ -434,7 +507,7 @@ def config_for(arch: str, vocab: int):
             **common, num_attention_heads=4, num_key_value_heads=4, intermediate_size=128,
             moe_intermediate_size=32, n_routed_experts=4, num_experts_per_tok=2, n_group=2,
             topk_group=1, topk_method="group_limited_greedy", first_k_dense_replace=1,
-            n_shared_experts=2, kv_lora_rank=16, q_lora_rank=None, qk_rope_head_dim=8,
+            n_shared_experts=2, kv_lora_rank=16, q_lora_rank=24, qk_rope_head_dim=8,
             qk_nope_head_dim=16, v_head_dim=16, routed_scaling_factor=1.5, norm_topk_prob=False,
             rms_norm_eps=1e-6,
         ),
@@ -463,8 +536,10 @@ def config_for(arch: str, vocab: int):
             **common, **dense, head_dim=16, rms_norm_eps=1e-6, attention_bias=True,
             attention_out_bias=False,
         ),
+        # four layers with the every-fourth-layer pattern: llama.cpp hardcodes that pattern for SmolLM3,
+        # so the tiny model must use it too or the two references disagree about which layers rotate
         "smollm3": lambda: T.SmolLM3Config(
-            **common, **dense, rms_norm_eps=1e-6, no_rope_layers=[1, 0, 1],
+            **{k: v for k, v in common.items() if k != "num_hidden_layers"}, **{"num_hidden_layers": 4}, **dense, rms_norm_eps=1e-6, no_rope_layers=[1, 1, 1, 0],
         ),
         "arcee": lambda: T.ArceeConfig(**common, **dense, rms_norm_eps=1e-5),
         "ernie4_5": lambda: T.Ernie4_5Config(**common, **dense, head_dim=16, rms_norm_eps=1e-5),
@@ -502,13 +577,13 @@ def config_for(arch: str, vocab: int):
             **common, num_attention_heads=4, num_key_value_heads=2, intermediate_size=128,
             head_dim=16, moe_intermediate_size=32, n_routed_experts=8, num_experts_per_tok=2,
             n_group=2, topk_group=1, first_k_dense_replace=1, n_shared_experts=1,
-            routed_scaling_factor=1.8, norm_topk_prob=True, rms_norm_eps=1e-6, sliding_window=5,
+            routed_scaling_factor=1.8, norm_topk_prob=True, rms_norm_eps=1e-6, sliding_window=5, attention_bias=False,
             layer_types=["full_attention", "sliding_attention", "full_attention"],
         ),
         "minimax_m2": lambda: T.MiniMaxM2Config(
             **common, num_attention_heads=4, num_key_value_heads=2, intermediate_size=64,
             head_dim=16, num_local_experts=8, num_experts_per_tok=2, rms_norm_eps=1e-6,
-            rotary_dim=8,
+            rotary_dim=8, score_function="sigmoid",
         ),
         "ernie4_5_moe": lambda: T.Ernie4_5_MoeConfig(
             **common, num_attention_heads=4, num_key_value_heads=2, intermediate_size=128,
@@ -815,7 +890,7 @@ def config_for(arch: str, vocab: int):
         "llama4": lambda: T.Llama4TextConfig(
             **common, num_attention_heads=4, num_key_value_heads=2, head_dim=16,
             intermediate_size=32, intermediate_size_mlp=96, num_local_experts=4,
-            num_experts_per_tok=1, moe_layers=[1, 2], no_rope_layer_interval=2,
+            num_experts_per_tok=1, moe_layers=[1, 2], no_rope_layer_interval=1,
             attention_chunk_size=5, attn_temperature_tuning=True, floor_scale=4, attn_scale=0.3,
             use_qk_norm=True, rms_norm_eps=1e-5, rope_parameters={"rope_type": "default", "rope_theta": 50000.0},
         ),
@@ -874,8 +949,12 @@ def config_for(arch: str, vocab: int):
             attn_config={"alibi": True, "clip_qkv": 3.0, "alibi_bias_max": 8, "attn_impl": "torch"},
         ),
         "phi": lambda: T.PhiConfig(
-            **common, **dense, rms_norm_eps=1e-5, layer_norm_eps=1e-5, partial_rotary_factor=0.5,
+            **common, **{**dense, "num_key_value_heads": 4, "intermediate_size": 256}, rms_norm_eps=1e-5, layer_norm_eps=1e-5, partial_rotary_factor=0.5,
             qk_layernorm=False, hidden_act="gelu_new",
+            # llama.cpp's Phi2 converter hardcodes feed_forward_length = 4 * hidden_size
+            # (llcpp conversion/phi.py Phi2Model.set_gguf_parameters), the released Phi-2
+            # ratio; give the fixture that ratio so its file loads there (fc1 is 4*hidden).
+            ffn_dim=256,
         ),
         "stablelm": lambda: T.StableLmConfig(
             **common, **dense, layer_norm_eps=1e-5, partial_rotary_factor=0.25, use_qkv_bias=True,
@@ -1771,6 +1850,9 @@ def build(arch: str, out: Path, vocab: int = 320, seed: int = 1234) -> dict:
         # saved as LongCat-Flash so that the expert weights are written one tensor per expert; the configuration gets its own type back below
         model.config.model_type = "longcat_flash"
     model.save_pretrained(out, safe_serialization=True)
+    if arch == "nemotron_h":
+        pass  # the dense `mlp` block stays: llama.cpp's converter maps its tensors and its
+        # loader counts every block, so the fixture must keep the released pattern
     if arch == "longcat_flash_lite":
         # the fused expert tensors of transformers 5 become one gate / up / down tensor per expert, the layout of the released checkpoints
         from safetensors.torch import load_file, save_file
@@ -1791,15 +1873,42 @@ def build(arch: str, out: Path, vocab: int = 320, seed: int = 1234) -> dict:
             else:
                 split[key] = value
         save_file(split, str(out / "model.safetensors"))
+    if arch in ("lfm2", "lfm2moe", "lfm2_moe"):
+        # transformers saves the depthwise convolution as [channels, 1, kernel]; llama.cpp's
+        # LFM2 converter squeezes dimension 1 for every `conv.conv` tensor, bias included,
+        # which needs the released checkpoint's [channels, kernel] weight and 1-D bias.
+        # Save it that way (values unchanged).
+        from safetensors.torch import load_file, save_file
+
+        tensors = load_file(str(out / "model.safetensors"))
+        for key, value in list(tensors.items()):
+            if key.endswith("conv.conv.weight") and value.ndim == 3:
+                tensors[key] = value.reshape(value.shape[0], value.shape[2]).contiguous()
+            elif key.endswith("conv.conv.bias") and value.ndim == 1:
+                # the released checkpoint stores the bias with a size-1 second dimension,
+                # which the same squeeze turns back into the 1-D bias the GGUF carries
+                tensors[key] = value.reshape(value.shape[0], 1).contiguous()
+        save_file(tensors, str(out / "model.safetensors"))
     patch = CONFIG_PATCH.get(arch)
     if patch:
         cfg_path = out / "config.json"
         data = json.loads(cfg_path.read_text())
-        data["model_type"] = patch["model_type"]
+        if "model_type" in patch:
+            data["model_type"] = patch["model_type"]
         for key in patch.get("pop", ()):
             data.pop(key, None)
         data.update(patch.get("set", {}))
         cfg_path.write_text(json.dumps(data, indent=2) + "\n")
+    # llama.cpp's converters of the SentencePiece families (Gemma 1/2, Ernie, Phi-3) and of GLM
+    # read a `tokenizer.model` / added special tokens that a byte-level BPE fixture does not carry;
+    # synthesize both from the fixture vocabulary (ids stay aligned with the embedding rows)
+    if arch in SPM_TOKENIZER_ARCHS:
+        write_sentencepiece_model(out, tok)
+    if arch in ("glm", "glm4", "glm4_moe", "glm4_moe_lite"):
+        # The GLM converters look up [gMASK], <|endoftext|>, <|user|> and <|observation|> in
+        # the added vocabulary. The fixture carries all four as trained specials (ids 6..9 in
+        # `special_tokens` order), so nothing is renamed here; the pad slot keeps <pad>.
+        pass
     g = torch.Generator().manual_seed(seed + 1)
     ids = torch.randint(4, vocab, (1, TOKENS), generator=g)
     margins: list[float] = []

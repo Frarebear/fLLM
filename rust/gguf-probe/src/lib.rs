@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 #[derive(Debug)]
 struct Cursor<'a> {
     data: &'a [u8],
@@ -631,6 +631,8 @@ pub struct MappedGguf {
     paths: Vec<std::path::PathBuf>,
     /// Address of each mapping in `paths`, in the same order (for `tensor_file`).
     mapping_ptrs: Vec<usize>,
+    /// Touched tensor names and metadata keys since this view was shared (audit only; see `touched`).
+    touched: Arc<Mutex<(HashSet<String>, HashSet<String>)>>,
 }
 
 impl MappedGguf {
@@ -665,6 +667,7 @@ impl MappedGguf {
             extra_mappings,
             paths: self.paths.clone(),
             mapping_ptrs: self.mapping_ptrs.clone(),
+            touched: Arc::clone(&self.touched),
         })
     }
     /// A tensor-name view with extra names for row ranges of two-dimensional tensors. Entries are
@@ -702,7 +705,7 @@ impl MappedGguf {
             index.tensors.push(info);
             extra_mappings.insert(alias.clone(), Arc::clone(self.extra_mappings.get(source).unwrap_or(&self.mapping)));
         }
-        Ok(Self { mapping: Arc::clone(&self.mapping), index, extra_mappings, paths: self.paths.clone(), mapping_ptrs: self.mapping_ptrs.clone() })
+        Ok(Self { mapping: Arc::clone(&self.mapping), index, extra_mappings, paths: self.paths.clone(), mapping_ptrs: self.mapping_ptrs.clone(), touched: Arc::clone(&self.touched) })
     }
     /// A view in which tensors carry other names. Entries are `(existing_name, new_name)`; the old name is gone, so that it
     /// cannot be taken for a tensor of another role.
@@ -724,6 +727,7 @@ impl MappedGguf {
             mapping: Arc::clone(&self.mapping),
             paths: self.paths.clone(),
             mapping_ptrs: self.mapping_ptrs.clone(),
+            touched: Arc::clone(&self.touched),
             index,
             extra_mappings: self.extra_mappings.clone(),
         }
@@ -746,6 +750,7 @@ impl MappedGguf {
             mapping: Arc::clone(&self.mapping),
             paths: self.paths.clone(),
             mapping_ptrs: self.mapping_ptrs.clone(),
+            touched: Arc::clone(&self.touched),
             index,
             extra_mappings: self.extra_mappings.clone(),
         }
@@ -759,6 +764,7 @@ impl MappedGguf {
             mapping: Arc::clone(&self.mapping),
             paths: self.paths.clone(),
             mapping_ptrs: self.mapping_ptrs.clone(),
+            touched: Arc::clone(&self.touched),
             index,
             extra_mappings: self.extra_mappings.clone(),
         }
@@ -888,6 +894,7 @@ impl MappedGguf {
             extra_mappings,
             paths: Vec::new(),
             mapping_ptrs: Vec::new(),
+            touched: Arc::new(Mutex::new((HashSet::new(), HashSet::new()))),
         })
     }
 
@@ -904,6 +911,7 @@ impl MappedGguf {
             index,
             extra_mappings: HashMap::new(),
             paths: vec![path],
+            touched: Arc::new(Mutex::new((HashSet::new(), HashSet::new()))),
         })
     }
 
@@ -941,8 +949,41 @@ impl MappedGguf {
         Some((self.paths.get(at)?, tensor.data_offset))
     }
 
+    fn note_tensor(&self, name: &str) {
+        if let Ok(mut both) = self.touched.lock() {
+            both.0.insert(name.to_owned());
+        }
+    }
+
+    fn note_key(&self, key: &str) {
+        if let Ok(mut both) = self.touched.lock() {
+            both.1.insert(key.to_owned());
+        }
+    }
+
+    /// Names of tensors and metadata keys read through this view since it was shared.
+    /// Used by the coverage audit to list what a file carries that the loader never touched.
+    pub fn touched(&self) -> (Vec<String>, Vec<String>) {
+        match self.touched.lock() {
+            Ok(both) => {
+                let (mut tensors, mut keys) = (both.0.iter().cloned().collect::<Vec<_>>(), both.1.iter().cloned().collect::<Vec<_>>());
+                tensors.sort();
+                keys.sort();
+                (tensors, keys)
+            }
+            Err(_) => (Vec::new(), Vec::new()),
+        }
+    }
+
+    /// Read one metadata key, noting the touch. Same result as `index().metadata.get(key)`.
+    pub fn meta_get<'a>(&'a self, key: &str) -> Option<&'a Value> {
+        self.note_key(key);
+        self.index.metadata.get(key)
+    }
+
     /// Return the on-disk bytes for a named tensor without copying them.
     pub fn tensor_bytes(&self, name: &str) -> Result<&[u8], String> {
+        self.note_tensor(name);
         let tensor = self
             .index
             .tensors
@@ -954,6 +995,7 @@ impl MappedGguf {
     }
     /// Shared, zero-copy tensor storage that keeps the read-only map alive.
     pub fn owned_tensor_bytes(&self, name: &str) -> Result<TensorBytes, String> {
+        self.note_tensor(name);
         let tensor = self
             .index
             .tensors
@@ -1131,6 +1173,7 @@ mod tests {
             extra_mappings: HashMap::new(),
             paths: Vec::new(),
             mapping_ptrs: Vec::new(),
+            touched: Arc::new(Mutex::new((HashSet::new(), HashSet::new()))),
         };
         let owned = mapped.owned_tensor_bytes("weight").unwrap();
         assert_eq!(
@@ -1208,7 +1251,7 @@ mod tests {
         let parsed = parse(&bytes).unwrap();
         let mut anonymous = MmapOptions::new().len(bytes.len()).map_anon().unwrap();
         anonymous.copy_from_slice(&bytes);
-        let mapped = MappedGguf { mapping: Arc::new(anonymous.make_read_only().unwrap()), index: parsed, extra_mappings: HashMap::new(), paths: Vec::new(), mapping_ptrs: Vec::new() };
+        let mapped = MappedGguf { mapping: Arc::new(anonymous.make_read_only().unwrap()), index: parsed, extra_mappings: HashMap::new(), paths: Vec::new(), mapping_ptrs: Vec::new(), touched: Arc::new(Mutex::new((HashSet::new(), HashSet::new()))) };
         let view = mapped
             .with_row_slices(&[("a.weight".into(), "fused.weight".into(), 0, 2), ("b.weight".into(), "fused.weight".into(), 2, 3)])
             .unwrap();
@@ -1245,7 +1288,7 @@ mod tests {
         let parsed = parse(&bytes).unwrap();
         let mut anonymous = MmapOptions::new().len(bytes.len()).map_anon().unwrap();
         anonymous.copy_from_slice(&bytes);
-        let mapped = MappedGguf { mapping: Arc::new(anonymous.make_read_only().unwrap()), index: parsed, extra_mappings: HashMap::new(), paths: Vec::new(), mapping_ptrs: Vec::new() };
+        let mapped = MappedGguf { mapping: Arc::new(anonymous.make_read_only().unwrap()), index: parsed, extra_mappings: HashMap::new(), paths: Vec::new(), mapping_ptrs: Vec::new(), touched: Arc::new(Mutex::new((HashSet::new(), HashSet::new()))) };
         let view = mapped.with_architecture_alias("exaone", "llama");
         let meta = &view.index().metadata;
         assert_eq!(meta["general.architecture"], "llama");

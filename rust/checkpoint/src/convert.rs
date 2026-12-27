@@ -539,8 +539,14 @@ pub fn prepare_checkpoint(
             }
         }
         if matches!(arch, "lfm2" | "lfm2moe") && t.name.ends_with(".conv.conv.weight") {
-            let expected = vec![hidden, 1, num(&cfg, "conv_L_cache", Some(3))?];
-            if t.shape != expected {
+            // transformers saves [channels, 1, kernel]; released checkpoints (and the files
+            // llama.cpp's converter accepts) store the same values as [channels, kernel]
+            let expected = vec![
+                hidden,
+                1,
+                num(&cfg, "conv_L_cache", Some(3))?,
+            ];
+            if t.shape != expected && t.shape != vec![hidden, num(&cfg, "conv_L_cache", Some(3))?] {
                 return Err(format!(
                     "LFM2 tensor {} has shape {:?}, expected {:?}",
                     t.name, t.shape, expected

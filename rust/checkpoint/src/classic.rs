@@ -33,13 +33,15 @@ fn first(v: &Value, keys: &[&str]) -> Option<u64> {
     keys.iter().find_map(|k| num(v, k))
 }
 
-/// ALiBi slopes for `heads` heads (the BLOOM / MPT recipe with a maximum bias of 8).
-fn alibi_slopes(heads: usize) -> Vec<f32> {
-    let closest = 1usize << (usize::BITS - 1 - heads.leading_zeros());
-    let base = 2f64.powf(-(8.0 / closest as f64));
+/// ALiBi slopes for `heads` heads (the BLOOM / MPT recipe; both use a maximum bias of 8): a geometric
+/// sequence over the largest power of two that is not above the head count, then every other step of
+/// the next finer one for the heads that remain (BLOOM-176B has 112).
+pub fn alibi_slopes(heads: usize, max_bias: f64) -> Vec<f32> {
+    let closest = 1usize << heads.max(1).ilog2();
+    let base = 2f64.powf(-(max_bias / closest as f64));
     let mut slopes: Vec<f32> = (1..=closest).map(|i| base.powi(i as i32) as f32).collect();
     if closest != heads {
-        let extra = 2f64.powf(-(8.0 / (2 * closest) as f64));
+        let extra = 2f64.powf(-(max_bias / (2 * closest) as f64));
         let remaining = (heads - closest).min(closest);
         slopes.extend((0..remaining).map(|i| extra.powi(2 * i as i32 + 1) as f32));
     }
@@ -258,7 +260,7 @@ pub(crate) fn plan_for(raw: &str, cfg: &Value) -> Result<Option<Plan>, String> {
         meta.push((
             format!("{arch}.attention.alibi_slopes"),
             Meta::F32s({
-                let mut slopes = alibi_slopes(heads as usize);
+                let mut slopes = alibi_slopes(heads as usize, 8.0);
                 if raw == "falcon" {
                     // Falcon adds the bias before the 1/sqrt(d) scaling of the scores
                     let inv = 1.0 / (head_dim as f32).sqrt();

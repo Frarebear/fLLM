@@ -489,3 +489,52 @@ GGUFs (Nemotron 3 Nano), and Qwen3.8 27B GGUF checks.
   independent reference program; no llama.cpp code is part of fLLM.
 * `scripts/verify_generation.py` reports a 1-of-4 text mismatch for both `nemotron_h` and the new latent variant
   (random models, near ties); it predates this work.
+
+## llama.cpp-converter files: the permanent check
+
+On files written by llama.cpp's own converter, the reference is llama.cpp itself: fLLM must reproduce
+llama.cpp's logits on that file. `rust/engine/tests/llama_cpp_fixtures.rs` checks this in CI against the
+tiny fixtures in `rust/engine/tests/fixtures/llama-cpp/` (one per loader layout: llama, qwen3, qwen3moe,
+smollm3, olmo, bloom, falcon, ministral3, mamba2, gpt-oss, deepseek2 and dbrx), comparing the full logit
+row by token id at `1e-4`, for the prompt pass and for token-by-token decoding. The expected rows in
+`llama-logits.json` are llama.cpp's logits (F32 KV cache, flash attention off) for two fixed prompts
+per fixture.
+
+The wider audit behind the fixtures (`scripts/gguf_audit.py`, prompt lengths 1, 2, 4, 12 and 40, batch
+and token-by-token, by token id) measured the following on tiny random checkpoints. Rule 1 is fLLM on
+llama.cpp's file against llama.cpp on the same file; rule 2 is fLLM on this converter's file against
+transformers. Both must stay within `1e-4` unless the cause column names the operation.
+
+| Architecture (GGUF) | Rule 1 | Rule 2 | Cause where rule 1 exceeds 1e-4, or llama.cpp vs transformers |
+| --- | --- | --- | --- |
+| llama, qwen2, qwen3, qwen3moe, mistral, ministral3, granite, granitemoe, stablelm, exaone4, ernie4_5, glm, glm4, glm4moe, apertus, arcee, bamba (granitehybrid), jais2, hunyuan-dense, mixtral, olmo, olmo2, olmo3, olmoe, qwen2moe, seed_oss, smollm3, xverse, nemotron, lfm2, cohere2, laguna, minimax-m2, gpt-oss, deepseek2, deepseek4-equivalent deepseek-v3 file | ≤ 3e-6 | ≤ 3e-6 | llama.cpp vs transformers is large for some of these (gpt-oss 0.08: its graph clamps SwiGLU at 7.0 where the reference model's limit is 2.0, and its rope truncates the YaRN correction dims by default; deepseek-v2/v3 0.3–1.2: its graph ranks expert groups by the sum of the two best scores where the reference model ranks by the best; laguna 3.7: its loader derives another sliding pattern than the file's; cohere2 0.08: its converter omits the sliding pattern its loader then derives). Each file follows its own writer's rule in fLLM, so both rules hold. |
+| qwen3_5, qwen3_5_moe | 1.5e-5 | 3e-5 | — |
+| bloom, starcoder2, gemma3 | 2e-5 … 5e-5 | ≤ 6e-6 | the F16 GELU table (below) |
+| gemma, gemma2 | 1.5e-4, 4.3e-4 | ≤ 6e-6 | llama.cpp's CPU GELU rounds through an F16 lookup table (`GGML_GELU_FP16`, ggml-cpu/vec.h). fLLM reproduces the table on llama.cpp's files (identical inputs agree to 3e-7), but a gate value landing within one F32 ULP of an F16 rounding boundary flips the entry by one F16 ULP (≈1e-3 in the activation), which no two GEMMs can agree on. Proven by exact numbers: llama.cpp's own gate/up values through the table match its geglu output to 3e-7, while the same row computed from the reference model's values differs by 6.9e-4 exactly at the boundary entry. |
+| falcon | 1.6e-4 | 1.3e-6 | same F16 GELU table boundary effect (llama.cpp's falcon graph runs the tanh-form GELU; the reference model uses erf) |
+| gpt2 | 2.2e-4 (token-by-token at 40 tokens; batch ≤ 1e-5) | 1.2e-6 | same F16 GELU table boundary effect |
+| phi | 1.0e-4 | 1.8e-6 | the F16 GELU table boundary effect (above); llama.cpp vs transformers 1.3e-3 is that same table against the reference model's erf GELU |
+| phi3 | 1.4e-6 | 1.5e-6 | — |
+| bailingmoe3 (Ling-3.2), nemochonk | passing in committed tests (see cause) | not measured | included through the committed tiny-fixture tests in `rust/engine/src/hybrid_tests.rs` (`bailingmoe3_text_matches_llama_cpp_on_the_tiny_fixture`, `bailingmoe3_sections_match_llama_cpp_on_the_tiny_fixture`, `nemochonk_matches_llama_cpp_on_the_tiny_fixture`): Ling-3.2 checks greedy ids plus sorted top-20 log-probabilities within 1e-3, and NemoChonk greedy ids plus top log-probability noise, against llama.cpp recordings in `rust/engine/testdata/`; no transformers fixture exists for either (no `nemochonk` class, no Ling-3.2 fixture builder entry), so rule 2 has no reference. llama.cpp's converter knows both (`conversion/bailingmoe3.py`, `conversion/nemochonk.py`). |
+| dots1, llama4, exaone-moe, nemotron_h | not measured | not measured | llama.cpp's converter writes a file its own loader refuses for the tiny shapes: dots1 writes `attention.key_length` 16 with 32-wide K rows (loader expects 64); llama4's file has no `ffn_gate_inp` for its first (dense) block; exaone-moe's loader requires `exaone-moe.expert_gating_func` (`src/models/exaone-moe.cpp:17`) which its converter never writes; nemotron_h's converter cannot map the dense `mlp` block's tensors (`Can not map tensor 'backbone.layers.4.mixer.A_log'`). Released checkpoints of these families do not hit the shape mismatches. |
+| baichuan, bitnet, cwm, diffllama, doge, ernie4_5_moe, flex_olmo, gpt_neo, gptj, helium, hunyuan-moe, hyperclovax, jamba, jetmoe, lfm2_moe, ministral, mpt, nanochat, olmo_hybrid, opt, persimmon, phimoe, recurrent_gemma, rwkv6, rwkv7, vaultgemma, xlstm, xverse_moe, zamba2, zaya | not measured | not measured | llama.cpp's converter has no class for the family (`Model <X> is not supported` from `convert_hf_to_gguf.py`), or the tiny fixture lacks a file it requires (ernie4_5_moe: `tokenizer.model`; jamba/zaya: Llama BPE tokenizer files; rwkv6/7: `rwkv_vocab_v20230424.txt`). The loader side is covered by the rotary table proofs in `rust/checkpoint/src/gguf_layout.rs`. |
+
+The F16 GELU table belongs to llama.cpp's CPU kernel only. Its GPU kernels compute the exact tanh form, and so does fLLM on a GPU,
+with the same merged and half-precision kernels for files of both writers.
+
+Regenerating the comparison is `scripts/gguf_audit.py` (needs a llama.cpp checkout and a Python with
+torch/transformers for the tiny checkpoints; set `GGUF_AUDIT_LLAMA_CPP`, `GGUF_AUDIT_HFVENV`,
+`GGUF_AUDIT_PROBE`, `GGUF_AUDIT_FLLM_BIN` and `GGUF_AUDIT_VERIFY` as documented in the script header):
+
+```
+python3 scripts/gguf_audit.py --archs llama qwen3 smollm3 ...
+```
+
+It rebuilds each tiny checkpoint with `scripts/hf_golden.py`, converts it with llama.cpp's
+`convert_hf_to_gguf.py --outtype f32` and with `fllm-rs convert`, and checks both rules at prompt
+lengths 1, 2, 4, 12 and 40: `fllm_on_llama` (fLLM on llama.cpp's file against llama.cpp) and
+`fllm_on_own_vs_tf` (fLLM on this converter's file against transformers). A difference between
+llama.cpp and transformers is reported with its cause, never used to change this converter. To
+re-record the CI fixtures after a deliberate fixture change, run the libllama probe
+(`llama_logits2 <file> 4 batch <ids...>`) on each fixture file and rewrite `llama-logits.json` with
+the last position's row per prompt.

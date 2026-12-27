@@ -715,6 +715,59 @@ async fn completions_accept_text_and_token_prompts() {
 }
 
 #[tokio::test]
+async fn completions_stream_echo_stop_and_logprobs_offsets_agree() {
+    let h = shared();
+    // the non-streamed greedy reference text
+    let plain = h
+        .post("/v1/completions", json!({"prompt": "abc", "max_tokens": 6, "temperature": 0, "ignore_eos": true}))
+        .await;
+    assert_eq!(plain.status, StatusCode::OK, "{}", plain.text());
+    let text = plain.json()["choices"][0]["text"].as_str().unwrap().to_owned();
+    assert_eq!(plain.json()["usage"]["completion_tokens"], 6);
+    // streaming delivers the same text in pieces (a SentencePiece answer keeps its leading
+    // space in a completion, so the concatenation must match the non-streamed text exactly)
+    let streamed = h
+        .post("/v1/completions", json!({"prompt": "abc", "max_tokens": 6, "temperature": 0, "ignore_eos": true, "stream": true}))
+        .await;
+    assert_eq!(streamed.status, StatusCode::OK, "{}", streamed.text());
+    let joined: String = streamed
+        .chunks()
+        .iter()
+        .filter_map(|c| c["choices"][0]["text"].as_str())
+        .collect();
+    assert_eq!(joined, text, "streamed pieces must reassemble the non-streamed text");
+    // echo prepends the prompt text and shifts the logprobs offsets by its character count
+    let echoed = h
+        .post("/v1/completions", json!({"prompt": "abc", "max_tokens": 6, "temperature": 0, "ignore_eos": true, "echo": true, "logprobs": 1}))
+        .await;
+    assert_eq!(echoed.status, StatusCode::OK, "{}", echoed.text());
+    let body = echoed.json();
+    let echoed_text = body["choices"][0]["text"].as_str().unwrap();
+    assert_eq!(echoed_text, format!("abc{text}"));
+    let lp = &body["choices"][0]["logprobs"];
+    let offsets: Vec<i64> = lp["text_offset"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+    assert_eq!(lp["tokens"].as_array().unwrap().len(), 6);
+    assert_eq!(offsets.len(), 6);
+    assert_eq!(offsets[0], 3, "first generated token starts after the echoed prompt");
+    assert!(offsets.windows(2).all(|w| w[0] <= w[1]), "offsets are non-decreasing: {offsets:?}");
+    assert!(*offsets.last().unwrap() < 3 + text.chars().count() as i64);
+    // without echo the first offset is 0
+    let plain_lp = h
+        .post("/v1/completions", json!({"prompt": "abc", "max_tokens": 6, "temperature": 0, "ignore_eos": true, "logprobs": 1}))
+        .await;
+    let lp = &plain_lp.json()["choices"][0]["logprobs"];
+    assert_eq!(lp["text_offset"][0], 0);
+    assert_eq!(lp["tokens"].as_array().unwrap().len(), 6);
+    // stop strings cut the completion at the match (the stop text itself is not emitted)
+    let stopped = h
+        .post("/v1/completions", json!({"prompt": "abc", "max_tokens": 4, "temperature": 0, "stop": ["!!"], "logit_bias": {"5": 100}}))
+        .await;
+    assert_eq!(stopped.status, StatusCode::OK, "{}", stopped.text());
+    assert_eq!(stopped.json()["choices"][0]["text"], "", "the generated \"!!!!\" stops at the first \"!!\", which is not emitted");
+    assert_eq!(stopped.json()["choices"][0]["finish_reason"], "stop");
+}
+
+#[tokio::test]
 async fn embeddings_return_vectors() {
     let h = shared();
     let reply = h.post("/v1/embeddings", json!({"model": "tiny", "input": ["a", "bc"]})).await;

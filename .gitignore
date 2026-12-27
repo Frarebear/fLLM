@@ -18,6 +18,8 @@ target/
 # tiny synthetic fixtures of the Qwen3-ASR parity and format tests
 !rust/engine/tests/fixtures/asr-parity/*.gguf
 !rust/engine/tests/fixtures/asr-parity/*.bin
+# tiny llama.cpp-converted fixtures of the GGUF parity test (llama_cpp_fixtures.rs)
+!rust/engine/tests/fixtures/llama-cpp/*.gguf
 *.bin
 !rust/engine/tests/fixtures/asr-parity/*.bin
 *.pt

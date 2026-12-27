@@ -144,10 +144,29 @@ impl ModelFacts {
                     .map(|(id, _)| tensor_type_name(id))
                     .unwrap_or_default()
             });
+        // the context key follows the name in the file; aliased names (llama.cpp writes `qwen3vl`,
+        // this program implements it as `qwen3`) are tried under their own spelling too
         let trained_context = metadata
             .get("general.architecture")
             .and_then(Value::as_str)
-            .and_then(|arch| metadata.get(&format!("{arch}.context_length")))
+            .and_then(|arch| {
+                metadata
+                    .get(&format!("{arch}.context_length"))
+                    .or_else(|| match arch {
+                        "qwen3vl" => metadata.get("qwen3.context_length"),
+                        "qwen3vlmoe" => metadata.get("qwen3moe.context_length"),
+                        "qwen2vl" => metadata.get("qwen2.context_length"),
+                        "exaone" => metadata.get("llama.context_length"),
+                        "phi2" => metadata.get("phi.context_length"),
+                        "ernie4_5-moe" => metadata.get("ernie4_5moe.context_length"),
+                        "deepseek32" | "glm-dsa" => metadata.get("deepseek2.context_length"),
+                        "bitnet-b1.58" => metadata.get("bitnet.context_length"),
+                        "lfm3" => metadata.get("lfm2.context_length"),
+                        "minicpm5_moe" => metadata.get("glm4moe.context_length"),
+                        "mimo2" => metadata.get("mimo_v2.context_length"),
+                        _ => None,
+                    })
+            })
             .and_then(Value::as_u64)
             .and_then(|v| usize::try_from(v).ok())
             .unwrap_or(0);

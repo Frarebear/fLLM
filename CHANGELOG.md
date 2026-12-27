@@ -106,6 +106,18 @@ behaviour between versions).
   `docs/speculative-decoding.md`.
 - **Recurrent-state checkpoints at better places, kept across a restart, and slot files.** A chat whose last message is edited now resumes at the last block boundary before it (the server passes it as a hint that never changes a result, computed only for models with recurrent layers), a long prompt also keeps spread checkpoints and one a chunk before its end, and eviction bounds each prompt's share of the budget (a quarter) before touching other chats' newest checkpoints. Checkpoints of unsalted requests join the KV disk tier through the spill thread (versioned file with a payload checksum, model identity inside, own budget `FLLM_STATE_DISK_BYTES`, headers only at startup); a gone, broken or foreign file falls back to a full read. `POST /slots/{id}?action=save|restore|erase` (llama.cpp shape, `--slot-save-path`, off without it) saves a slot prompt cache with its state; completion answers name their `id_slot` and an `id_slot` in the request pins the slot; salted prompts are refused by name. A slot is assigned at admission (the hinted `id_slot` when free, otherwise a free slot; a busy hinted slot waits behind the running request, as in llama.cpp), `id_slot` outside `0..max_seqs` is refused, and beam/cache answers name no slot; a lost or broken state file no longer loses a KV block, the spill queue is bounded in bytes with drops counted, a failed state write corrects the disk index at once, and a normal stop flushes the queued state writes (30 s limit, logged). Measured on LFM2-350M Q8_0 (release, CPU, three alternating rounds against origin/main): a short edited last message 0.14-0.23 s against 3.7-3.9 s, a long one (220 words) 0.79-1.02 s against 4.2-4.7 s (5248 against 2864 tokens skipped); a cold 6000-word prompt takes 22.7 s on both, so the extra checkpoint targets do not slow a prompt down; after a restart with a disk tier the same edited prompt skips 2384 tokens in 0.90 s.
 ### Fixed
+- **GGUF files written by llama.cpp's converter give llama.cpp's logits.** 44 text architectures were measured on tiny checkpoints
+  against llama.cpp (its file) and transformers (the file of `fllm-rs convert`), by token id over the full row, prompt pass and token
+  by token. 39 stay within 1e-4; Gemma, Gemma 2, Falcon, GPT-2 and Phi differ by up to 4.3e-4 through the F16 GELU table of llama.cpp's
+  CPU kernel. Repaired on the way, for files that leave the key out because llama.cpp's graph knows it: expert weights of Qwen3.5-MoE,
+  MiniMax-M2 and DBRX, the group ranking of DeepSeek-V2, the sliding pattern of Cohere2, Laguna and gpt-oss, the parallel residual of
+  Phi and Falcon, the norms of OLMo 1, OLMoE and Hunyuan, the trunk length of GLM-4-MoE, the ALiBi slopes of BLOOM and MPT (any head
+  count), YaRN of Ministral 3. Twelve converted fixtures check this in CI; [docs/model-coverage.md](docs/model-coverage.md) has the table
+  and names the families without a measurement.
+- **Mamba-2, Bamba and Granite hybrid:** the gated norm runs over the groups of the mixer, as in the reference. Files converted earlier
+  named one group; they are read correctly now and need no new conversion.
+- **`/v1/completions` keeps the leading space** of an answer from a SentencePiece model, whole and streamed, as llama.cpp and vLLM do.
+  Chat answers are unchanged.
 - **Decision models: several times faster, and `--threads` counts.** The passes over the whole prompt ran outside the thread pool of the
   model and took every core. They now stay inside `--threads`, long states use a new attention kernel (one softmax pass per block), and
   Granite-switch reads a shared state once per request. Against llama.cpp with the same threads long states are level or faster for most

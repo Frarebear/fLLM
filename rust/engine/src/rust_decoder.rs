@@ -1735,7 +1735,7 @@ fn device_post_norm_inplace(
 fn act_code(a: Activation) -> i32 {
     match a {
         Activation::Silu => 0,
-        Activation::GeluTanh => 1,
+        Activation::GeluTanh | Activation::GeluTanhTable => 1,
         Activation::GeluErf => 2,
         Activation::Relu => 3,
         Activation::ReluSquared => 4,
@@ -2522,6 +2522,11 @@ fn activate(activation: Activation, x: f32) -> f32 {
     match activation {
         Activation::Silu => x / (1.0 + (-x).exp()),
         Activation::GeluTanh => gelu_tanh(x),
+        Activation::GeluTanhTable => {
+            let mut v = [x];
+            crate::cpu_elementwise::gelu_tanh_table(&mut v);
+            v[0]
+        }
         Activation::GeluErf => gelu_erf(x),
         Activation::Relu => x.max(0.0),
         Activation::ReluSquared => x.max(0.0) * x.max(0.0),
@@ -3563,6 +3568,21 @@ impl RustDecoder {
                     <[f32; 4]>::try_from(data.as_slice())
                         .map_err(|_| "invalid xIELU parameters")?,
                 )
+            } else if cfg.arch == "apertus" {
+                // llama.cpp's Apertus files carry the xIELU parameters as per-layer `xielu.*` metadata
+                // arrays (raw, before this converter's softplus folding); fold them the same way
+                let param = |name: &str| -> Result<f32, String> {
+                    mapping
+                        .meta_get(&format!("xielu.{name}"))
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.get(i))
+                        .and_then(Value::as_f64)
+                        .map(|v| v as f32)
+                        .ok_or_else(|| format!("apertus: missing xielu.{name} for layer {i}"))
+                };
+                let softplus = |x: f32| if x > 20.0 { x } else { x.exp().ln_1p() };
+                let beta = param("beta")?;
+                Some([softplus(param("alpha_p")?), beta + softplus(param("alpha_n")?), beta, param("eps")?])
             } else {
                 None
             };
@@ -3570,6 +3590,14 @@ impl RustDecoder {
             // has no `ffn_norm`; Gemma-style models have both, and there it normalises the attention output instead.
             let mut ffn_norm = load_norm(mapping, &format!("{p}.ffn_norm"), hidden)?;
             let mut post_attn_norm = load_norm(mapping, &format!("{p}.post_attention_norm"), hidden)?;
+            if post_attn_norm.is_none() && cfg.arch == "dbrx" {
+                // llama.cpp names DBRX's norm after the attention addition `attn_output_norm`; it
+                // normalises the merged stream before the experts, which is the ffn_norm slot here.
+                // Files of this converter carry it as `ffn_norm` instead; keep whichever is present.
+                if let Some(norm) = load_norm(mapping, &format!("{p}.attn_output_norm"), hidden)? {
+                    ffn_norm = Some(norm);
+                }
+            }
             let post_ffn_norm = load_norm(mapping, &format!("{p}.post_ffw_norm"), hidden)?;
             let attn_res_gate = if has_tensor(mapping, &format!("{p}.attn_res_gate.weight")) {
                 Some(vector(mapping, &format!("{p}.attn_res_gate.weight"), hidden)?)
@@ -3584,6 +3612,10 @@ impl RustDecoder {
             if ffn_norm.is_none() && post_ffn_norm.is_none() && post_attn_norm.is_some() {
                 ffn_norm = post_attn_norm.take();
             }
+            // OLMo 1: parameter-free norms omitted by llama.cpp (see the attention norm below)
+            let ffn_norm = ffn_norm.or_else(|| {
+                (cfg.arch == "olmo").then(|| Norm { weight: vec![1.0; hidden], bias: None })
+            });
             let gemma_layer = gemma::load_layer(model, &cfg, &p)?;
             let indexer = match (&cfg.indexer, &cfg.mla) {
                 (Some(ic), Some(mc)) if mtp_prefix.is_none() && has_tensor(mapping, &format!("{p}.indexer.attn_k.weight")) => {
@@ -3690,7 +3722,11 @@ impl RustDecoder {
                 },
                 out,
                 ffn,
-                attn_norm: load_norm(mapping, &format!("{p}.attn_norm"), hidden)?,
+                attn_norm: load_norm(mapping, &format!("{p}.attn_norm"), hidden)?.or_else(|| {
+                    // OLMo 1's norms are parameter-free (`OlmoLayerNorm`): llama.cpp writes no tensor for
+                    // them, so the norm must still be applied with weight one instead of skipped
+                    (cfg.arch == "olmo").then(|| Norm { weight: vec![1.0; hidden], bias: None })
+                }),
                 ffn_norm,
                 post_attn_norm,
                 post_ffn_norm,
@@ -3828,8 +3864,10 @@ impl RustDecoder {
             head,
             final_norm: match load_norm(mapping, &final_norm_name, hidden)? {
                 Some(norm) => norm,
-                // Qwen3.8-Flash-Next has no output norm (its last hyper-connection mixer is one); llama.cpp files omit the tensor
-                None if cfg.qwen4.is_some() => Norm { weight: vec![1.0; hidden], bias: None },
+                // Qwen3.8-Flash-Next has no output norm (its last hyper-connection mixer is one); llama.cpp files omit the tensor.
+                // OLMo 1 is the same shape: its final norm is a parameter-free LayerNorm in the reference model
+                // (`OlmoLayerNorm` carries no weight), so neither writer stores a tensor for it.
+                None if cfg.qwen4.is_some() || cfg.arch == "olmo" => Norm { weight: vec![1.0; hidden], bias: None },
                 None => return Err("missing output_norm.weight".into()),
             },
             ple: gemma::load_global(model, &cfg)?,
@@ -6147,7 +6185,7 @@ impl RustDecoder {
         if layer.ffn_bias.is_some() && !(self.moa_device && self.cfg.moe.is_some()) {
             return Some("a bias behind the sum of the experts");
         }
-        let native = |a: Activation| matches!(a, Activation::Silu | Activation::GeluTanh) || arch_ok;
+        let native = |a: Activation| matches!(a.on_device(), Activation::Silu | Activation::GeluTanh) || arch_ok;
         // the clamped SwiGLU (Hy4, GLM-5-Next, Step-3.7) and SiTU (Kimi K3) need clamp kernels; earlier unclamped layers run natively
         if !clamp_ok
             && (cfg.situ.is_some() || cfg.moe.as_ref().is_some_and(|m| m.routed_clamp(layer_idx).is_some() || m.shared_clamp(layer_idx).is_some()))
@@ -6530,7 +6568,7 @@ impl RustDecoder {
             && self.zaya_experts_ok()
             && !std::env::var_os("FLLM_ZAYA_HOST").is_some();
         self.doge_device = self.kv_kind == 1
-            && matches!(self.cfg.activation, Activation::Silu | Activation::GeluTanh)
+            && matches!(self.cfg.activation.on_device(), Activation::Silu | Activation::GeluTanh)
             && self.cfg.doge.as_ref().is_some_and(|d| d.experts == 0 || ((d.experts as f64).sqrt().floor() as usize <= 128 && d.top_k <= 16))
             && backend.create_stream().is_ok_and(|s| s.supports_doge(self.stride * self.block_size))
             && !std::env::var_os("FLLM_DOGE_HOST").is_some();
@@ -7311,7 +7349,7 @@ impl RustDecoder {
                     .and_then(|slot| *slot)
                     .is_some_and(|(layers, first)| layers == self.layers.len() && i >= first && gpu_expert_slots(layers).is_none());
             let merged_gate_up = match &layer.ffn {
-                Ffn::Gated { gate, up, .. } if merge_on && !host_ffn && self.cfg.inkling.is_none() && matches!(self.cfg.activation, Activation::Silu | Activation::GeluTanh) && !matches!(self.dense_glu_mode(i), Some(GluMode::Clamped(_) | GluMode::SwigluOai(..))) => {
+                Ffn::Gated { gate, up, .. } if merge_on && !host_ffn && self.cfg.inkling.is_none() && matches!(self.cfg.activation.on_device(), Activation::Silu | Activation::GeluTanh) && !matches!(self.dense_glu_mode(i), Some(GluMode::Clamped(_) | GluMode::SwigluOai(..))) => {
                     upload_merged(&format!("blk.{i}.ffn_gate_up"), &[gate, up])?
                 }
                 _ => None,
@@ -10355,7 +10393,7 @@ impl RustDecoder {
                 if let Some((router, down, up)) = &dd.cdmoe {
                     let keys = (dc.experts as f64).sqrt().floor() as usize;
                     let mut routed = scratch.acquire(rows * hidden * 4).map_err(err)?;
-                    let act = u32::from(cfg.activation == Activation::GeluTanh);
+                    let act = u32::from(cfg.activation.on_device() == Activation::GeluTanh);
                     stream.doge_cdmoe(&mut routed, &ffn_normed, router, down, up, rows, hidden, keys, dc.top_k, dc.norm_topk, act).map_err(err)?;
                     stream.residual_add(&mut x_buf, &routed, 1.0).map_err(err)?;
                     scratch.recycle(routed);
@@ -10386,7 +10424,7 @@ impl RustDecoder {
                     // gate and up from one GEMM, the gated activation reads both blocks
                     let mut gu = scratch.acquire(rows * 2 * ff * 4).map_err(err)?;
                     stream.quantized_linear(&mut gu, &ffn_normed, &mg.weight, mg.weight.bias.as_ref()).map_err(err)?;
-                    if !stream.glu_merged(&mut act_buf, &gu, rows, ff, cfg.activation == Activation::GeluTanh).map_err(err)? {
+                    if !stream.glu_merged(&mut act_buf, &gu, rows, ff, cfg.activation.on_device() == Activation::GeluTanh).map_err(err)? {
                         return Err("the backend cannot apply the gated activation to a merged gate/up result".into());
                     }
                     scratch.recycle(gu);
@@ -10405,7 +10443,7 @@ impl RustDecoder {
                 };
                 if dense_clamped.is_none() && dense_oai.is_none()
                     && Self::half_out_weight(gate_w)
-                    && matches!(cfg.activation, Activation::Silu | Activation::GeluTanh)
+                    && matches!(cfg.activation.on_device(), Activation::Silu | Activation::GeluTanh)
                     && !crate::backend::env_flag_once!("FLLM_NO_F16_FFN")
                     && gate_w.bias.is_none()
                     && dev_layer.ffn_sub_norm.is_none()
@@ -10419,7 +10457,7 @@ impl RustDecoder {
                         return Err("the up projection did not leave half precision like the gate projection".into());
                     }
                     half_glu = stream
-                        .glu_f16(&mut act_buf, &gate_buf, &up_buf, cfg.activation == Activation::GeluTanh)
+                        .glu_f16(&mut act_buf, &gate_buf, &up_buf, cfg.activation.on_device() == Activation::GeluTanh)
                         .map_err(err)?;
                     if !half_glu {
                         return Err("the gated activation of half-precision gate and up projections failed".into());
@@ -10437,7 +10475,7 @@ impl RustDecoder {
                 } else if let Some((alpha, limit)) = dense_oai {
                     stream.swiglu_oai(&mut act_buf, &gate_buf, &up_buf, alpha, limit).map_err(err)?;
                 } else {
-                match cfg.activation {
+                match cfg.activation.on_device() {
                     Activation::GeluTanh => stream.geglu(&mut act_buf, &gate_buf, &up_buf).map_err(err)?,
                     Activation::Silu => stream.swiglu(&mut act_buf, &gate_buf, &up_buf).map_err(err)?,
                     _ => stream.activation_glu(&mut act_buf, &gate_buf, &up_buf, act).map_err(err)?,
@@ -10767,7 +10805,7 @@ impl RustDecoder {
                 let mut gated = scratch.acquire(rows * width * 4).map_err(err)?;
                 stream.quantized_linear(&mut gated, &x_buf, gate_w, gate_w.bias.as_ref()).map_err(err)?;
                 let mut act = scratch.acquire(rows * width * 4).map_err(err)?;
-                match cfg.activation {
+                match cfg.activation.on_device() {
                     Activation::GeluTanh => stream.geglu(&mut act, &gated, &input_buf).map_err(err)?,
                     Activation::Silu => stream.swiglu(&mut act, &gated, &input_buf).map_err(err)?,
                     other => stream.activation_glu(&mut act, &gated, &input_buf, act_code(other)).map_err(err)?,
@@ -13071,7 +13109,7 @@ impl RustDecoder {
         if let Some((alpha, limit)) = self.cfg.moe.as_ref().and_then(|m| m.swiglu_oai) {
             return Some(GluMode::SwigluOai(alpha, limit));
         }
-        match self.cfg.activation {
+        match self.cfg.activation.on_device() {
             Activation::Silu => Some(GluMode::Swiglu),
             Activation::GeluTanh => Some(GluMode::Geglu),
             other => Some(GluMode::Act(act_code(other))),
@@ -14110,9 +14148,16 @@ impl RustDecoder {
                     .map(|g| {
                         let mut group = selection[g * per..(g + 1) * per].to_vec();
                         group.sort_by(|a, b| b.total_cmp(a));
-                        // llama.cpp's build_moe_ffn ranks groups by the sum of their two best
-                        // selection scores (DeepSeek-V3 style), with or without a router bias
-                        let value = group.iter().take(2).sum();
+                        // Group ranking follows the file: llama.cpp's build_moe_ffn always
+                        // ranks by the sum of the two best selection scores, while the
+                        // reference model (DeepSeek-V2) ranks by the best score alone. Our
+                        // converter writes the explicit key; files of the other writer carry
+                        // the split/down-projection layout and keep the llama.cpp ranking.
+                        let value = if cfg.group_top2 || moe.bias.is_some() {
+                            group.iter().take(2).sum()
+                        } else {
+                            group[0]
+                        };
                         (g, value)
                     })
                     .collect();

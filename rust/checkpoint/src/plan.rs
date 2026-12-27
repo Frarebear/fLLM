@@ -885,8 +885,8 @@ impl Plan {
             u("ssm.state_size", get("state_size")?),
             u("ssm.time_step_rank", heads),
             u("ssm.group_count", num(cfg, "n_groups").unwrap_or(1)),
-            // transformers normalises over the whole inner width
-            u("ssm.norm_groups", 1),
+            // the gated RMS norm runs per group (`group_size = inner / n_groups` in the reference)
+            u("ssm.norm_groups", num(cfg, "n_groups").unwrap_or(1)),
             (
                 format!("{arch}.attention.layer_norm_rms_epsilon"),
                 Meta::F32(eps),
@@ -1492,7 +1492,7 @@ impl Plan {
             .or_else(|| num(cfg, "rotary_dim").map(|d| d as f64 / head_dim as f64))
             .or_else(|| (arch == "chatglm").then_some(0.5))
             .or_else(|| flt(cfg, "rotary_pct"))
-            .filter(|_| !mla); // MLA states its rotary width explicitly
+            .filter(|_| !mla && !matches!(arch, "cohere2" | "cohere2_moe")); // MLA states its rotary width explicitly; Cohere2 rotates the full head (its rotary_pct names the old checkpoint's partial width, which the reference model ignores)
         if let Some(p) = partial.filter(|p| (*p - 1.0).abs() > 1e-9) {
             let dims = (head_dim as f64 * p).round() as u64;
             u!("rope.dimension_count", dims);
@@ -1783,6 +1783,20 @@ impl Plan {
                     None => 1,
                 };
                 u!("expert_gating_func", gating);
+                if raw == "mistral4" {
+                    meta.push((format!("{arch}.expert_group_top2"), Meta::Bool(true)));
+                }
+                // DeepSeek-V2 ranks expert groups by their best score, V3/V3.2 by the sum of
+                // the two best; write the ranking this file asks for, so the engine does not
+                // have to infer it from the tensor layout.
+                match raw.as_str() {
+                    // deepseek (V2) keeps its best-score ranking; deepseek_v2 is the same family
+                    "deepseek" | "deepseek_v2" => meta.push((format!("{arch}.expert_group_top2"), Meta::Bool(false))),
+                    "deepseek_v3" | "deepseek_v32" => {
+                        meta.push((format!("{arch}.expert_group_top2"), Meta::Bool(true)))
+                    }
+                    _ => {}
+                }
                 if let Some(g) = num(cfg, "n_group").filter(|&g| g > 1) {
                     u!("expert_group_count", g);
                     u!(
@@ -1841,6 +1855,7 @@ impl Plan {
                         | "granitemoehybrid"
                         | "qwen3_5_moe"
                         | "qwen3_5_moe_text"
+                        | "qwen3_moe"
                         | "cohere2_moe"
                         | "xverse_moe"
                         | "xverse"
@@ -1876,7 +1891,8 @@ impl Plan {
             u!("ssm.group_count", get("mamba_n_groups"));
             u!("ssm.time_step_rank", get("mamba_n_heads"));
             u!("ssm.inner_size", get("mamba_expand") * hidden);
-            u!("ssm.norm_groups", 1);
+            // the gated RMS norm runs per group, as in the Mamba2 reference
+            u!("ssm.norm_groups", get("mamba_n_groups"));
             if let (Some(shared), "granitehybrid") = (num(cfg, "shared_intermediate_size"), arch) {
                 if moe {
                     u!("expert_shared_feed_forward_length", shared);
