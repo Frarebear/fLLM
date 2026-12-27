@@ -216,8 +216,7 @@
         if (finished && settings.auto) window.fllmSpeak(last.content);
         if (finished && ms >= 20000) announce('Your answer is ready.');
       });
-      watchRun('btnCodeSend', (ms) => { if (ms >= 5000) announce('The agent has finished.'); });
-
+    
       // ---- settings page: Voice and alerts ----
       const nav = $('settingsMenuNav');
       const content = document.querySelector('.settings-content-scroll');
