@@ -366,6 +366,12 @@
     })();
 
     // ---- start ----
+    // the language of the interface: the saved choice, else the system language; applied before the
+    // first draw, and the picker of the Appearance card is filled here (Settings > Appearance)
+    applyUiLanguage();
+    const langHost = document.getElementById('uiLangPickerHost');
+    if (langHost) langHost.appendChild(uiLanguageSelect('selUiLang'));
+    window.__fllmRedrawForLanguage = () => { renderThreadList(); renderChatArea(); };
     applyAppearance();
     loadThreads();
     renderThreadList();

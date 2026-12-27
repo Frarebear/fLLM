@@ -413,6 +413,10 @@ fn default_personality() -> String {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Prefs {
+/// The language of the interface (`fllm.studio.lang.v1` of the Studio; empty means follow the system).
+    /// The window applies it with `crate::i18n::set_language` on the start and on every change.
+    #[serde(default)]
+    pub ui_lang: String,
     /// Whether harmless commands of the Code page run without a question (the switch of
     /// `/autoapprove`; the page keeps it in its localStorage under `fllm.studio.autoapprove`).
     #[serde(default = "auto_approve_on")]
@@ -675,7 +679,7 @@ fn default_top_p() -> f32 {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { auto_approve: true, auto_review: false, auto_check: false, learn: true, code_rules: std::collections::BTreeMap::new(), auto_title: true, rich_answers: true, session_index: true, session_sent: std::collections::BTreeMap::new(), code_personality: default_personality(), personal: Personal::default(), personal_loaded: false, tour_seen: false, shortcut_overrides: std::collections::HashMap::new(), voice: VoicePrefs::default(), saved_prompts: Vec::new(), manual_sampling: false, temperature: default_temperature(), top_p: default_top_p(), custom_system: false, system_prompt: String::new(), max_tokens: 0, recent_folders: Vec::new(), system_append: false, prompt_length: crate::prompts::Length::Full, sampling: Sampling::default(), thinking_level: String::new(), assistant: String::new() }
+        Prefs { ui_lang: String::new(), auto_approve: true, auto_review: false, auto_check: false, learn: true, code_rules: std::collections::BTreeMap::new(), auto_title: true, rich_answers: true, session_index: true, session_sent: std::collections::BTreeMap::new(), code_personality: default_personality(), personal: Personal::default(), personal_loaded: false, tour_seen: false, shortcut_overrides: std::collections::HashMap::new(), voice: VoicePrefs::default(), saved_prompts: Vec::new(), manual_sampling: false, temperature: default_temperature(), top_p: default_top_p(), custom_system: false, system_prompt: String::new(), max_tokens: 0, recent_folders: Vec::new(), system_append: false, prompt_length: crate::prompts::Length::Full, sampling: Sampling::default(), thinking_level: String::new(), assistant: String::new() }
     }
 }
 

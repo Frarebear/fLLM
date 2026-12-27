@@ -254,6 +254,14 @@ pub fn setting<'a>(t: Tokens, title: &'a str, help: &'a str, control: Element<'a
         .into()
 }
 
+/// [`setting`] with a help text built for this draw (the language row appends the font note).
+pub fn setting_owned<'a>(t: Tokens, title: &'a str, help: String, control: Element<'a, Message>) -> Element<'a, Message> {
+    row![column![text(title).size(14), text(help).size(12).color(t.muted)].spacing(3).width(Length::Fill), container(control).width(280).align_x(iced::alignment::Horizontal::Right)]
+        .spacing(20)
+        .align_y(Alignment::Center)
+        .into()
+}
+
 fn value_slider<'a>(t: Tokens, range: std::ops::RangeInclusive<f32>, value: f32, step: f32, on_change: fn(f32) -> Message) -> Element<'a, Message> {
     let s = slider(range, value, on_change).step(step).on_release(Message::SavePrefs).width(190).style(move |_, _| slider::Style {
         rail: slider::Rail { backgrounds: (iced::Background::Color(t.primary), iced::Background::Color(t.fill_hover)), width: 4.0, border: iced::border::rounded(2) },
@@ -302,6 +310,8 @@ pub struct LookView<'a> {
     pub font_size: u16,
     pub tint: bool,
     pub speed: bool,
+    /// The language of the interface (`prefs.ui_lang`; empty follows the system).
+    pub lang: &'a str,
 }
 
 /// What the usage card shows: the counters, the price rows and the line under its buttons.
@@ -1008,6 +1018,24 @@ fn appearance_card<'a>(t: Tokens, look: LookView<'a>) -> Element<'a, Message> {
         "Shows tokens per second and the time to the first token below every answer.",
         segmented(t, vec![("On", look.speed, Message::LookSpeed(true)), ("Off", !look.speed, Message::LookSpeed(false))]),
     ));
+
+    // Language: takes effect at once, without a restart; the model is never told.
+    let lang_now = if look.lang.is_empty() { crate::i18n::system_language() } else { crate::i18n::from_tag(look.lang).unwrap_or("en") };
+    let lang_labels: Vec<&'static str> = crate::i18n::LANGUAGES.iter().map(|c| crate::i18n::native_name(c)).collect();
+    let lang_chosen = crate::i18n::native_name(lang_now);
+    let lang_control = pick_list(lang_labels, Some(lang_chosen), |label: &'static str| {
+        let code = crate::i18n::LANGUAGES.iter().find(|c| crate::i18n::native_name(c) == label).copied().unwrap_or("en");
+        Message::LookLang(code.to_string())
+    })
+    .padding([6, 10])
+    .style(select_style(t));
+    let font_note = crate::i18n::font_note(lang_now).unwrap_or_default();
+    let lang_help = if font_note.is_empty() {
+        String::from("Language of the interface. The model still answers as it did; this only changes what the app shows.")
+    } else {
+        format!("Language of the interface. The model still answers as it did; this only changes what the app shows. {font_note}")
+    };
+    body = body.push(setting_owned(t, "Language", lang_help, lang_control.into()));
 
     body.into()
 }

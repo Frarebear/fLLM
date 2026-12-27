@@ -16,8 +16,10 @@ const STYLE: [&str; 5] = [
     include_str!("webui/theme.css"),
     include_str!("webui/refine.css"),
 ];
-/// The script parts, joined in this order inside one function scope.
-const SCRIPT: [&str; 44] = [
+/// The script parts, joined in this order inside one function scope. `i18n.js` comes first (the lookup the
+/// rest call); the catalogue JSON of `webui/i18n/*.json` is embedded by `catalogue_script` right after it.
+const SCRIPT: [&str; 45] = [
+    include_str!("webui/i18n.js"),
     include_str!("webui/core.js"),
     include_str!("webui/prompts.js"),
     include_str!("webui/markdown.js"),
@@ -64,12 +66,40 @@ const SCRIPT: [&str; 44] = [
     include_str!("webui/boot.js"),
 ];
 
+/// One catalogue file of `webui/i18n/<lang>.json` (the same files the native app reads).
+const CATALOGUES: [(&str, &str); 10] = [
+    ("en", include_str!("webui/i18n/en.json")),
+    ("de", include_str!("webui/i18n/de.json")),
+    ("fr", include_str!("webui/i18n/fr.json")),
+    ("es", include_str!("webui/i18n/es.json")),
+    ("pt", include_str!("webui/i18n/pt.json")),
+    ("ru", include_str!("webui/i18n/ru.json")),
+    ("zh", include_str!("webui/i18n/zh.json")),
+    ("ja", include_str!("webui/i18n/ja.json")),
+    ("ko", include_str!("webui/i18n/ko.json")),
+    ("he", include_str!("webui/i18n/he.json")),
+];
+
+/// The catalogue as one script that hands `i18n.js` its tables: `uiCatalog = {en: {...}, ...}; uiCatalogReady = true;`.
+/// The JSON is already valid JavaScript object syntax, so it is embedded verbatim.
+fn catalogue_script() -> String {
+    let mut out = String::from("uiCatalog = {\n");
+    for (index, (lang, json)) in CATALOGUES.iter().enumerate() {
+        if index > 0 {
+            out.push_str(",\n");
+        }
+        out.push_str(&format!("\"{lang}\": {json}"));
+    }
+    out.push_str("\n};\nuiCatalogReady = true;\n");
+    out
+}
+
 fn built() -> &'static str {
     static PAGE: OnceLock<String> = OnceLock::new();
     PAGE.get_or_init(|| {
-        SHELL
-            .replace("/*__STYLE__*/", &STYLE.concat())
-            .replace("/*__SCRIPT__*/", &format!("(() => {{\n'use strict';\n{}\n}})();", SCRIPT.concat()))
+        // `i18n.js` first, then the catalogue tables it declares, then the rest of the script.
+        let script = format!("(() => {{\n'use strict';\n{}\n{}\n{}}}\n}})();", SCRIPT[0], catalogue_script(), SCRIPT[1..].concat());
+        SHELL.replace("/*__STYLE__*/", &STYLE.concat()).replace("/*__SCRIPT__*/", &script)
     })
 }
 
@@ -87,6 +117,8 @@ fn dev_page(dir: &std::path::Path) -> Option<String> {
         style.push_str(&dev_file(dir, name)?);
     }
     let mut script = String::new();
+    script.push_str(&dev_file(dir, "i18n.js")?);
+    script.push_str(&catalogue_script());
     for name in [
         "core.js", "prompts.js", "markdown.js", "sampler.js", "chat.js", "artifacts.js", "rag.js",
         "projects.js", "research.js", "tools.js", "codeprompts.js", "code.js", "computer.js", "panels.js", "mcp.js",

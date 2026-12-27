@@ -1,0 +1,32 @@
+{
+  "_meta": {
+    "format": "fllm-ui-catalogue v1",
+    "source": "en",
+    "languages": [
+      "en",
+      "de",
+      "fr",
+      "es",
+      "pt",
+      "ru",
+      "zh",
+      "ja",
+      "ko",
+      "he"
+    ],
+    "notes": "One file per language in this directory, same keys. A value is the English text with {0} {1} placeholders, or a plural object with one/other (ru and he also use few/many). English is the fallback for a missing key; the catalogue test fails on a missing, unused, differently-placeholdered or empty entry."
+  },
+  "catalogue": {
+    "catalogue.help": "アプリと Studio のすべての表示文字列はここにあるカタログを通ります。キーはコードが検索に渡すもので、英語テキストが値です。"
+  },
+  "Choose your language": "言語を選んでください",
+  "You can change this later in Settings. Nothing is downloaded yet.": "あとで設定から変更できます。まだ何もダウンロードされていません。",
+  "Keep the system language": "システムの言語を使う",
+  "Language": "言語",
+  "Language of the interface. The model still answers as it did; this only changes what the app shows.": "インターフェースの言語。モデルは今まで通り回答します。変わるのはアプリの表示だけです。",
+  "font.missing": "このコンピューターにはまだこの言語用のフォントがありません。これらの文字を含むフォントがインストールされるまで、テキストは四角で表示されます（多くのシステムでは言語パックと一緒にインストールされます）。",
+  "Cancel": "キャンセル",
+  "OK": "OK",
+  "Dismiss": "閉じる",
+  "fLLM Studio": "fLLM Studio"
+}

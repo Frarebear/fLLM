@@ -1,0 +1,32 @@
+{
+  "_meta": {
+    "format": "fllm-ui-catalogue v1",
+    "source": "en",
+    "languages": [
+      "en",
+      "de",
+      "fr",
+      "es",
+      "pt",
+      "ru",
+      "zh",
+      "ja",
+      "ko",
+      "he"
+    ],
+    "notes": "One file per language in this directory, same keys. A value is the English text with {0} {1} placeholders, or a plural object with one/other (ru and he also use few/many). English is the fallback for a missing key; the catalogue test fails on a missing, unused, differently-placeholdered or empty entry."
+  },
+  "catalogue": {
+    "catalogue.help": "כל מילה נראית של האפליקציה ושל ה-Studio עוברת דרך הקטלוג כאן. המפתחות הם מה שהקוד מעביר לחיפוש; הטקסט באנגלית הוא הערך."
+  },
+  "Choose your language": "בחר את השפה שלך",
+  "You can change this later in Settings. Nothing is downloaded yet.": "אפשר לשנות זאת מאוחר יותר בהגדרות. עדיין לא הורד דבר.",
+  "Keep the system language": "הישאר עם שפת המערכת",
+  "Language": "שפה",
+  "Language of the interface. The model still answers as it did; this only changes what the app shows.": "שפת הממשק. המודל ממשיך לענות כמקודם; משתנה רק מה שהאפליקציה מציגה.",
+  "font.missing": "במחשב זה עדיין אין גופן לשפה זו. הטקסט יופיע כריבועים עד שיותקן גופן עם תווים אלה (במערכות רבות הוא מגיע עם חבילת השפה).",
+  "Cancel": "ביטול",
+  "OK": "אישור",
+  "Dismiss": "סגור",
+  "fLLM Studio": "fLLM Studio"
+}

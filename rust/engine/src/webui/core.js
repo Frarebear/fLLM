@@ -61,13 +61,7 @@
         .replace(/"/g, '&quot;');
     }
 
-    function formatBytes(bytes) {
-      const b = Number(bytes || 0);
-      if (b <= 0) return '0 B';
-      const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-      const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), units.length - 1);
-      return `${(b / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
-    }
+    function formatBytes(bytes) { return uiFormatBytes(bytes); }
 
     /** A question inside the app instead of the browser's own box: resolves true on OK and false on Cancel, Escape or a click outside. */
     function confirmDialog(message) {
@@ -83,10 +77,10 @@
         actions.className = 'dialog-actions';
         const cancel = document.createElement('button');
         cancel.className = 'btn btn-ghost';
-        cancel.textContent = 'Cancel';
+        cancel.textContent = tr('Cancel');
         const ok = document.createElement('button');
         ok.className = 'btn btn-primary';
-        ok.textContent = 'OK';
+        ok.textContent = tr('OK');
         actions.append(cancel, ok);
         box.append(text, actions);
         back.appendChild(box);

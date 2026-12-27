@@ -1,0 +1,32 @@
+{
+  "_meta": {
+    "format": "fllm-ui-catalogue v1",
+    "source": "en",
+    "languages": [
+      "en",
+      "de",
+      "fr",
+      "es",
+      "pt",
+      "ru",
+      "zh",
+      "ja",
+      "ko",
+      "he"
+    ],
+    "notes": "One file per language in this directory, same keys. A value is the English text with {0} {1} placeholders, or a plural object with one/other (ru and he also use few/many). English is the fallback for a missing key; the catalogue test fails on a missing, unused, differently-placeholdered or empty entry."
+  },
+  "catalogue": {
+    "catalogue.help": "应用和 Studio 中每个可见的文字都经过此目录。键是代码传递给查找的内容；英文文本是值。"
+  },
+  "Choose your language": "选择你的语言",
+  "You can change this later in Settings. Nothing is downloaded yet.": "之后可以在设置中更改。现在还没有下载任何内容。",
+  "Keep the system language": "保持系统语言",
+  "Language": "语言",
+  "Language of the interface. The model still answers as it did; this only changes what the app shows.": "界面语言。模型仍按原来回答；这里只更改应用的显示内容。",
+  "font.missing": "这台电脑还没有这种语言的字体。在安装包含这些字符的字体之前，文本会显示为方框（在许多系统上，它随语言包一同安装）。",
+  "Cancel": "取消",
+  "OK": "确定",
+  "Dismiss": "关闭",
+  "fLLM Studio": "fLLM Studio"
+}

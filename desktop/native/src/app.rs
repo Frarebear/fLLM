@@ -683,6 +683,10 @@ pub struct App {
     first_start: bool,
     /// The tour waits for the hardware that is being read (set by that first answer).
     tour_pending: bool,
+    /// The language picker of the first start is still open (no data file existed at the start and
+    /// nothing was chosen yet). The installer's first-start flow draws its page over this; nothing
+    /// downloads while it is open.
+    lang_first_start: bool,
 }
 
 /// What the Code page asked of the runtime, so its answer can be noted there.
@@ -1428,6 +1432,11 @@ pub enum Message {
     LookTint(bool),
     /// Whether the speed under every answer shows (`chkShowSpeed` of the Studio).
     LookSpeed(bool),
+    /// The language of the interface (`selUiLang` of the Studio; empty follows the system).
+    LookLang(String),
+    /// The picker of the first start is done: the choice (or the system language) stands and the
+    /// first-start flow continues. The installer's page sends this when its own step ends.
+    LangFirstStartDone,
     /// Ask the server for the notes of this chat (`refresh` of `inbox.js`).
     InboxRefresh,
     /// The notes of this chat came back (`refresh` of `inbox.js`).
@@ -1547,6 +1556,15 @@ impl App {
         // no data file yet: the very first start of the program
         let first_start = !data_file.exists();
         let store = Store::load(&data_file);
+        // the language of the interface: the saved choice, else the system language (the first start
+        // offers the picker in `first_start_window`, before any download)
+        let lang_code = if store.prefs.ui_lang.is_empty() {
+            crate::i18n::system_language().to_string()
+        } else {
+            crate::i18n::from_tag(&store.prefs.ui_lang).unwrap_or("en").to_string()
+        };
+        crate::i18n::set_language(&lang_code);
+        let lang_first_start = first_start && store.prefs.ui_lang.is_empty() && std::env::var_os("FLLM_UI_LANG").is_none();
         let dk = crate::desktopcards::DesktopPane::load(&data_file.with_file_name("desktop.json"));
         let system_dark = std::env::var("FLLM_THEME").map(|v| v == "dark").unwrap_or(false);
         let mut app = App {
@@ -1819,6 +1837,7 @@ impl App {
             defaults_note: None,
             first_start,
             tour_pending: false,
+            lang_first_start,
             sidecar: None,
             sidecar_stdin: None,
             sidecar_note: None,
@@ -6597,6 +6616,23 @@ impl App {
                 self.save();
                 Task::none()
             }
+            Message::LookLang(code) => {
+                // Settings change the language at once, without a restart: the lookup switches and the
+                // next draw is in the new language. The model is never told (prompts stay as they are).
+                self.store.prefs.ui_lang = code.clone();
+                crate::i18n::set_language(&code);
+                self.lang_first_start = false;
+                self.save();
+                Task::none()
+            }
+            Message::LangFirstStartDone => {
+                self.lang_first_start = false;
+                if self.store.prefs.ui_lang.is_empty() {
+                    self.store.prefs.ui_lang = crate::i18n::current().to_string();
+                    self.save();
+                }
+                Task::none()
+            }
             Message::InboxRefresh => {
                 // no chat is open yet, or no folder is chosen for the coding agent: the notes
                 // live in that folder, there is nothing to ask (refresh of inbox.js)
@@ -8528,6 +8564,12 @@ impl App {
                 .push(backdrop(Message::TourSkip))
                 .push(self.tour_window(t));
         }
+        if self.lang_first_start {
+            // the first start: the language picker before anything downloads. The installer's
+            // first-start flow calls `first_start_window` where its own page is built and hands the
+            // choice to `Message::LookLang`; until then nothing behind this layer is reached.
+            layers = layers.push(backdrop(Message::LangFirstStartDone)).push(self.first_start_window(t));
+        }
         if self.shortcuts_open {
             // the backdrop of `.modal-backdrop`: a click beside the window closes the overview
             layers = layers
@@ -8760,6 +8802,7 @@ impl App {
                     font_size: self.store.font_size,
                     tint: self.store.colored_bubble,
                     speed: self.store.show_speed,
+                    lang: &self.store.prefs.ui_lang,
                 },
                 settings::HardwareView {
                     report: self.hardware.as_ref(),
@@ -12898,6 +12941,44 @@ pub(crate) fn muted_svg(t: Tokens) -> impl Fn(&Theme, svg::Status) -> svg::Style
     move |_, _| svg::Style { color: Some(t.muted) }
 }
 
+/// The window of the first start: the language picker, before anything downloads.
+/// The installer's first-start flow calls this where its own first page is built (its module owns
+/// `selfupdate.rs`); the choice goes to `Message::LookLang`, which applies it at once and closes
+/// the layer. A click beside the window keeps the system language (`Message::LangFirstStartDone`).
+impl App {
+    fn first_start_window(&self, t: Tokens) -> Element<'_, Message> {
+        use iced::widget::{column as col, container as cont, row as rw, text as tx};
+        let current_lang = crate::i18n::current();
+        let mut body = col![
+            tx(crate::i18n::tr("Choose your language", &[])).size(16).color(t.fg),
+            tx(crate::i18n::tr("You can change this later in Settings. Nothing is downloaded yet.", &[])).size(12).color(t.muted),
+            crate::i18n::picker(t, current_lang),
+        ]
+        .spacing(10);
+        if let Some(note) = crate::i18n::font_note(current_lang) {
+            body = body.push(tx(note).size(12).color(t.muted));
+        }
+        body = body.push(
+            rw![button(tx(crate::i18n::tr("Keep the system language", &[])).size(13))
+                .on_press(Message::LangFirstStartDone)
+                .padding([6, 12])
+                .style(theme::ghost_button(t))]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        cont(body)
+            .width(Length::Fixed(420.0))
+            .padding(20)
+            .style(move |_| container::Style {
+                background: Some(iced::Background::Color(t.surface)),
+                border: iced::Border { radius: 12.0.into(), width: 1.0, color: t.separator },
+                ..Default::default()
+            })
+            .center(Length::Fill)
+            .into()
+    }
+}
+
 fn accent_svg(t: Tokens) -> impl Fn(&Theme, svg::Status) -> svg::Style {
     move |_, _| svg::Style { color: Some(t.primary) }
 }
@@ -13057,9 +13138,12 @@ pub fn run() -> iced::Result {
         .map_or((iced::Size::new(1280.0, 820.0), iced::window::Position::Default), |w| w.settings());
     // the base size of the text is what the appearance card set (the `selFontSize` of the Studio)
     let look = Store::load(&store::data_file());
+    // the bundled faces: Inter for the Latin scripts, Noto Sans Hebrew for Hebrew (the CJK faces are
+    // the system's; a system without them is told by the picker note, `font.missing`)
+    let bundled: Vec<std::borrow::Cow<'static, [u8]>> = crate::i18n::bundled_fonts().iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
     iced::application(App::new, App::update, App::view)
         .settings(iced::Settings {
-            fonts: vec![FONT_REGULAR.into(), FONT_SEMIBOLD.into()],
+            fonts: bundled,
             default_font: UI_FONT,
             default_text_size: iced::Pixels(look.font_size as f32),
             ..Default::default()
@@ -13067,6 +13151,7 @@ pub fn run() -> iced::Result {
         .title("fLLM")
         .font(FONT_REGULAR)
         .font(FONT_SEMIBOLD)
+        .font(crate::i18n::FONT_HEBREW)
         .default_font(UI_FONT)
         .theme(App::theme)
         .subscription(App::subscription)

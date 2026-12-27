@@ -1,0 +1,32 @@
+{
+  "_meta": {
+    "format": "fllm-ui-catalogue v1",
+    "source": "en",
+    "languages": [
+      "en",
+      "de",
+      "fr",
+      "es",
+      "pt",
+      "ru",
+      "zh",
+      "ja",
+      "ko",
+      "he"
+    ],
+    "notes": "One file per language in this directory, same keys. A value is the English text with {0} {1} placeholders, or a plural object with one/other (ru and he also use few/many). English is the fallback for a missing key; the catalogue test fails on a missing, unused, differently-placeholdered or empty entry."
+  },
+  "catalogue": {
+    "catalogue.help": "Jedes sichtbare Wort der App und des Studios läuft über den Katalog hier. Die Schlüssel sind das, was der Code an die Suche übergibt; der englische Text ist der Wert."
+  },
+  "Choose your language": "Wähle deine Sprache",
+  "You can change this later in Settings. Nothing is downloaded yet.": "Du kannst das später in den Einstellungen ändern. Es wird noch nichts heruntergeladen.",
+  "Keep the system language": "Die Sprache des Systems behalten",
+  "Language": "Sprache",
+  "Language of the interface. The model still answers as it did; this only changes what the app shows.": "Sprache der Oberfläche. Das Modell antwortet weiter wie bisher; geändert wird nur, was die App zeigt.",
+  "font.missing": "Auf diesem Computer gibt es noch keine Schrift für diese Sprache. Der Text erscheint als Kästchen, bis eine Schrift mit diesen Zeichen installiert ist (auf vielen Systemen kommt sie mit dem Sprachpaket).",
+  "Cancel": "Abbrechen",
+  "OK": "OK",
+  "Dismiss": "Schließen",
+  "fLLM Studio": "fLLM Studio"
+}
