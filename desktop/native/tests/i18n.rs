@@ -184,7 +184,7 @@ fn every_key_is_used_and_every_used_key_exists() {
     let mut files = Vec::new();
     walk_files(&root.join("rust/engine/src/webui"), "js", &mut files);
     walk_files(&root.join("desktop/native/src"), "rs", &mut files);
-    let skip_web = ["code.js", "codeprompts.js", "agents.js", "hooks.js", "learn.js", "browser.js", "computer.js", "i18n.js"];
+    let skip_web = ["code.js", "codeprompts.js", "agents.js", "hooks.js", "learn.js", "browser.js", "computer.js", "i18n.js", "i18n-scan.js"];
     let skip_rs = ["code.rs", "learn.rs", "learncards.rs", "browser.rs", "browsercards.rs", "computer.rs", "subagents.rs", "agents.rs", "hooks.rs", "review.rs", "autoapprove.rs", "loopguard.rs", "specs.rs", "jobs.rs", "plugins.rs", "commands.rs", "skills.rs", "toolcard.rs", "mcp.rs", "i18n.rs"];
     for f in &files {
         let name = f.file_name().unwrap().to_string_lossy().into_owned();
@@ -192,7 +192,7 @@ fn every_key_is_used_and_every_used_key_exists() {
         // removed-soon trees (code/, pending shared files) are not scanned, mirroring i18n-scan.js
         if rel.starts_with("desktop/native/src/code/") || rel.contains("/code/") || skip_web.contains(&name.as_str()) || skip_rs.contains(&name.as_str()) { continue; }
         let src = std::fs::read_to_string(f).unwrap_or_default();
-        for pat in ["tr(\"", "trPlural(\"", "tr_plural(\""] {
+        for pat in ["tr(\"", "trPlural(\"", "tr_plural(\"", "tr('"] {
             let mut rest = src.as_str();
             while let Some(i) = rest.find(pat) {
                 let tail = &rest[i + pat.len()..];
@@ -205,15 +205,17 @@ fn every_key_is_used_and_every_used_key_exists() {
                 }
                 let mut key = String::new();
                 let mut chars = tail.chars();
+                let endq = if pat.ends_with('\'') { '\'' } else { '"' };
                 while let Some(c) = chars.next() {
                     if c == '\\' {
                         match chars.next() {
                             Some('n') => key.push('\n'),
                             Some('"') => key.push('"'),
+                            Some('\'') => key.push('\''),
                             Some(other) => { key.push(other); }
                             None => {}
                         }
-                    } else if c == '"' {
+                    } else if c == endq {
                         break;
                     } else {
                         key.push(c);
@@ -295,6 +297,78 @@ fn every_key_is_used_and_every_used_key_exists() {
             }
         }
     }
+    // Bare catalogue literals in the Studio scripts (builder arms a display site tr()s,
+    // template texts with holes as {0},{1},...): catalogue-gated, mirroring i18n-scan.js.
+    {
+        let keys: BTreeSet<String> = english().keys().cloned().collect();
+        for f in &files {
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            if skip_web.contains(&name.as_str()) || !name.ends_with(".js") { continue; }
+            let src = std::fs::read_to_string(f).unwrap_or_default();
+            let bytes: Vec<char> = src.chars().collect();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c == '/' && i + 1 < bytes.len() && bytes[i + 1] == '/' {
+                    while i < bytes.len() && bytes[i] != '\n' { i += 1; }
+                    continue;
+                }
+                if c == '/' && i + 1 < bytes.len() && bytes[i + 1] == '*' {
+                    while i + 1 < bytes.len() && !(bytes[i] == '*' && bytes[i + 1] == '/') { i += 1; }
+                    i += 2;
+                    continue;
+                }
+                if c == '`' {
+                    let mut tmpl = String::new();
+                    let mut hole = 0usize;
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == '\\' && i + 1 < bytes.len() && bytes[i + 1] == '$' { tmpl.push('$'); i += 2; continue; }
+                        if bytes[i] == '\\' { if i + 1 < bytes.len() { tmpl.push(bytes[i + 1]); } i += 2; continue; }
+                        if bytes[i] == '`' { i += 1; break; }
+                        if bytes[i] == '$' && i + 1 < bytes.len() && bytes[i + 1] == '{' {
+                            tmpl.push_str(&format!("{{{hole}}}"));
+                            hole += 1;
+                            let mut depth = 1i32;
+                            i += 2;
+                            while i < bytes.len() && depth > 0 {
+                                if bytes[i] == '{' { depth += 1; } else if bytes[i] == '}' { depth -= 1; }
+                                i += 1;
+                            }
+                            continue;
+                        }
+                        tmpl.push(bytes[i]);
+                        i += 1;
+                    }
+                    if keys.contains(&tmpl) { used.insert(tmpl); }
+                    continue;
+                }
+                if c == '"' || c == '\'' {
+                    let q = c;
+                    let mut raw = String::new();
+                    let mut closed = false;
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == '\\' {
+                            if i + 1 < bytes.len() { raw.push(bytes[i]); raw.push(bytes[i + 1]); }
+                            i += 2;
+                            continue;
+                        }
+                        if bytes[i] == q { closed = true; i += 1; break; }
+                        if bytes[i] == '\n' { break; }
+                        raw.push(bytes[i]);
+                        i += 1;
+                    }
+                    if closed {
+                        let key = raw.replace("\\\"", "\"").replace("\\'", "'");
+                        if keys.contains(&key) { used.insert(key); }
+                    }
+                    continue;
+                }
+                i += 1;
+            }
+        }
+    }
     // Bare catalogue literals anywhere in an in-scope file (ternary arms fed to tr(),
     // label_key fields, const titles): catalogue-gated, mirroring i18n-scan.js.
     {
@@ -342,4 +416,19 @@ fn every_key_is_used_and_every_used_key_exists() {
     let missing: Vec<&String> = used.iter().filter(|k| !have.iter().any(|h| *h == *k)).collect();
     assert!(unused.is_empty(), "unused catalogue keys: {:?}", unused.iter().take(5).collect::<Vec<_>>());
     assert!(missing.is_empty(), "used keys missing from catalogue: {:?}", missing.iter().take(5).collect::<Vec<_>>());
+}
+
+#[test]
+fn system_language_order_env_before_system_list() {
+    use fllm_app::i18n::system_language_from;
+    let sys = |tags: &[&str]| tags.iter().map(|t| t.to_string()).collect::<Vec<String>>();
+    // FLLM_UI_LANG wins over everything, even an unknown system list.
+    assert_eq!(system_language_from(Some("de"), &sys(&["fr"])), "de");
+    // The POSIX category chain next (in order), each value split on ':'.
+    assert_eq!(system_language_from(None, &sys(&["fr"])), "fr");
+    // A system list is walked in preference order; unknown tags are skipped.
+    assert_eq!(system_language_from(Some("xx"), &sys(&["it", "ja-JP"])), "ja");
+    assert_eq!(system_language_from(None, &sys(&["zh-TW"])), "zh");
+    assert_eq!(system_language_from(None, &[]), "en");
+    assert_eq!(system_language_from(None, &sys(&["pt-PT"])), "pt");
 }

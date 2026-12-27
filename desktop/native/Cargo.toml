@@ -19,6 +19,9 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+# the operating system's preferred languages on Windows/macOS (GetUserPreferredUILanguages /
+# CFLocaleCopyPreferredLanguages); MIT OR Apache-2.0, see THIRD_PARTY.md
+sys-locale = "0.3"
 dirs = "6"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case", "unicode-gencat", "perf"] }

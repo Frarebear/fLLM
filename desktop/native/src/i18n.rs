@@ -49,19 +49,50 @@ pub fn from_tag(tag: &str) -> Option<&'static str> {
     LANGUAGES.iter().find(|l| **l == head).copied()
 }
 
-/// The language the system asks for: `FLLM_UI_LANG`, then `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`.
+/// The language for a chosen `FLLM_UI_LANG` value and a system-preference list, in this order:
+/// the environment override first, then the system preferences in their own order. The POSIX
+/// category chain (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`) is folded into the system list
+/// by `system_language`, so this stays a pure function the tests can drive on every platform.
 /// An unknown value is English, never an error.
-pub fn system_language() -> &'static str {
-    for var in ["FLLM_UI_LANG", "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(v) = std::env::var(var) {
-            for part in v.split(':') {
-                if let Some(l) = from_tag(part) {
-                    return l;
-                }
+pub fn system_language_from(forced: Option<&str>, system: &[String]) -> &'static str {
+    if let Some(v) = forced {
+        for part in v.split(':') {
+            if let Some(l) = from_tag(part) {
+                return l;
             }
         }
     }
+    for tag in system {
+        if let Some(l) = from_tag(tag) {
+            return l;
+        }
+    }
     "en"
+}
+
+/// The language the system asks for: `FLLM_UI_LANG`, the POSIX category chain, then on Windows
+/// and macOS the operating system's own preferred-language list (`sys_locale`, MIT/Apache-2.0 —
+/// `GetUserPreferredUILanguages` / `CFLocaleCopyPreferredLanguages`; a Finder-started macOS app
+/// and a Windows app rarely inherit the POSIX variables at all). An unknown value is English.
+pub fn system_language() -> &'static str {
+    let forced = std::env::var("FLLM_UI_LANG").ok();
+    let mut system: Vec<String> = Vec::new();
+    for var in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(v) = std::env::var(var) {
+            for part in v.split(':') {
+                system.push(part.to_string());
+            }
+        }
+    }
+    // Windows and macOS only need the system calls; on Unix the POSIX chain above already ran
+    // (and sys-locale would only re-read the same variables there).
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        for tag in sys_locale::get_locales() {
+            system.push(tag);
+        }
+    }
+    system_language_from(forced.as_deref(), &system)
 }
 
 /// Whether the language is written right to left (only Hebrew here).
