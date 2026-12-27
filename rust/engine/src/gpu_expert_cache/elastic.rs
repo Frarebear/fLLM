@@ -157,14 +157,28 @@ mod tests {
         Segment { first_slot, slot_count, bytes }
     }
 
+    /// Pin the production defaults for this test: the segment size and the floor
+    /// are process-wide test overrides (the decoder's elastic tests set them to
+    /// tiny values), so a planner test that assumes 512 MiB segments and the
+    /// 128-slot floor must restore them itself or it races the decoder tests.
+    /// Returns the guard that serializes against those tests for the whole test.
+    fn production_defaults() -> std::sync::MutexGuard<'static, ()> {
+        let guard = crate::gpu_expert_cache::test_lock();
+        set_segment_bytes_for_test(SEGMENT_BYTES);
+        set_floor_for_test(FLOOR_SLOTS);
+        guard
+    }
+
     #[test]
     fn segments_group_consecutive_slots_by_bytes() {
+        let _guard = production_defaults();
         // 4 slots of 256 MiB: two per segment.
         let got = segments_for(&[256 << 20], &[0, 0, 0, 0]);
         assert_eq!(got, vec![seg(0, 2, 512 << 20), seg(2, 2, 512 << 20)]);
-        // Mixed classes: [100, 100, 400, 100] MiB -> [100+100+400], [100] (next would pass 512).
+        // Mixed classes: [100, 100, 400, 100] MiB -> [100+100], [400+100]: a segment
+        // stops before the next slot would pass the 512 MiB segment size.
         let got = segments_for(&[100 << 20, 400 << 20], &[0, 0, 1, 0]);
-        assert_eq!(got, vec![seg(0, 3, 600 << 20), seg(3, 1, 100 << 20)]);
+        assert_eq!(got, vec![seg(0, 2, 200 << 20), seg(2, 2, 500 << 20)]);
         // One slot bigger than a segment forms its own segment.
         let got = segments_for(&[2 << 30, 1], &[0, 1, 1]);
         assert_eq!(got[0], seg(0, 1, 2 << 30));
@@ -190,12 +204,14 @@ mod tests {
 
     #[test]
     fn shrink_never_goes_below_the_floor() {
+        let _guard = production_defaults();
         let segments = vec![seg(0, 100, 100), seg(100, 100, 100), seg(200, 28, 28)];
         let live = vec![true, true, true];
-        // Floor 128 of 228: releasing a 100-slot segment leaves 128 (allowed), releasing both leaves 28 (refused);
-        // the small coldest segment goes, then one 100-slot segment is the most that fits.
+        // Floor 128 of 228: the coldest segment (seg 2, 28 slots) goes first, leaving
+        // 200; releasing either 100-slot segment next would leave 100, below the
+        // floor, so both are skipped and only seg 2 is released.
         let got = plan_shrink(&segments, &live, &[5.0, 1.0, 0.0], 228, 128, 1000);
-        assert_eq!(got, vec![2, 1]);
+        assert_eq!(got, vec![2]);
         // A pool smaller than the floor releases nothing.
         let got = plan_shrink(&segments, &live, &[0.0; 3], 228, floor_slots(228), 1000);
         assert!(!got.is_empty());
@@ -214,14 +230,16 @@ mod tests {
 
     #[test]
     fn grow_takes_released_segments_that_fit_the_budget() {
+        let _guard = production_defaults();
         let segments = vec![seg(0, 10, 100), seg(10, 10, 500), seg(20, 10, 100), seg(30, 10, 100)];
         let live = vec![false, false, true, false];
         // Budget 250: segment 0 (100) and segment 3 (100) fit; segment 1 (500) is skipped.
         assert_eq!(plan_grow(&segments, &live, 250), vec![0, 3]);
         assert_eq!(plan_grow(&segments, &live, 0), Vec::<usize>::new());
         assert_eq!(plan_grow(&segments, &[true, true, true, true], 1 << 20), Vec::<usize>::new());
-        // Exactly the budget is taken.
-        assert_eq!(plan_grow(&segments, &live, 600), vec![0, 3, 1].into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+        // Budget 600 in segment order: 0 (100) then 1 (500) exactly fill it; 3 no
+        // longer fits (the same rule grow_is_in_segment_order pins).
+        assert_eq!(plan_grow(&segments, &live, 600), vec![0, 1]);
     }
 
     #[test]
