@@ -189,6 +189,10 @@ pub struct KnobResult {
     /// Measurements spent on this knob (sweep rounds + confirmation rounds, all
     /// candidates): the cost stays bounded and visible here.
     pub measurements: u64,
+    /// Sweep rounds configured for this knob (the profile's, or `--rounds`).
+    pub rounds_configured: usize,
+    /// Confirmation rounds configured for this knob (the profile's).
+    pub confirm_rounds_configured: usize,
 }
 
 /// The whole-set confirmation of `sweep`: the accumulated winners against the
@@ -235,7 +239,7 @@ impl Calibration {
                 let rounds: Map<String, Value> = k.rounds.iter().map(|(c, rates)| (c.clone(), json!(rates))).collect();
                 let medians: Map<String, Value> = k.medians.iter().map(|(c, m)| (c.clone(), json!(m))).collect();
                 let confirm: Map<String, Value> = k.confirm.iter().map(|(c, rates)| (c.clone(), json!(rates))).collect();
-                json!({"key": k.key, "rounds": rounds, "medians": medians, "default": k.default, "kept": k.kept, "gain": k.gain, "confirm": confirm, "tokens_measured": k.tokens_measured, "measurements": k.measurements})
+                json!({"key": k.key, "rounds": rounds, "medians": medians, "default": k.default, "kept": k.kept, "gain": k.gain, "confirm": confirm, "tokens_measured": k.tokens_measured, "measurements": k.measurements, "rounds_configured": k.rounds_configured, "confirm_rounds_configured": k.confirm_rounds_configured})
             })
             .collect();
         let settings: Map<String, Value> = self.settings.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
@@ -307,6 +311,8 @@ impl Calibration {
                             confirm,
                             tokens_measured: k.get("tokens_measured").and_then(Value::as_u64).unwrap_or(0),
                             measurements: k.get("measurements").and_then(Value::as_u64).unwrap_or(0),
+                            rounds_configured: k.get("rounds_configured").and_then(Value::as_u64).unwrap_or(0) as usize,
+                            confirm_rounds_configured: k.get("confirm_rounds_configured").and_then(Value::as_u64).unwrap_or(0) as usize,
                         })
                     })
                     .collect()
@@ -491,8 +497,8 @@ pub fn set_disabled(on: bool) {
     DISABLED.store(on, Ordering::Relaxed);
 }
 
-/// Median of a slice (0 for empty); even counts take the lower middle (deterministic,
-/// and the conservative choice for a gain claim).
+/// Median of a slice (0 for empty); an even count takes the mean of the two
+/// middle values.
 pub fn median(values: &[f64]) -> f64 {
     if values.is_empty() {
         return 0.0;
@@ -502,7 +508,12 @@ pub fn median(values: &[f64]) -> f64 {
         return 0.0;
     }
     sorted.sort_by(|a, b| a.total_cmp(b));
-    sorted[(sorted.len() - 1) / 2]
+    let n = sorted.len();
+    if n % 2 == 1 {
+        sorted[n / 2]
+    } else {
+        (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
+    }
 }
 
 /// The spread of one candidate's rounds as a share of its median (the larger of the
@@ -975,6 +986,8 @@ pub fn sweep_knob(
             confirm: BTreeMap::new(),
             tokens_measured,
             measurements,
+            rounds_configured: sweep_rounds,
+            confirm_rounds_configured: profile.confirm_rounds(),
         });
     }
     // Fresh confirmation, truly interleaved: both servers alive when free memory
@@ -1027,6 +1040,8 @@ pub fn sweep_knob(
         confirm,
         tokens_measured,
         measurements,
+        rounds_configured: sweep_rounds,
+        confirm_rounds_configured: profile.confirm_rounds(),
     })
 }
 
@@ -1231,7 +1246,10 @@ pub fn report_text(calibration: &Calibration) -> String {
         calibration.measured_unix, calibration.engine_version, calibration.tokens_measured
     ));
     for knob in &calibration.knobs {
-        out.push_str(&format!("\n{} (default {})\n", knob.key, knob.default));
+        out.push_str(&format!(
+            "\n{} (default {}; {} sweep rounds, {} confirmation rounds, {} measurements)\n",
+            knob.key, knob.default, knob.rounds_configured, knob.confirm_rounds_configured, knob.measurements
+        ));
         for (candidate, median_rate) in &knob.medians {
             let rates: Vec<String> = knob.rounds.get(candidate).map(|r| r.iter().map(|v| format!("{v:.1}")).collect()).unwrap_or_default();
             out.push_str(&format!("  {}: median {:.1} tok/s [{}]\n", candidate, median_rate, rates.join(", ")));
@@ -2125,6 +2143,16 @@ mod tests {
         assert!(texts.contains(&topology.logical_count().to_string()), "logical count: {texts:?}");
     }
 
+    /// The median of an even count is the mean of the two middle values
+    /// (153.8 of [153.8, 162.6] would be the lower one — wrong for a claim).
+    #[test]
+    fn median_of_even_count_is_the_mean_of_the_middles() {
+        assert_eq!(median(&[153.8, 162.6]), (153.8 + 162.6) / 2.0);
+        assert_eq!(median(&[1.0, 2.0, 3.0, 4.0]), 2.5);
+        assert_eq!(median(&[5.0]), 5.0);
+        assert_eq!(median(&[]), 0.0);
+    }
+
     #[test]
     fn two_percent_better_is_discarded() {
         // Default 100 tok/s, candidate 102: +2% is inside the margin.
@@ -2455,6 +2483,8 @@ mod tests {
                 confirm: BTreeMap::from([("2".into(), vec![105.0]), ("4".into(), vec![100.0])]),
                 tokens_measured: 480,
                 measurements: 12,
+                rounds_configured: 3,
+                confirm_rounds_configured: 3,
             }],
             set: None,
             measured_unix: 123,
