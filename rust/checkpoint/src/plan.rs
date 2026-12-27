@@ -141,33 +141,26 @@ fn set_meta(meta: &mut Vec<(String, Meta)>, key: &str, value: Meta) {
     }
 }
 
-/// Baichuan positions: the 7B models (32 layers) use rotary positions, the 13B models (40
-/// layers) use ALiBi with no rotary embedding. The released configs separate them by the length
-/// key they carry: `max_position_embeddings` (7B) versus `model_max_length` with no
-/// `max_position_embeddings` (13B). Baichuan2-7B-Chat carries both keys at the same value and is
-/// rotary in its reference code, so a config with `max_position_embeddings` is rotary unless it
-/// also lacks that key. The head is separate: every Baichuan2 checkpoint (7B and 13B) uses a
-/// NormHead whose rows are normalized in the reference forward pass, while the first-generation
-/// checkpoints (Baichuan-7B, Baichuan-13B-Chat) use a plain linear head. The generations are told
-/// apart by the layer count in the released configs (32 versus 40) together with the architecture
-/// name the checkpoint declares; a config that fits neither released shape is refused.
+/// Baichuan positions and head, from the nine released repositories (first generation against
+/// Baichuan2, checked against each repository's `modeling_baichuan.py`): the 7B shapes carry
+/// `max_position_embeddings` and use rotary positions, the 13B shapes carry only
+/// `model_max_length` and use ALiBi; the first generation (vocab 64000) uses a plain linear
+/// head in both shapes, Baichuan2 (vocab 125696) uses a `NormHead` in both. The architecture
+/// name does not separate the generations (both 13B generations declare
+/// `BaichuanForCausalLM`), and the tiny-random repositories carry the same keys at 2 layers,
+/// so neither the layer count nor the name is part of the rule. A config with neither length
+/// key is refused: its positions cannot be told apart.
 pub(crate) fn baichuan_variant(cfg: &Value) -> Result<BaichuanVariant, String> {
     let has_rope_len = cfg.get("max_position_embeddings").and_then(Value::as_u64).is_some();
-    let layers = num(cfg, "num_hidden_layers").or_else(|| num(cfg, "num_layers"));
-    let arch_name = cfg
-        .get("architectures")
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    // NormHead only on the Baichuan2 generation (its reference code normalizes the head rows on
-    // the first evaluation forward pass and stores them normalized afterwards).
-    let norm_head = arch_name == "BaichuanForCausalLM";
-    match (has_rope_len, layers) {
+    let has_model_len = cfg.get("model_max_length").and_then(Value::as_u64).is_some();
+    // Baichuan2 (vocab 125696) normalizes the head rows on its first evaluation forward pass;
+    // the first generation (vocab 64000) keeps the plain linear head.
+    let norm_head = num(cfg, "vocab_size") == Some(125696);
+    match (has_rope_len, has_model_len) {
         (true, _) => Ok(BaichuanVariant::Rope { norm_head }),
-        (false, Some(40)) => Ok(BaichuanVariant::Alibi { norm_head }),
-        (false, _) => Err(
-            "baichuan config without max_position_embeddings is only supported for the released 13B shape (40 layers, model_max_length); the rotary/ALiBi variant cannot be told apart".into(),
+        (false, true) => Ok(BaichuanVariant::Alibi { norm_head }),
+        (false, false) => Err(
+            "baichuan config carries neither max_position_embeddings (7B rotary shape) nor model_max_length (13B ALiBi shape); the variant cannot be told apart".into(),
         ),
     }
 }
@@ -3835,11 +3828,63 @@ mod tests {
         );
     }
 
+    /// Baichuan positions and head, from the nine released repositories (configs read from the Hub,
+    /// heads read in each repository's `modeling_baichuan.py`): the first generation (vocab 64000,
+    /// plain `nn.Linear` head) against Baichuan2 (vocab 125696, `NormHead`), crossed with the 7B
+    /// rotary shape (`max_position_embeddings`) against the 13B ALiBi shape (`model_max_length`
+    /// only). The tiny-random repositories carry the same keys at 2 layers, so the rule must not
+    /// need the released layer count.
+    #[test]
+    fn baichuan_variants_follow_the_released_configs() {
+        // (config, positions, norm_head) with the real field values of each released repository.
+        let cases: Vec<(Value, BaichuanVariant)> = vec![
+            // baichuan-inc/Baichuan-7B: rotary, plain head
+            (json!({"model_type": "baichuan", "architectures": ["BaiChuanForCausalLM"], "vocab_size": 64000,
+                    "hidden_size": 4096, "num_hidden_layers": 32, "num_attention_heads": 32, "intermediate_size": 11008,
+                    "max_position_embeddings": 4096, "rms_norm_eps": 1e-6, "tie_word_embeddings": false}),
+             BaichuanVariant::Rope { norm_head: false }),
+            // baichuan-inc/Baichuan-13B-Base and Baichuan-13B-Chat: ALiBi, plain head
+            (json!({"model_type": "baichuan", "architectures": ["BaichuanForCausalLM"], "vocab_size": 64000,
+                    "hidden_size": 5120, "num_hidden_layers": 40, "num_attention_heads": 40, "intermediate_size": 13696,
+                    "model_max_length": 4096, "rms_norm_eps": 1e-6, "tie_word_embeddings": false}),
+             BaichuanVariant::Alibi { norm_head: false }),
+            // baichuan-inc/Baichuan2-7B-Base, Baichuan2-7B-Chat, Baichuan2-7B-Chat-4bits: rotary, NormHead
+            (json!({"model_type": "baichuan", "architectures": ["BaichuanForCausalLM"], "vocab_size": 125696,
+                    "hidden_size": 4096, "num_hidden_layers": 32, "num_attention_heads": 32, "intermediate_size": 11008,
+                    "max_position_embeddings": 4096, "model_max_length": 4096, "rms_norm_eps": 1e-6, "tie_word_embeddings": false}),
+             BaichuanVariant::Rope { norm_head: true }),
+            // baichuan-inc/Baichuan2-13B-Base, Baichuan2-13B-Chat, Baichuan2-13B-Chat-4bits: ALiBi, NormHead
+            (json!({"model_type": "baichuan", "architectures": ["BaichuanForCausalLM"], "vocab_size": 125696,
+                    "hidden_size": 5120, "num_hidden_layers": 40, "num_attention_heads": 40, "intermediate_size": 13696,
+                    "model_max_length": 4096, "rms_norm_eps": 1e-6, "tie_word_embeddings": false}),
+             BaichuanVariant::Alibi { norm_head: true }),
+            // optimum-intel-internal-testing/tiny-random-baichuan2-13b: 2 layers, ALiBi, NormHead
+            (json!({"model_type": "baichuan", "architectures": ["BaichuanForCausalLM"], "vocab_size": 125696,
+                    "hidden_size": 64, "num_hidden_layers": 2, "num_attention_heads": 2, "intermediate_size": 214,
+                    "model_max_length": 4096, "rms_norm_eps": 1e-6, "tie_word_embeddings": false}),
+             BaichuanVariant::Alibi { norm_head: true }),
+            // optimum-intel-internal-testing/tiny-random-baichuan2: 2 layers, rotary, NormHead
+            (json!({"model_type": "baichuan", "architectures": ["BaichuanForCausalLM"], "vocab_size": 125696,
+                    "hidden_size": 128, "num_hidden_layers": 2, "num_attention_heads": 2, "intermediate_size": 668,
+                    "max_position_embeddings": 4096, "model_max_length": 4096, "rms_norm_eps": 1e-6, "tie_word_embeddings": false}),
+             BaichuanVariant::Rope { norm_head: true }),
+        ];
+        for (cfg, want) in &cases {
+            assert_eq!(&baichuan_variant(cfg).unwrap(), want, "config {cfg}");
+            assert!(Plan::from_config(cfg).is_ok(), "plan refused {cfg}");
+        }
+        // a config with neither length key is refused: the positions cannot be told apart
+        let mut bare = cases[0].0.clone();
+        bare.as_object_mut().unwrap().remove("max_position_embeddings");
+        assert!(baichuan_variant(&bare).is_err());
+    }
+
     #[test]
     fn baichuan_variants_write_rope_or_alibi_metadata() {
         // Released Baichuan2-7B shape: both length keys, rotary positions, NormHead.
         let mut rope_cfg = base("baichuan2");
         rope_cfg["architectures"] = json!(["BaichuanForCausalLM"]);
+        rope_cfg["vocab_size"] = json!(125696);
         rope_cfg["max_position_embeddings"] = json!(4096);
         rope_cfg["model_max_length"] = json!(4096);
         let rope_plan = Plan::from_config(&rope_cfg).unwrap();
@@ -3855,6 +3900,7 @@ mod tests {
         // First-generation Baichuan-7B shape: rotary positions, plain linear head.
         let mut plain_cfg = base("baichuan2");
         plain_cfg["architectures"] = json!(["BaiChuanForCausalLM"]);
+        plain_cfg["vocab_size"] = json!(64000);
         plain_cfg["max_position_embeddings"] = json!(4096);
         assert_eq!(
             baichuan_variant(&plain_cfg).unwrap(),
@@ -3862,11 +3908,12 @@ mod tests {
         );
         assert!(!baichuan_norm_head(&plain_cfg));
 
-        // Released 13B shape: model_max_length only, 40 layers, ALiBi with the interleave slopes
+        // Released 13B shape: model_max_length only, ALiBi with the interleave slopes
         // for a head count that is no power of two (40 heads in the release; 6 here keep the
-        // fixture tiny, with the released layer count so the variant rule applies).
+        // fixture tiny; the variant rule needs no layer count).
         let mut alibi_cfg = base("baichuan2");
         alibi_cfg["architectures"] = json!(["BaichuanForCausalLM"]);
+        alibi_cfg["vocab_size"] = json!(125696);
         alibi_cfg["model_max_length"] = json!(4096);
         alibi_cfg["num_hidden_layers"] = json!(40);
         alibi_cfg["num_attention_heads"] = json!(6);
@@ -3891,9 +3938,8 @@ mod tests {
             .map(|(_, v)| v.clone());
         assert!(matches!(flags, Some(Meta::Bools(ref s)) if *s == vec![false; 40]));
 
-        // No max_position_embeddings and not the released 13B layer count: refused.
-        let mut unknown_cfg = base("baichuan2");
-        unknown_cfg["model_max_length"] = json!(4096);
+        // No length key at all: refused (the variant cannot be told apart).
+        let unknown_cfg = base("baichuan2");
         assert!(baichuan_variant(&unknown_cfg).is_err());
         assert!(Plan::from_config(&unknown_cfg).is_err());
     }
