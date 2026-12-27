@@ -23,8 +23,8 @@ behaviour between versions).
 - **Calibration (`fllm-rs calibrate`):** measures the machine-dependent settings of one model
   (threads for decoding and for prompts, the prompt piece size, expert slots against KV,
   speculation depth, KV residency) with real requests on a fixed natural-end prompt corpus
-  (every candidate answers the same prompts each round; a reply without timings is an error,
-  and both caches are off on calibration servers through their real switches), in truly
+  (every candidate answers the same prompts each round, always as new text: both caches are off and
+  no request may draft from an earlier answer; a reply without timings is an error), in truly
   interleaved rounds (one round of one candidate at a time, `A B B A …`, both confirmation
   servers alive when memory allows), from the server's own timings. A setting is kept only
   when it beats the default again in fresh confirmation rounds by more than the default's own

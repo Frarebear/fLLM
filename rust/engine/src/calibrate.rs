@@ -1732,25 +1732,8 @@ impl ServeFarm {
             .and_then(|r| r.json::<Value>().ok())
             .and_then(|v| v["data"][0]["id"].as_str().map(str::to_owned))
             .unwrap_or_else(|| self.model.clone());
-        // One warm-up request (the first request faults pages in and builds the pools),
-        // then one unmeasured decode-corpus pass: the first corpus pass after a
-        // cold start runs about half the rate of the warm ones (adaptation and
-        // page-in state), so it must never be a measured round. Both requests
-        // are warm-up only; their tokens are not counted anywhere.
-        let _ = client
-            .post(format!("{base}/v1/chat/completions"))
-            .json(&json!({"model": served_id, "messages": [{"role": "user", "content": "Say hello."}], "max_tokens": 4, "temperature": 0}))
-            .send();
-        for request in decode_requests() {
-            if signal.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("cancelled".into());
-            }
-            let mut body = request.body.clone();
-            body["model"] = json!(served_id);
-            let _ = client.post(format!("{base}/v1/chat/completions")).json(&body).send();
-        }
+        // One warm-up request: the first request faults pages in and builds the pools.
+        let _ = ask(&client, &base, json!({"model": served_id, "messages": [{"role": "user", "content": "Say hello."}], "max_tokens": 4, "temperature": 0}));
         self.counter += 1;
         let last_used = self.counter;
         let server = FarmServer { child, base: base.clone(), client: client.clone(), served_id: served_id.clone(), last_used };
@@ -1829,10 +1812,7 @@ impl ServeFarm {
                         }
                         let mut body = request.body.clone();
                         body["model"] = json!(served_id);
-                        let response = client
-                            .post(format!("{base}/v1/chat/completions"))
-                            .json(&body)
-                            .send()
+                        let response = ask(client, base, body)
                             .map_err(|e| format!("the measurement request failed: {e}"))?;
                         if !response.status().is_success() {
                             let status = response.status();
@@ -1862,16 +1842,17 @@ impl ServeFarm {
                         }
                         self.counter += 1;
                         let text = prefill_prompt_words(class.words, self.counter);
-                        let response = client
-                            .post(format!("{base}/v1/chat/completions"))
-                            .json(&json!({
+                        let response = ask(
+                            client,
+                            base,
+                            json!({
                                 "model": served_id,
                                 "messages": [{"role": "user", "content": text}],
                                 "max_tokens": 1,
                                 "temperature": 0,
-                            }))
-                            .send()
-                            .map_err(|e| format!("the measurement request failed: {e}"))?;
+                            }),
+                        )
+                        .map_err(|e| format!("the measurement request failed: {e}"))?;
                         if !response.status().is_success() {
                             let status = response.status();
                             return Err(format!("the engine answered {status} to the measurement request"));
@@ -1909,6 +1890,16 @@ impl ServeFarm {
 pub struct DecodeRequest {
     pub kind: &'static str,
     pub body: Value,
+}
+
+/// Sends one request to a calibration server, under a `cache_salt` no other request has. Suffix
+/// speculation (on by default) drafts from the answers of earlier requests: without the salt the
+/// fixed corpus is computed once and replayed in every later round, at about 1.8 times the rate and
+/// with a gain for deeper speculation that no user sees. Every request of the farm goes through here.
+fn ask(client: &reqwest::blocking::Client, base: &str, mut body: Value) -> reqwest::Result<reqwest::blocking::Response> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    body["cache_salt"] = json!(format!("calibrate-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    client.post(format!("{base}/v1/chat/completions")).json(&body).send()
 }
 
 /// The fixed decode corpus: ten ordinary chat prompts of different kinds,
@@ -2420,7 +2411,7 @@ mod tests {
         KNOBS.iter().find(|k| k.key == key).expect("knob")
     }
 
-    /// Point 3: a prompt round is a fixed set of length classes (about 32, 128,
+    /// a prompt round is a fixed set of length classes (about 32, 128,
     /// 512 and the profile's long prompt; several requests for the short ones so
     /// the timing is stable), every candidate answers the same classes, and a
     /// value is kept only when the total wins by the margin **and no length
@@ -2456,7 +2447,7 @@ mod tests {
         assert_eq!(result.kept, "2", "a long-prompt gain that loses short prompts must not be stored: {result:?}");
     }
 
-    /// Point 3 (classes): the prompt round's shape is fixed by the profile —
+    /// the prompt round's shape is fixed by the profile —
     /// 32, 128 and 512 words plus the profile's long prompt, several requests
     /// at the short lengths so their timings are stable.
     #[test]
@@ -2477,7 +2468,7 @@ mod tests {
         assert_eq!(Profile::Quick.prompt_classes(), Profile::Quick.prompt_classes());
     }
 
-    /// Point 1: the decode measurement is a fixed prompt set at natural end,
+    /// the decode measurement is a fixed prompt set at natural end,
     /// no forced continuation, no invented cache field; every prompt is an
     /// ordinary chat text (varied kinds), and the corpus is the same for every
     /// candidate and every round (paired).
@@ -2513,7 +2504,7 @@ mod tests {
         assert_eq!(texts.len(), requests.len(), "every prompt in the set is a different text");
     }
 
-    /// Point 1: the prefill measurement text is varied prose (many distinct
+    /// the prefill measurement text is varied prose (many distinct
     /// sentences), not one sentence repeated, and long enough for the profile.
     #[test]
     fn prefill_prompts_are_varied_prose() {
@@ -2529,7 +2520,44 @@ mod tests {
         assert_ne!(prefill_prompt(Profile::Quick, 1), prefill_prompt(Profile::Quick, 2));
     }
 
-    /// Point 1: a reply without `timings` (a response-cache hit answers exactly
+    /// Suffix speculation keeps finished answers per `cache_salt`, so a repeated corpus request must
+    /// come under a salt of its own to be computed like a new one.
+    #[test]
+    fn every_measurement_request_has_a_namespace_of_its_own() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            (0..3)
+                .map(|_| {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let (mut seen, mut buf) = (Vec::new(), [0u8; 4096]);
+                    let body = loop {
+                        let n = stream.read(&mut buf).unwrap();
+                        assert!(n > 0, "the request ended early");
+                        seen.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&seen).into_owned();
+                        if let Some(body) = text.split_once("\r\n\r\n").and_then(|(_, b)| serde_json::from_str::<Value>(b).ok()) {
+                            break body;
+                        }
+                    };
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+                    body
+                })
+                .collect::<Vec<_>>()
+        });
+        let client = reqwest::blocking::Client::new();
+        let request = decode_requests().remove(0).body;
+        for _ in 0..3 {
+            assert!(ask(&client, &base, request.clone()).unwrap().status().is_success());
+        }
+        let bodies = server.join().unwrap();
+        let salts: std::collections::BTreeSet<&str> = bodies.iter().map(|b| b["cache_salt"].as_str().expect("a salt")).collect();
+        assert_eq!(salts.len(), 3, "the same request three times, three namespaces: {salts:?}");
+        assert!(bodies.iter().all(|b| b["messages"] == request["messages"]));
+    }
+
+    /// a reply without `timings` (a response-cache hit answers exactly
     /// that way) is a measurement error, never a skipped sample.
     #[test]
     fn a_reply_without_timings_is_an_error_not_a_sample() {
@@ -2553,7 +2581,7 @@ mod tests {
         }
     }
 
-    /// Point 2: thread candidates and the winner-walk never exceed what this
+    /// thread candidates and the winner-walk never exceed what this
     /// process may use (`automatic_cap`: logical CPUs, affinity, container quota),
     /// whatever the live default or the machine default says. The walk's ceiling
     /// is per knob kind: threads at the CPU cap, pieces at 8192 and below the
@@ -2600,7 +2628,7 @@ mod tests {
         assert_eq!(walk_next("50%", knob("gpu-expert-cache"), "auto", prompt), None, "shares do not walk");
     }
 
-    /// Point 3: starting at 1 with a curve peaking at this process's thread cap,
+    /// starting at 1 with a curve peaking at this process's thread cap,
     /// the walk steps on from each confirmed winner and ends at the peak (never
     /// stopping at the first confirmed step, and never past the cap). The
     /// sweep's nominee is 2 (the initial candidates are 1 and 2 around the
@@ -2638,9 +2666,9 @@ mod tests {
         assert!(result.measurements > 0, "the cost is reported: {result:?}");
     }
 
-    /// Point 3: the machine's own default is always a candidate when the start
+    /// the machine's own default is always a candidate when the start
     /// differs, and prefill candidates include the physical and logical counts.
-    /// All of them are capped at what this process may use (point 2): a default
+    /// All of them are capped at what this process may use: a default
     /// above the cap arrives capped, never above it.
     #[test]
     fn machine_defaults_are_always_candidates() {
@@ -2889,7 +2917,7 @@ mod tests {
 
     /// A/A test: every candidate is the same server (identical rates, 5% noise), so
     /// the sweep must store nothing. 100 simulated sweeps with a seeded noise source;
-    /// at most 5 may store (the review's bound).
+    /// at most 5 may store.
     #[test]
     fn aa_sweeps_store_nothing() {
         struct NoisyFarm {
