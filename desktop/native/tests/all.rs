@@ -33,9 +33,6 @@ mod hardware_window;
 mod hero_window;
 #[path = "hf_account.rs"]
 mod hf_account;
-#[path = "inbox_window.rs"]
-mod inbox_window;
-#[path = "diagnostics_window.rs"]
 mod diagnostics_window;
 #[path = "logs_window.rs"]
 mod logs_window;

@@ -339,10 +339,6 @@ pub struct App {
     pub prices: Vec<crate::usage::Price>,
     /// What the last press of the usage pane said ("Prices saved." ...).
     pub usage_status: Option<String>,
-    /// The notes of the session mailbox that wait for this chat (`notes` of `inbox.js`).
-    pub inbox: Vec<models::Note>,
-    /// Whether the panel of the mailbox is open over the top bar.
-    pub inbox_open: bool,
     /// What this machine has (`GET /api/studio/hardware`): the devices, the automatic choice and
     /// the lines of the hardware card; `None` until the report came back.
     pub hardware: Option<tour::Hardware>,
@@ -1277,18 +1273,6 @@ pub enum Message {
     LookTint(bool),
     /// Whether the speed under every answer shows (`chkShowSpeed` of the Studio).
     LookSpeed(bool),
-    /// Ask the server for the notes of this chat (`refresh` of `inbox.js`).
-    InboxRefresh,
-    /// The notes of this chat came back (`refresh` of `inbox.js`).
-    InboxLoaded(Result<Vec<models::Note>, String>),
-    /// The mailbox button was pressed (open, or shut when it is open).
-    InboxToggle,
-    /// The panel of the mailbox was left (Close, or a click beside it).
-    InboxClose,
-    /// A note goes into the message under the cursor (the composer of the Studio).
-    InboxInsert(u64),
-    /// A note was read (`Done` of the Studio).
-    InboxDone(u64),
     /// One step forward; the last step closes it (*Get started*).
     TourNext,
     /// One step back.
@@ -1468,8 +1452,6 @@ impl App {
             hero_hub_asked: false,
             prices: Vec::new(),
             usage_status: None,
-            inbox: Vec::new(),
-            inbox_open: false,
             hardware: None,
             gpu_busy: Vec::new(),
             gpu_results: Vec::new(),
@@ -5493,70 +5475,6 @@ impl App {
                 self.save();
                 Task::none()
             }
-            Message::InboxRefresh => {
-                // no chat is open yet, or no folder is chosen for the coding agent: the notes
-                // live in that folder, there is nothing to ask (refresh of inbox.js)
-                let Some(id) = self.current else {
-                    self.inbox = Vec::new();
-                    self.inbox_open = false;
-                    return Task::none();
-                };
-                let base = self.base.clone();
-                Task::perform(
-                    async move { models::fetch_notes(base, id.to_string()).await },
-                    Message::InboxLoaded,
-                )
-            }
-            Message::InboxLoaded(Ok(notes)) => {
-                self.inbox = notes;
-                if self.inbox.is_empty() {
-                    self.inbox_open = false;
-                }
-                Task::none()
-            }
-            Message::InboxLoaded(Err(_)) => {
-                self.inbox = Vec::new();
-                self.inbox_open = false;
-                Task::none()
-            }
-            Message::InboxToggle => {
-                self.inbox_open = !self.inbox_open;
-                Task::none()
-            }
-            Message::InboxClose => {
-                self.inbox_open = false;
-                Task::none()
-            }
-            Message::InboxInsert(id) => {
-                // the composer takes the note the way the Studio puts it in: a blank line between
-                // what was written and what comes from another session
-                if let Some(note) = self.inbox.iter().find(|n| n.id == id) {
-                    let text = note.text.clone();
-                    let joined = {
-                        let now = self.editor.text();
-                        if now.trim().is_empty() {
-                            text
-                        } else {
-                            format!("{now}\n\n{text}")
-                        }
-                    };
-                    self.editor.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
-                    self.editor.perform(text_editor::Action::SelectAll);
-                    self.editor
-                        .perform(text_editor::Action::Edit(text_editor::Edit::Paste(joined.into())));
-                }
-                self.inbox_open = false;
-                Task::none()
-            }
-            Message::InboxDone(id) => {
-                let base = self.base.clone();
-                Task::perform(models::dismiss_notes(base, vec![id]), move |result| {
-                    match result {
-                        Ok(_) => Message::InboxRefresh,
-                        Err(_) => Message::InboxRefresh,
-                    }
-                })
-            }
             Message::HeroChoose => {
                 let base = self.base.clone();
                 Task::perform(api::pick_file_with_text(base), Message::HeroChosen)
@@ -7163,12 +7081,6 @@ impl App {
         } else {
             Subscription::none()
         };
-        // the mailbox follows this chat: the badge has to show what waits in the workspace
-        let inbox = if self.current.is_some() {
-            time::every(Duration::from_secs(4)).map(|_| Message::InboxRefresh)
-        } else {
-            Subscription::none()
-        };
         // the start screen keeps its line of tokens per second up to date (the Studio polls every 2000 ms)
         let hero = if !matches!(self.server, Server::Down(_)) {
             time::every(Duration::from_secs(2)).map(|_| Message::HeroPoll)
@@ -7218,7 +7130,7 @@ impl App {
         let shell = if self.desktop_live { iced::time::every(std::time::Duration::from_millis(250)).map(|_| Message::ShellTick) } else { Subscription::none() };
         // the copy on the computer is brought up to date every twenty seconds (`ssPush`)
         let past = if self.store.prefs.session_index && !matches!(self.server, Server::Down(_)) { iced::time::every(std::time::Duration::from_secs(20)).map(|_| Message::PastPush) } else { Subscription::none() };
-        Subscription::batch([retry, poll, hero, inbox, dropped, closes, shell, past, place, instance, paste, video])
+        Subscription::batch([retry, poll, hero, dropped, closes, shell, past, place, instance, paste, video])
     }
 
     // ---- view ------------------------------------------------------------------------------------------------------------
@@ -7279,19 +7191,6 @@ impl App {
             layers = layers
                 .push(backdrop(Message::ClosePicker))
                 .push(self.picker(t));
-        }
-        if self.inbox_open && !self.inbox.is_empty() {
-            // a click beside the panel only takes the click (it closes, as in the Studio)
-            layers = layers
-                .push(mouse_area(Space::new().width(Length::Fill).height(Length::Fill)).on_press(Message::InboxClose))
-                .push(
-                    container(self.inbox_panel(t))
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .align_x(Alignment::End)
-                        .align_y(Alignment::Start)
-                        .padding(iced::Padding { top: 64.0, right: 16.0, bottom: 0.0, left: 0.0 }),
-                );
         }
         if self.asst_menu {
             layers = layers
@@ -9028,54 +8927,6 @@ impl App {
             .into()
     }
 
-    /// The panel of the session mailbox over the top bar (`render` of `inbox.js`): every note with
-    /// what it says about itself, the text, and the two things that can be done with it.
-    fn inbox_panel(&self, t: Tokens) -> Element<'_, Message> {
-        let mut body = column![].spacing(0);
-        body = body.push(
-            row![
-                text("Notes from other sessions").size(13).font(bold()),
-                Space::new().width(Length::Fill),
-                button(text("Close").size(12).color(t.fg_soft))
-                    .on_press(Message::InboxClose)
-                    .padding([4, 10])
-                    .style(crate::app::starter_style(t)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
-        for note in self.inbox.iter() {
-            let mut who = format!("#{} · {}", note.id, if note.from.is_empty() { "a session" } else { &note.from });
-            if !note.to.is_empty() {
-                who.push_str(&format!(" → {}", note.to));
-            }
-            body = body.push(
-                column![
-                    text(who).size(11).color(t.muted),
-                    text(note.text.clone()).size(13),
-                    row![
-                        button(text("Insert into the message").size(12))
-                            .on_press(Message::InboxInsert(note.id))
-                            .padding([5, 10])
-                            .style(crate::app::primary_style(t)),
-                        button(text("Done").size(12).color(t.fg_soft))
-                            .on_press(Message::InboxDone(note.id))
-                            .padding([5, 10])
-                            .style(crate::app::starter_style(t)),
-                    ]
-                    .spacing(8)
-                ]
-                .spacing(4)
-                .padding([8, 0]),
-            );
-        }
-        iced::widget::opaque(
-            container(container(scrollable(body)).max_height(460))
-                .width(420.0)
-                .padding(12)
-                .style(theme::card(t, theme::R_LG, true)),
-        )
-    }
 
     /// How wide the pill with the name of the model is: padding, cube, gaps, chevron and the name in the monospace font (0.6 em a letter).
     fn model_pill_width(&self) -> f32 {
@@ -9211,35 +9062,12 @@ impl App {
         .on_press(Message::TempToggle)
         .padding(6)
         .style(slash_button(t, temp_active));
-        // the mailbox of this session: how many notes wait in the workspace (the btnInbox of the Studio)
-        let inbox_button: Element<'_, Message> = if self.inbox.is_empty() {
-            Space::new().into()
-        } else {
-            let count = self.inbox.len();
-            button(text(format!("Inbox ({count})")).size(13).color(t.fg_soft))
-                .on_press(Message::InboxToggle)
-                .padding([5, 12])
-                .style(move |_, status| {
-                    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    button::Style {
-                        background: Some(iced::Background::Color(if hovered || self.inbox_open {
-                            t.fill_hover
-                        } else {
-                            t.fill
-                        })),
-                        text_color: t.fg,
-                        border: iced::border::rounded(999),
-                        ..Default::default()
-                    }
-                })
-                .into()
-        };
         let left_pills = row![pill, asst_pill, project_badge, chip]
             .spacing(10)
             .align_y(Alignment::Center)
             .wrap()
             .vertical_spacing(6);
-        let right_tools = row![inbox_button, meter, temp_button]
+        let right_tools = row![meter, temp_button]
             .spacing(10)
             .align_y(Alignment::Center);
         let inner = container(
