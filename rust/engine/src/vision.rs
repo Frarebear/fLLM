@@ -229,6 +229,28 @@ pub fn trim_heap() {
     }
 }
 
+/// Make later frees return memory promptly (glibc only): with the trim
+/// threshold at 64 KiB every freed top-of-arena run above that goes back to the
+/// OS instead of sitting in a per-thread arena until reuse — the difference
+/// between an idle unload that frees ~500 MiB of encoder buffers and one that
+/// only frees the file mapping. The mmap threshold at 128 KiB routes the
+/// encoder's large transient buffers to mmap, so they munmap on free instead of
+/// fragmenting a thread arena. Called once at server start when
+/// `--vision-idle-unload` is on.
+pub fn vision_memory_tuning() {
+    #[cfg(all(unix, target_env = "gnu"))]
+    // SAFETY: mallopt only tunes the allocator's own thresholds.
+    unsafe {
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 64 * 1024);
+        libc::mallopt(libc::M_TOP_PAD, 0);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+        libc::mallopt(libc::M_MMAP_MAX, 0);
+    }
+    #[cfg(not(all(unix, target_env = "gnu")))]
+    {
+    }
+}
+
 /// [`Towers`] held weakly: `upgrade` while an encode runs.
 pub type WeakTowers = (std::sync::Weak<dyn MultimodalEncoder>, Option<std::sync::Weak<crate::asr::Qwen3AsrEncoder>>);
 

@@ -1230,6 +1230,11 @@ pub fn serve(
     // this thread drives the step work loop below, so it never takes the aux set: its share of a step
     // would compute on an aux core. Only the HTTP runtime thread (spawned below) takes it.
     let address = listen_address(&config.host, config.port)?;
+    // With an idle unload armed, make freed encoder buffers leave the process
+    // promptly instead of sitting in per-thread arenas (see vision::vision_memory_tuning).
+    if !config.vision_idle_unload.is_zero() {
+        crate::vision::vision_memory_tuning();
+    }
     let tls = config.http.tls_cert.is_some();
     let started = std::time::Instant::now();
     match runtime.warm_up() {
