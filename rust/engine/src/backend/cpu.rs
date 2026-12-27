@@ -187,6 +187,16 @@ pub(crate) fn cpu_activate_code(mode: i32, x: f32) -> Result<f32, BackendError> 
 /// Host CPU backend device.
 pub struct CpuBackend {
     capabilities: BackendCapabilities,
+    /// Free-memory figure for `free_device_bytes` (`None` in production: the stand-in
+    /// answers 0, unknown, like every backend that cannot report it). Tests set it to
+    /// a small device-like figure, never the host RAM, so a grow-back sized from it
+    /// proves the backend was asked.
+    #[cfg(test)]
+    free_bytes: std::sync::Mutex<Option<u64>>,
+    /// Test switch (see `set_sync_failure_for_test`): makes `synchronize_device` fail, as a card
+    /// backend whose synchronization breaks would. Production code never sets it.
+    #[cfg(test)]
+    sync_failure: std::sync::Mutex<Option<String>>,
 }
 
 impl Default for CpuBackend {
@@ -259,7 +269,25 @@ impl CpuBackend {
                 max_batch_size: 1024,
                 max_context: 131072,
             },
+            #[cfg(test)]
+            free_bytes: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            sync_failure: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Test switch: make every `synchronize_device` fail with this reason until cleared
+    /// with `None` (the elastic shrink must then roll the segment back, never free it).
+    #[cfg(test)]
+    pub fn set_sync_failure_for_test(&self, reason: Option<&str>) {
+        *self.sync_failure.lock().unwrap_or_else(|e| e.into_inner()) = reason.map(str::to_owned);
+    }
+
+    /// Test switch: the figure `free_device_bytes` answers (`None` = unknown, 0):
+    /// proves an elastic grow-back asks the backend, never an inventory row.
+    #[cfg(test)]
+    pub fn set_free_bytes_for_test(&self, bytes: Option<u64>) {
+        *self.free_bytes.lock().unwrap_or_else(|e| e.into_inner()) = bytes;
     }
 }
 
@@ -274,6 +302,17 @@ impl Backend for CpuBackend {
 
     fn device_id(&self) -> usize {
         0
+    }
+
+    fn free_device_bytes(&self) -> u64 {
+        #[cfg(test)]
+        {
+            self.free_bytes.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(0)
+        }
+        #[cfg(not(test))]
+        {
+            0
+        }
     }
 
     fn capabilities(&self) -> &BackendCapabilities {
@@ -296,6 +335,16 @@ impl Backend for CpuBackend {
 
     fn free_buffer(&self, _buffer: DeviceBuffer) -> Result<(), BackendError> {
         // Drop cleans up memory automatically
+        Ok(())
+    }
+
+    fn synchronize_device(&self) -> Result<(), BackendError> {
+        // The CPU streams run their work synchronously on the calling thread, so
+        // nothing is queued: every kernel that read a buffer has already finished.
+        #[cfg(test)]
+        if let Some(reason) = self.sync_failure.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return Err(BackendError::DriverError(reason));
+        }
         Ok(())
     }
 

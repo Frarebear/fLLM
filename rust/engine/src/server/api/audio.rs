@@ -39,20 +39,32 @@ const NOT_AN_ASR_MODEL: &str = "this model cannot transcribe audio: it has no au
 /// or stands alone, everything else goes to the `--asr-model` engine. The answer names the engine.
 fn asr_engine_for(state: &Arc<AppState>, requested: Option<&str>) -> Arc<AppState> {
     match &state.asr_state {
-        Some(_) if asr_tower(state).is_some() && requested.is_none_or(|name| state.knows_model(name)) => state.clone(),
+        Some(_) if asr_tower_sync(state).is_some() && requested.is_none_or(|name| state.knows_model(name)) => state.clone(),
         Some(side) => side.clone(),
         None => state.clone(),
     }
 }
 
-fn asr_tower(state: &AppState) -> Option<Arc<Qwen3AsrEncoder>> {
-    // Both handles are set together at serve time (see `runtime.asr`); the
-    // trait object is checked too so a mismatched pair cannot transcribe.
-    if state.vision.as_ref().is_some_and(|v| v.as_qwen3_asr().is_some()) {
-        state.asr.clone()
-    } else {
-        None
+/// The loaded tower without a reload ask (the engine chooser above must stay
+/// synchronous): the weak mirror upgrades while the tower is loaded.
+fn asr_tower_sync(state: &AppState) -> Option<Arc<Qwen3AsrEncoder>> {
+    state.asr.as_ref().and_then(|weak| weak.upgrade())
+}
+
+async fn asr_tower(state: &Arc<AppState>) -> Option<Arc<Qwen3AsrEncoder>> {
+    // The weak mirror upgrades while the tower is loaded; after an idle unload it is
+    // dead and the worker reloads (the same hand-out as a picture). A model without
+    // an audio tower answers `None` either way.
+    if let Some(tower) = state.asr.as_ref().and_then(|weak| weak.upgrade()) {
+        return Some(tower);
     }
+    state.vision_source.as_ref()?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    state.worker.send(crate::server::WorkerCommand::VisionTower { output: tx }).ok()?;
+    let (encoder, asr, generation): crate::server::VisionTowerReply = rx.await.ok()?.ok()?;
+    *state.vision.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::downgrade(&encoder));
+    *state.vision_gen.lock().unwrap_or_else(|e| e.into_inner()) = generation;
+    asr
 }
 
 type Multipart = (Vec<(String, String)>, Vec<u8>, String);
@@ -558,7 +570,7 @@ async fn run(state: Arc<AppState>, headers: HeaderMap, body: bytes::Bytes) -> Re
         Err(e) => return *e,
     };
     let engine = asr_engine_for(&state, req.model.as_deref());
-    let Some(tower) = asr_tower(&engine) else {
+    let Some(tower) = asr_tower(&engine).await else {
         return api_error(StatusCode::NOT_IMPLEMENTED, NOT_AN_ASR_MODEL);
     };
     // Decode on the blocking pool: a 25 MB file is seconds of CPU work and
