@@ -1498,6 +1498,13 @@ pub fn report_text(calibration: &Calibration) -> String {
             let rates: Vec<String> = knob.rounds.get(candidate).map(|r| r.iter().map(|v| format!("{v:.1}")).collect()).unwrap_or_default();
             out.push_str(&format!("  {}: median {:.1} tok/s [{}]\n", candidate, median_rate, rates.join(", ")));
         }
+        // The default's own spread in its sweep rounds and in its confirmation
+        // rounds (the two margins the decisions were taken under).
+        let sweep_spread = knob.rounds.get(&knob.default).map_or(0.0, |r| spread_share(r, median(r)));
+        out.push_str(&format!("  default spread: sweep {:.1}%\n", sweep_spread * 100.0));
+        if let Some(default_confirm) = knob.confirm.get(&knob.default) {
+            out.push_str(&format!("  default spread: confirmation {:.1}%\n", spread_share(default_confirm, median(default_confirm)) * 100.0));
+        }
         if !knob.confirm.is_empty() {
             for (candidate, rates) in &knob.confirm {
                 let line: Vec<String> = rates.iter().map(|v| format!("{v:.1}")).collect();
@@ -1719,11 +1726,25 @@ impl ServeFarm {
             .and_then(|r| r.json::<Value>().ok())
             .and_then(|v| v["data"][0]["id"].as_str().map(str::to_owned))
             .unwrap_or_else(|| self.model.clone());
-        // One warm-up request (the first request faults pages in and builds the pools).
+        // One warm-up request (the first request faults pages in and builds the pools),
+        // then one unmeasured decode-corpus pass: the first corpus pass after a
+        // cold start runs about half the rate of the warm ones (adaptation and
+        // page-in state), so it must never be a measured round. Both requests
+        // are warm-up only; their tokens are not counted anywhere.
         let _ = client
             .post(format!("{base}/v1/chat/completions"))
             .json(&json!({"model": served_id, "messages": [{"role": "user", "content": "Say hello."}], "max_tokens": 4, "temperature": 0}))
             .send();
+        for request in decode_requests() {
+            if signal.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("cancelled".into());
+            }
+            let mut body = request.body.clone();
+            body["model"] = json!(served_id);
+            let _ = client.post(format!("{base}/v1/chat/completions")).json(&body).send();
+        }
         self.counter += 1;
         let last_used = self.counter;
         let server = FarmServer { child, base: base.clone(), client: client.clone(), served_id: served_id.clone(), last_used };
@@ -1884,7 +1905,7 @@ pub struct DecodeRequest {
     pub body: Value,
 }
 
-/// The fixed decode corpus: eight ordinary chat prompts of different kinds,
+/// The fixed decode corpus: ten ordinary chat prompts of different kinds,
 /// answered at their natural end (`max_tokens` 160 is a ceiling, not a target;
 /// most answers end far below it). The same set, in the same order, for every
 /// candidate and every round, so rounds pair up prompt for prompt. A forced

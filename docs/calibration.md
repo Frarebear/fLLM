@@ -63,7 +63,10 @@ time (`A B B A …`, the farm measures one round of one candidate per call), so 
 lands on every value equally; during a confirmation the nominee's and the default's servers
 stay alive together when free memory allows a second one (checked before it starts; an idle
 server neither spins nor holds its threads busy), otherwise the farm restarts between rounds
-with a warm-up. The machine's own default is always among the candidates, and a confirmed
+with a warm-up. Every server start also runs one unmeasured decode-corpus pass before its
+first measured round (the first pass after a cold start runs at about half the warm rate;
+it is never counted). The report prints the default's own spread in its sweep rounds and
+in its confirmation rounds. The machine's own default is always among the candidates, and a confirmed
 winner is walked further in the same direction (each step freshly confirmed) until a step
 stops winning. Thread candidates, the walk and the defaults are capped at what this process may use
 (logical CPUs, affinity and container quota, `cpu_topology::automatic_cap`); a piece walk is capped by
