@@ -669,11 +669,12 @@ impl Plan {
         // RWKV-7 (flash-linear-attention) normalises each head with eps = head_dim * norm_eps; RWKV-6 with 1e-5 * head_size_divisor^2
         let group_eps = if v7 { head as f32 * eps } else { 1e-5 * (flt(cfg, "head_size_divisor").unwrap_or(8.0) as f32).powi(2) };
         let u = |k: &str, v: u64| (format!("{arch}.{k}"), Meta::U32(v as u32));
-        // RWKV-6 checkpoints carry `rescale_every` (class default 6): the decoder halves the
-        // residual stream after every nth layer. llama.cpp files name it
-        // `rescale_every_n_layers`; our own files write the same key so both loaders agree.
-        // QRWKV has no rescaling (its released configs carry no such key).
-        let rescale = if v7 || qr { 0 } else { num(cfg, "rescale_every").unwrap_or(6) };
+        // RWKV-6 checkpoints carry `rescale_every` (class default 6). The reference model divides
+        // the output/value weights by 2^(layer/n) for inference and halves the activations after
+        // every nth layer; llama.cpp files already hold the divided weights and name the halving
+        // `rescale_every_n_layers`. This converter keeps the checkpoint weights unscaled, so its
+        // files write 0 (no halving): the same inference math either way.
+        let rescale = 0u64;
         // QRWKV specifics (released recursal configs): GQA key/value head count, balance_state
         // scaling of the keys, and whether the time-mix output group norm exists at all.
         let kv_heads = if qr { num(cfg, "num_key_value_heads").unwrap_or(0) } else { 0 };
@@ -4139,11 +4140,11 @@ mod tests {
             Some(Meta::U32(v)) => Some(*v),
             _ => None,
         };
-        assert_eq!(u32_of(&v6, "rwkv6.rescale_every_n_layers"), Some(6), "Rwkv6Config default rescale_every");
+        assert_eq!(u32_of(&v6, "rwkv6.rescale_every_n_layers"), Some(0), "own files keep checkpoint weights unscaled (no halving); llama.cpp files carry 6");
         assert_eq!(u32_of(&v6, "rwkv6.wkv.head_size"), Some(16));
         assert_eq!(u32_of(&v7, "rwkv7.rescale_every_n_layers"), Some(0), "RWKV-7 has no rescale");
         let v6_real = Plan::from_config(&json!({"model_type": "rwkv6", "hidden_size": 2048, "num_hidden_layers": 24, "head_size": 64, "head_size_divisor": 8, "rescale_every": 6, "layer_norm_epsilon": 1e-5})).unwrap();
-        assert_eq!(u32_of(&v6_real, "rwkv6.rescale_every_n_layers"), Some(6));
+        assert_eq!(u32_of(&v6_real, "rwkv6.rescale_every_n_layers"), Some(0));
         assert_eq!(u32_of(&v6_real, "rwkv6.feed_forward_length"), Some(7168), "3.5 * hidden rounded to 32 (llama.cpp converter rule)");
     }
 
