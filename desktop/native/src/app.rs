@@ -2614,7 +2614,7 @@ impl App {
                     None => self.store.assistants.push(draft.clone()),
                 }
                 self.asst_edit = None;
-                self.toast = Some(crate::i18n::tr("Assistant \"{0}\" saved", &[draft.name.to_string()]));
+                self.toast = Some(crate::i18n::tr("Assistant \"{0}\" saved", std::slice::from_ref(&draft.name)));
                 self.save();
                 if was_new || was_active {
                     return self.apply_assistant(&draft.id, true);
@@ -2662,7 +2662,7 @@ impl App {
                             // a file that is not UTF-8 text cannot be an exported assistant
                             Ok((path, None)) => {
                                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path.as_str()).to_string();
-                                Err(crate::i18n::tr("{0} is not a text file.", &[name.to_string()]))
+                                Err(crate::i18n::tr("{0} is not a text file.", std::slice::from_ref(&name)))
                             }
                             Err(e) => Err(e),
                         }
@@ -2674,7 +2674,7 @@ impl App {
                 let parsed = result.and_then(|text| assistants::parse_import(&text, assistants::new_id));
                 match parsed {
                     Ok(a) => {
-                        self.toast = Some(crate::i18n::tr("Assistant \"{0}\" imported", &[a.name.to_string()]));
+                        self.toast = Some(crate::i18n::tr("Assistant \"{0}\" imported", std::slice::from_ref(&a.name)));
                         self.store.assistants.push(a);
                         self.save();
                     }
@@ -2912,7 +2912,7 @@ impl App {
                         let name = path.rsplit(['/', '\\']).next().unwrap_or(path.as_str()).to_string();
                         let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
                         if ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico", "tiff"].contains(&ext.as_str()) {
-                            self.toast = Some(crate::i18n::tr("{0}: images cannot be searched. Add text, PDF or Office files.", &[name.to_string()]));
+                            self.toast = Some(crate::i18n::tr("{0}: images cannot be searched. Add text, PDF or Office files.", std::slice::from_ref(&name)));
                         } else if let Some(text) = text {
                             self.store_doc(&name, text, None);
                         } else {
@@ -2923,7 +2923,7 @@ impl App {
                                     if bytes.len() as u64 > rag::MAX_TEXT_ATTACHMENT {
                                         self.toast = Some(crate::i18n::tr("{0} is too large (more than {1}).", &[name.to_string(), "20.0 MB".to_string()]));
                                     } else if ["pdf", "docx", "xlsx", "epub", "html", "htm", "xhtml"].contains(&ext.as_str()) {
-                                        self.toast = Some(crate::i18n::tr("Reading {0}...", &[name.to_string()]));
+                                        self.toast = Some(crate::i18n::tr("Reading {0}...", std::slice::from_ref(&name)));
                                         let base = self.base.clone();
                                         return Task::perform(
                                             async move {
@@ -2933,7 +2933,7 @@ impl App {
                                             Message::PrjExtracted,
                                         );
                                     } else {
-                                        self.toast = Some(crate::i18n::tr("{0} is not a text file.", &[name.to_string()]));
+                                        self.toast = Some(crate::i18n::tr("{0} is not a text file.", std::slice::from_ref(&name)));
                                     }
                                 }
                             }
@@ -4103,7 +4103,7 @@ impl App {
                             report.auto_choice.as_str(),
                         )
                     }
-                    Err(e) => crate::i18n::tr("The speed test failed: {0}", &[e.to_string()]),
+                    Err(e) => crate::i18n::tr("The speed test failed: {0}", &[e.clone()]),
                 });
                 Task::none()
             }
@@ -4192,7 +4192,7 @@ impl App {
             }
             Message::RuntimeLoaded(Err(e)) => {
                 // `load()` of `runtime.js`: `Could not read the setting: …`
-                self.runtime_say = crate::i18n::tr("Could not read the setting: {0}", &[e.to_string()]);
+                self.runtime_say = crate::i18n::tr("Could not read the setting: {0}", &[e.clone()]);
                 Task::none()
             }
             Message::RuntimeSandbox(mode) => Task::perform(
@@ -4281,8 +4281,8 @@ impl App {
                 self.runtime_say = e.clone();
                 if let Some(kind) = self.runtime_notice.take() {
                     let note = match kind {
-                        RuntimeNotice::Turbo => crate::i18n::tr("The runtime could not be changed: {0}", &[e.to_string()]),
-                        RuntimeNotice::Sandbox => crate::i18n::tr("The sandbox mode could not be changed: {0}", &[e.to_string()]),
+                        RuntimeNotice::Turbo => crate::i18n::tr("The runtime could not be changed: {0}", &[e.clone()]),
+                        RuntimeNotice::Sandbox => crate::i18n::tr("The sandbox mode could not be changed: {0}", &[e.clone()]),
                     };
                     self.code.items.push(crate::code::Item::Note(note));
                 }
@@ -4481,7 +4481,7 @@ impl App {
             }
             // a setting that could not be read says so the way the page says it
             Message::EmbedLoaded(Err(e)) => {
-                self.embed_status = crate::i18n::tr("Could not read the setting: {0}", &[e.to_string()]);
+                self.embed_status = crate::i18n::tr("Could not read the setting: {0}", &[e.clone()]);
                 Task::none()
             }
             Message::EmbedSave => Task::perform(
@@ -10906,7 +10906,7 @@ impl App {
                 }
                 Ok(bytes) => match String::from_utf8(bytes) {
                     Err(_) => {
-                        self.toast = Some(crate::i18n::tr("{0} is not a text file.", &[name.to_string()]));
+                        self.toast = Some(crate::i18n::tr("{0} is not a text file.", std::slice::from_ref(&name)));
                         return Task::none();
                     }
                     Ok(t) => t,
@@ -10914,7 +10914,7 @@ impl App {
             },
         };
         if text.contains('\0') {
-            self.toast = Some(crate::i18n::tr("{0} is not a text file.", &[name.to_string()]));
+            self.toast = Some(crate::i18n::tr("{0} is not a text file.", std::slice::from_ref(&name)));
             return Task::none();
         }
         self.rag_place(name, text, size, None, false);
