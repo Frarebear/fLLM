@@ -224,7 +224,7 @@ fn router(context: Arc<http::HttpContext>) -> Router {
         .route("/api/studio/search", post(api::websearch::search_route))
         .route("/api/studio/search/engines", get(api::websearch::engines_route).post(api::websearch::engines_save))
         .route("/api/studio/web/search", post(api::websearch::search_route))
-        .route("/api/studio/web/fetch", post(api::agent_net::fetch_route))
+        .route("/api/studio/web/fetch", post(api::webnet::fetch_route))
         .route("/api/studio/npu/amd", get(api::amd_npu::state).post(api::amd_npu::action))
         .route("/api/studio/selftest-cpu", post(api::studio::selftest_cpu_setup))
         .route("/api/studio/mcp/resources", post(api::mcp::resources))

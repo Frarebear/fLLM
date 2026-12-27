@@ -51,7 +51,7 @@ mod agent_sandbox_win;
 pub(super) mod agent_worktree;
 pub(super) mod agent_mem;
 pub(super) mod agent_specs;
-pub(super) mod agent_net;
+pub(super) mod webnet;
 mod agent_tools;
 pub(super) mod agents;
 pub(super) mod hooks;

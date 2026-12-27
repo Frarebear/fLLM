@@ -316,7 +316,7 @@ pub(in crate::server) async fn github_list(Query(query): Query<HashMap<String, S
         Err(e) => return bad(&e),
     };
     let tree_url = format!("https://api.github.com/repos/{owner}/{repo}/git/trees/HEAD?recursive=1");
-    let text = match super::agent_net::fetch_public_text_up_to(&tree_url).await {
+    let text = match super::webnet::fetch_public_text_up_to(&tree_url).await {
         Ok(text) => text,
         Err(e) => return api_error(StatusCode::BAD_GATEWAY, &format!("GitHub did not answer for {owner}/{repo}: {e}")),
     };
@@ -343,7 +343,7 @@ pub(in crate::server) async fn github_list(Query(query): Query<HashMap<String, S
     let mut tasks = tokio::task::JoinSet::new();
     for (index, (path, _)) in found.iter().enumerate().take(40) {
         let url = format!("https://raw.githubusercontent.com/{owner}/{repo}/HEAD/{path}");
-        tasks.spawn(async move { (index, super::agent_net::fetch_public_text(&url).await.ok()) });
+        tasks.spawn(async move { (index, super::webnet::fetch_public_text(&url).await.ok()) });
     }
     let mut descriptions: HashMap<usize, String> = HashMap::new();
     while let Some(Ok((index, text))) = tasks.join_next().await {
@@ -543,7 +543,7 @@ pub(in crate::server) async fn import(Json(body): Json<Value>) -> Response {
     let Ok(url) = clean_skill_url(body.get("url").and_then(Value::as_str).unwrap_or("")) else {
         return api_error(StatusCode::BAD_REQUEST, "give an http(s) address of a SKILL.md");
     };
-    let fetched = match super::agent_net::fetch_public_text(&url).await {
+    let fetched = match super::webnet::fetch_public_text(&url).await {
         Ok(text) => text,
         Err(e) => return api_error(StatusCode::BAD_GATEWAY, &e),
     };

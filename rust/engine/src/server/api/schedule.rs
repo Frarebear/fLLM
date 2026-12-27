@@ -658,7 +658,7 @@ fn run_with_server(task: &Task) -> Result<String, String> {
             read_json(response).await.map_err(|(_, message)| message)
         })
     };
-    let net = |name: &str, args: &Value| ctx.handle.block_on(super::agent_net::run_tool(name, args));
+    let net = |name: &str, args: &Value| ctx.handle.block_on(super::webnet::run_tool(name, args));
     execute(task, &Env { complete: &complete, net: &net })
 }
 

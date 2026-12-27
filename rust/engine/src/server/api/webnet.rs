@@ -6,12 +6,31 @@
 //! connection is pinned to the checked address, redirects are followed by hand with the same checks on every
 //! hop, and the body and the time are limited. `FLLM_AGENT_ALLOW_PRIVATE_URLS=1` lifts the address check
 //! (for documentation servers on the local network).
-use super::agent::{agent_disabled, disabled_reply, result_json};
 use super::*;
 use crate::server::remote_image::is_blocked;
 use regex::Regex;
 use std::{net::{IpAddr, SocketAddr}, sync::OnceLock, time::Duration};
 
+type ToolResult = Result<String, String>;
+
+/// Whether the tools are switched off on this server (`FLLM_NO_AGENT`, kept as the name an old
+/// installation's service file may carry). The helpers below moved here from the agent routes
+/// with `webnet`: the chat's web tools are gated by the same switch.
+pub(super) fn tools_disabled() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var_os("FLLM_NO_AGENT").is_some_and(|v| !v.is_empty() && v != "0"))
+}
+
+pub(super) fn tools_disabled_reply() -> Response {
+    api_error(StatusCode::FORBIDDEN, "the coding agent is switched off on this server (FLLM_NO_AGENT)")
+}
+
+pub(super) fn result_json(result: ToolResult) -> Value {
+    match result {
+        Ok(output) => json!({ "ok": true, "output": output }),
+        Err(error) => json!({ "ok": false, "error": error }),
+    }
+}
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_BODY: usize = 2 << 20;
@@ -435,8 +454,8 @@ pub(super) async fn run_tool(name: &str, args: &Value) -> Option<Result<String, 
 /// `POST /api/studio/web/fetch`: `{url, max_chars?}` answers `{ok, url, status, content_type, truncated, text}`
 /// or `{ok: false, error}`.
 pub(in crate::server) async fn fetch_route(Json(body): Json<Value>) -> Response {
-    if agent_disabled() {
-        return disabled_reply();
+    if tools_disabled() {
+        return tools_disabled_reply();
     }
     let Some(url) = body.get("url").and_then(Value::as_str) else {
         return api_error(StatusCode::BAD_REQUEST, "the field 'url' is missing");

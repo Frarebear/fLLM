@@ -1227,7 +1227,7 @@ pub(in crate::server) async fn tool(State(state): State<Arc<AppState>>, Json(bod
         return Json(result_json(Err(format!("a hook blocked this call: {}", pre.reason)))).into_response();
     }
     // the network tools are async and need no workspace
-    if let Some(result) = super::agent_net::run_tool(&name, &args).await {
+    if let Some(result) = super::webnet::run_tool(&name, &args).await {
         return Json(result_json(super::hooks::with_notes(result, &pre))).into_response();
     }
     let worker = state.clone();

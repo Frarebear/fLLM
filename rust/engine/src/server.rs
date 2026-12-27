@@ -940,7 +940,7 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
         .route("/api/studio/plugins", get(api::plugins::list).post(api::plugins::install_route).delete(api::plugins::remove_route))
         .route("/api/studio/plugins/commands", get(api::plugins::commands_route))
         .route("/api/studio/plugins/command", get(api::plugins::command_route))
-        .route("/api/studio/web/fetch", post(api::agent_net::fetch_route))
+        .route("/api/studio/web/fetch", post(api::webnet::fetch_route))
         .route("/api/studio/web/search", post(api::websearch::search_route))
         .route("/api/studio/search", post(api::websearch::search_route))
         .route("/api/studio/search/engines", get(api::websearch::engines_route).post(api::websearch::engines_save))

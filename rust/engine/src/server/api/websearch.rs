@@ -84,7 +84,7 @@ async fn search_ddg(http: &reqwest::Client, query: &str, limit: usize) -> Result
         return Err(format!("DuckDuckGo answered HTTP {status}"));
     }
     // the parsing and the captcha detection are shared with the old single-engine tool
-    let hits = super::agent_net::interpret_search(status.as_u16(), &html, limit)
+    let hits = super::webnet::interpret_search(status.as_u16(), &html, limit)
         .map_err(|e| format!("{e}; add a SearXNG engine in Settings > Search"))?;
     Ok(hits.into_iter().map(|h| hit(&h.title, &h.url, &h.snippet)).collect())
 }

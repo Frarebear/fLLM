@@ -284,7 +284,7 @@ mod tests {
         for t in catalog() {
             let name = t["function"]["name"].as_str().unwrap();
             if name.starts_with("web_") {
-                continue; // async, covered by agent_net
+                continue; // async, covered by webnet
             }
             // no workspace yet: a known tool fails on that, an unknown one says so
             let error = session.run_tool(name, &json!({})).unwrap_err();

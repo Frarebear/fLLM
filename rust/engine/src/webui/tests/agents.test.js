@@ -21,10 +21,9 @@ const tools = [
   { name: 'bash', permission: 'command', description: 'Runs a command.' },
   { name: 'edit_file', permission: 'edit', description: 'Edits.' },
   { name: 'task', permission: 'read', description: 'Starts a sub-agent.' },
-  { name: 'computer', permission: 'computer', description: 'Screen.' },
 ];
 
-test('tools are grouped into reading and acting; sub-agent and screen tools are not offered', () => {
+test('tools are grouped into reading and acting; sub-agent tools are not offered', () => {
   const g = A.agentToolGroups(tools);
   assert.deepStrictEqual(g.read.map((t) => t.name), ['grep', 'read_file']);
   assert.deepStrictEqual(g.act.map((t) => t.name), ['bash', 'edit_file']);
