@@ -52,6 +52,10 @@ use std::{
 };
 use tokio::sync::mpsc as tokio_mpsc;
 
+/// Test-only gate holding a vision hand-out (see `Metrics::vision_hold`).
+#[cfg(test)]
+type VisionHoldGate = std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+
 struct Metrics {
     observability: Arc<crate::metrics::Metrics>,
     started: Instant,
@@ -71,7 +75,7 @@ struct Metrics {
     /// releases it (the unload-race test holds an encode here, fires the idle
     /// unload behind it, then releases — no sleeps anywhere).
     #[cfg(test)]
-    vision_hold: std::sync::Mutex<Option<std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>>>,
+    vision_hold: std::sync::Mutex<Option<VisionHoldGate>>,
     requests: AtomicU64,
     generated_tokens: AtomicU64,
     forward_calls: AtomicU64,
