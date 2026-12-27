@@ -1220,6 +1220,12 @@ impl ServeFarm {
             command.arg("--ctx").arg(ctx.to_string());
         }
         command.args(args);
+        // Both caches off through the server's real switches: a repeated prompt
+        // is computed again, never answered from the response or prefix cache
+        // (see `calibration_env`; the cache-off behaviour is pinned by a test).
+        for (key, value) in calibration_env() {
+            command.env(key, value);
+        }
         let log = std::fs::File::create(&log_path).map_err(|e| format!("cannot write {}: {e}", log_path.display()))?;
         command.stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
         command.stdin(std::process::Stdio::null());
@@ -1314,61 +1320,77 @@ impl ServeFarm {
         }
     }
 
-    /// Measure one rate by time: repeat fresh-prompt requests until the profile's
-    /// seconds have passed, take the server's own timings and real token counts.
-    /// The budget starts after the warm-up request of the start (the loop's first
-    /// wall-clock second is measurement time, never warm-up).
+    /// Measure one round of one candidate.
+    ///
+    /// Decode: the whole fixed corpus ([`decode_requests`]), each prompt answered
+    /// at its natural end; the rate is the sum of tokens over the sum of seconds
+    /// from the server's own `timings`. Every candidate gets the same prompts in
+    /// the same order every round, so rounds pair up prompt for prompt. A reply
+    /// without `timings` (a cache hit answers exactly that way) is a measurement
+    /// error and fails the round — never skipped silently. Both caches are off
+    /// on calibration servers ([`calibration_env`]), so this should not happen.
+    ///
+    /// Prefill: one varied-prose prompt ([`prefill_prompt`]) at the profile's
+    /// size; its rate comes from `prompt_n`/`prompt_ms`.
+    ///
+    /// The wall budget is a floor for slow machines, not a count: decode runs the
+    /// corpus (at least the profile's seconds of server time where the corpus is
+    /// short, by repeating it), prefill runs one prompt.
     fn measure_once(&mut self, base: &str, client: &reqwest::blocking::Client, served_id: &str, kind: KnobKind, profile: Profile, signal: &AtomicBool) -> Result<Measurement, String> {
-        let budget = Duration::from_secs_f64(profile.seconds());
-        let started = Instant::now();
         let mut tokens = 0usize;
         let mut seconds = 0.0f64;
-        while started.elapsed() < budget {
-            if signal.load(Ordering::Relaxed) {
-                return Err("cancelled".into());
-            }
-            self.counter += 1;
-            let seed = self.counter;
-            let (prompt, want) = match kind {
-                KnobKind::Decode => (
-                    format!("Write a short paragraph about mountains and rivers around marker {seed}, in plain sentences."),
-                    4096usize,
-                ),
-                KnobKind::Prefill | KnobKind::PrefillThreads => {
-                    // A fresh long prompt per measurement (the same passage with a
-                    // varying head, so the prefix cache never answers it).
-                    let passage = "The river bends around the mountain and runs through the valley. ";
-                    let target = profile.prompt_tokens();
-                    let mut text = format!("Measurement {seed}: ");
-                    while text.split_whitespace().count() < target {
-                        text.push_str(passage);
+        match kind {
+            KnobKind::Decode => {
+                let corpus = decode_requests();
+                let budget = profile.seconds();
+                loop {
+                    for request in &corpus {
+                        if signal.load(Ordering::Relaxed) {
+                            return Err("cancelled".into());
+                        }
+                        let mut body = request.body.clone();
+                        body["model"] = json!(served_id);
+                        let response = client
+                            .post(format!("{base}/v1/chat/completions"))
+                            .json(&body)
+                            .send()
+                            .map_err(|e| format!("the measurement request failed: {e}"))?;
+                        if !response.status().is_success() {
+                            let status = response.status();
+                            return Err(format!("the engine answered {status} to the measurement request"));
+                        }
+                        let reply: Value = response.json().map_err(|e| format!("the measurement reply was not JSON: {e}"))?;
+                        let (count, secs) = server_rate(&reply, kind).ok_or("the server answered without timings (a cached reply is not a measurement)")?;
+                        tokens += count;
+                        seconds += secs;
                     }
-                    text.truncate(target * 6);
-                    (text, 1usize)
+                    if seconds >= budget {
+                        break;
+                    }
                 }
-            };
-            let response = client
-                .post(format!("{base}/v1/chat/completions"))
-                .json(&json!({
-                    "model": served_id,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "max_tokens": want,
-                    "temperature": 0,
-                    "ignore_eos": true,
-                    "cache": false,
-                }))
-                .send()
-                .map_err(|e| format!("the measurement request failed: {e}"))?;
-            if !response.status().is_success() {
-                let status = response.status();
-                return Err(format!("the engine answered {status} to the measurement request"));
             }
-            let body: Value = response.json().map_err(|e| format!("the measurement reply was not JSON: {e}"))?;
-            let (count, secs) = server_rate(&body, kind).ok_or("the server answered without timings or token counts")?;
-            tokens += count;
-            seconds += secs;
-            // A decode measurement that ended early (EOS despite ignore_eos, or a
-            // stop) still counts its real tokens; the loop runs until the budget.
+            KnobKind::Prefill | KnobKind::PrefillThreads => {
+                self.counter += 1;
+                let text = prefill_prompt(profile, self.counter);
+                let response = client
+                    .post(format!("{base}/v1/chat/completions"))
+                    .json(&json!({
+                        "model": served_id,
+                        "messages": [{"role": "user", "content": text}],
+                        "max_tokens": 1,
+                        "temperature": 0,
+                    }))
+                    .send()
+                    .map_err(|e| format!("the measurement request failed: {e}"))?;
+                if !response.status().is_success() {
+                    let status = response.status();
+                    return Err(format!("the engine answered {status} to the measurement request"));
+                }
+                let reply: Value = response.json().map_err(|e| format!("the measurement reply was not JSON: {e}"))?;
+                let (count, secs) = server_rate(&reply, kind).ok_or("the server answered without timings (a cached reply is not a measurement)")?;
+                tokens += count;
+                seconds += secs;
+            }
         }
         if seconds <= 0.0 || tokens == 0 {
             return Err("the measurement produced no tokens".into());
@@ -1376,6 +1398,92 @@ impl ServeFarm {
         self.measured_requests += 1;
         Ok(Measurement { tokens, seconds })
     }
+}
+
+/// One decode measurement request of the fixed corpus: its kind (for the report)
+/// and the exact chat body every candidate answers in every round.
+#[derive(Clone, Debug)]
+pub struct DecodeRequest {
+    pub kind: &'static str,
+    pub body: Value,
+}
+
+/// The fixed decode corpus: eight ordinary chat prompts of different kinds,
+/// answered at their natural end (`max_tokens` 160 is a ceiling, not a target;
+/// most answers end far below it). The same set, in the same order, for every
+/// candidate and every round, so rounds pair up prompt for prompt. A forced
+/// 4096-token continuation measures a repetition loop (speculation accepts
+/// nearly everything there), not chat decode speed, and is never used.
+pub fn decode_requests() -> Vec<DecodeRequest> {
+    let chat = |kind: &'static str, messages: Value| DecodeRequest {
+        kind,
+        body: json!({"messages": messages, "max_tokens": 160, "temperature": 0}),
+    };
+    let user = |text: &str| json!([{"role": "user", "content": text}]);
+    vec![
+        chat("explanation", user("Explain why the sky is blue in four sentences, for a twelve-year-old. Name the role of air molecules and of sunlight.")),
+        chat("explanation", user("Explain the difference between a virus and a bacterium. Cover how each one spreads, how each is treated, and why antibiotics do not work on one of them.")),
+        chat("code", user("Write a small Rust function that returns the longest run of equal consecutive numbers in a slice, with two unit tests. Keep it short.")),
+        chat("code", user("Write a Python one-liner that groups a list of words by their first letter, keeping the original order inside each group.")),
+        chat("list", user("List eight everyday uses of a bicycle in a city, one per line, each starting with a dash. No introduction, no closing line.")),
+        chat("list", user("Name the planets in order from the Sun and give the distance of each from the Sun in million kilometres, as a numbered list.")),
+        chat("translation", user("Translate this sentence into French and then into Japanese: 'The library closes early on Friday, so please take your books back before noon.'")),
+        chat("summary", user("Summarize the following text in three sentences: 'Cities that plant more street trees report lower summer temperatures on shaded streets, because the canopy blocks sunlight and the leaves release water vapour. A mature tree can transpire several hundred litres on a hot day. The same trees slow storm water, give birds nesting places, and raise nearby property values slightly. The costs are maintenance, root damage to pavements, and the water young trees need for their first years.'")),
+        chat("follow_up", json!([
+            {"role": "user", "content": "My train was delayed by forty minutes this morning."},
+            {"role": "assistant", "content": "That sounds frustrating. Did the delay make you miss a connection, or did you still arrive on time?"},
+            {"role": "user", "content": "I missed my connection, and the next train was an hour later. What would you have done in my place?"},
+        ])),
+        chat("follow_up", json!([
+            {"role": "user", "content": "Quote back my exact words from the first message and then answer: should I water a cactus every day?"},
+            {"role": "assistant", "content": "No. A cactus stores water in its stem and wants infrequent, thorough watering with dry soil in between; daily watering usually rots the roots."},
+            {"role": "user", "content": "And how often in winter, indoors?"},
+        ])),
+    ]
+}
+
+/// Varied prose for the prefill measurement: a rotating passage corpus (distinct
+/// sentences, varied routing and prefix structure), cut to the profile's word
+/// count from a seed-dependent offset. One repeated sentence is never used: MoE
+/// routing and prefix effects depend on the text.
+pub fn prefill_prompt(profile: Profile, seed: u64) -> String {
+    const PASSAGES: &[&str] = &[
+        "The river bends around the mountain and runs through the valley before it reaches the harbour. Barges carry grain down the current in spring when the water is high. In summer the level falls and the gravel bars appear, white in the sun. Fishermen mend their nets on the bank and argue about the weather.",
+        "A good workshop keeps its tools in order and its benches clear at the end of the day. Sharp edges cut cleanly; dull ones crush the fibres and leave a ragged line. The apprentice learns to listen for the change in pitch that tells him the blade is ready. Oil the plane sole before planing resinous pine.",
+        "The town council voted on Tuesday to repair the bridge over the mill race. Estimates had risen twice since the survey, and two members walked out before the count. The mayor promised a public meeting in the hall next month. Residents near the crossing signed a petition asking for a footpath beside the road.",
+        "To make the sauce, melt butter in a heavy pan and add flour a spoon at a time, stirring until the mixture smells nutty. Pour in warm milk gradually so no lumps form, then simmer until it coats a spoon. Season with salt, a grating of nutmeg, and a little mustard. It keeps three days refrigerated.",
+        "Photosynthesis converts light energy into chemical energy stored in sugars. Chlorophyll in the leaf absorbs blue and red light most strongly and reflects green, which is why leaves look green. The oxygen released comes from water split in the first stage. Carbon dioxide enters through stomata on the underside of the leaf.",
+        "The committee heard evidence about the state of the harbour wall after the winter storms. Engineers described cracks that widen each season and voids behind the facing stones. Dredging had lowered the bed in front of the wall, increasing the scour at its foot. A phased repair was recommended over ten years.",
+        "When the train left the city it climbed slowly through cuttings in the chalk. Passengers read newspapers and watched the fields slide past the windows. At the junction the line divides: one branch follows the coast, the other turns inland toward the sugar beet factories. Both were built in the same decade.",
+        "Baking bread at home needs flour, water, salt, and time more than equipment. A heavy pot with a lid traps steam and gives a crisp crust in a domestic oven. Let the dough rise until it has doubled, shape it gently, and bake without opening the door. The loaf sings faintly as it cools.",
+        "The observatory sits on the ridge above the pine forest, clear of the town lights. Its main mirror was aluminised last spring and stored under a cover of dry air. On calm nights the seeing is under one arcsecond for hours. School groups visit on Thursdays and are shown the older refractor first.",
+        "She kept the accounts in a cloth-bound book with ruled columns for receipts and payments. Every Friday she totalled the week, carried the balance forward, and initialled the page. Errors were struck through once, never erased, so the auditor could follow them. The book survived two house moves and a flood.",
+        "Orchards on the north slope ripen later than those in the sheltered valley. Frost settles in the hollow in April and can take the blossom in a single night. Growers run wind machines when the temperature falls below freezing. The fruit that survives is usually smaller but keeps better.",
+        "A ledger of the lighthouse keepers runs from 1874 to 1931 in the archive box. Storms, rescues, and long monotonous weeks fill the pages in different hands. The oil consumption is recorded daily in pints and fractions. One keeper noted the comet of 1882 in pencil, underlined twice.",
+    ];
+    let target = profile.prompt_tokens();
+    let start = (seed as usize) % PASSAGES.len();
+    let mut text = String::new();
+    let mut idx = start;
+    while text.split_whitespace().count() < target {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(PASSAGES[idx % PASSAGES.len()]);
+        idx += 1;
+    }
+    text
+}
+
+/// The environment a calibration server starts with: both caches off through
+/// the server's real switches (`FLLM_OUTPUT_CACHE=off` for the response cache,
+/// `FLLM_PREFIX_CACHE=off` for the prefix cache), so no measurement can be
+/// answered from a cache. A repeated prompt is computed again; the tests pin it.
+pub fn calibration_env() -> Vec<(String, String)> {
+    vec![
+        ("FLLM_OUTPUT_CACHE".to_string(), "off".to_string()),
+        ("FLLM_PREFIX_CACHE".to_string(), "off".to_string()),
+    ]
 }
 
 /// The rate of one reply from the server's own figures, and nothing else:
@@ -1663,6 +1771,68 @@ mod tests {
 
     fn knob(key: &str) -> &'static Knob {
         KNOBS.iter().find(|k| k.key == key).expect("knob")
+    }
+
+    /// Point 1: the decode measurement is a fixed prompt set at natural end,
+    /// no forced continuation, no invented cache field; every prompt is an
+    /// ordinary chat text (varied kinds), and the corpus is the same for every
+    /// candidate and every round (paired).
+    #[test]
+    fn decode_requests_are_fixed_natural_chat_prompts() {
+        let requests = decode_requests();
+        assert!(requests.len() >= 8, "at least eight prompts, got {}", requests.len());
+        let kinds: std::collections::BTreeSet<&str> = requests.iter().map(|r| r.kind).collect();
+        for needed in ["explanation", "code", "list", "translation", "summary", "follow_up"] {
+            assert!(kinds.contains(needed), "a {needed} prompt is in the set: {kinds:?}");
+        }
+        for request in &requests {
+            let body = &request.body;
+            assert_eq!(body["max_tokens"], 160, "natural-end budget, not a forced loop: {} ({})", request.kind, body);
+            assert!(body.get("ignore_eos").is_none(), "no ignore_eos on a natural chat prompt: {}", request.kind);
+            assert!(body.get("cache").is_none(), "no invented cache field (the server's real switches are env vars): {}", request.kind);
+            assert_eq!(body["temperature"], 0);
+            let messages = body["messages"].as_array().expect("messages");
+            assert!(!messages.is_empty());
+            let text: String = messages
+                .iter()
+                .filter_map(|m| m["content"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.chars().count() > 40, "a real prompt, not a marker: {}", request.kind);
+        }
+        // All prompts are distinct texts (a repetition loop measures speculation
+        // acceptance, not decode speed).
+        let texts: std::collections::BTreeSet<String> = requests
+            .iter()
+            .map(|r| r.body["messages"].as_array().unwrap().iter().filter_map(|m| m["content"].as_str()).collect::<Vec<_>>().join("\n"))
+            .collect();
+        assert_eq!(texts.len(), requests.len(), "every prompt in the set is a different text");
+    }
+
+    /// Point 1: the prefill measurement text is varied prose (many distinct
+    /// sentences), not one sentence repeated, and long enough for the profile.
+    #[test]
+    fn prefill_prompts_are_varied_prose() {
+        for profile in [Profile::Quick, Profile::Default, Profile::Thorough] {
+            let text = prefill_prompt(profile, 7);
+            let words = text.split_whitespace().count();
+            assert!(words >= profile.prompt_tokens(), "{profile:?}: {words} words < {}", profile.prompt_tokens());
+            let sentences: std::collections::BTreeSet<&str> = text.split(". ").collect();
+            assert!(sentences.len() > 20, "{profile:?}: {} distinct sentences (routing depends on the text)", sentences.len());
+        }
+        // The seed rotates the text (a repeated identical prompt belongs to the
+        // prefix cache, which calibration servers have off anyway).
+        assert_ne!(prefill_prompt(Profile::Quick, 1), prefill_prompt(Profile::Quick, 2));
+    }
+
+    /// Point 1: a reply without `timings` (a response-cache hit answers exactly
+    /// that way) is a measurement error, never a skipped sample.
+    #[test]
+    fn a_reply_without_timings_is_an_error_not_a_sample() {
+        let cached = json!({"choices": [{"message": {"content": "hi"}}], "usage": {"completion_tokens": 160}});
+        assert!(server_rate(&cached, KnobKind::Decode).is_none());
+        let live = json!({"timings": {"predicted_n": 161, "predicted_ms": 1000.0, "prompt_n": 40, "prompt_ms": 10.0}});
+        assert_eq!(server_rate(&live, KnobKind::Decode), Some((160, 1.0)));
     }
 
     fn live_cpu() -> LiveDefaults {

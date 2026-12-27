@@ -808,6 +808,30 @@ async fn chat_completion_has_the_openai_shape() {
     assert_eq!(h.chat(json!({})).await.json()["choices"], h.chat(json!({})).await.json()["choices"]);
 }
 
+/// Calibration servers start with both caches off through the real switches
+/// (`calibrate::calibration_env`): a repeated identical greedy request is
+/// computed again — the second reply carries `timings` and no cache hit —
+/// instead of being answered from the response cache (which has no timings).
+#[tokio::test]
+async fn with_caches_off_a_repeated_prompt_is_computed_again() {
+    for (key, value) in crate::calibrate::calibration_env() {
+        std::env::set_var(&key, &value);
+    }
+    let h = start(Settings::default());
+    for (key, _) in crate::calibrate::calibration_env() {
+        std::env::remove_var(&key);
+    }
+    let first = h.chat(json!({})).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    assert!(first.json().get("timings").is_some(), "the first reply is a measurement: {}", first.text());
+    assert!(first.json().get("fllm_cache").is_none(), "no cache hit on the first reply: {}", first.text());
+    let second = h.chat(json!({})).await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.text());
+    assert!(second.json().get("timings").is_some(), "the repeated prompt is computed again (timings present): {}", second.text());
+    assert!(second.json().get("fllm_cache").is_none(), "no cache hit on the repeated prompt: {}", second.text());
+    assert!(!h.state.cache.enabled(), "the response cache is off in this harness");
+}
+
 #[tokio::test]
 async fn chat_stream_follows_the_sse_framing() {
     let h = shared();
