@@ -1414,6 +1414,14 @@ impl ModelConfig {
             // llama.cpp's converter writes no slopes: its BLOOM graph sets the maximum bias to 8, its
             // MPT files name the maximum bias, and both derive the slopes from the head count
             _ if a == "bloom" => Some(fllm_checkpoint::alibi_slopes(heads, 8.0)),
+            // llama.cpp's Baichuan graph derives the slopes for the released 13B shape (40 layers)
+            // from `f_max_alibi_bias = 8`; files of this converter name the slopes above.
+            _ if a == "baichuan"
+                && layers == 40
+                && fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta) =>
+            {
+                Some(fllm_checkpoint::alibi_slopes(heads, 8.0))
+            }
             _ => mfloat(mapping, a, "attention.max_alibi_bias").filter(|&b| b > 0.0).map(|b| fllm_checkpoint::alibi_slopes(heads, f64::from(b))),
         };
         let mut attention_scale = mfloat(mapping, a, "attention.scale");
@@ -1612,6 +1620,17 @@ impl ModelConfig {
                 }
                 // llama.cpp's Granite files switch the rotary embedding off with this key (Granite 4 hybrids have no position encoding)
                 _ if matches!(a, "granite" | "granitemoe" | "granitehybrid") && mkey(mapping, a, "rope.scaling.finetuned").and_then(Value::as_bool) == Some(false) => {
+                    Some(vec![false; layers])
+                }
+                // llama.cpp's Baichuan loader enables rotary positions only for the released 7B
+                // shape (32 layers; `load_arch_hparams` in src/models/baichuan.cpp): the 13B shape
+                // (40 layers) uses ALiBi instead, and any other layer count gets neither. Files of
+                // this converter and direct loads name the variant with `rope.layer_flags` above,
+                // so only llama.cpp files (no such key) take this rule.
+                _ if a == "baichuan"
+                    && fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta)
+                    && layers != 32 =>
+                {
                     Some(vec![false; layers])
                 }
                 _ => None,
@@ -2444,6 +2463,33 @@ mod tests {
         let mut named = marks();
         named.push(("smollm3.rope.freq_base", Meta::F32(5e6)));
         assert_eq!(config_of("smollm3", named).rope.base, 5e6);
+    }
+
+    /// llama.cpp's Baichuan loader runs rotary positions only for the released 7B shape (32
+    /// layers) and ALiBi only for the 13B shape (40 layers); any other layer count of a
+    /// llama.cpp file gets neither, while files of this converter name the variant explicitly.
+    #[test]
+    fn baichuan_llama_cpp_files_follow_the_released_layer_counts() {
+        let marks = || vec![("general.file_type", Meta::U32(15)), ("general.quantization_version", Meta::U32(2))];
+        // 2 layers (the tiny fixture shape): no rotary in a llama.cpp file, rotary in ours.
+        let foreign = config_of("baichuan", marks());
+        assert!((0..foreign.layers).all(|l| !foreign.layer_rotates(l)), "llama.cpp 2-layer baichuan must not rotate");
+        assert_eq!(foreign.alibi_slopes, None);
+        let own = config_of("baichuan", vec![]);
+        assert!((0..own.layers).all(|l| own.layer_rotates(l)), "own 2-layer baichuan rotates (explicit key in real files)");
+        // 32 layers: rotary in a llama.cpp file.
+        let mut seven = marks();
+        seven.push(("baichuan.block_count", Meta::U32(32)));
+        let seven = config_of("baichuan", seven);
+        assert!((0..seven.layers).all(|l| seven.layer_rotates(l)), "llama.cpp 32-layer baichuan rotates");
+        assert_eq!(seven.alibi_slopes, None);
+        // 40 layers with a head count that is no power of two: ALiBi, no rotary.
+        let mut thirteen = marks();
+        thirteen.push(("baichuan.block_count", Meta::U32(40)));
+        thirteen.push(("baichuan.attention.head_count", Meta::U32(6)));
+        let thirteen = config_of("baichuan", thirteen);
+        assert!((0..thirteen.layers).all(|l| !thirteen.layer_rotates(l)), "llama.cpp 40-layer baichuan must not rotate");
+        assert_eq!(thirteen.alibi_slopes, Some(fllm_checkpoint::alibi_slopes(thirteen.heads, 8.0)));
     }
 
     #[test]
