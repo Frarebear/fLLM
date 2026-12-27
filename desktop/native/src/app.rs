@@ -3338,9 +3338,41 @@ impl App {
             }
             Message::UpdateInstall => {
                 let (Some(stage), Ok(exe)) = (self.dk.stage.clone(), std::env::current_exe()) else { return Task::none() };
-                let Some(install) = exe.parent().map(std::path::Path::to_path_buf) else { return Task::none() };
-                let name = crate::selfupdate::exe_name(&exe);
-                self.install_update(&stage, &install, &name, true)
+                match crate::selfupdate::package_kind(&exe) {
+                    // an AppImage is a read-only mount: the file itself is
+                    // replaced (journalled beside it), then started again
+                    crate::selfupdate::PackageKind::AppImage => {
+                        let target = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).unwrap_or_else(|| exe.clone());
+                        let to_version = self.dk.release.as_ref().map_or("", |r| r.tag.trim_start_matches('v')).to_string();
+                        match crate::selfupdate::replace_appimage(&stage, &target, env!("CARGO_PKG_VERSION"), &to_version) {
+                            Ok(_) => {
+                                self.sidecar = None;
+                                self.dk.stage = None;
+                                match std::process::Command::new(&target).env("FLLM_RELAUNCH", "1").spawn() {
+                                    Ok(_) => iced::exit(),
+                                    Err(e) => {
+                                        self.dk.update = crate::updates::State::Failed(format!("The update is installed, but the app could not be started again: {e}. Start it by hand."));
+                                        Task::none()
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                self.dk.update = crate::updates::State::Failed(e);
+                                Task::none()
+                            }
+                        }
+                    }
+                    // a deb belongs to the package manager: offer the command, write nothing in /opt
+                    crate::selfupdate::PackageKind::Deb => {
+                        self.dk.update = crate::updates::State::Failed(format!("This installation is a Debian package. Install the new version with: sudo apt install {}", stage.display()));
+                        Task::none()
+                    }
+                    crate::selfupdate::PackageKind::Folder => {
+                        let Some(install) = exe.parent().map(std::path::Path::to_path_buf) else { return Task::none() };
+                        let name = crate::selfupdate::exe_name(&exe);
+                        self.install_update(&stage, &install, &name, true)
+                    }
+                }
             }
             Message::UpdateRollback => {
                 let Ok(exe) = std::env::current_exe() else { return Task::none() };

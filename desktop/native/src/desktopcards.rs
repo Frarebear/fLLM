@@ -127,10 +127,22 @@ impl DesktopPane {
         crate::selfupdate::Variant::detect(beside.as_deref(), &self.build_info)
     }
 
-    /// Starts the fetching of the bundle of this build.
+    /// How this installation was packaged (AppImage / deb / folder).
+    pub fn package_kind(&self) -> crate::selfupdate::PackageKind {
+        std::env::current_exe().map_or(crate::selfupdate::PackageKind::Folder, |e| crate::selfupdate::package_kind(&e))
+    }
+
+    /// Starts the fetching of the bundle of this build. Inside an AppImage
+    /// the AppImage file itself is fetched (it replaces itself); inside the
+    /// deb the new package is fetched and offered with its install command.
     fn download(&mut self) -> Task<Message> {
         let Some(release) = self.release.clone() else { return Task::none() };
-        let plan = match crate::selfupdate::plan(&release, std::env::consts::OS, std::env::consts::ARCH, self.variant()) {
+        let planned = match self.package_kind() {
+            crate::selfupdate::PackageKind::AppImage => crate::selfupdate::appimage_plan(&release),
+            crate::selfupdate::PackageKind::Deb => crate::selfupdate::deb_plan(&release),
+            crate::selfupdate::PackageKind::Folder => crate::selfupdate::plan(&release, std::env::consts::OS, std::env::consts::ARCH, self.variant()),
+        };
+        let plan = match planned {
             Ok(p) => p,
             Err(e) => {
                 self.update = crate::updates::State::Failed(e);
@@ -140,13 +152,22 @@ impl DesktopPane {
         self.update = crate::updates::State::Downloading { written: 0, total: plan.size };
         let root = self.stage_root();
         let version = release.tag.trim_start_matches('v').to_string();
+        let packaged = self.package_kind() != crate::selfupdate::PackageKind::Folder;
         let stream = iced::stream::channel(32, move |mut out: futures::channel::mpsc::Sender<Message>| async move {
             use futures::SinkExt;
             let mut progress = out.clone();
-            let result = crate::selfupdate::stage(&plan, &root, &version, |phase| {
-                let _ = progress.try_send(Message::Dk(DkMsg::UpdateEvent(UpdEvent::Phase(phase))));
-            })
-            .await;
+            // a packaged install fetches its installer file as it is (an
+            // AppImage replaces itself, a deb is offered with its command);
+            // a folder install fetches and unpacks the bundle archive
+            let result = if packaged {
+                crate::selfupdate::stage_file_download(&plan, &root, |phase| {
+                    let _ = progress.try_send(Message::Dk(DkMsg::UpdateEvent(UpdEvent::Phase(phase))));
+                }).await
+            } else {
+                crate::selfupdate::stage(&plan, &root, &version, |phase| {
+                    let _ = progress.try_send(Message::Dk(DkMsg::UpdateEvent(UpdEvent::Phase(phase))));
+                }).await
+            };
             let _ = out.send(Message::Dk(DkMsg::UpdateEvent(UpdEvent::Done(result)))).await;
         });
         Task::run(stream, std::convert::identity)

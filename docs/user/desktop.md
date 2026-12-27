@@ -33,11 +33,11 @@ itself to a temporary folder and starts from there. The **deb** needs no FUSE: `
 one installer that asks for administrator rights, because it writes `/opt/fllm` and the menu entry; removing the package keeps your
 chats and settings, which live in your user data folder).
 
-**macOS, unsigned build:** the dmg is **not signed with a paid developer certificate and not notarized**, so Gatekeeper refuses the
-first open ("fLLM.app cannot be opened because the developer cannot be verified"). That is expected for this build, and this is all
-you have to do: drag `fLLM.app` to Applications, then **right-click (or Control-click) it and choose Open, then Open again** in the
-dialog. Or, in a terminal: `xattr -cr /Applications/fLLM.app`, then open it. After that first open, macOS starts it like any other app.
-The same words are in the `README.txt` inside the image. ([docs/user/desktop.md](desktop.md) is this page.)
+**macOS, unsigned build:** the dmg carries an app signed **ad hoc only** (no paid developer certificate, no notarization), so Gatekeeper
+refuses the first open. Since macOS 15, right-click > Open no longer passes: open the app once (it is refused), then go to **System
+Settings > Privacy & Security**, scroll to the message about fLLM and press **Open Anyway**. Or, in a terminal:
+`xattr -cr /Applications/fLLM.app`, then open it. After that, macOS starts it like any other app. The same words are in the `README.txt`
+inside the image.
 
 How it works: when no server answers, the app starts `fllm-rs studio` (next to the app, or `FLLM_RS`, or on the PATH) on a free local port and
 stops it when the window closes. A server that is already there (`FLLM_URL`, a Docker container, port 8080) is used as it is and left alone.

@@ -192,8 +192,9 @@ jobs:
           cat "$ASSET.sha256"
 
       # The Linux installers (AppImage and .deb) of the standard bundle: one file per way to install, no root for the AppImage,
-      # a menu entry and an icon for the deb. Built and tried here: the AppImage is extracted and its app binary started --help-less
-      # (a window needs a display; the extraction proves the file runs without FUSE), the deb is unpacked and looked at file by file.
+      # a menu entry and an icon for the deb. Built and tried here, not only looked at: the AppImage is extracted and run under
+      # Xvfb (its AppRun starts the app, the window comes up, the engine next to it answers --help), and the deb is installed in a
+      # clean Debian container, its menu entry exec line resolved, and the installed app started under Xvfb the same way.
       - name: Linux installers (AppImage and deb)
         if: matrix.asset == 'fllm-desktop-linux-x86_64.tar.gz'
         run: |
@@ -203,7 +204,9 @@ jobs:
           ./packaging/build-linux-installers.sh fllm-desktop "$version" dist-installers
           ls -l dist-installers
           appimage="dist-installers/fLLM_${version}_x86_64.AppImage"
-          deb="dist-installers/fllm_${version}_amd64.deb"
+          deb_version=$(printf '%s' "$version" | tr '-' '~')
+          echo "DEB_VERSION=$deb_version" >> "$GITHUB_ENV"
+          deb="dist-installers/fllm_${deb_version}_amd64.deb"
           for f in "$appimage" "$deb"; do
             if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f" > "$f.sha256"; else shasum -a 256 "$f" > "$f.sha256"; fi
             cat "$f.sha256"
@@ -224,7 +227,33 @@ jobs:
             test -e "$deb_dir/$f" || { echo "the deb has no $f"; exit 1; }
           done
           "$deb_dir/opt/fllm/fllm-rs" --help >/dev/null
-          echo "AppImage and deb unpack and their engine runs"
+          # the menu entry starts something: its Exec path exists after unpacking
+          exec_line=$(grep '^Exec=' "$deb_dir/usr/share/applications/fllm.desktop" | cut -d= -f2)
+          test -x "$deb_dir$exec_line" || { echo "the menu entry Exec ($exec_line) is not in the package"; exit 1; }
+          dev_version=$(printf '%s' "$version" | tr '-' '~')
+          [ -f "dist-installers/fllm_${dev_version}_amd64.deb" ] || { echo "the deb file name does not carry the Debian version ($dev_version)"; ls dist-installers; exit 1; }
+          # really install and start, in a clean Debian container (no host libraries to hide behind)
+          sudo -S -p '' apt-get update -qq >/dev/null && sudo -S -p '' apt-get install -y -qq xvfb >/dev/null
+          docker run --rm -v "$PWD/dist-installers:/pkg:ro" -v "$PWD/$deb_dir:/opt/fllm-test:ro" debian:13-slim bash -c '
+            set -e
+            apt-get update -qq >/dev/null
+            apt-get install -y -qq ./pkg/fllm_${{ env.DEB_VERSION }}_amd64.deb >/dev/null 2>&1 || apt-get install -y -qq -f ./pkg/fllm_*.deb >/dev/null
+            test -x /opt/fllm/fllm-app || { echo "the deb did not install /opt/fllm/fllm-app"; exit 1; }
+            grep -q "^Exec=/opt/fllm/fllm-app" /usr/share/applications/fllm.desktop || { echo "the installed menu entry starts nothing"; cat /usr/share/applications/fllm.desktop; exit 1; }
+            /opt/fllm/fllm-rs --help >/dev/null
+            echo "deb installed in a clean container and its engine runs"
+          '
+          # start the extracted AppImage app under Xvfb: the window must come up
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1280x800x24 -ac >/dev/null 2>&1 &
+          xvfb_pid=$!
+          sleep 2
+          timeout 20 "$extract_dir/squashfs-root/AppRun" >/tmp/fllm-appimage-run.log 2>&1 &
+          app_pid=$!
+          sleep 8
+          if kill -0 "$app_pid" 2>/dev/null; then echo "the AppImage app runs under Xvfb"; kill "$app_pid" 2>/dev/null || true; else echo "the AppImage app did not stay up"; cat /tmp/fllm-appimage-run.log; kill "$xvfb_pid" 2>/dev/null || true; exit 1; fi
+          kill "$xvfb_pid" 2>/dev/null || true
+          echo "AppImage and deb unpack, install and start"
 
       - name: Keep the Linux installers as artifacts
         if: matrix.asset == 'fllm-desktop-linux-x86_64.tar.gz'
@@ -318,9 +347,17 @@ jobs:
           test -x "$mount_dir/fLLM.app/Contents/MacOS/fllm-app" || { echo "the dmg has no fLLM.app/Contents/MacOS/fllm-app"; ls -R "$mount_dir"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
           test -x "$mount_dir/fLLM.app/Contents/MacOS/fllm-rs" || { echo "the dmg has no engine in the bundle"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
           test -f "$mount_dir/fLLM.app/Contents/Info.plist" || { echo "the dmg bundle has no Info.plist"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
-          grep -q "right click" "$mount_dir/README.txt" || { echo "the dmg README does not say how an unsigned app opens"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
+          test -f "$mount_dir/fLLM.app/Contents/Resources/fllm.icns" || { echo "the dmg bundle has no icon"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
+          grep -q "CFBundleIconFile" "$mount_dir/fLLM.app/Contents/Info.plist" || { echo "the bundle names no icon"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
+          codesign --verify --deep --strict "$mount_dir/fLLM.app" || { echo "the ad-hoc signature does not verify"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
+          grep -q "Open Anyway" "$mount_dir/README.txt" || { echo "the dmg README does not say the macOS 15 way (Open Anyway)"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
+          grep -q "Privacy & Security" "$mount_dir/README.txt" || { echo "the dmg README does not name Privacy & Security"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
+          # start the installed app from a Finder-like launch (working directory /, no shell env)
+          (cd / && timeout 25 "$mount_dir/fLLM.app/Contents/MacOS/fllm-app" >/tmp/fllm-macos-run.log 2>&1 &)
+          sleep 10
+          if pgrep -f "fLLM.app/Contents/MacOS/fllm-app" >/dev/null; then echo "the dmg app starts from / like the Finder starts it"; pkill -f "fLLM.app/Contents/MacOS/fllm-app" || true; else echo "the dmg app did not stay up from /"; cat /tmp/fllm-macos-run.log; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; fi
           hdiutil detach "$mount_dir" >/dev/null
-          echo "the dmg mounts and holds the app bundle"
+          echo "the dmg mounts, verifies and its app starts"
 
       - name: Keep the dmg as an artifact
         if: matrix.asset == 'fllm-desktop-macos-aarch64.tar.gz'

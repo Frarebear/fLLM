@@ -91,6 +91,39 @@ pub fn asset_name(os: &str, arch: &str, variant: Variant) -> Option<String> {
     Some(format!("fllm-desktop-{system}{suffix}.{ext}"))
 }
 
+/// The file name of the Linux AppImage installer of a release version.
+pub fn appimage_name(version: &str) -> String {
+    format!("fLLM_{version}_x86_64.AppImage")
+}
+
+/// The file name of the Debian package of a release version (Debian versions
+/// sort `-` wrongly, so the package writes `~` where the release writes `-`).
+pub fn deb_name(version: &str) -> String {
+    format!("fllm_{}_amd64.deb", version.replace('-', "~"))
+}
+
+/// The plan for the AppImage installer asset of a release.
+pub fn appimage_plan(release: &crate::updates::Release) -> Result<Plan, String> {
+    let version = release.tag.trim_start_matches('v');
+    installer_plan(release, &appimage_name(version))
+}
+
+/// The plan for the deb asset of a release.
+pub fn deb_plan(release: &crate::updates::Release) -> Result<Plan, String> {
+    let version = release.tag.trim_start_matches('v');
+    installer_plan(release, &deb_name(version))
+}
+
+fn installer_plan(release: &crate::updates::Release, name: &str) -> Result<Plan, String> {
+    let Some(file) = release.asset(name) else {
+        return Err(format!("Version {} has no installer file ({name}). Open the download page.", release.tag.trim_start_matches('v')));
+    };
+    let Some(sum) = release.asset(&format!("{name}.sha256")) else {
+        return Err(format!("Version {} has no checksum for {name}, so the download could not be checked. Open the download page.", release.tag.trim_start_matches('v')));
+    };
+    Ok(Plan { name: name.to_string(), url: file.url.clone(), sum_url: sum.url.clone(), size: file.size })
+}
+
 /// What is to be fetched.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
@@ -188,6 +221,46 @@ pub async fn stage(plan: &Plan, root: &Path, version: &str, mut progress: impl F
         let _ = std::fs::remove_dir_all(&dest);
         format!("The download could not be unpacked: {e}")
     })?;
+    Ok(dest)
+}
+
+/// Fetches one installer file (an AppImage or a deb) into `root`, checked
+/// against its `.sha256`, without unpacking it: the file itself is the update.
+pub async fn stage_file_download(plan: &Plan, root: &Path, mut progress: impl FnMut(Phase)) -> Result<PathBuf, String> {
+    tokio::fs::create_dir_all(root).await.map_err(|e| format!("The folder for the update could not be made: {e}"))?;
+    let dest = root.join(&plan.name);
+    let client = reqwest::Client::builder().user_agent(concat!("fllm-app/", env!("CARGO_PKG_VERSION"))).connect_timeout(std::time::Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
+    let want = {
+        let resp = client.get(&plan.sum_url).send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("The checksum could not be fetched: {e}"))?;
+        parse_sum(&resp.text().await.map_err(|e| e.to_string())?).ok_or("The checksum file of the release is not readable.")?
+    };
+    let resp = client.get(&plan.url).send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("The download failed: {e}"))?;
+    let total = resp.content_length().unwrap_or(plan.size);
+    let mut file = tokio::fs::File::create(&dest).await.map_err(|e| format!("The download could not be saved: {e}"))?;
+    let mut hash = Sha256::new();
+    let mut written = 0u64;
+    let mut last = 0u64;
+    let mut body = resp.bytes_stream();
+    use tokio::io::AsyncWriteExt;
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk.map_err(|e| format!("The download broke off: {e}"))?;
+        hash.update(&chunk);
+        file.write_all(&chunk).await.map_err(|e| format!("The download could not be saved: {e}"))?;
+        written += chunk.len() as u64;
+        if written - last >= (total / 100).max(65_536) {
+            last = written;
+            progress(Phase::Download { written, total });
+        }
+    }
+    file.flush().await.map_err(|e| e.to_string())?;
+    drop(file);
+    progress(Phase::Verify);
+    let got = format!("{:x}", hash.finalize());
+    if got != want {
+        let _ = tokio::fs::remove_file(&dest).await;
+        return Err("The download does not match the checksum of the release, so it was thrown away. Try again.".into());
+    }
+    progress(Phase::Download { written, total: total.max(written) });
     Ok(dest)
 }
 
@@ -947,6 +1020,89 @@ fn delete_old_files(dir: &Path) {
         }
     }
     walk(dir, 0);
+}
+
+/// How this installation was packaged, for the self-update: an AppImage
+/// replaces its own file, a deb offers the new package, anything else
+/// updates in place beside the program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageKind {
+    /// A plain folder install (archive, setup.exe): update in place.
+    Folder,
+    /// An AppImage (`$APPIMAGE` names the file): replace the file itself.
+    AppImage,
+    /// A Debian package (/opt/fllm): offer the new .deb with the command.
+    Deb,
+}
+
+/// The package kind of this installation: `$APPIMAGE` set (AppRun sets it),
+/// or the exe under `/opt/fllm` (the deb), else a folder install.
+pub fn package_kind(exe: &Path) -> PackageKind {
+    if std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty()) {
+        return PackageKind::AppImage;
+    }
+    let exe = exe.to_string_lossy().replace('\\', "/");
+    if exe.starts_with("/opt/fllm/") {
+        return PackageKind::Deb;
+    }
+    PackageKind::Folder
+}
+
+/// Replaces the AppImage file itself with `new_file`, journalled like an
+/// update beside the program: the journal (`update-pending.json` beside the
+/// AppImage) is written and synced before the first rename, the previous
+/// AppImage waits as `<file>.fllm-old`, and a rollback renames it back.
+/// Returns the path of the new AppImage file.
+pub fn replace_appimage(new_file: &Path, appimage: &Path, from_version: &str, to_version: &str) -> Result<PathBuf, String> {
+    let dir = appimage.parent().unwrap_or(Path::new("."));
+    let name = appimage.file_name().and_then(|n| n.to_str()).unwrap_or("fllm.AppImage").to_string();
+    let old = PathBuf::from(format!("{}{OLD}", appimage.display()));
+    clear_leftover(appimage)?;
+    let pending = Pending {
+        from_version: from_version.to_owned(),
+        to_version: to_version.to_owned(),
+        exe: name.clone(),
+        exe_existed: true,
+        added: Vec::new(),
+        replaced: vec![name],
+        state: "installing".into(),
+    };
+    // the journal first, synced, beside the AppImage (a folder the user owns)
+    write_pending(dir, &pending).map_err(|e| format!("The update was not installed, nothing was changed: the journal could not be written ({e})."))?;
+    let aside_new = PathBuf::from(format!("{}{OLD}.new", appimage.display()));
+    let _ = std::fs::remove_file(&aside_new);
+    let copied = std::fs::copy(new_file, &aside_new).map_err(|e| format!("The new AppImage could not be written: {e}"));
+    if let Err(e) = copied {
+        remove_pending(dir);
+        return Err(format!("The update was not installed, nothing was changed: {e}"));
+    }
+    sync_file(&aside_new)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&aside_new, std::fs::Permissions::from_mode(0o755));
+    }
+    std::fs::rename(appimage, &old).map_err(|e| format!("The AppImage could not be moved aside: {e}"))?;
+    crash_step();
+    if let Err(e) = std::fs::rename(&aside_new, appimage) {
+        let _ = std::fs::rename(&old, appimage);
+        remove_pending(dir);
+        return Err(format!("The update was not installed, nothing was changed: {e}"));
+    }
+    crash_step();
+    let mut done = pending;
+    done.state = "installed".into();
+    if let Err(e) = write_pending(dir, &done) {
+        // put the previous AppImage back at once
+        let aside = PathBuf::from(format!("{}{OLD}.new", appimage.display()));
+        let _ = std::fs::remove_file(&aside);
+        let _ = std::fs::rename(appimage, &aside);
+        let _ = std::fs::rename(&old, appimage);
+        let _ = std::fs::remove_file(&aside);
+        remove_pending(dir);
+        return Err(format!("The update was not kept, nothing was changed back in place: the journal could not be finished ({e}). The previous AppImage was put back."));
+    }
+    Ok(appimage.to_path_buf())
 }
 
 /// The folder that holds an update's journal for an exe path: beside a macOS bundle when the
@@ -1711,6 +1867,56 @@ mod tests {
             let got = tree(install.path());
             assert!(got == old || got == new, "file {index}: mixture");
         }
+    }
+
+    #[test]
+    fn an_appimage_replacement_rolls_back_and_commits_through_the_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let appimage = dir.path().join("fLLM_0.2.5_x86_64.AppImage");
+        std::fs::write(&appimage, b"old-appimage").unwrap();
+        let new_file = dir.path().join("fLLM_0.2.6_x86_64.AppImage");
+        std::fs::write(&new_file, b"new-appimage").unwrap();
+        replace_appimage(&new_file, &appimage, "0.2.5", "0.2.6").unwrap();
+        assert_eq!(std::fs::read(&appimage).unwrap(), b"new-appimage");
+        let p = pending(dir.path()).expect("the journal is beside the AppImage");
+        assert_eq!(p.state, "installed");
+        rollback(dir.path(), &p).unwrap();
+        assert_eq!(std::fs::read(&appimage).unwrap(), b"old-appimage", "byte-identical AppImage back");
+        // and kept: the previous file goes
+        replace_appimage(&new_file, &appimage, "0.2.5", "0.2.6").unwrap();
+        commit(dir.path()).unwrap();
+        assert!(pending(dir.path()).is_none());
+        assert!(!PathBuf::from(format!("{}{OLD}", appimage.display())).exists());
+        assert_eq!(std::fs::read(&appimage).unwrap(), b"new-appimage");
+    }
+
+    #[test]
+    fn every_interruption_of_an_appimage_replacement_leaves_a_whole_file() {
+        let make = || {
+            let dir = tempfile::tempdir().unwrap();
+            let appimage = dir.path().join("fLLM_0.2.5_x86_64.AppImage");
+            std::fs::write(&appimage, b"old-appimage").unwrap();
+            let new_file = dir.path().join("fLLM_0.2.6_x86_64.AppImage");
+            std::fs::write(&new_file, b"new-appimage").unwrap();
+            (dir, appimage, new_file)
+        };
+        crash_reset();
+        let (dir, appimage, new_file) = make();
+        replace_appimage(&new_file, &appimage, "0.2.5", "0.2.6").unwrap();
+        let total = crash_steps();
+        assert!(total >= 3, "steps counted: {total}");
+        for k in 1..=total {
+            let (dir, appimage, new_file) = make();
+            crash_arm(k);
+            assert!(crashed(|| {
+                let _ = replace_appimage(&new_file, &appimage, "0.2.5", "0.2.6");
+            }), "step {k}");
+            crash_reset();
+            recover(dir.path(), "fLLM_0.2.5_x86_64.AppImage").unwrap();
+            let got = std::fs::read(&appimage).unwrap_or_default();
+            assert!(got == b"old-appimage" || got == b"new-appimage", "step {k}: {got:?}");
+        }
+        let _ = dir;
     }
 
     #[test]

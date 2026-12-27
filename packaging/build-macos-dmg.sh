@@ -6,13 +6,14 @@
 #
 # Usage: packaging/build-macos-dmg.sh BUNDLE_DIR VERSION OUT_DIR
 # The app in the image is the same bundle the archive (.tar.gz) carries,
-# laid out as fLLM.app/Contents/MacOS. The bundle is NOT signed with a
-# developer certificate and NOT notarized: macOS Gatekeeper refuses the
-# first open, and the README.txt inside the image says exactly what to do
-# (right click, Open; or xattr -cr). Signing needs a paid Developer ID and
-# is out of scope for the unsigned build; the .sha256 next to the image
-# says which file it is, nothing more (install.sh says the same of the
-# engine archives).
+# laid out as fLLM.app/Contents/MacOS and signed ad hoc (codesign --sign -):
+# that keeps the bundle intact and verifiable, but it is NOT a developer
+# certificate and NOT notarization, so Gatekeeper still refuses the first
+# open. Since macOS 15 the way is System Settings > Privacy & Security >
+# Open Anyway (right-click Open no longer passes); the README.txt inside
+# the image says exactly what to do. A paid Developer ID signature is out
+# of scope for this build; the .sha256 next to the image says which file
+# it is, nothing more.
 set -eu
 
 BUNDLE=${1:?usage: build-macos-dmg.sh BUNDLE_DIR VERSION OUT_DIR}
@@ -38,6 +39,20 @@ done
 if [ -d "$BUNDLE/licenses" ]; then cp -r "$BUNDLE/licenses" "$RES/licenses"; fi
 chmod +x "$MACOS/fllm-app" "$MACOS/fllm-rs"
 cp "$HERE/../desktop/native/installer/fllm.png" "$RES/fllm.png" 2>/dev/null || true
+# the .icns the Finder uses (built from the PNG by iconutil when present,
+# a one-entry icns otherwise: PNG data in an ic10 entry, which iconutil
+# and the Finder both read)
+make_icns() {
+  png=$1; out=$2
+  python3 - "$png" "$out" <<'PYEOF'
+import struct, sys
+data = open(sys.argv[1], 'rb').read()
+entry = b'ic10' + struct.pack('>I', len(data) + 8) + data
+body = b'icns' + struct.pack('>I', len(entry) + 8) + entry
+open(sys.argv[2], 'wb').write(body)
+PYEOF
+}
+if [ -f "$RES/fllm.png" ]; then make_icns "$RES/fllm.png" "$RES/fllm.icns"; fi
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -50,6 +65,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleExecutable</key><string>fllm-app</string>
+  <key>CFBundleIconFile</key><string>fllm.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -62,21 +78,29 @@ fLLM for macOS (Apple silicon), unsigned build
 
 Drag fLLM.app to your Applications folder, then start it.
 
-This build is not signed with an Apple developer certificate and not
-notarized, so macOS Gatekeeper will refuse the first open with a sentence
-like "fLLM.app cannot be opened because the developer cannot be verified".
+This build is signed ad hoc only: it is NOT signed with a paid Apple
+developer certificate and NOT notarized, so macOS Gatekeeper will refuse
+the first open ("fLLM.app cannot be opened because the developer cannot
+be verified" / "Apple cannot check it for malicious software").
 
 To open it anyway (your decision, for this one app):
-  - right click (or Control-click) fLLM.app in Applications and choose
-    Open, then Open again in the dialog; or
+  - open fLLM.app once (it will be refused), then go to
+    System Settings > Privacy & Security, scroll down to the message
+    about fLLM, and press "Open Anyway", then confirm; or
   - in a terminal:  xattr -cr /Applications/fLLM.app   then open it.
 
-After that first open, macOS starts it like any other app. If a later
-macOS update asks again, repeat the right-click Open.
+After that, macOS starts it like any other app. (On macOS 14 and older
+right-click > Open also works.) If a macOS update asks again, repeat
+the Open Anyway step.
 
 The app starts its server (fllm-rs, inside the app) by itself when no
-server answers. Your chats and settings stay in the app's data folder.
+server answers, also when started from the Finder. Your chats and
+settings stay in the app's data folder.
 EOF
+# ad-hoc sign the whole bundle (keeps it intact and verifiable; no identity,
+# no notarization) and verify, so a changed bundle is not reported damaged
+codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict "$APP" || { echo "build-macos-dmg.sh: ad-hoc signature does not verify" >&2; exit 1; }
 ln -s /Applications "$STAGE/Applications"
 
 hdiutil create -volname "fLLM" -srcfolder "$STAGE" -ov -format UDZO "$OUT/fLLM_${VERSION}_aarch64.dmg" >/dev/null
