@@ -2248,12 +2248,12 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Fs(event) => return self.fs_event(event),
+            Message::Fs(event) => self.fs_event(event),
             Message::FsPhase(phase) => {
                 self.fs.on(crate::firststart::FsEvent::Phase(phase));
-                return Task::none();
+                Task::none()
             }
-            Message::FsDone(result) => return self.fs_done(result),
+            Message::FsDone(result) => self.fs_done(result),
             Message::Connected(Ok(model)) => {
                 self.server = Server::Ready(model);
                 self.switching = false;
@@ -2263,12 +2263,13 @@ impl App {
                 // found no data of its own: a model that is switched, a server that comes back or a data file that was
                 // reset do not bring it again, and an existing user never sees it
                 if self.first_start {
-                    // the first-start engine page: this start found no stored engine
-                    // of this release (neither a downloaded one nor, for a standard
-                    // installation, one that is kept by the installer of the next
-                    // start); look at the card and the release list in the background
+                    // the first-start engine page: arming needs only that no stored
+                    // engine download of this release is already there. A standard
+                    // installation keeps its engine beside the app, so for it there
+                    // is nothing to fetch: the page stays closed (the stored-engine
+                    // check and the variant of the bundle decide that below).
                     let root = crate::firststart::engine_root(&self.data_file);
-                    let fits = self.fs.already_fits(&root);
+                    let fits = self.fs.already_fits(&root) || self.bundled_engine_fits();
                     if fits {
                         // carry the flag into the offer Build builds
                         self.fs.offer = Some(crate::firststart::Offer {
@@ -11526,8 +11527,21 @@ impl App {
         }
     }
 
+    /// Whether the engine beside the app (the standard bundle of the installer)
+    /// already is the build the card needs: a standard installation with no
+    /// fitting GPU card, or a GPU build installed by a variant installer.
+    pub fn bundled_engine_fits(&self) -> bool {
+        let Some(machine) = crate::gpudetect::Machine::from_env_cards() else { return false };
+        let decision = crate::gpudetect::decide(&machine);
+        let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+        crate::selfupdate::Variant::detect(beside.as_deref(), &self.dk.build_info) == decision.recommended
+    }
+
     /// Whether the first-start engine page is over the window.
     pub fn fs_open(&self) -> bool {
+        if self.fs.offer.is_none() && matches!(self.fs.state, crate::firststart::FsState::Looking) {
+            return false;
+        }
         !self.fs.dismissed && !self.fs.done && matches!(self.fs.state, crate::firststart::FsState::Looking | crate::firststart::FsState::Offer | crate::firststart::FsState::Offline { .. } | crate::firststart::FsState::Error { .. } | crate::firststart::FsState::NoRelease | crate::firststart::FsState::Downloading { .. } | crate::firststart::FsState::Verifying | crate::firststart::FsState::Unpacking | crate::firststart::FsState::Testing | crate::firststart::FsState::Installing | crate::firststart::FsState::FileChoice | crate::firststart::FsState::Failed { .. })
     }
 
@@ -11603,9 +11617,7 @@ impl App {
 
     /// A first-start step finished: probe, then swap, then restart the sidecar.
     pub fn fs_done(&mut self, result: Result<(), String>) -> Task<Message> {
-        match self.fs.on(crate::firststart::FsEvent::Done(result)) {
-            _ => {}
-        }
+        let _ = self.fs.on(crate::firststart::FsEvent::Done(result));
         match &self.fs.state {
             crate::firststart::FsState::Testing => self.fs_probe_step(),
             crate::firststart::FsState::Installing => self.fs_install_step(),

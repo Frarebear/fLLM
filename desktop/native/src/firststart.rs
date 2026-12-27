@@ -670,10 +670,10 @@ pub async fn stage_file(plan: &Plan, file: &Path, root: &Path, version: &str) ->
     })
     .await
     .map_err(|e| e.to_string())?;
-    check.map_err(|e| {
+    if let Err(e) = check {
         let _ = std::fs::remove_dir_all(&dest);
-        e
-    })?;
+        return Err(e);
+    }
     Ok(dest)
 }
 

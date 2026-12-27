@@ -64,7 +64,7 @@ fn card_lines<'a>(t: Tokens, fs: &'a FirstStart) -> Element<'a, Message> {
 
 fn downloads_line(fs: &FirstStart) -> (f64, f64, u64) {
     if let FsState::Downloading { written, total, .. } = fs.state {
-        let pct = if total > 0 { written * 100 / total } else { 0 };
+        let pct = written.checked_mul(100).and_then(|w| w.checked_div(total)).unwrap_or(0);
         (written as f64 / 1_000_000.0, total as f64 / 1_000_000.0, pct)
     } else {
         (0.0, 0.0, 0)

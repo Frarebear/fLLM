@@ -7,6 +7,12 @@
 # so a bundle of a build that the release lacks has to be left out of the run (the update then says there is none for that build).
 # Without `upload` the archives are only kept as workflow artifacts, to try them first; with it they are signed like the engine archives and
 # attached to that release.
+# One installer per system, on top of the archives (the archives stay: they are what the app itself downloads when it updates, and what
+# winget/scoop/install scripts of released versions name): Windows `fLLM_<version>_x64-setup.exe` with the STANDARD engine (it works
+# offline; the CUDA/HIP engine for the card comes on the first start), Linux `fLLM_<version>_x86_64.AppImage` and `fllm_<version>_amd64.deb`,
+# macOS `fLLM_<version>_aarch64.dmg` with the .app bundle (unsigned and unnotarized; the image says what to do). The per-variant setups
+# `fLLM-cuda_<version>_x64-setup.exe` / `fLLM-hip_<version>_x64-setup.exe` of earlier releases are NOT built any more; the names stay
+# published from those releases, and the standard setup updates them in place (same uninstall key, same install folder).
 name: native-bundle
 
 on:
@@ -68,18 +74,17 @@ jobs:
             os: ubuntu-24.04
             exe: ""
           - asset: fllm-desktop-windows-x86_64.zip
+            # the one Windows installer: the standard bundle (CPU+Vulkan), not the CUDA/HIP ones (first start fetches those)
             setup: fLLM
             engine: fllm-windows-x86_64-msvc.zip
             os: windows-2025
             exe: ".exe"
           - asset: fllm-desktop-windows-x86_64-cuda.zip
-            setup: fLLM-cuda
             engine: fllm-windows-x86_64-msvc-cuda.zip
             variant: cuda
             os: windows-2025
             exe: ".exe"
           - asset: fllm-desktop-windows-x86_64-hip.zip
-            setup: fLLM-hip
             engine: fllm-windows-x86_64-msvc-hip.zip
             variant: amd
             os: windows-2025
@@ -160,6 +165,8 @@ jobs:
 
           Start fllm-app. When no server answers it starts the engine (fllm-rs, in this folder) by itself and stops it again when the
           window is closed. A server that is already running (FLLM_URL, a Docker container, port 8080) is used as it is.
+          On the first start the app looks at your graphics card and offers the engine that fits it (with its size); the standard
+          engine in this bundle works offline until then. Or choose a bundle file you downloaded elsewhere (I already have the file).
           The engine alone: fllm-rs --help
           TXT
           echo "$VARIANT" > fllm-desktop/variant.txt
@@ -183,6 +190,53 @@ jobs:
           ls -l "$ASSET"
           if command -v sha256sum >/dev/null 2>&1; then sha256sum "$ASSET" > "$ASSET.sha256"; else shasum -a 256 "$ASSET" > "$ASSET.sha256"; fi
           cat "$ASSET.sha256"
+
+      # The Linux installers (AppImage and .deb) of the standard bundle: one file per way to install, no root for the AppImage,
+      # a menu entry and an icon for the deb. Built and tried here: the AppImage is extracted and its app binary started --help-less
+      # (a window needs a display; the extraction proves the file runs without FUSE), the deb is unpacked and looked at file by file.
+      - name: Linux installers (AppImage and deb)
+        if: matrix.asset == 'fllm-desktop-linux-x86_64.tar.gz'
+        run: |
+          set -e
+          version="${TAG#v}"
+          mkdir -p dist-installers
+          ./packaging/build-linux-installers.sh fllm-desktop "$version" dist-installers
+          ls -l dist-installers
+          appimage="dist-installers/fLLM_${version}_x86_64.AppImage"
+          deb="dist-installers/fllm_${version}_amd64.deb"
+          for f in "$appimage" "$deb"; do
+            if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f" > "$f.sha256"; else shasum -a 256 "$f" > "$f.sha256"; fi
+            cat "$f.sha256"
+          done
+          echo "APPIMAGE=$appimage" >> "$GITHUB_ENV"
+          echo "DEB=$deb" >> "$GITHUB_ENV"
+          # the AppImage unpacks and its engine answers --help without FUSE
+          extract_dir="$(mktemp -d)"
+          appimage_abs="$(cd "$(dirname "$appimage")" && pwd)/$(basename "$appimage")"
+          (cd "$extract_dir" && "$appimage_abs" --appimage-extract >/dev/null)
+          test -x "$extract_dir/squashfs-root/usr/bin/fllm-rs" || { echo "the AppImage has no fllm-rs"; ls -R "$extract_dir" | head -n 40; exit 1; }
+          "$extract_dir/squashfs-root/usr/bin/fllm-rs" --help >/dev/null
+          test -f "$extract_dir/squashfs-root/usr/share/applications/fllm.desktop" || { echo "the AppImage has no menu entry"; exit 1; }
+          # the deb unpacks to the same files
+          deb_dir="$(mktemp -d)"
+          dpkg-deb -x "$deb" "$deb_dir"
+          for f in opt/fllm/fllm-app opt/fllm/fllm-rs usr/share/applications/fllm.desktop usr/share/icons/hicolor/256x256/apps/fllm.png; do
+            test -e "$deb_dir/$f" || { echo "the deb has no $f"; exit 1; }
+          done
+          "$deb_dir/opt/fllm/fllm-rs" --help >/dev/null
+          echo "AppImage and deb unpack and their engine runs"
+
+      - name: Keep the Linux installers as artifacts
+        if: matrix.asset == 'fllm-desktop-linux-x86_64.tar.gz'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-installers-${{ inputs.tag }}
+          path: |
+            ${{ env.APPIMAGE }}
+            ${{ env.APPIMAGE }}.sha256
+            ${{ env.DEB }}
+            ${{ env.DEB }}.sha256
+          retention-days: 7
 
       # The installer of the Windows app (setup.exe, NSIS): for the current user, Start menu and desktop shortcut, an uninstaller.
       # The zip stays: it is what the app's own update downloads. The installer is tried here before it is published: it is
@@ -246,6 +300,38 @@ jobs:
             ${{ matrix.asset }}.sha256
           retention-days: 7
 
+      # The macOS disk image of the standard bundle: fLLM.app inside (the same files as the tar.gz archive, laid out as a bundle).
+      # Unsigned and unnotarized by design (no paid certificate): the image's README.txt says the right-click Open / xattr way.
+      - name: macOS installer (dmg)
+        if: matrix.asset == 'fllm-desktop-macos-aarch64.tar.gz'
+        run: |
+          set -e
+          version="${TAG#v}"
+          mkdir -p dist-installers
+          ./packaging/build-macos-dmg.sh fllm-desktop "$version" dist-installers
+          dmg="dist-installers/fLLM_${version}_aarch64.dmg"
+          shasum -a 256 "$dmg" > "$dmg.sha256"
+          cat "$dmg.sha256"
+          echo "DMG=$dmg" >> "$GITHUB_ENV"
+          mount_dir="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount_dir" "$dmg" >/dev/null
+          test -x "$mount_dir/fLLM.app/Contents/MacOS/fllm-app" || { echo "the dmg has no fLLM.app/Contents/MacOS/fllm-app"; ls -R "$mount_dir"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
+          test -x "$mount_dir/fLLM.app/Contents/MacOS/fllm-rs" || { echo "the dmg has no engine in the bundle"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
+          test -f "$mount_dir/fLLM.app/Contents/Info.plist" || { echo "the dmg bundle has no Info.plist"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
+          grep -q "right click" "$mount_dir/README.txt" || { echo "the dmg README does not say how an unsigned app opens"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
+          hdiutil detach "$mount_dir" >/dev/null
+          echo "the dmg mounts and holds the app bundle"
+
+      - name: Keep the dmg as an artifact
+        if: matrix.asset == 'fllm-desktop-macos-aarch64.tar.gz'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-dmg-${{ inputs.tag }}
+          path: |
+            ${{ env.DMG }}
+            ${{ env.DMG }}.sha256
+          retention-days: 7
+
       - name: Install Cosign
         if: inputs.upload
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
@@ -277,3 +363,36 @@ jobs:
       - name: Upload the installer to the release
         if: inputs.upload && matrix.setup
         run: gh release upload "$TAG" "$SETUP" "$SETUP.sha256" "$SETUP.sigstore.json" --clobber
+
+      - name: Sign the Linux installers with Cosign (keyless OIDC)
+        if: inputs.upload && matrix.asset == 'fllm-desktop-linux-x86_64.tar.gz'
+        run: |
+          for f in "$APPIMAGE" "$DEB"; do
+            for attempt in 1 2 3; do cosign sign-blob --yes --bundle "$f.sigstore.json" "$f" && break; [ "$attempt" = 3 ] && exit 1; sleep $((attempt * 30)); done
+          done
+
+      - name: Attest build provenance of the Linux installers
+        if: inputs.upload && matrix.asset == 'fllm-desktop-linux-x86_64.tar.gz'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ env.APPIMAGE }}
+            ${{ env.DEB }}
+
+      - name: Upload the Linux installers to the release
+        if: inputs.upload && matrix.asset == 'fllm-desktop-linux-x86_64.tar.gz'
+        run: gh release upload "$TAG" "$APPIMAGE" "$APPIMAGE.sha256" "$APPIMAGE.sigstore.json" "$DEB" "$DEB.sha256" "$DEB.sigstore.json" --clobber
+
+      - name: Sign the dmg with Cosign (keyless OIDC)
+        if: inputs.upload && matrix.asset == 'fllm-desktop-macos-aarch64.tar.gz'
+        run: for attempt in 1 2 3; do cosign sign-blob --yes --bundle "$DMG.sigstore.json" "$DMG" && break; [ "$attempt" = 3 ] && exit 1; sleep $((attempt * 30)); done
+
+      - name: Attest build provenance of the dmg
+        if: inputs.upload && matrix.asset == 'fllm-desktop-macos-aarch64.tar.gz'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ env.DMG }}
+
+      - name: Upload the dmg to the release
+        if: inputs.upload && matrix.asset == 'fllm-desktop-macos-aarch64.tar.gz'
+        run: gh release upload "$TAG" "$DMG" "$DMG.sha256" "$DMG.sigstore.json" --clobber

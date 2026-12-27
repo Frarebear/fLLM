@@ -352,6 +352,14 @@ pub fn forced_variant(os: &str, arch: &str) -> Option<Variant> {
     crate::selfupdate::asset_name(os, arch, v).map(|_| v)
 }
 
+impl Machine {
+    /// This machine with the probed cards, for callers that only need the
+    /// decision (`bundled_engine_fits` compares it with the bundle variant).
+    pub fn from_env_cards() -> Option<Machine> {
+        Some(probe())
+    }
+}
+
 /// The cards of this PC, gathered from the system (see the `probe_*`
 /// functions; each one is tested against canned text, and [`decide`] is
 /// tested against made-up machines).

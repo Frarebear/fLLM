@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=fLLM
+Comment=fLLM desktop app: chat, coding agent and models, with its server
+Exec=fllm-app
+Icon=fllm
+Terminal=false
+Categories=Network;Chat;Utility;
+StartupWMClass=fllm-app

@@ -22,8 +22,8 @@ fLLM is young. Read [Status](#status) for what has actually run on which hardwar
 
 ## Quick start
 
-**1. Desktop app** (Windows, Linux, macOS on Apple silicon): download the `fllm-desktop-<system>` archive from the
-[latest release](https://github.com/Marco-Lu2508/fLLM/releases) (a `-cuda` or `-rocm`/`-hip` one for NVIDIA or AMD GPUs), unpack it and start `fllm-app`.
+**1. Desktop app** (Windows, Linux, macOS on Apple silicon): download the one installer for your system from the
+[latest release](https://github.com/Marco-Lu2508/fLLM/releases) (`fLLM_<version>_x64-setup.exe`, `fLLM_<version>_x86_64.AppImage` or `fllm_<version>_amd64.deb`, `fLLM_<version>_aarch64.dmg`): it carries the app with the standard engine (CPU and Vulkan), works offline at once and needs no administrator rights (except the deb). On the first start the app recognises your graphics card and downloads the engine that fits it (with progress, pause and resume, or a file you already have); the per-build `fllm-desktop-<system>` archives stay for the app's own update.
 It is a native program (no web view) and brings the engine with it. On the first start it shows your hardware and
 suggests models that fit into its memory; pick one and chat. No terminal needed. The apps are not signed with a system
 certificate, so Windows may show a warning ([docs/user/desktop.md](docs/user/desktop.md)).

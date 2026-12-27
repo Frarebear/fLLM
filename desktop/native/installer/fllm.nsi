@@ -1,4 +1,7 @@
-; The Windows installer of the native desktop app. Built by .github/workflows/native-bundle.yml with
+; The Windows installer of the native desktop app: ONE setup.exe per release, with the standard engine
+; (CPU and Vulkan) in it, so it works offline at once. The CUDA or HIP engine for the graphics card comes
+; on the first start of the app (the engine page downloads it and checks it). Built by
+; .github/workflows/native-bundle.yml with
 ;   makensis /DVERSION=0.2.3 /DOUTFILE=C:\x\fLLM_0.2.3_x64-setup.exe /DSRC=C:\x\fllm-desktop fllm.nsi
 ; SRC is the folder of the bundle (fllm-app.exe, fllm-rs.exe, licenses, variant.txt). It installs for the current user
 ; (no administrator rights; the app updates itself in place and needs a folder it may write), adds a Start menu entry and a
