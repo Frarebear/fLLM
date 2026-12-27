@@ -30,16 +30,29 @@ below are only the fallback when no server answered.
 | `num-speculative-tokens` | `--num-speculative-tokens` | decode rate, only where the user's own setup already speculates (its length, never a new method) |
 | `kv-resident` | `--kv-resident` | decode rate at window sizes below the measured prompt (models that qualify, on a device) |
 
-Every measurement runs for at least one second (by time, not by token count: a fast machine
-finishes 24 tokens in about 10 ms, which is noise) and takes its rate from the server's own
-`timings` with the real token counts and `ignore_eos`. Each request carries a fresh prompt,
-so no cache answers a measurement. Rounds alternate between candidates one measurement at a
+Decode is measured on a fixed corpus of ordinary chat prompts (explanation, code, list,
+translation, summary, follow-ups), each answered at its natural end (`max_tokens` 160 is a
+ceiling, never a forced continuation — a forced 4096-token loop measures speculation
+acceptance on repetition, not chat speed). Every candidate answers the same prompts in the
+same round, so rounds pair up prompt for prompt, and the rate is the sum of tokens over the
+sum of seconds from the server's own `timings`. A reply without `timings` (a cached reply
+answers exactly that way) is a measurement error, never a skipped sample: calibration
+servers start with both caches off through the real switches (`FLLM_OUTPUT_CACHE=off`,
+`FLLM_PREFIX_CACHE=off`), so a repeated prompt is computed again. The prompt-rate text is
+varied prose (distinct sentences, rotating passages), because MoE routing and prefix
+structure depend on the text. Rounds alternate between candidates one measurement at a
 time (`A B B A …`, the farm measures one round of one candidate per call), so machine drift
 lands on every value equally; during a confirmation the nominee's and the default's servers
 stay alive together when free memory allows a second one (checked before it starts; an idle
 server neither spins nor holds its threads busy), otherwise the farm restarts between rounds
-with a warm-up. Knobs are measured in table order with the winners so far applied, and the
-whole accumulated set is confirmed the same way against the untouched default at the end.
+with a warm-up. The machine's own default is always among the candidates, and a confirmed
+winner is walked further in the same direction (each step freshly confirmed) until a step
+stops winning, bounded by the logical CPU count. Knobs are measured in table order with the
+winners so far applied, and the whole accumulated set is confirmed against the untouched
+default in **both** kinds (decode and prompt): it is kept when at least one kind a kept
+knob belongs to wins by its margin and no kind loses by more; a win bought with a loss in
+the other kind drops the winning kind's knobs and salvages the loser's instead of throwing
+everything away.
 
 A calibration never changes an answer: every candidate is a placement or scheduling choice
 whose results are identical by construction. Settings that round or skip are not candidates.
@@ -52,9 +65,14 @@ it is kept only when it beats the default again in fresh confirmation rounds, by
 the larger of 3 % and twice the fresh default's own spread, and wins the majority of the
 paired confirmation rounds. Identical candidates therefore store nothing: with 5 % noise
 the nominee is a different value each sweep, and fresh rounds regress it to the default.
-The report shows every measured value, sweep and confirmation alike, plus the whole-set
-confirmation. A stored `gpu-expert-cache` is not applied on a `--vram-elastic` start: the
-elastic pool resizes at runtime on top of the planner's leftover, and that start wins.
+`calibrate --aa N` measures the false-store rate directly: N confirmations with identical
+arguments on both sides (decode and prompt), reporting how many would have been kept. At
+three confirmation rounds the battery kept 2 of 30 prompt confirmations; `--quick` therefore
+uses five confirmation rounds (the sweep keeps three, it only nominates).
+The report shows every measured value, sweep and confirmation alike, the rounds and
+measurement counts used, plus the whole-set confirmation in both kinds. A stored
+`gpu-expert-cache` is not applied on a `--vram-elastic` start: the elastic pool resizes
+at runtime on top of the planner's leftover, and that start wins.
 
 Failure or Ctrl-C leaves the previous stored values untouched: the file is written once, at
 the end, atomically (a temporary file next to it, then a rename). A candidate whose engine
@@ -78,8 +96,7 @@ without stored values (only in a terminal, only when asking).
 
 One engine start per candidate session, several candidates per knob (both confirmation
 servers stay alive when memory allows). On the quiet host used for the real runs below,
-`--quick` (3 sweep rounds, 3 confirmation rounds, the fixed prompt corpus) took about
-eleven minutes for the 0.5 B model, `--rounds` with two rounds about seven; the default
-profile (5 rounds) roughly doubles that. The walk from a winner adds one confirming
-pair per step. Every round's rate and the measurement count are in the calibration
-report itself.
+`--quick` (3 sweep rounds, 5 confirmation rounds, the fixed prompt corpus) took about
+eleven minutes for the 0.5 B model; the default profile (5 sweep rounds) roughly doubles
+that. The walk from a winner adds one confirming pair per step. Every round's rate and
+the measurement count are in the calibration report itself.

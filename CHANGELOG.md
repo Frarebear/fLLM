@@ -18,17 +18,24 @@ behaviour between versions).
   at the next picture. Off by default. See [docs/vram-elastic.md](docs/vram-elastic.md).
 - **Calibration (`fllm-rs calibrate`):** measures the machine-dependent settings of one model
   (threads for decoding and for prompts, the prompt piece size, expert slots against KV,
-  speculation depth, KV residency) with real requests in truly interleaved rounds (one round
-  of one candidate at a time, `A B B A …`, both confirmation servers alive when memory allows),
-  by time from the server's own timings; a setting is kept only when it beats the default again in
-  fresh confirmation rounds by more than the default's own measured spread (identical
-  candidates store nothing, also under a drifting machine). The result
+  speculation depth, KV residency) with real requests on a fixed natural-end prompt corpus
+  (every candidate answers the same prompts each round; a reply without timings is an error,
+  and both caches are off on calibration servers through their real switches), in truly
+  interleaved rounds (one round of one candidate at a time, `A B B A …`, both confirmation
+  servers alive when memory allows), from the server's own timings. A setting is kept only
+  when it beats the default again in fresh confirmation rounds by more than the default's own
+  measured spread (identical candidates store nothing, also under a drifting machine); the
+  machine's own default is always a candidate and a confirmed winner is walked further until
+  a step stops winning. The whole set is confirmed in both kinds (decode and prompt), so a
+  prompt-only gain is kept and a gain bought with a loss in the other kind is dropped.
+  `calibrate --aa N` reports the false-store rate on identical arguments. The result
   is stored per model file and hardware fingerprint (CPU model, counts, memory size) and
   applied at the next start (one log
   line); `--no-calibration` ignores it, `calibrate --undo` removes it, typed options always
   win, serve flags after `--` are the user's setup every candidate starts with, and a stored
   `gpu-expert-cache` yields to a `--vram-elastic` start. `--prefill-threads`
-  is a serve flag of its own. `--quick`/`--thorough` size the sweep; `launch` offers a quick
+  is a serve flag of its own. `--quick` (3 sweep rounds, 5 confirmation rounds) takes about
+  eleven minutes for a small model; `launch` offers a quick
   one before a first
   start. See [docs/calibration.md](docs/calibration.md).
 - **CPU share, large pieces and grouped ternary experts for MoE prompts that do not fit:** while the card computes the resident experts of a prompt piece, the processor computes the missing experts few tokens route to from the mapped file (`--moe-cpu-share auto|off|0..1`), decided per layer from measured prices (a two-term processor price fitted per model, and a split that stops at the balance of the CPU and streamed parts); prompt pieces grow to 8192 rows when the free memory after weights and KV pays for the wider scratch (never at the cost of expert slots, and capped while another user streams by a prompt-rate average that only prompt steps move, never below the piece before the raise); TQ1_0/TQ2_0 experts can run through the grouped prompt kernels (`FLLM_MOE_GROUPED_TERNARY=1`, off until it is measured on a card). Counters on /metrics prove each part ran. See [docs/moe-prompt.md](docs/moe-prompt.md) (Strata, MIT, reimplemented).
