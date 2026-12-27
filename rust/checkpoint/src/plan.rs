@@ -39,6 +39,10 @@ pub(crate) enum Mapped {
     Transposed { name: String },
     /// One expert's matrix; all experts of a layer are stacked into `name` in index order.
     Expert { name: String, index: usize },
+    /// QRWKV `time_maa_w1`/`time_maa_w2`: stacks in r,k,v,w,g order that the converter writes in
+    /// the shared RWKV-6 kernel's w,k,v,r,g order (and transposed, like the plain RWKV-6 adapters).
+    Rwkv6qwen2W2 { layer: String },
+    Rwkv6qwen2W1 { layer: String },
 }
 
 pub(crate) struct Plan {
@@ -211,6 +215,7 @@ fn family_for(model_type: &str) -> Option<(Family, &'static str)> {
         "jetnemotron" => (Family::Nemotron, "nemotron_h"),
         "bamba" => (Family::Llama, "bamba"),
         "rwkv6" | "rwkv_6" => (Family::Mamba, "rwkv6"),
+        "rwkv6qwen2" => (Family::Mamba, "rwkv6qwen2"),
         "rwkv7" | "rwkv_7" => (Family::Mamba, "rwkv7"),
         "xlstm" | "xlstm_lm" => (Family::Mamba, "xlstm"),
         "hrm_text" | "hrm" => (Family::Llama, "hrm"),
@@ -639,8 +644,16 @@ impl Plan {
         let hidden = get("hidden_size")?;
         let layers = get("num_hidden_layers")?;
         let v7 = arch == "rwkv7";
+        let qr = arch == "rwkv6qwen2";
         let head = if v7 {
             num(cfg, "head_dim").or_else(|| num(cfg, "num_heads").filter(|&h| h > 0).map(|h| hidden / h)).unwrap_or(64)
+        } else if qr {
+            // QRWKV heads follow the Qwen2 configuration: head size is hidden / num_attention_heads.
+            let heads = get("num_attention_heads")?;
+            if heads == 0 || hidden % heads != 0 {
+                return Err(format!("RWKV6Qwen2 hidden size {hidden} is not a multiple of the head count {heads}"));
+            }
+            hidden / heads
         } else {
             num(cfg, "head_size").unwrap_or(64)
         };
@@ -652,15 +665,19 @@ impl Plan {
             _ if v7 => (flt(cfg, "hidden_ratio").unwrap_or(4.0) * hidden as f64) as u64,
             _ => (hidden as f64 * 3.5) as u64 / 32 * 32,
         };
-        let eps = flt(cfg, if v7 { "norm_eps" } else { "layer_norm_epsilon" }).unwrap_or(1e-5) as f32;
+        let eps = flt(cfg, if v7 { "norm_eps" } else if qr { "rms_norm_eps" } else { "layer_norm_epsilon" }).unwrap_or(1e-5) as f32;
         // RWKV-7 (flash-linear-attention) normalises each head with eps = head_dim * norm_eps; RWKV-6 with 1e-5 * head_size_divisor^2
         let group_eps = if v7 { head as f32 * eps } else { 1e-5 * (flt(cfg, "head_size_divisor").unwrap_or(8.0) as f32).powi(2) };
         let u = |k: &str, v: u64| (format!("{arch}.{k}"), Meta::U32(v as u32));
         // RWKV-6 checkpoints carry `rescale_every` (class default 6): the decoder halves the
         // residual stream after every nth layer. llama.cpp files name it
         // `rescale_every_n_layers`; our own files write the same key so both loaders agree.
-        let rescale = if v7 { 0 } else { num(cfg, "rescale_every").unwrap_or(6) };
-        let meta = vec![
+        // QRWKV has no rescaling (its released configs carry no such key).
+        let rescale = if v7 || qr { 0 } else { num(cfg, "rescale_every").unwrap_or(6) };
+        // QRWKV specifics (released recursal configs): GQA key/value head count, balance_state
+        // scaling of the keys, and whether the time-mix output group norm exists at all.
+        let kv_heads = if qr { num(cfg, "num_key_value_heads").unwrap_or(0) } else { 0 };
+        let mut meta = vec![
             ("general.architecture".to_owned(), Meta::Str(arch.into())),
             ("general.name".to_owned(), Meta::Str(arch.into())),
             ("general.alignment".to_owned(), Meta::U32(32)),
@@ -674,6 +691,21 @@ impl Plan {
             (format!("{arch}.attention.layer_norm_epsilon"), Meta::F32(eps)),
             (format!("{arch}.attention.group_norm_epsilon"), Meta::F32(group_eps)),
         ];
+        if qr {
+            meta.push(u("attention.head_count_kv", kv_heads));
+            meta.push((
+                format!("{arch}.rwkv.balance_state"),
+                Meta::Bool(cfg.get("balance_state").and_then(Value::as_bool).unwrap_or(false)),
+            ));
+            meta.push((
+                format!("{arch}.rwkv.groupnorm_att"),
+                Meta::Bool(cfg.get("groupnorm_att").and_then(Value::as_bool).unwrap_or(false)),
+            ));
+            meta.push((
+                format!("{arch}.rwkv.gated"),
+                Meta::Bool(num(cfg, "gate_rank_type").is_some_and(|g| g != 0)),
+            ));
+        }
         Ok(Self {
             arch: arch.to_owned(),
             family: Family::Mamba,
@@ -776,6 +808,58 @@ impl Plan {
             }
         })();
         Some(mapped)
+    }
+
+    /// QRWKV (`RWKV6Qwen2ForCausalLM`): Qwen2 wrapper names over the RWKV-6 time-mix tensors.
+    /// `q_proj` is the receptance, `k/v_proj` feed the GQA-width key/value, `gate.weight` is the
+    /// full output gate, and the MLP is Qwen2's silu/gate/up block. The mixing-vector adapter
+    /// holds its five vectors in r,k,v,w,g order (the reference unbinds r,k,v,w,g); the shared
+    /// RWKV-6 kernel reads w,k,v,r,g, so the w2 stack is permuted at convert time.
+    fn map_rwkv6qwen2(&self, n: &str) -> Result<Mapped, String> {
+        let plain = |name: String| Ok(Mapped::Tensor { name, add: 0.0 });
+        match n {
+            "model.embed_tokens.weight" => return plain("token_embd.weight".into()),
+            "lm_head.weight" => return plain("output.weight".into()),
+            "model.norm.weight" => return plain("output_norm.weight".into()),
+            _ => {}
+        }
+        let rest = n
+            .strip_prefix("model.layers.")
+            .ok_or_else(|| format!("unrecognized checkpoint tensor {n:?}"))?;
+        let (i, suf) = rest.split_once('.').ok_or_else(|| format!("malformed layer tensor name {n:?}"))?;
+        if i.parse::<u64>().map_or(true, |i| i >= self.layers) {
+            return Err(format!("tensor {n:?} refers to an invalid layer"));
+        }
+        let to = |name: &str| plain(format!("blk.{i}.{name}"));
+        let permute_w2 = Mapped::Rwkv6qwen2W2 { layer: i.to_owned() };
+        match suf {
+            "input_layernorm.weight" => to("attn_norm.weight"),
+            "post_attention_layernorm.weight" => to("ffn_norm.weight"),
+            "self_attn.q_proj.weight" => to("time_mix_receptance.weight"),
+            "self_attn.q_proj.bias" => to("time_mix_receptance.bias"),
+            "self_attn.k_proj.weight" => to("time_mix_key.weight"),
+            "self_attn.k_proj.bias" => to("time_mix_key.bias"),
+            "self_attn.v_proj.weight" => to("time_mix_value.weight"),
+            "self_attn.v_proj.bias" => to("time_mix_value.bias"),
+            "self_attn.o_proj.weight" => to("time_mix_output.weight"),
+            "self_attn.gate.weight" => to("time_mix_gate.weight"),
+            "self_attn.time_decay" => to("time_mix_decay.weight"),
+            "self_attn.time_decay_w1" => Ok(Mapped::Transposed { name: format!("blk.{i}.time_mix_decay_w1.weight") }),
+            "self_attn.time_decay_w2" => Ok(Mapped::Transposed { name: format!("blk.{i}.time_mix_decay_w2.weight") }),
+            "self_attn.time_first" => to("time_mix_first.weight"),
+            "self_attn.time_maa_x" => to("time_mix_lerp_x.weight"),
+            "self_attn.time_maa_r" => to("time_mix_lerp_r.weight"),
+            "self_attn.time_maa_k" => to("time_mix_lerp_k.weight"),
+            "self_attn.time_maa_v" => to("time_mix_lerp_v.weight"),
+            "self_attn.time_maa_w" => to("time_mix_lerp_w.weight"),
+            "self_attn.time_maa_g" => to("time_mix_lerp_g.weight"),
+            "self_attn.time_maa_w1" => Ok(Mapped::Rwkv6qwen2W1 { layer: i.to_owned() }),
+            "self_attn.time_maa_w2" => Ok(permute_w2),
+            "mlp.gate_proj.weight" => to("ffn_gate.weight"),
+            "mlp.up_proj.weight" => to("ffn_up.weight"),
+            "mlp.down_proj.weight" => to("ffn_down.weight"),
+            _ => Err(format!("unsupported forward-affecting layer tensor {n:?}")),
+        }
     }
 
     /// Tensor names of an RWKV-7 (flash-linear-attention layout) or RWKV-6 (`Rwkv6ForCausalLM` layout) checkpoint.
@@ -958,7 +1042,7 @@ impl Plan {
         if arch == "mamba" {
             return Self::from_mamba1(cfg, arch);
         }
-        if matches!(arch, "rwkv6" | "rwkv7") {
+        if matches!(arch, "rwkv6" | "rwkv7" | "rwkv6qwen2") {
             return Self::from_rwkv(cfg, arch);
         }
         let get = |k: &str| num(cfg, k).ok_or_else(|| format!("config.json requires {k}"));
@@ -3134,6 +3218,9 @@ impl Plan {
         if matches!(self.arch.as_str(), "rwkv6" | "rwkv7") {
             return self.map_rwkv(n);
         }
+        if self.arch == "rwkv6qwen2" {
+            return self.map_rwkv6qwen2(n);
+        }
         if matches!(self.family, Family::Mamba | Family::Nemotron) {
             return self.map_mamba(n);
         }
@@ -4149,6 +4236,50 @@ mod tests {
         assert_eq!(dp.map("selected_prefix_bridge.codebook").unwrap(), Mapped::Tensor { name: "dspine.bridge.codebook".into(), add: 0.0 });
         assert_eq!(dp.map("draft_block_causal_version").unwrap(), Mapped::Skip);
     }
+
+    #[test]
+    fn rwkv6qwen2_plan_maps_qrkv_tensors() {
+        // QRWKV (recursal/QRWKV6-7B-Base shape): RWKV-6 time mixing over GQA key/value widths,
+        // a full gate projection, and a Qwen2-style silu/gate/up MLP.
+        let cfg = json!({
+            "model_type": "rwkv6qwen2", "hidden_size": 128, "num_hidden_layers": 2,
+            "num_attention_heads": 4, "num_key_value_heads": 1, "intermediate_size": 256,
+            "rms_norm_eps": 1e-6, "vocab_size": 1000, "attention_bias": true,
+            "lora_rank_tokenshift": 32, "lora_rank_decay": 64, "gate_rank_type": 1,
+            "balance_state": true, "groupnorm_att": false, "hidden_act": "silu",
+        });
+        let p = Plan::from_config(&cfg).unwrap();
+        assert_eq!(p.arch, "rwkv6qwen2");
+        let t = |n: &str| Mapped::Tensor { name: n.into(), add: 0.0 };
+        for (hf, gguf) in [
+            ("model.embed_tokens.weight", "token_embd.weight"),
+            ("model.norm.weight", "output_norm.weight"),
+            ("lm_head.weight", "output.weight"),
+            ("model.layers.1.input_layernorm.weight", "blk.1.attn_norm.weight"),
+            ("model.layers.1.post_attention_layernorm.weight", "blk.1.ffn_norm.weight"),
+            ("model.layers.1.self_attn.q_proj.weight", "blk.1.time_mix_receptance.weight"),
+            ("model.layers.1.self_attn.k_proj.weight", "blk.1.time_mix_key.weight"),
+            ("model.layers.1.self_attn.v_proj.weight", "blk.1.time_mix_value.weight"),
+            ("model.layers.1.self_attn.gate.weight", "blk.1.time_mix_gate.weight"),
+            ("model.layers.1.self_attn.time_maa_r", "blk.1.time_mix_lerp_r.weight"),
+            ("model.layers.1.self_attn.time_decay", "blk.1.time_mix_decay.weight"),
+            ("model.layers.1.mlp.gate_proj.weight", "blk.1.ffn_gate.weight"),
+            ("model.layers.1.mlp.up_proj.weight", "blk.1.ffn_up.weight"),
+            ("model.layers.1.mlp.down_proj.weight", "blk.1.ffn_down.weight"),
+            ("model.layers.1.self_attn.time_first", "blk.1.time_mix_first.weight"),
+        ] {
+            assert_eq!(p.map(hf).unwrap(), t(gguf), "{hf}");
+        }
+        // values, not names: kv width, head size and balance flag follow the released config
+        let u32_of = |k: &str| match p.meta.iter().find(|(n, _)| n == k).map(|(_, v)| v) {
+            Some(Meta::U32(v)) => Some(*v),
+            _ => None,
+        };
+        assert_eq!(u32_of("rwkv6qwen2.attention.head_count_kv"), Some(1));
+        assert_eq!(u32_of("rwkv6qwen2.wkv.head_size"), Some(32));
+        assert!(p.meta.iter().any(|(k, v)| k == "rwkv6qwen2.rwkv.balance_state" && matches!(v, Meta::Bool(true))));
+    }
+
 
     #[test]
     fn lfm3_minicpm5_nanbeige_and_nemotron35_plans_are_supported() {

@@ -1,5 +1,5 @@
 //! Permanent tiny-fixture checks for the recurrent families (rwkv6, rwkv7, recurrent_gemma,
-//! xlstm, zamba2, zaya). Each fixture in `testdata/<arch>_tiny/` holds the tiny checkpoint folder
+//! xlstm, zamba2, zaya, rwkv6qwen2). Each fixture in `testdata/<arch>_tiny/` holds the tiny checkpoint folder
 //! exactly as users load it (`ckpt/config.json` + `ckpt/model.safetensors` + tokenizer), plus
 //! `ref.json` with the full-vocabulary logits recorded from the reference implementation
 //! (transformers for recurrent_gemma/xlstm/zamba2/zaya; `scripts/rwkv_reference.py`, the
@@ -89,3 +89,6 @@ fn zamba2_tiny_matches_reference() { check("zamba2"); }
 
 #[test]
 fn zaya_tiny_matches_reference() { check("zaya"); }
+
+#[test]
+fn rwkv6qwen2_tiny_matches_reference() { check("rwkv6qwen2"); }

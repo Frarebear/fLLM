@@ -83,6 +83,9 @@ struct Rwkv7 {
 struct Rwkv6 {
     /// Mixing vectors: x (for the adapters), then w, k, v, r, g.
     lerp: [Vec<f32>; 6],
+    /// QRWKV: the reference order is r,k,v,w,g and `time_decay` spans the full hidden width;
+    /// the convert step already permuted the adapter stack into w,k,v,r,g order.
+    qr: bool,
     /// Adapter of the five mixing vectors: `5 * rank` rows, then one `[hidden][rank]` matrix per vector.
     maa_w1: Mat,
     maa_w2: Vec<Mat>,
@@ -105,11 +108,16 @@ pub(super) struct Rwkv {
     receptance: Linear,
     key: Linear,
     value: Linear,
-    ln_x: Norm,
+    /// Time-mix output group norm; QRWKV without `groupnorm_att` has none.
+    ln_x: Option<Norm>,
     ln2: Norm,
     channel_lerp_k: Vec<f32>,
     channel_key: Linear,
     channel_value: Linear,
+    /// QRWKV channel mix is a Qwen2 silu/gate/up MLP (`ffn_*` tensors) instead of RWKV channel mix.
+    qwen_ffn: bool,
+    /// QRWKV `ffn_up` projection (the gate/down pair rides in `channel_key`/`channel_value`).
+    qwen_up: Option<Linear>,
 }
 
 impl Rwkv {
@@ -127,8 +135,16 @@ impl Rwkv {
             return Err(format!("RWKV hidden size {h} is not a multiple of the head size {}", rc.head_size));
         }
         let flat = |name: &str| vector(mapping, &format!("{p}.{name}.weight"), h);
-        let ln2 = load_norm(mapping, &format!("{p}.attn_norm_2"), h)?.ok_or_else(|| format!("missing {p}.attn_norm_2.weight"))?;
-        let ln_x = load_norm(mapping, &format!("{p}.time_mix_ln"), h)?.ok_or_else(|| format!("missing {p}.time_mix_ln.weight"))?;
+        let qr = cfg.arch == "rwkv6qwen2";
+        let kvw = if rc.kv_width > 0 && rc.kv_width <= h { rc.kv_width } else { h };
+        // QRWKV names the channel norm `ffn_norm` and may carry no time-mix group norm at all.
+        let ln2 = load_norm(mapping, &format!("{p}.attn_norm_2"), h)?
+            .or_else(|| if qr { load_norm(mapping, &format!("{p}.ffn_norm"), h).ok().flatten() } else { None })
+            .ok_or_else(|| format!("missing {p}.attn_norm_2.weight"))?;
+        let ln_x = load_norm(mapping, &format!("{p}.time_mix_ln"), h)?;
+        if ln_x.is_none() && !(qr && !rc.groupnorm_att) {
+            return Err(format!("missing {p}.time_mix_ln.weight"));
+        }
         let lerp = |tags: [&str; 6]| -> Result<[Vec<f32>; 6], String> {
             let fused = format!("{p}.time_mix_lerp_fused.weight");
             if has_tensor(mapping, &fused) {
@@ -187,22 +203,37 @@ impl Rwkv {
                     let t = Tensor::load(mapping, &format!("{p}.time_mix_decay_w2.weight"))?;
                     Mat { rows: h, cols: t.shape[0], data: t.data }
                 },
-                first: vector(mapping, &format!("{p}.time_mix_first.weight"), heads * rc.head_size)?,
-                gate: linear(&format!("{p}.time_mix_gate"), h, h)?,
-                channel_receptance: linear(&format!("{p}.channel_mix_receptance"), h, h)?,
-                channel_lerp_r: flat("channel_mix_lerp_r")?,
+                first: if qr && !has_tensor(mapping, &format!("{p}.time_mix_first.weight")) {
+                    vec![0.0; heads * rc.head_size]
+                } else {
+                    vector(mapping, &format!("{p}.time_mix_first.weight"), heads * rc.head_size)?
+                },
+                qr,
+                gate: if qr && !rc.gated {
+                    Linear::from_parts(Tensor { shape: vec![h, h], data: vec![0.0; h * h] }, h, h, None)?
+                } else {
+                    linear(&format!("{p}.time_mix_gate"), h, h)?
+                },
+                channel_receptance: if qr {
+                    Linear::from_parts(Tensor { shape: vec![h, h], data: vec![0.0; h * h] }, h, h, None)?
+                } else {
+                    linear(&format!("{p}.channel_mix_receptance"), h, h)?
+                },
+                channel_lerp_r: if qr { vec![0.0; h] } else { flat("channel_mix_lerp_r")? },
             }))
         };
         Ok(Some(Self {
             version,
             receptance: linear(&format!("{p}.time_mix_receptance"), h, h)?,
-            key: linear(&format!("{p}.time_mix_key"), h, h)?,
-            value: linear(&format!("{p}.time_mix_value"), h, h)?,
+            key: linear(&format!("{p}.time_mix_key"), kvw, h)?,
+            value: linear(&format!("{p}.time_mix_value"), kvw, h)?,
             ln_x,
             ln2,
-            channel_lerp_k: flat("channel_mix_lerp_k")?,
-            channel_key: linear(&format!("{p}.channel_mix_key"), ff, h)?,
-            channel_value: linear(&format!("{p}.channel_mix_value"), h, ff)?,
+            channel_lerp_k: if qr { vec![0.0; h] } else { flat("channel_mix_lerp_k")? },
+            channel_key: if qr { linear(&format!("{p}.ffn_gate"), ff, h)? } else { linear(&format!("{p}.channel_mix_key"), ff, h)? },
+            channel_value: if qr { linear(&format!("{p}.ffn_down"), h, ff)? } else { linear(&format!("{p}.channel_mix_value"), h, ff)? },
+            qwen_ffn: qr,
+            qwen_up: if qr { Some(linear(&format!("{p}.ffn_up"), ff, h)?) } else { None },
         }))
     }
 
@@ -211,6 +242,9 @@ impl Rwkv {
         let mut all = vec![&mut self.receptance, &mut self.key, &mut self.value, &mut self.channel_key, &mut self.channel_value];
         if let Version::V6(v6) = &mut self.version {
             all.extend([&mut v6.gate, &mut v6.channel_receptance]);
+        }
+        if let Some(up) = &mut self.qwen_up {
+            all.push(up);
         }
         all
     }
@@ -374,7 +408,7 @@ impl RustDecoder {
                         });
                     }
                 })?;
-                group_norm(&mut y, c, heads, &rw.ln_x, rc.group_eps);
+                group_norm(&mut y, c, heads, rw.ln_x.as_ref().expect("RWKV-7 time-mix norm"), rc.group_eps);
                 for row in 0..rows {
                     for h in 0..heads {
                         let o = row * c + h * n;
@@ -409,10 +443,35 @@ impl RustDecoder {
                 }
                 let [xw, xk, xv, xr, xg] = xs;
                 let r = rw.receptance.forward(&xr)?;
-                let k = rw.key.forward(&xk)?;
-                let v = rw.value.forward(&xv)?;
-                let mut gate = v6.gate.forward(&xg)?;
-                gate.iter_mut().for_each(|g| *g = *g * sigmoid(*g));
+                // QRWKV keys/values feed the recurrence per head from a narrower GQA projection:
+                // head h reads kv head h / groups. Expand into hidden-wide buffers first.
+                let expand_kv = |src: Vec<f32>| -> Vec<f32> {
+                    if rc.kv_width >= c || rc.kv_width == 0 {
+                        return src;
+                    }
+                    let kv_heads = rc.kv_width / n;
+                    let groups = heads / kv_heads;
+                    let mut out = vec![0.0f32; rows * c];
+                    for row in 0..rows {
+                        for h in 0..heads {
+                            let kvh = h / groups;
+                            out[row * c + h * n..row * c + (h + 1) * n]
+                                .copy_from_slice(&src[row * rc.kv_width + kvh * n..row * rc.kv_width + (kvh + 1) * n]);
+                        }
+                    }
+                    out
+                };
+                let k = expand_kv(rw.key.forward(&xk)?);
+                let v = expand_kv(rw.value.forward(&xv)?);
+                let mut gate = if rc.gated { v6.gate.forward(&xg)? } else { vec![1.0f32; rows * c] };
+                if rc.gated {
+                    if v6.qr {
+                        gate.iter_mut().for_each(|g| *g = sigmoid(*g));
+                    } else {
+                        gate.iter_mut().for_each(|g| *g = *g * sigmoid(*g));
+                    }
+                }
+                let mut k = k;
                 let mut decay = vec![0.0f32; rows * c];
                 let mut mid = vec![0.0f32; v6.decay_w1.rows];
                 for row in 0..rows {
@@ -422,28 +481,56 @@ impl RustDecoder {
                     v6.decay_w2.mul(&mid, &mut decay[s.clone()]);
                     for (d, base) in decay[s].iter_mut().zip(&v6.decay) {
                         *d = (-(*base + *d).exp()).exp();
+                        if v6.qr {
+                            // gated linear attention clamps log_w at -5 before use as the decay
+                            *d = (*d).max((-5.0f32).exp());
+                        }
                     }
                 }
+                if rc.balance_state {
+                    // log_w = -exp(raw decay) clamped at -5; k *= (1 - exp(log_w)) elementwise.
+                    // decay[j] is exp(log_w) already (clamped above), so log_w is its logarithm.
+                    for (k2, d) in k.iter_mut().zip(&decay) {
+                        let lw = d.ln().max(-5.0);
+                        *k2 *= 1.0 - lw.exp();
+                    }
+                }
+                let scale = (n as f32).powf(-0.5);
                 self.for_each_known_run(index, tables, lengths, |start, end, state| {
                     for row in start..end {
                         let at = row * c;
                         state.rec.par_chunks_mut(n * n).zip(y[at..at + c].par_chunks_mut(n)).enumerate().for_each(|(h, (s, out))| {
                             let o = at + h * n;
                             let (rh, wh, kh, vh) = (&r[o..o + n], &decay[o..o + n], &k[o..o + n], &v[o..o + n]);
-                            let u = &v6.first[h * n..(h + 1) * n];
                             out.iter_mut().for_each(|t| *t = 0.0);
-                            for j in 0..n {
-                                let srow = &mut s[j * n..(j + 1) * n];
-                                for i in 0..n {
-                                    let kv = kh[j] * vh[i];
-                                    out[i] += rh[j] * (u[j] * kv + srow[i]);
-                                    srow[i] = kv + wh[j] * srow[i];
+                            if v6.qr {
+                                // GLA (gated linear attention): S = S * w + k v^T; out = (r * scale)^T S.
+                                // State rows are keyed by the key index j, columns by the value index i.
+                                for j in 0..n {
+                                    let srow = &mut s[j * n..(j + 1) * n];
+                                    let q = rh[j] * scale;
+                                    for i in 0..n {
+                                        srow[i] = srow[i] * wh[j] + kh[j] * vh[i];
+                                        out[i] += q * srow[i];
+                                    }
+                                }
+                            } else {
+                                let u = &v6.first[h * n..(h + 1) * n];
+                                for j in 0..n {
+                                    let srow = &mut s[j * n..(j + 1) * n];
+                                    for i in 0..n {
+                                        let kv = kh[j] * vh[i];
+                                        out[i] += rh[j] * (u[j] * kv + srow[i]);
+                                        srow[i] = kv + wh[j] * srow[i];
+                                    }
                                 }
                             }
                         });
                     }
                 })?;
-                group_norm(&mut y, c, heads, &rw.ln_x, rc.group_eps);
+                if rc.groupnorm_att {
+                    group_norm(&mut y, c, heads, rw.ln_x.as_ref().expect("time-mix norm"), rc.group_eps);
+                }
                 y.iter_mut().zip(&gate).for_each(|(a, g)| *a *= g);
             }
         }
@@ -469,14 +556,25 @@ impl RustDecoder {
             });
             out
         };
-        let mut hidden = rw.channel_key.forward(&mix2(&rw.channel_lerp_k))?;
-        hidden.par_iter_mut().for_each(|t| *t = t.max(0.0) * t.max(0.0));
-        let mut out = rw.channel_value.forward(&hidden)?;
-        if let Version::V6(v6) = &rw.version {
-            let mut recv = v6.channel_receptance.forward(&mix2(&v6.channel_lerp_r))?;
-            recv.iter_mut().for_each(|t| *t = sigmoid(*t));
-            out.iter_mut().zip(&recv).for_each(|(o, r)| *o *= r);
-        }
+        let out = if rw.qwen_ffn {
+            // Qwen2 MLP: down(silu(gate(h2)) * up(h2)) on the normed stream, no token shift.
+            let up = rw.qwen_up.as_ref().expect("QRWKV ffn_up").forward(&h2)?;
+            let mut gate = rw.channel_key.forward(&h2)?;
+            for (g, u) in gate.iter_mut().zip(&up) {
+                *g = (*g / (1.0 + (-*g).exp())) * u;
+            }
+            rw.channel_value.forward(&gate)?
+        } else {
+            let mut hidden = rw.channel_key.forward(&mix2(&rw.channel_lerp_k))?;
+            hidden.par_iter_mut().for_each(|t| *t = t.max(0.0) * t.max(0.0));
+            let mut out = rw.channel_value.forward(&hidden)?;
+            if let Version::V6(v6) = &rw.version {
+                let mut recv = v6.channel_receptance.forward(&mix2(&v6.channel_lerp_r))?;
+                recv.iter_mut().for_each(|t| *t = sigmoid(*t));
+                out.iter_mut().zip(&recv).for_each(|(o, r)| *o *= r);
+            }
+            out
+        };
         x.iter_mut().zip(&out).for_each(|(x, o)| *x += o);
         if rc.rescale_every > 0 && (index + 1).is_multiple_of(rc.rescale_every) {
             x.iter_mut().for_each(|t| *t *= 0.5);
@@ -604,8 +702,8 @@ impl Rwkv {
             value: linear(&format!("{name}.value"), &self.value)?,
             channel_key: linear(&format!("{name}.channel_key"), &self.channel_key)?,
             channel_value: linear(&format!("{name}.channel_value"), &self.channel_value)?,
-            ln_x_weight: vector(&self.ln_x.weight)?,
-            ln_x_bias: vector(&bias(&self.ln_x))?,
+            ln_x_weight: vector(&self.ln_x.as_ref().expect("device RWKV norm").weight)?,
+            ln_x_bias: vector(&bias(self.ln_x.as_ref().expect("device RWKV norm")))?,
             ln2_weight: vector(&self.ln2.weight)?,
             ln2_bias: vector(&bias(&self.ln2))?,
             channel_lerp_k: vector(&self.channel_lerp_k)?,
@@ -616,6 +714,9 @@ impl Rwkv {
 
 impl RustDecoder {
     pub(super) fn rwkv_shape(&self) -> Option<crate::backend::RwkvShape> {
+        if self.cfg.arch == "rwkv6qwen2" {
+            return None; // host path only: GQA widths and the Qwen FFN are not in the device kernels
+        }
         let rc = self.cfg.rwkv.as_ref()?;
         self.layers.iter().any(|l| matches!(l.attn, Attn::Rwkv(_))).then_some(crate::backend::RwkvShape {
             hidden: self.cfg.hidden,
