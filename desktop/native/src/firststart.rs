@@ -67,13 +67,22 @@ pub fn engine_binary(dir: &Path) -> PathBuf {
     dir.join(if cfg!(windows) { "fllm-rs.exe" } else { "fllm-rs" })
 }
 
-/// The downloaded engine that `sidecar::locate` should prefer, when one is
-/// whole and its version is at least the version of the release this app
-/// belongs to. `version` is the app version; an engine folder without a
-/// readable version file is not used.
-pub fn stored_engine(root: &Path, os: &str, arch: &str) -> Option<(selfupdate::Variant, PathBuf)> {
-    let mut best: Option<(selfupdate::Variant, PathBuf, (u64, u64, u64))> = None;
-    for variant in [selfupdate::Variant::Base, selfupdate::Variant::Cuda, selfupdate::Variant::Amd] {
+/// The version rule: a stored engine has the version of the app. A stored
+/// engine of another version is not used (the engine beside the app runs,
+/// and the offer fetches the matching one); among same-version engines the
+/// build that fits this machine wins, never the highest version.
+pub fn stored_engine_for(root: &Path, os: &str, arch: &str, app_version: &str, machine: &Machine) -> Option<(selfupdate::Variant, PathBuf)> {
+    let want = crate::updates::parse_version(app_version)?;
+    let decision = gpudetect::decide(machine);
+    // the fitting build first, then any other same-version build (it starts,
+    // even if it is not the best for this card)
+    let mut order: Vec<selfupdate::Variant> = vec![decision.recommended];
+    for v in [selfupdate::Variant::Cuda, selfupdate::Variant::Amd, selfupdate::Variant::Base] {
+        if v != decision.recommended {
+            order.push(v);
+        }
+    }
+    for variant in order {
         if selfupdate::asset_name(os, arch, variant).is_none() {
             continue;
         }
@@ -83,17 +92,42 @@ pub fn stored_engine(root: &Path, os: &str, arch: &str) -> Option<(selfupdate::V
             continue;
         }
         let Ok(text) = std::fs::read_to_string(dir.join("version.txt")) else { continue };
-        let Some(v) = crate::updates::parse_version(text.trim()) else { continue };
-        if best.as_ref().is_none_or(|(_, _, b)| v > *b) {
-            best = Some((variant, bin, v));
+        if crate::updates::parse_version(text.trim()) == Some(want) {
+            return Some((variant, bin));
         }
     }
-    best.map(|(v, p, _)| (v, p))
+    None
+}
+
+/// The downloaded engine `sidecar::locate` prefers, without a machine view
+/// (the fitting build is then the standard one, then CUDA, then AMD).
+pub fn stored_engine(root: &Path, os: &str, arch: &str) -> Option<(selfupdate::Variant, PathBuf)> {
+    let machine = Machine { cards: Vec::new(), os: os.to_string(), arch: arch.to_string(), gui: false };
+    stored_engine_for(root, os, arch, env!("CARGO_PKG_VERSION"), &machine)
+}
+
+/// Whether a downloaded engine of `variant` and exactly `version` is whole.
+pub fn has_stored_version(root: &Path, variant: selfupdate::Variant, version: &str) -> bool {
+    let dir = variant_dir(root, variant);
+    let Ok(text) = std::fs::read_to_string(dir.join("version.txt")) else { return false };
+    crate::updates::parse_version(text.trim()) == crate::updates::parse_version(version) && engine_binary(&dir).is_file()
 }
 
 /// Whether a downloaded engine of `variant` is whole for this system.
 pub fn has_stored(root: &Path, variant: selfupdate::Variant) -> bool {
     engine_binary(&variant_dir(root, variant)).is_file() && variant_dir(root, variant).join("version.txt").is_file()
+}
+
+/// The marker that the user said *do not ask again* for the engine offer of
+/// this app version (`engine-offer-snoozed-<version>` in the data folder):
+/// the offer opens once per change of build in use, not on every start.
+pub fn offer_snoozed(data_file: &Path, version: &str) -> bool {
+    data_file.with_file_name(format!("engine-offer-snoozed-{version}")).is_file()
+}
+
+/// Marks the offer as snoozed for this app version.
+pub fn snooze_offer(data_file: &Path, version: &str) {
+    let _ = std::fs::write(data_file.with_file_name(format!("engine-offer-snoozed-{version}")), b"");
 }
 
 /// After an interrupted engine swap: a journal in `installing` (or
@@ -1195,6 +1229,9 @@ impl FirstStart {
                 None
             }
             FsEvent::Build => {
+                // sent too early (before card and release are both known) it
+                // waits: the page stays Looking and the second half, when it
+                // arrives, triggers Build again (Looked/ReleaseRead above)
                 let (Some(r), Some(m)) = (self.release.clone(), self.machine.clone()) else { return None };
                 // the stage root is known to the app; the offer needs only
                 // a free-space figure, read by the caller into `free_bytes`
@@ -1493,6 +1530,38 @@ mod tests {
         // Pause then Resume at once: the resume is a new run on the same part file
         assert_eq!(fs.on(FsEvent::Resume), Some("download"));
         assert_ne!(fs.run, first);
+    }
+
+    #[test]
+    fn a_stored_engine_of_another_version_is_not_used_and_the_fitting_build_wins() {
+        let root = tempfile::tempdir().unwrap();
+        let put = |variant: selfupdate::Variant, version: &str| {
+            let dir = variant_dir(root.path(), variant);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(engine_binary(&dir), b"engine").unwrap();
+            std::fs::write(dir.join("version.txt"), version).unwrap();
+        };
+        put(selfupdate::Variant::Cuda, "0.2.5");
+        // app 0.2.6: the stored 0.2.5 CUDA engine is another version -> not used;
+        // the fitting build for this machine is CUDA, so nothing stored wins
+        let mut m = gpudetect::Machine { cards: vec![gpudetect::Card { name: "NVIDIA".into(), kind: gpudetect::CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: Some((8, 9)), driver: Some((580, 0, 0)), hip_runtime: None }], os: "linux".into(), arch: "x86_64".into(), gui: true };
+        let _ = &mut m;
+        assert_eq!(stored_engine_for(root.path(), "linux", "x86_64", "0.2.6", &m), None, "another version never wins (the engine beside the app runs instead)");
+        put(selfupdate::Variant::Cuda, "0.2.6");
+        let got = stored_engine_for(root.path(), "linux", "x86_64", "0.2.6", &m);
+        assert_eq!(got.map(|(v, _)| v), Some(selfupdate::Variant::Cuda), "same version and fitting build wins");
+    }
+
+    #[test]
+    fn the_offer_opens_when_the_best_build_is_not_in_use_even_on_an_old_data_folder() {
+        // the CUDA-setup user updated to the one standard setup: data folder
+        // exists (no first start), but the best build for this PC is not in use
+        let mut fs = FirstStart::default();
+        let r = release(&["fllm-desktop-linux-x86_64-cuda.tar.gz", "fllm-desktop-linux-x86_64-cuda.tar.gz.sha256"]);
+        fs.on(FsEvent::Looked(Ok(machine())));
+        fs.on(FsEvent::ReleaseRead(Ok(Some(r))));
+        fs.on(FsEvent::Build);
+        assert!(matches!(fs.state, FsState::Offer), "the offer depends on the build in use, not on a fresh folder: {:?}", fs.state);
     }
 
     #[test]

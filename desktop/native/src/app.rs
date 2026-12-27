@@ -693,6 +693,10 @@ pub struct App {
     fs_probe: Option<(std::path::PathBuf, std::path::PathBuf)>,
     /// A pending engine swap this start found (kept or rolled back on the page).
     fs_pending: Option<crate::firststart::EnginePending>,
+    /// Whether this start already looked at the engine offer.
+    fs_offer_done: bool,
+    /// Whether the engine page tasks of this start are on their way.
+    fs_offer_pending: bool,
 }
 
 /// What the Code page asked of the runtime, so its answer can be noted there.
@@ -1865,6 +1869,8 @@ impl App {
             fs_stage_root: data_file_stage.with_file_name("engine-stage"),
             fs_probe: None,
             fs_pending: None,
+            fs_offer_done: false,
+            fs_offer_pending: false,
         };
         app.system_editor = Content::with_text(&app.store.prefs.system_prompt);
         app.spec_editor = Content::with_text(&app.store.prefs.sampling.constraint_spec);
@@ -2275,32 +2281,43 @@ impl App {
                 // waits for it too). Only the first answer of the server since the start counts, and only when the program
                 // found no data of its own: a model that is switched, a server that comes back or a data file that was
                 // reset do not bring it again, and an existing user never sees it
-                if self.first_start {
-                    // the first-start engine page: arming needs only that no stored
-                    // engine download of this release is already there. A standard
-                    // installation keeps its engine beside the app, so for it there
-                    // is nothing to fetch: the page stays closed (the stored-engine
-                    // check and the variant of the bundle decide that below).
+                // The engine offer: it opens when the best build for this PC is
+                // not the one in use (a fresh installation, the one standard
+                // setup over a CUDA installation, a new card), once per app
+                // version unless the user said do not ask again. It never
+                // waits on the network to appear: the probe and the release
+                // question run in the background.
+                let was_first_start = self.first_start;
+                if !self.fs_offer_done && !crate::firststart::offer_snoozed(&self.data_file, env!("CARGO_PKG_VERSION")) {
+                    self.fs_offer_done = true;
+                    let machine = crate::gpudetect::probe();
+                    let decision = crate::gpudetect::decide(&machine);
                     let root = crate::firststart::engine_root(&self.data_file);
-                    let fits = self.fs.already_fits(&root) || self.bundled_engine_fits();
-                    if fits {
-                        // carry the flag into the offer Build builds
-                        self.fs.offer = Some(crate::firststart::Offer {
-                            decision: crate::gpudetect::decide(&crate::gpudetect::Machine::default()),
-                            release_tag: String::new(),
-                            plan: None,
-                            other_plans: Vec::new(),
-                            free_bytes: None,
-                            installed_fits: true,
-                        });
-                    }
-                    if !fits {
+                    let in_use = self.engine_in_use(&root, &decision.recommended);
+                    if !in_use {
                         let stage = self.fs_stage_root.clone();
-                        return Task::batch([
-                            Task::perform(async move { crate::gpudetect::probe() }, |m| Message::Fs(crate::firststart::FsEvent::Looked(Ok(m)))),
-                            Task::perform(async move { crate::updates::check(crate::updates::RELEASES_URL).await }, |r| Message::Fs(crate::firststart::FsEvent::ReleaseRead(r))),
+                        self.fs_offer_pending = true;
+                        let mut tasks = vec![
+                            Task::perform(async move { machine }, |m| Message::Fs(crate::firststart::FsEvent::Looked(Ok(m)))),
+                            Task::perform(async { crate::updates::check(crate::updates::RELEASES_URL).await }, |r| Message::Fs(crate::firststart::FsEvent::ReleaseRead(r))),
                             Task::perform(async move { let _ = stage; }, |_| Message::Fs(crate::firststart::FsEvent::Build)),
-                        ]);
+                        ];
+                        // the tour is armed on this same first answer, not lost
+                        // behind the early return (its data load runs beside the offer)
+                        if was_first_start && !self.store.prefs.tour_seen && self.store.chats.is_empty() {
+                            self.tour_pending = true;
+                            let base = self.base.clone();
+                            tasks.push(Task::perform(
+                                async move {
+                                    let overview = models::fetch_overview(base.clone()).await;
+                                    let hardware = models::fetch_hardware(base).await;
+                                    Message::TourLoaded { overview, hardware }
+                                },
+                                |m| m,
+                            ));
+                            let _ = std::mem::take(&mut self.first_start);
+                        }
+                        return Task::batch(tasks);
                     }
                 }
                 if std::mem::take(&mut self.first_start) && !self.store.prefs.tour_seen && self.store.chats.is_empty() {
@@ -11540,6 +11557,16 @@ impl App {
         }
     }
 
+    /// Whether the build in use (stored engine of this app's version, else the
+    /// engine beside the app of this bundle) already is `best`.
+    pub fn engine_in_use(&self, root: &std::path::Path, best: &crate::selfupdate::Variant) -> bool {
+        if crate::firststart::has_stored_version(root, *best, env!("CARGO_PKG_VERSION")) {
+            return true;
+        }
+        let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+        crate::selfupdate::Variant::detect(beside.as_deref(), &self.dk.build_info) == *best
+    }
+
     /// Whether the engine beside the app (the standard bundle of the installer)
     /// already is the build the card needs: a standard installation with no
     /// fitting GPU card, or a GPU build installed by a variant installer.
@@ -11581,6 +11608,10 @@ impl App {
             Some("download") => self.fs_download(),
             Some("pause") => {
                 self.fs_ctl.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                Task::none()
+            }
+            _ if self.fs.dismissed => {
+                crate::firststart::snooze_offer(&self.data_file, env!("CARGO_PKG_VERSION"));
                 Task::none()
             }
             Some("cancel") => {
