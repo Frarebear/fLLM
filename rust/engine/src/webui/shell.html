@@ -1094,61 +1094,6 @@
                 </div>
               </div>
 
-              <div class="app-card" id="lnLearnCard">
-                <div class="app-card-title">Learning from my sessions</div>
-                <div class="app-card-item column">
-                  <div class="app-item-info">
-                    <div class="app-item-desc">fLLM learns from your coding sessions by default: after a run it saves skills, notes about the project and short lines about you on its own, each with its reason, and keeps a log you can undo from. Nothing is learned from the chat page, and no secret is ever stored.</div>
-                  </div>
-                  <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;">Learn from my sessions
-                    <span class="ui-switch"><input type="checkbox" id="lnEnabled" checked><span class="ui-switch-track"></span></span></label>
-                  <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;">Ask me first (the agent only proposes; you decide below)
-                    <span class="ui-switch"><input type="checkbox" id="lnAskFirst"><span class="ui-switch-track"></span></span></label>
-                  <div class="app-item-desc" id="lnProjectNote"></div>
-                  <div class="app-item-desc" id="lnPendingPersonal"></div>
-                  <div class="app-item-desc" id="lnLastPersonal"></div>
-                  <div class="app-item-title">What I learned</div>
-                  <div id="lnFeedPersonal"></div>
-                </div>
-              </div>
-
-              <div class="app-card" id="lnProfileCard">
-                <div class="app-card-title">What the coding agent learned about you</div>
-                <div class="app-card-item column">
-                  <div class="app-item-info">
-                    <div class="app-item-title">Your profile</div>
-                    <div class="app-item-desc">A plain text file: preferences, skill level, languages, conventions, tool habits. The agent adds short dated lines on its own, only from what you wrote yourself (never from tool output); a line that rests on nothing you wrote is dropped. Edit it freely: up to 1,200 characters of it go into the system prompt of the coding agent, nothing else is kept about you. Secrets are refused.</div>
-                  </div>
-                  <textarea id="lnProfileText" class="ui-textarea mono" rows="9" style="width:100%;" spellcheck="false" placeholder="## Preferences&#10;- Short answers, no filler&#10;## Languages&#10;- Writes Rust and Python"></textarea>
-                  <div style="display:flex;justify-content:space-between;align-items:center;width:100%;gap:8px;flex-wrap:wrap;">
-                    <span class="mono" style="font-size:11px;color:var(--muted-foreground);" id="lnProfileCount">0 / 3000</span>
-                    <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;">Use the profile in the agent's prompt
-                      <span class="ui-switch"><input type="checkbox" id="lnProfileOn" checked><span class="ui-switch-track"></span></span></label>
-                  </div>
-                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                    <button class="btn btn-sm btn-primary" id="lnProfileSave">Save</button>
-                    <button class="btn btn-sm btn-secondary" id="lnProfileExport">Export</button>
-                    <button class="btn btn-sm btn-destructive" id="lnProfileDelete">Delete</button>
-                  </div>
-                  <div class="app-item-title">Lines that wait for your yes (only when you chose to be asked first)</div>
-                  <div id="lnProfileProposals"></div>
-                </div>
-              </div>
-
-              <div class="app-card" id="lnMemoryCard">
-                <div class="app-card-title">Memory of the coding agent</div>
-                <div class="app-card-item column">
-                  <div class="app-item-info">
-                    <div class="app-item-desc">Short notes the coding agent keeps for later sessions (<span class="mono">agent-memory.md</span> in the Studio folder, <span class="mono">.fllm/memory.md</span> in a project). After a run it saves facts about the project, your preferences, commands that worked and mistakes to avoid; repeats are dropped, secrets are never stored, at most five per run. Each learned entry shows the session it came from; edit or delete any entry here, or undo it from the log above.</div>
-                  </div>
-                  <div class="app-item-title">Waiting for your yes (only when you chose to be asked first)</div>
-                  <div id="lnMemProposals"></div>
-                  <div class="app-item-title">Entries</div>
-                  <div class="mem-list" id="lnMemList"></div>
-                  <div style="display:flex;justify-content:flex-end;width:100%;"><button class="btn btn-sm btn-destructive" id="lnForgetAll">Forget everything that was learned</button></div>
-                </div>
-              </div>
-
               <div class="app-card">
                 <div class="app-card-title">System prompt</div>
                 <div class="app-card-item column">
@@ -1716,24 +1661,13 @@
             <div class="settings-pane" id="spane-skills">
               <div class="app-card">
                 <div class="app-card-title">Skills</div>
-                <p class="app-item-desc" style="margin-bottom:8px;">A skill is a saved procedure (a Markdown file) that the model can read when a task matches it, and write itself after a task that is worth repeating. Skills of the user apply everywhere; skills of a workspace folder are kept in that folder.</p>
+                <p class="app-item-desc" style="margin-bottom:8px;">A skill is a saved procedure (a Markdown file) that the model can read when a task matches it, and be read by the model with the skill tool when a task matches. Skills of the user apply everywhere; skills of a workspace folder are kept in that folder.</p>
                 <div class="app-card-item column">
                   <div class="app-item-title">Workspace folder (optional)</div>
                   <input type="text" id="skWorkspace" class="ui-input mono" placeholder="Absolute path of a project folder, to see its skills" autocomplete="off">
                 </div>
                 <div id="skList"></div>
                 <div class="app-item-desc" id="skFolderInfo" style="margin-top:8px;"></div>
-              </div>
-              <div class="app-card" id="lnSkillCard">
-                <div class="app-card-title">Skill improvements</div>
-                <p class="app-item-desc" style="margin-bottom:8px;">The coding agent learns from your Code sessions on its own (switch it off in Settings &gt; Personalization). When it reads a skill, how it went is noted: finished or failed, whether the checks passed, retries, and your thumbs. After a failure, a thumb down, many retries or five uses it revises the skill itself: the previous text is kept, and if one of the next two uses of the revised skill goes badly the previous text is put back. After a complex task that went well it writes a new skill. A skill you wrote or edited is never overwritten: the agent writes a copy named <span class="mono">NAME-agent</span> next to it. Every change is listed below and under <em>What I learned</em> with an Undo button. The model that is loaded writes the drafts, so a small model makes small changes.</p>
-                <div class="app-item-desc" id="lnPendingSkills"></div>
-                <div class="app-item-desc" id="lnLastSkills"></div>
-                <div class="app-item-title" style="margin-top:6px;">What I learned about skills</div>
-                <div id="lnFeedSkills"></div>
-                <div class="app-item-title" style="margin-top:10px;">Skills with a history</div>
-                <div id="lnSkillList"></div>
-                <div style="display:flex;gap:6px;margin-top:8px;"><button class="btn btn-sm btn-secondary" id="lnConsolidate" title="Revise the skills that are due and remove repeated memory entries, now">Consolidate now</button><span class="app-item-desc">The same job can run every night: add a task of the kind "Consolidate memory and skills" below.</span></div>
               </div>
               <div class="app-card">
                 <div class="app-card-title">Write a skill</div>
@@ -1775,7 +1709,7 @@
                   <div class="app-item-desc">Also accepted: "every 2 hours", "hourly at :15", or a cron line (minute hour day month weekday). Local time.</div>
                 </div>
                 <div class="app-card-item column"><div class="app-item-title">Kind</div>
-                  <select id="scMode" class="ui-input" style="width:auto;"><option value="chat">Chat answer</option><option value="agent">Agent run in a folder (read-only)</option><option value="learn">Consolidate memory and skills (no prompt needed)</option></select>
+                  <select id="scMode" class="ui-input" style="width:auto;"><option value="chat">Chat answer</option><option value="agent">Agent run in a folder (read-only)</option></select>
                 </div>
                 <div class="app-card-item column" id="scFolderRow" style="display:none;"><div class="app-item-title">Folder</div><input type="text" id="scFolder" class="ui-input mono" placeholder="Absolute path" autocomplete="off"></div>
                 <div class="app-card-item column"><div class="app-item-title">Also send the result to</div><input type="text" id="scDeliver" class="ui-input mono" placeholder="webhook:https://... | ntfy:https://ntfy.host/topic | telegram:CHAT_ID" autocomplete="off"><div class="app-item-desc">Empty: only here. Telegram needs the bot token in FLLM_TELEGRAM_TOKEN on the server; the token is never stored in the task. The last result shows whether the delivery worked.</div></div>
