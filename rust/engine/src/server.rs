@@ -4059,6 +4059,8 @@ fn empty_completion_logprobs() -> Value {
 struct VisibleLogprobs {
     raw: Vec<u8>,
     records: Vec<(usize, usize, Value, bool)>,
+    /// Records of control tokens, which the decoder leaves out of the text (`<|endoftext|>` with `ignore_eos`).
+    hidden: std::collections::HashSet<usize>,
 }
 impl VisibleLogprobs {
     fn push(&mut self, state: &AppState, event: &crate::runtime::TokenEvent) {
@@ -4069,6 +4071,9 @@ impl VisibleLogprobs {
         let bytes = probability_token_bytes(trie, event.token_id as u32);
         let start = self.raw.len();
         self.raw.extend_from_slice(bytes);
+        if state.tokenizer.is_hidden(event.token_id as u32) {
+            self.hidden.insert(self.records.len());
+        }
         let top: Vec<Value> = lp.top.iter().map(|&(id, logprob)| {
             let bytes = probability_token_bytes(trie, id);
             json!({"token":String::from_utf8_lossy(bytes),"logprob":logprob.max(-9999.0),"bytes":bytes})
@@ -4079,15 +4084,28 @@ impl VisibleLogprobs {
         let mut content = Vec::new();
         let mut offsets = Vec::new();
         if !visible.is_empty() {
-            if let Some(start) = self
-                .raw
-                .windows(visible.len())
-                .rposition(|w| w == visible.as_bytes())
-            {
+            let find = |raw: &[u8]| raw.windows(visible.len()).rposition(|w| w == visible.as_bytes());
+            let mut raw = std::borrow::Cow::Borrowed(&self.raw);
+            let mut spans: Vec<(usize, usize)> = self.records.iter().map(|(a, b, ..)| (*a, *b)).collect();
+            let mut found = find(&raw);
+            if found.is_none() && !self.hidden.is_empty() {
+                // A control token inside the answer has no text there: look again without its bytes, or every token would lose its value.
+                let mut shown = Vec::with_capacity(self.raw.len());
+                for (i, span) in spans.iter_mut().enumerate() {
+                    let at = shown.len();
+                    if !self.hidden.contains(&i) {
+                        shown.extend_from_slice(&self.raw[span.0..span.1]);
+                    }
+                    *span = (at, shown.len());
+                }
+                found = find(&shown);
+                raw = std::borrow::Cow::Owned(shown);
+            }
+            if let Some(start) = found {
                 let end = start + visible.len();
-                for (a, b, lp, sent) in &mut self.records {
+                for ((a, b), (_, _, lp, sent)) in spans.iter().zip(&mut self.records) {
                     // The text drops the space of the first SentencePiece piece ("\u{2581}Once" is shown as "Once"); the token is still visible.
-                    let from_start = *a >= start || (*b > start && self.raw[*a..start].iter().all(|c| *c == b' '));
+                    let from_start = *a >= start || (*b > start && raw[*a..start].iter().all(|c| *c == b' '));
                     if !*sent && from_start && *b <= end && b > a {
                         content.push(lp.clone());
                         let mut offset = a.saturating_sub(start);
@@ -6897,11 +6915,30 @@ mod openai_field_tests {
                     false,
                 ),
             ],
+            hidden: std::collections::HashSet::new(),
         };
         let lp = p.take("OK", true, 0);
         assert_eq!(lp["content"].as_array().unwrap().len(), 1);
         assert_eq!(lp["content"][0]["token"], "OK");
         assert_eq!(p.take("OK", true, 0)["content"], json!([]));
+    }
+    /// `ignore_eos` lets a model write `<|endoftext|>` and go on; the text leaves it out.
+    #[test]
+    fn a_control_token_inside_the_answer_keeps_the_logprobs_of_the_others() {
+        let entry = |t: &str| json!({"token": t, "logprob": -1.0, "top_logprobs": []});
+        let answer = || VisibleLogprobs {
+            raw: b"one<eos> two".to_vec(),
+            records: vec![(0, 3, entry("one"), false), (3, 8, entry("<eos>"), false), (8, 12, entry(" two"), false)],
+            hidden: std::collections::HashSet::from([1]),
+        };
+        let lp = answer().take("one two", false, 0);
+        assert_eq!((&lp["tokens"], &lp["text_offset"]), (&json!(["one", " two"]), &json!([0, 3])));
+        // streamed: each piece on its own, nothing twice
+        let mut p = answer();
+        assert_eq!(p.take("one", false, 0)["tokens"], json!(["one"]));
+        assert_eq!(p.take("one two", false, 0)["tokens"], json!([" two"]));
+        // a control token kept in the text (a reasoning or call marker) is found as it stands
+        assert_eq!(answer().take("one<eos> two", false, 0)["tokens"], json!(["one", "<eos>", " two"]));
     }
     #[test]
     fn logprobs_keep_the_first_token_when_its_leading_space_is_not_shown() {
@@ -6909,12 +6946,13 @@ mod openai_field_tests {
         let mut p = VisibleLogprobs {
             raw: b" Once upon".to_vec(),
             records: vec![(0, 5, entry(" Once"), false), (5, 10, entry(" upon"), false)],
+            hidden: std::collections::HashSet::new(),
         };
         assert_eq!(p.take("Once", false, 0)["text_offset"], json!([0]));
         let rest = p.take("Once upon", false, 0);
         assert_eq!((&rest["tokens"], &rest["text_offset"]), (&json!([" upon"]), &json!([4])));
         // hidden text that shares a token with the answer stays hidden
-        let mut p = VisibleLogprobs { raw: b"xOK".to_vec(), records: vec![(0, 3, entry("xOK"), false)] };
+        let mut p = VisibleLogprobs { raw: b"xOK".to_vec(), records: vec![(0, 3, entry("xOK"), false)], hidden: std::collections::HashSet::new() };
         assert_eq!(p.take("OK", false, 0)["tokens"], json!([]));
         // the same token in a completion, where the leading space IS shown: the records
         // carry the literal SentencePiece bytes and the visible text keeps the space, so
@@ -6922,6 +6960,7 @@ mod openai_field_tests {
         let mut p = VisibleLogprobs {
             raw: b" Once upon".to_vec(),
             records: vec![(0, 5, entry(" Once"), false), (5, 10, entry(" upon"), false)],
+            hidden: std::collections::HashSet::new(),
         };
         let first = p.take(" Once", false, 0);
         assert_eq!((&first["tokens"], &first["text_offset"]), (&json!([" Once"]), &json!([0])));
@@ -6952,6 +6991,7 @@ mod openai_field_tests {
                     false,
                 ),
             ],
+            hidden: std::collections::HashSet::new(),
         };
         let lp = p.take("\u{e9}x", false, 4);
         assert_eq!(lp["text_offset"], json!([4, 4, 5]));
