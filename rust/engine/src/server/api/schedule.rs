@@ -437,13 +437,9 @@ pub(super) fn push_result(results: &mut Vec<Value>, result: Value, keep: usize) 
 // Running a task (the model is reached through closures, so the loop is tested without one)
 // ---------------------------------------------------------------------------------------------------------------
 
-type NetTool<'a> = &'a dyn Fn(&str, &Value) -> Option<Result<String, String>>;
-
 pub(super) struct Env<'a> {
     /// Sends a chat-completions body and returns the reply.
     pub complete: &'a dyn Fn(Value) -> Result<Value, String>,
-    /// Runs a network tool; `None` when the name is not one.
-    pub net: NetTool<'a>,
 }
 
 fn system_prompt(task: &Task) -> String {
@@ -584,8 +580,7 @@ fn run_with_server(task: &Task) -> Result<String, String> {
             read_json(response).await.map_err(|(_, message)| message)
         })
     };
-    let net = |name: &str, args: &Value| ctx.handle.block_on(super::webnet::run_tool(name, args));
-    execute(task, &Env { complete: &complete, net: &net })
+    execute(task, &Env { complete: &complete })
 }
 
 /// Sends the result to the task's `deliver` target; `None` when it has none, else `"sent"` or `"failed: reason"`.
@@ -859,8 +854,7 @@ mod tests {
         let rejected = task_from_request(&stored, None, "task_9".into(), 6).unwrap_err();
         assert!(rejected.contains("was removed"), "{rejected}");
         let complete = |_: Value| Ok(json!({"choices": [{"message": {"content": "x"}}]}));
-        let net = |_: &str, _: &Value| None;
-        let env = Env { complete: &complete, net: &net };
+                let env = Env { complete: &complete };
         let err = execute(&t, &env).unwrap_err();
         assert!(err.contains("was removed"), "{err}");
     }
@@ -971,19 +965,18 @@ mod tests {
             assert!(body.get("tools").is_none());
             Ok(json!({"choices": [{"message": {"role": "assistant", "content": "Done."}}]}))
         };
-        let net = |_: &str, _: &Value| None;
-        assert_eq!(execute(&t, &Env { complete: &complete, net: &net }).unwrap(), "Done.");
+                assert_eq!(execute(&t, &Env { complete: &complete }).unwrap(), "Done.");
         let empty = |_: Value| -> Result<Value, String> { Ok(json!({"choices": [{"message": {"content": ""}}]})) };
-        assert!(execute(&t, &Env { complete: &empty, net: &net }).is_err());
+        assert!(execute(&t, &Env { complete: &empty }).is_err());
     }
 
+    #[test]
     fn a_stored_agent_task_loads_but_cannot_run() {
         let v = json!({"id": "t1", "name": "old", "prompt": "p", "when": "daily at 09:00", "mode": "agent", "folder": "/tmp"});
         let t = Task::from_json(&v).expect("a stored agent task still loads");
         assert_eq!(t.mode, "agent");
-        let net = |_: &str, _: &Value| None;
-        let complete = |_: Value| -> Result<Value, String> { unreachable!("no model call for a task that cannot run") };
-        let err = execute(&t, &Env { complete: &complete, net: &net }).unwrap_err();
+                let complete = |_: Value| -> Result<Value, String> { unreachable!("no model call for a task that cannot run") };
+        let err = execute(&t, &Env { complete: &complete }).unwrap_err();
         assert!(err.contains("coding agent, which was removed"), "{err}");
     }
 }

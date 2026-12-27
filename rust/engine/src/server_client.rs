@@ -22,11 +22,6 @@ pub(crate) struct HttpBackend {
 }
 
 impl HttpBackend {
-    /// The API key of this connection, for a child process that talks to the same server
-    /// (the benchmark tool); never written anywhere else.
-    pub(crate) fn api_key(&self) -> Option<&str> {
-        self.key.as_deref()
-    }
 
     pub(crate) fn new(url: &str, key: Option<String>) -> Result<Self, String> {
         let base = url.trim_end_matches('/').trim_end_matches("/v1").to_owned();
@@ -70,9 +65,6 @@ impl HttpBackend {
         Ok(parsed)
     }
 
-    pub(crate) fn get_json(&self, path: &str) -> Result<Value, String> {
-        self.call(reqwest::Method::GET, path, None)
-    }
 
     /// The served model's id and its context length (`max_model_len`), when the server tells it.
     pub(crate) fn model_info(&self) -> Result<(String, Option<u64>), String> {

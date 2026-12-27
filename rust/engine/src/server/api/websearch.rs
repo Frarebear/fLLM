@@ -241,43 +241,6 @@ pub(super) async fn search(query: &str, limit: usize) -> Value {
     json!({"ok": true, "query": query, "results": results, "engines": reports})
 }
 
-/// The same as a text block for the model.
-pub(super) fn as_text(value: &Value) -> String {
-    let mut out = String::new();
-    let results = value.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
-    if results.is_empty() {
-        out.push_str("No results.\n");
-    }
-    for (index, item) in results.iter().enumerate() {
-        out.push_str(&format!(
-            "{}. {}\n   {}\n   {}\n",
-            index + 1,
-            item.get("title").and_then(Value::as_str).unwrap_or(""),
-            item.get("url").and_then(Value::as_str).unwrap_or(""),
-            item.get("snippet").and_then(Value::as_str).unwrap_or("")
-        ));
-    }
-    let reports: Vec<String> = value
-        .get("engines")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .map(|r| {
-                    let name = r.get("engine").and_then(Value::as_str).unwrap_or("");
-                    if r.get("ok").and_then(Value::as_bool).unwrap_or(false) {
-                        format!("{name}: {} hit(s)", r.get("found").and_then(Value::as_u64).unwrap_or(0))
-                    } else {
-                        format!("{name}: failed ({})", r.get("error").and_then(Value::as_str).unwrap_or("?"))
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    if !reports.is_empty() {
-        out.push_str(&format!("\nSearched with: {}", reports.join(" · ")));
-    }
-    out
-}
 
 /// `POST /api/studio/web/search` (and `/api/studio/search`): `{query, limit?}`.
 pub(in crate::server) async fn search_route(Json(body): Json<Value>) -> Response {

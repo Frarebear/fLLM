@@ -37,8 +37,6 @@ const MAX_BODY: usize = 2 << 20;
 const MAX_REDIRECTS: usize = 5;
 const DEFAULT_CHARS: usize = 20_000;
 const MAX_CHARS: usize = 100_000;
-const DEFAULT_RESULTS: usize = 8;
-const MAX_RESULTS: usize = 20;
 const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
 
 /// `FLLM_AGENT_ALLOW_PRIVATE_URLS=1` lets the network tools reach loopback and private addresses.
@@ -187,16 +185,6 @@ async fn fetch_page(url: &str, max_chars: Option<usize>, allow_private: bool) ->
     Ok(Page { url: fetched.url, status: fetched.status, content_type: fetched.content_type, text, truncated })
 }
 
-fn describe(page: &Page) -> String {
-    format!(
-        "URL: {}\nStatus: {}\nContent-Type: {}\n\n{}{}",
-        page.url,
-        page.status,
-        if page.content_type.is_empty() { "unknown" } else { page.content_type.as_str() },
-        page.text,
-        if page.truncated { "\n... content cut" } else { "" }
-    )
-}
 
 struct HtmlPatterns {
     title: Regex,
@@ -427,29 +415,6 @@ pub(super) async fn fetch_public_text_up_to(url: &str) -> Result<String, String>
     Ok(String::from_utf8_lossy(&fetched.body).into_owned())
 }
 
-/// Runs a network tool of the agent; `None` when `name` is not one of them.
-pub(super) async fn run_tool(name: &str, args: &Value) -> Option<Result<String, String>> {
-    match name {
-        "web_fetch" => Some(match args.get("url").and_then(Value::as_str) {
-            None => Err("the argument 'url' is missing".into()),
-            Some(url) => fetch_page(url, size_arg(args, "max_chars"), allow_private_from_env()).await.map(|p| describe(&p)),
-        }),
-        "web_search" => Some(match args.get("query").and_then(Value::as_str) {
-            None => Err("the argument 'query' is missing".into()),
-            Some(query) => {
-                // every engine the user configured (DuckDuckGo and Wikipedia need no setup)
-                let limit = size_arg(args, "limit").unwrap_or(DEFAULT_RESULTS).clamp(1, MAX_RESULTS);
-                let value = super::websearch::search(query, limit).await;
-                if value.get("ok").and_then(Value::as_bool).unwrap_or(false) {
-                    Ok(super::websearch::as_text(&value))
-                } else {
-                    Err(value.get("error").and_then(Value::as_str).unwrap_or("the search failed").to_owned())
-                }
-            }
-        }),
-        _ => None,
-    }
-}
 
 /// `POST /api/studio/web/fetch`: `{url, max_chars?}` answers `{ok, url, status, content_type, truncated, text}`
 /// or `{ok: false, error}`.
@@ -572,10 +537,6 @@ mod tests {
             let error = fetch_page(url, None, false).await.err().unwrap_or_default();
             assert!(error.contains(expect), "{url}: {error}");
         }
-        let tool = run_tool("web_fetch", &json!({"url": "http://127.0.0.1:1/"})).await.unwrap().unwrap_err();
-        assert!(tool.contains("FLLM_AGENT_ALLOW_PRIVATE_URLS"), "{tool}");
-        assert!(run_tool("web_fetch", &json!({})).await.unwrap().is_err());
-        assert!(run_tool("read_file", &json!({})).await.is_none());
     }
 
     #[tokio::test]
@@ -605,8 +566,5 @@ mod tests {
         assert!(big.truncated && big.text.len() == 1000);
         let capped = fetch_raw(&format!("{base}/big"), "*/*", true).await.unwrap();
         assert!(capped.cut && capped.body.len() == MAX_BODY);
-        // the tool output carries the final URL and status
-        let out = describe(&page);
-        assert!(out.starts_with(&format!("URL: {base}/page\nStatus: 200")), "{out}");
     }
 }

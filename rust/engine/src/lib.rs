@@ -4,7 +4,6 @@
 // With the GPU features the server state holds the wgpu device types; proving that a request future is `Send` goes deeper than the default 128.
 #![recursion_limit = "256"]
 pub mod video_gen;
-pub mod mcp_engine;
 pub mod skills_cli;
 pub mod server_client;
 pub mod steering;

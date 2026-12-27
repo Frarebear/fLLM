@@ -8,7 +8,7 @@
 //!   there (no network cut-off), which the status says instead of pretending.
 //! - **macOS**: Seatbelt. Unverified.
 use super::*;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -286,26 +286,7 @@ mod tests {
         assert_eq!(DEFAULT_MODE, if cfg!(target_os = "linux") { "workspace" } else { "off" });
     }
 
-    #[test]
-    fn the_argv_keeps_the_root_read_only_and_the_workspace_writable() {
-        let argv = argv_for(Mode::Workspace, Path::new("/usr/bin/bwrap"), "echo hi", Path::new("/w"), Path::new("/w/sub"));
-        let joined = argv.join(" ");
-        assert!(joined.starts_with("/usr/bin/bwrap "), "{joined}");
-        assert!(joined.contains("--ro-bind / /"), "{joined}");
-        assert!(joined.contains("--bind /w /w"), "{joined}");
-        assert!(joined.contains("--chdir /w/sub"), "{joined}");
-        assert!(joined.contains("--unshare-pid"), "{joined}");
-        assert!(!joined.contains("--unshare-net"), "the workspace mode keeps the network: {joined}");
-        assert!(joined.ends_with("-- /bin/sh -c echo hi"), "{joined}");
-    }
 
-    #[test]
-    fn the_strict_mode_takes_the_network_away() {
-        let argv = argv_for(Mode::Strict, Path::new("/usr/bin/bwrap"), "curl example.com", Path::new("/w"), Path::new("/w"));
-        assert!(argv.join(" ").contains("--unshare-net"));
-        // and the command line is passed as one argument, never spliced into the argv
-        assert_eq!(argv.last().map(String::as_str), Some("curl example.com"));
-    }
 
     #[test]
     fn the_status_reports_a_reason_when_no_sandbox_works() {

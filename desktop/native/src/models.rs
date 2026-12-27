@@ -728,17 +728,6 @@ pub async fn fetch_status(base: String) -> Result<Status, String> {
     get_json(&base, "/api/studio/status").await.map(|v| parse_status(&v))
 }
 
-/// What a URL takes: the chat key as the Studio writes it (`encodeURIComponent`).
-fn urlencode(text: &str) -> String {
-    let mut out = String::new();
-    for byte in text.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
 
 /// The member loop of the check (`runGpuCheck` of `gpucheck.js`): every interface of the card is
 /// tested in turn and all the lines land under the one card. A server that says no leaves its
