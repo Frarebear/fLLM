@@ -330,3 +330,34 @@ pub fn probe_no_card(what: &str, devices: &str) -> String {
 pub fn probe_no_compute(what: &str) -> String {
     format!("The new engine sees the card but its check computation on the {what} device did not run, so it was not installed. The engine that was installed stays in place.")
 }
+
+
+/// The Settings card of the engine in use.
+pub fn engine_card_title() -> &'static str {
+    "Engine"
+}
+
+/// The engine in use line (build and version).
+pub fn engine_in_use(build: &str, version: &str) -> String {
+    format!("{build} engine, version {version}")
+}
+
+/// The engine beside the app (no stored download).
+pub fn engine_bundled() -> &'static str {
+    "the engine of this installation"
+}
+
+/// Reopens the engine page (change engine).
+pub fn change_engine() -> &'static str {
+    "Change engine ..."
+}
+
+/// Puts the previous engine back (rollback of a pending swap).
+pub fn engine_rollback() -> &'static str {
+    "Back to the previous engine"
+}
+
+/// Keeps the swapped engine (the previous files go).
+pub fn engine_keep() -> &'static str {
+    "Keep this engine"
+}

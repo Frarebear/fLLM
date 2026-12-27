@@ -863,6 +863,8 @@ pub enum Message {
     FsPhase(u64, crate::selfupdate::Phase),
     /// A first-start step (download, probe, install, file) finished.
     FsDone(u64, Result<(), String>),
+    /// The engine swap finished on its task.
+    FsInstalled(u64, Result<(), String>),
     RestartDone(Result<(), String>),
     TogglePicker,
     ClosePicker,
@@ -2273,6 +2275,7 @@ impl App {
                 Task::none()
             }
             Message::FsDone(run, result) => self.fs_done(run, result),
+            Message::FsInstalled(run, result) => self.fs_installed(run, result),
             Message::Connected(Ok(model)) => {
                 self.server = Server::Ready(model);
                 self.switching = false;
@@ -11690,18 +11693,29 @@ impl App {
     }
 
     fn fs_install_step(&mut self) -> Task<Message> {
+        // the copy of hundreds of MB must not run on the window thread
         let Some(variant) = self.fs.downloading.or_else(|| self.fs.offer.as_ref().map(|o| o.decision.recommended)) else { return Task::none() };
         let version = self.fs.release.as_ref().map_or_else(|| env!("CARGO_PKG_VERSION").to_string(), |r| r.tag.trim_start_matches('v').to_string());
         let stage = self.fs_stage_root.join(&version);
         let root = crate::firststart::engine_root(&self.data_file);
         let dir = crate::firststart::variant_dir(&root, variant);
         let current = env!("CARGO_PKG_VERSION").to_string();
-        let result = crate::firststart::apply_engine(&stage, &dir, variant, &current, &version);
+        let run = self.fs.run;
+        Task::perform(
+            async move { tokio::task::spawn_blocking(move || crate::firststart::apply_engine(&stage, &dir, variant, &current, &version).map(|_| ())).await.map_err(|e| e.to_string())? },
+            move |r| Message::FsInstalled(run, r),
+        )
+    }
+
+    /// The engine swap finished on its task: now (and only now) the running
+    /// engine is stopped and the new one started.
+    pub fn fs_installed(&mut self, run: u64, result: Result<(), String>) -> Task<Message> {
         match result {
-            Ok(_) => {
-                self.fs.on(crate::firststart::FsEvent::Done(self.fs.run, Ok(())));
-                // the running engine is stopped only now that the new one is in
-                // place and answered /health once: the sidecar on the new binary
+            Ok(()) => {
+                self.fs.on(crate::firststart::FsEvent::Done(run, Ok(())));
+                if let Some(p) = self.fs_pending.clone() {
+                    self.dk.engine_pending = Some(p);
+                }
                 self.sidecar = None;
                 self.sidecar_stdin = None;
                 let log = self.data_file.with_file_name("server.log");
@@ -11719,7 +11733,7 @@ impl App {
                 Task::none()
             }
             Err(e) => {
-                self.fs.on(crate::firststart::FsEvent::Done(self.fs.run, Err(e)));
+                self.fs.on(crate::firststart::FsEvent::Done(run, Err(e)));
                 Task::none()
             }
         }

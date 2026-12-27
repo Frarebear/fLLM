@@ -50,6 +50,10 @@ pub struct DesktopPane {
     pub pending: Option<crate::selfupdate::Pending>,
     /// What the engine says of its build (`build_info`), for the kind of bundle an update fetches.
     pub build_info: String,
+    /// A pending ENGINE swap (not an app update): the Settings card offers
+    /// *Back to the previous engine* / *Keep this engine* for it, even when
+    /// the first-start page is already closed.
+    pub engine_pending: Option<crate::firststart::EnginePending>,
 }
 
 /// What the fetching of an update reports.
@@ -82,6 +86,12 @@ pub enum DkMsg {
     Rollback,
     /// *Keep this version* (the previous files of a pending update go).
     KeepVersion,
+    /// *Back to the previous engine* (a pending engine swap rolls back).
+    EngineRollback,
+    /// *Keep this engine* (a pending engine swap is committed).
+    EngineKeep,
+    /// *Change engine ...* (the first-start page opens again).
+    EngineChange,
     UpdateOpen,
     UpdateAuto(bool),
 }
@@ -189,6 +199,13 @@ impl DesktopPane {
         true
     }
 
+    /// The engine the Settings card names (stored download or bundled).
+    pub fn engine_info(&self) -> (crate::selfupdate::Variant, String) {
+        let root = crate::firststart::engine_root(&self.file);
+        let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+        crate::firststart::engine_in_use_info(&root, std::env::consts::OS, std::env::consts::ARCH, env!("CARGO_PKG_VERSION"), beside.as_deref(), &self.build_info)
+    }
+
     pub fn update(&mut self, m: DkMsg, shell: Option<&mut Shell>) -> Task<Message> {
         match m {
             DkMsg::Tray(on) => {
@@ -280,6 +297,30 @@ impl DesktopPane {
                 self.pending = None;
                 Task::none()
             }
+            DkMsg::EngineRollback => {
+                let root = crate::firststart::engine_root(&self.file);
+                if let Some(p) = self.engine_pending.clone() {
+                    match crate::firststart::rollback_engine(&crate::firststart::variant_dir(&root, p.variant), &p) {
+                        Ok(()) => {
+                            self.engine_pending = None;
+                            self.status = "The previous engine is back. Restart the app to use it.".into();
+                        }
+                        Err(e) => self.status = e,
+                    }
+                }
+                Task::none()
+            }
+            DkMsg::EngineKeep => {
+                let root = crate::firststart::engine_root(&self.file);
+                if let Some(p) = self.engine_pending.clone() {
+                    match crate::firststart::commit_engine(&crate::firststart::variant_dir(&root, p.variant)) {
+                        Ok(()) => self.engine_pending = None,
+                        Err(e) => self.status = e,
+                    }
+                }
+                Task::none()
+            }
+            DkMsg::EngineChange => Task::done(Message::Fs(crate::firststart::FsEvent::Reopen)),
             DkMsg::UpdateOpen => {
                 if let Some(r) = &self.release {
                     crate::app::open_link(&r.url);
@@ -311,6 +352,19 @@ fn item<'a>(t: Tokens, title: &'a str, desc: String, action: Element<'a, Message
     .spacing(14)
     .align_y(Alignment::Center)
     .into()
+}
+
+fn engine_card_row<'a>(t: Tokens, pane: &'a DesktopPane) -> Element<'a, Message> {
+    let (variant, version) = pane.engine_info();
+    let mut actions = row![button(text(crate::firststart_strings::change_engine()).size(12)).on_press(Message::Dk(DkMsg::EngineChange)).padding([4, 10]).style(theme::secondary_button(t))].spacing(6);
+    let mut desc = crate::firststart_strings::engine_in_use(variant.label(), &version);
+    if pane.engine_pending.is_some() {
+        desc.push_str(" A swap waits: back to the previous engine, or keep this one.");
+        actions = actions
+            .push(button(text(crate::firststart_strings::engine_rollback()).size(12)).on_press(Message::Dk(DkMsg::EngineRollback)).padding([4, 10]).style(theme::secondary_button(t)))
+            .push(button(text(crate::firststart_strings::engine_keep()).size(12)).on_press(Message::Dk(DkMsg::EngineKeep)).padding([4, 10]).style(theme::ghost_button(t)));
+    }
+    item(t, crate::firststart_strings::engine_card_title(), desc, actions.into())
 }
 
 pub fn view<'a>(t: Tokens, pane: &'a DesktopPane, log_folder: String) -> Element<'a, Message> {
@@ -383,6 +437,7 @@ pub fn view<'a>(t: Tokens, pane: &'a DesktopPane, log_folder: String) -> Element
         item(t, LOG_TITLE, log_folder, button(text("Open log folder").size(12)).on_press(Message::Dk(DkMsg::Logs)).padding([4, 10]).style(theme::secondary_button(t)).into()),
         item(t, UPDATE_TITLE, crate::updates::update_line(&pane.update, env!("CARGO_PKG_VERSION"), tag, pane.pending.as_ref()), update_actions),
         item(t, BUILD_TITLE, format!("{} Updates fetch the bundle of this build.", pane.variant().label()), Space::new().into()),
+        engine_card_row(t, pane),
         item(t, UPDATE_AUTO_TITLE, UPDATE_AUTO_TEXT.into(), checkbox(pane.s.check_updates).on_toggle(|on| Message::Dk(DkMsg::UpdateAuto(on))).into()),
         item(t, SERVER_TITLE, SERVER_TEXT.into(), button(text("Restart server").size(12)).on_press(Message::RestartServer).padding([4, 10]).style(theme::secondary_button(t)).into()),
     ]

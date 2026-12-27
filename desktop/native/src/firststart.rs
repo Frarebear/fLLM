@@ -341,6 +341,13 @@ pub fn apply_engine(stage: &Path, dir: &Path, variant: selfupdate::Variant, from
         return Err(format!("The new engine has no {exe}."));
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("The engine folder could not be made ({}): {e}", dir.display()))?;
+    // version.txt is part of the exchange (written into the stage copy here,
+    // journalled with the other files, restored by a rollback like them)
+    let stage_version = stage.join("version.txt");
+    if stage_version.is_file() {
+        let _ = std::fs::remove_file(&stage_version);
+    }
+    std::fs::write(&stage_version, format!("{to_version}\n")).map_err(|e| format!("The engine version could not be written: {e}"))?;
     if engine_pending(dir).is_some() {
         commit_engine(dir)?;
     }
@@ -430,8 +437,6 @@ pub fn apply_engine(stage: &Path, dir: &Path, variant: selfupdate::Variant, from
         remove_engine_pending(dir);
         return Err(format!("The engine was not kept, nothing was changed back in place: the journal could not be finished ({e}). The previous engine was put back."));
     }
-    // the version of the stored engine: what the picker and `stored_engine` read
-    let _ = std::fs::write(dir.join("version.txt"), format!("{to_version}\n"));
     let _ = std::fs::remove_dir_all(stage);
     Ok(files.len())
 }
@@ -1009,6 +1014,16 @@ pub async fn health_ok(url: &str) -> bool {
     v.get("status").and_then(serde_json::Value::as_str) == Some("ok")
 }
 
+/// What the Settings card shows: the engine in use (stored download of this
+/// app's version first, else the engine beside the app by its bundle marker).
+pub fn engine_in_use_info(root: &Path, os: &str, arch: &str, app_version: &str, beside: Option<&Path>, build_info: &str) -> (selfupdate::Variant, String) {
+    let machine = Machine { cards: Vec::new(), os: os.to_string(), arch: arch.to_string(), gui: false };
+    if let Some((variant, _)) = stored_engine_for(root, os, arch, app_version, &machine) {
+        return (variant, app_version.to_string());
+    }
+    (selfupdate::Variant::detect(beside, build_info), app_version.to_string())
+}
+
 /// The whole first-start offer: the decision for this machine, the release
 /// it comes from, and the plan of the recommended build (when the release
 /// has one). Built by [`offer_from`] from a release list; the page re-reads
@@ -1109,6 +1124,8 @@ pub enum FsEvent {
     ContinueWithout,
     /// *Continue* of the ready state.
     Continue,
+    /// The page was reopened from Settings (*Change engine*).
+    Reopen,
     /// An async step finished (tagged with its run where a run owns it).
     Done(u64, Result<(), String>),
 }
@@ -1353,6 +1370,17 @@ impl FirstStart {
             FsEvent::Continue => {
                 self.done = true;
                 None
+            }
+            FsEvent::Reopen => {
+                self.dismissed = false;
+                self.done = false;
+                if self.offer.is_some() {
+                    self.state = FsState::Offer;
+                    None
+                } else {
+                    self.state = FsState::Looking;
+                    Some("release")
+                }
             }
             FsEvent::Done(run, Ok(())) => {
                 if run != self.run {
@@ -1601,6 +1629,25 @@ mod tests {
         assert!(engine_pending(&dir).is_none());
         assert!(!dir.join(format!("{exe}{}", selfupdate::OLD)).exists());
         assert_eq!(std::fs::read(dir.join(exe)).unwrap(), b"new-engine");
+    }
+
+    #[test]
+    fn a_rollback_restores_the_version_file_with_the_old_engine() {
+        let exe = if cfg!(windows) { "fllm-rs.exe" } else { "fllm-rs" };
+        let root = tempfile::tempdir().unwrap();
+        let dir = variant_dir(root.path(), selfupdate::Variant::Cuda);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(exe), b"old-engine").unwrap();
+        std::fs::write(dir.join("version.txt"), "0.2.5\n").unwrap();
+        let stage = tempfile::tempdir().unwrap();
+        std::fs::write(stage.path().join(exe), b"new-engine").unwrap();
+        std::fs::write(stage.path().join(".complete"), b"").unwrap();
+        apply_engine(stage.path(), &dir, selfupdate::Variant::Cuda, "0.2.5", "0.2.6").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("version.txt")).unwrap().trim(), "0.2.6");
+        let p = engine_pending(&dir).expect("the journal is there");
+        rollback_engine(&dir, &p).unwrap();
+        assert_eq!(std::fs::read(dir.join(exe)).unwrap(), b"old-engine");
+        assert_eq!(std::fs::read_to_string(dir.join("version.txt")).unwrap().trim(), "0.2.5", "the version number goes back with the old engine, never the new number beside it");
     }
 
     #[test]
