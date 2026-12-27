@@ -28,7 +28,7 @@ use crate::selfupdate::Variant;
 pub const CUDA_MIN_DRIVER: (u64, u64, u64) = (570, 86, 0);
 
 /// The display kinds the picker can tell apart. Anything else is `Other`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CardKind {
     Nvidia,
     Amd,
@@ -36,6 +36,7 @@ pub enum CardKind {
     /// A card this table does not know (a virtual adapter, an unknown vendor).
     Other,
     /// No display adapter at all.
+    #[default]
     None,
 }
 
@@ -54,11 +55,6 @@ pub struct Card {
     pub driver: Option<(u64, u64, u64)>,
 }
 
-impl Default for CardKind {
-    fn default() -> Self {
-        CardKind::None
-    }
-}
 
 /// What the picker needs to know about this PC: the cards in the order the
 /// system lists them, the operating system and architecture words of
@@ -145,9 +141,8 @@ pub fn kind_of_name(name: &str) -> CardKind {
         CardKind::Amd
     } else if has("intel") || has("iris") || has("arc") {
         CardKind::Intel
-    } else if n.contains("apple") {
-        CardKind::Other
     } else {
+        // Apple silicon and every unknown adapter: the standard build (on a Mac, the only one)
         CardKind::Other
     }
 }
@@ -316,7 +311,7 @@ pub fn decide(machine: &Machine) -> Decision {
     let mut offers: Vec<Offer> = builds.iter().map(|v| offer_for(*v, first, &machine.os)).collect();
     // the first card's fitting GPU build first, then the standard build, then
     // the rest in build order; a build that cannot start never comes first
-    offers.sort_by_key(|o| offer_rank(o));
+    offers.sort_by_key(offer_rank);
     let recommended = offers.iter().find(|o| o.can_start).map_or(Variant::Base, |o| o.variant);
     let reason = match first {
         None => Reason::StandardOnly,
@@ -728,7 +723,7 @@ mod tests {
         let kept = windows_cards(reg2, &["1002".into()], None);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].kind, CardKind::Amd);
-        assert_eq!(vendor_ids_in("VEN_10DE x VEN_1002 VEN_10DE"), vec!["10de".into(), "1002"]);
+        assert_eq!(vendor_ids_in("VEN_10DE x VEN_1002 VEN_10DE"), vec!["10de", "1002"]);
     }
 
     #[test]

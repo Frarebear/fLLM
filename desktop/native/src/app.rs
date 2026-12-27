@@ -2290,7 +2290,7 @@ impl App {
                         ]);
                     }
                 }
-                if std::mem::take(&mut self.first_start) && !self.store.prefs.tour_seen && self.store.chats.is_empty() && self.fs.state == crate::firststart::FsState::Looking && self.fs.offer.is_none() {
+                if std::mem::take(&mut self.first_start) && !self.store.prefs.tour_seen && self.store.chats.is_empty() {
                     self.tour_pending = true;
                     let base = self.base.clone();
                     return Task::perform(
