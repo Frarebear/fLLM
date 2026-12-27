@@ -11,7 +11,6 @@ const SHELL: &str = include_str!("webui/shell.html");
 const STYLE: [&str; 5] = [
     include_str!("webui/style.css"),
     include_str!("webui/chat.css"),
-    include_str!("webui/code.css"),
     // the design system v2 refines the older sheets without rewriting every selector, v3 ("calm native") refines v2
     include_str!("webui/theme.css"),
     include_str!("webui/refine.css"),
@@ -74,7 +73,7 @@ fn dev_file(dir: &std::path::Path, name: &str) -> Option<String> {
 fn dev_page(dir: &std::path::Path) -> Option<String> {
     let shell = dev_file(dir, "shell.html")?;
     let mut style = String::new();
-    for name in ["style.css", "chat.css", "code.css", "theme.css", "refine.css"] {
+    for name in ["style.css", "chat.css", "theme.css", "refine.css"] {
         style.push_str(&dev_file(dir, name)?);
     }
     let mut script = String::new();

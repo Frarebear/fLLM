@@ -10,7 +10,7 @@ const path = require('path');
 const dir = path.join(__dirname, '..');
 const read = (f) => fs.readFileSync(path.join(dir, f), 'utf8');
 const html = read('shell.html');
-const css = ['style.css', 'chat.css', 'code.css', 'theme.css'].map(read).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
+const css = ['style.css', 'chat.css', 'theme.css'].map(read).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
 const scripts = fs.readdirSync(dir).filter((f) => f.endsWith('.js')).map((f) => [f, read(f)]);
 
 let n = 0;

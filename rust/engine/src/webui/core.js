@@ -170,7 +170,6 @@
       $('navCreate').classList.toggle('active', surfaceName === 'create');
       $('navHub').classList.toggle('active', surfaceName === 'hub');
       $('navSettings').classList.toggle('active', surfaceName === 'settings');
-      $('appShell').classList.toggle('tab-code', state.tab === 'code');
       $('threadGroupTitle').textContent = 'Chats';
       renderThreadList();
 
