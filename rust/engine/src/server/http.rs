@@ -249,7 +249,7 @@ fn is_agent_config_path(path: &str) -> bool {
 
 fn is_personal_path(path: &str) -> bool {
     path.starts_with("/api/studio/sessions/")
-        || ["/api/studio/skills", "/api/studio/schedule", "/api/studio/learn"].iter().any(|p| path == *p || path.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
+        || ["/api/studio/skills", "/api/studio/schedule"].iter().any(|p| path == *p || path.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
         // the pictures, sound and files of MCP tool results are one session's media: served only
         // to their own caller (the key check in `media_file`), and never to another machine
         || path.starts_with("/tool-media/")
@@ -912,8 +912,6 @@ mod studio_gate_tests {
         for path in [
             "/api/studio/skills", "/api/studio/skills/read", "/api/studio/sessions/index", "/api/studio/sessions/search",
             "/api/studio/schedule", "/api/studio/schedule/run", "/api/studio/schedule/results", "/api/studio/schedule/check",
-            "/api/studio/learn", "/api/studio/learn/skills", "/api/studio/learn/memory", "/api/studio/learn/profile", "/api/studio/learn/after-run",
-            "/api/studio/learn/feedback", "/api/studio/learn/consolidate", "/api/studio/learn/settings", "/api/studio/learn/log", "/api/studio/learn/undo",
         ] {
             for method in [Method::GET, Method::POST, Method::DELETE] {
                 for auth in [false, true] {
@@ -925,7 +923,7 @@ mod studio_gate_tests {
         }
         assert!(!is_personal_path("/api/studio/skillset"));
         assert!(!is_personal_path("/api/studio/scheduled"));
-        assert!(!is_personal_path("/api/studio/learned"));
+        assert!(!is_personal_path("/api/studio/learned")); // a removed route is no personal path any more
         assert!(!is_personal_path("/api/studio/sessions"));
     }
 

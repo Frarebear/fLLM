@@ -306,7 +306,8 @@ pub(super) struct Task {
     pub name: String,
     pub prompt: String,
     pub when: String,
-    /// `chat`, `agent` or `learn` (consolidate the memory and the skills; see `learn_flow::consolidate`).
+    /// `chat` or `agent`. (Tasks an older build stored with mode `learn` load as `learn`, see `from_json`;
+    /// they cannot run any more and cannot be created either.)
     pub mode: String,
     /// The folder of an agent run.
     pub folder: String,
@@ -359,11 +360,11 @@ pub(super) fn task_from_request(body: &Value, existing: Option<&Task>, id: Strin
     let mode = match body["mode"].as_str().unwrap_or("chat") {
         "chat" => "chat",
         "agent" => "agent",
-        "learn" => "learn",
-        other => return Err(format!("unknown mode '{other}' (chat, agent or learn)")),
+        "learn" => return Err("mode 'learn' (consolidate memory and skills) was removed with learning from sessions".into()),
+        other => return Err(format!("unknown mode '{other}' (chat or agent)")),
     };
     let folder = body["folder"].as_str().unwrap_or_default().trim().to_owned();
-    if mode == "agent" || (mode == "learn" && !folder.is_empty()) {
+    if mode == "agent" {
         let path = Path::new(&folder);
         if !path.is_absolute() || !path.is_dir() {
             return Err("an agent task needs an existing absolute folder".into());
@@ -377,7 +378,7 @@ pub(super) fn task_from_request(body: &Value, existing: Option<&Task>, id: Strin
         prompt,
         when,
         mode: mode.to_owned(),
-        folder: if mode == "agent" || mode == "learn" { folder } else { String::new() },
+        folder: if mode == "agent" { folder } else { String::new() },
         notify: body["notify"].as_bool().unwrap_or(false),
         enabled: body["enabled"].as_bool().unwrap_or(true),
         created: existing.map_or(now, |t| t.created),
@@ -545,20 +546,12 @@ fn run_agent(task: &Task, env: &Env) -> Result<String, String> {
     Ok(text)
 }
 
-/// The nightly job: draft the skill revisions that are due and propose the removal of repeated memory entries. It writes nothing
-/// that is used before a person approves it (Settings > Skills, Settings > Personalization, `fllm-rs learn review`).
-fn run_learn(task: &Task, env: &Env) -> Result<String, String> {
-    let studio = crate::agent_cli::studio_folder();
-    let workspace = (!task.folder.is_empty()).then(|| PathBuf::from(&task.folder));
-    let mut complete = |body: Value| (env.complete)(body);
-    Ok(crate::learn_flow::consolidate(&studio, workspace.as_deref(), !crate::learn::ask_first(&studio), &mut complete).join("
-"))
-}
 
 pub(super) fn execute(task: &Task, env: &Env) -> Result<String, String> {
     match task.mode.as_str() {
         "agent" => run_agent(task, env),
-        "learn" => run_learn(task, env),
+        // a task an older build stored: it loads and stays listed, but the job it named is gone
+        "learn" => Err("this task consolidated memory and skills (learning from sessions), which was removed. Delete the task or change its kind to a chat or agent task.".into()),
         _ => run_chat(task, env),
     }
 }
@@ -932,17 +925,18 @@ mod tests {
     }
 
     #[test]
-    fn a_learn_task_needs_no_folder_but_a_given_one_must_exist() {
-        let ok = json!({"name": "Nightly", "prompt": "Consolidate memory and skills", "when": "daily at 03:00", "mode": "learn"});
-        let t = task_from_request(&ok, None, "task_2".into(), 5).unwrap();
-        assert_eq!((t.mode.as_str(), t.folder.as_str()), ("learn", ""));
-        assert_eq!(Task::from_json(&t.to_json()).unwrap().mode, "learn");
-        let mut bad = ok.clone();
-        bad["folder"] = json!("relative");
-        assert!(task_from_request(&bad, None, "task_3".into(), 5).is_err());
-        let mut here = ok;
-        here["folder"] = json!(std::env::temp_dir().to_str().unwrap());
-        assert_eq!(task_from_request(&here, None, "task_4".into(), 5).unwrap().folder, std::env::temp_dir().to_str().unwrap());
+    fn a_stored_learn_task_loads_but_cannot_be_created_or_run() {
+        // what an older build wrote into schedule.json
+        let stored = json!({"id": "task_2", "name": "Nightly", "prompt": "Consolidate memory and skills", "when": "daily at 03:00", "mode": "learn", "folder": "", "notify": false, "enabled": true, "created": 5, "deliver": ""});
+        let t = Task::from_json(&stored).expect("a stored learn task still loads");
+        assert_eq!(t.mode, "learn", "the mode is kept so the task stays listed");
+        let rejected = task_from_request(&stored, None, "task_9".into(), 6).unwrap_err();
+        assert!(rejected.contains("was removed"), "{rejected}");
+        let complete = |_: Value| Ok(json!({"choices": [{"message": {"content": "x"}}]}));
+        let net = |_: &str, _: &Value| None;
+        let env = Env { complete: &complete, net: &net };
+        let err = execute(&t, &env).unwrap_err();
+        assert!(err.contains("was removed"), "{err}");
     }
 
     #[test]

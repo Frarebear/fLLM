@@ -33,7 +33,7 @@ pub const HELP: &str = "usage: fllm-rs agent -p \"TASK\" [--folder DIR] [--url h
                   [--session NAME] [--continue] [--resume NAME] [--fork] [--profile NAME] [--ask] [--trajectory FILE] [--json] [--quiet]
                   [--output-format text|json|stream-json] [--plan] [--allow-rule RULE] [--deny-rule RULE] [--ask-rule RULE]
                   [--review] [--review-rounds N] [--verify COMMAND] [--propose-skills] [--auto-skills] [--image FILE]...
-                  [--no-learn] [--ask-first] [--skills] [--nudge-every N] [--steering NAME]... [--auto]
+                  [--skills] [--steering NAME]... [--auto]
        fllm-rs agent --watch [--folder DIR] [--interval MS] [--max-runs N] [AGENT OPTIONS]   (file_changed hooks; see --watch --help)
        fllm-rs agent --rpc [--url URL] [--model ID]   (JSON-RPC server on standard input and output; see --rpc --help)
 Runs the coding agent of the Studio without a browser against a running fllm-rs server on this machine.
@@ -58,13 +58,8 @@ Rules (allow / deny / ask, `bash: npm test*`, `edit: src/**`, or `Bash(npm test:
 fix what is found before the run counts as done (at most --review-rounds, default 2). --image FILE (repeatable) attaches a png/jpg/gif/webp picture to the task; the loaded model must be able to see.
 --propose-skills: after a long run the model may
 write a skill; it waits in skills-proposed/ (fllm-rs skills approve NAME), --auto-skills saves it at once.
-Learning is ON by default: after the answer the agent learns from the run on its own. It reads your skills (the skill tool; the best match is put into
-the prompt), notes how they fared, revises a skill after a failure or several uses (the old text is kept; if the next uses of the revised skill go
-badly it is put back at once; a skill you wrote or edited is never overwritten, the revision is written as a sibling skill), writes a new skill after a
-complex successful run, saves notes about the project and lines for your profile (taken from your own messages), also every N tool steps of a long
-run (--nudge-every N, default 12, 0 = only at the end). Every change is logged and can be undone: fllm-rs learn log, fllm-rs learn undo ID.
---no-learn (or FLLM_NO_LEARN=1, `fllm-rs learn off`, a project's .fllm/learn.json with {\"enabled\": false}) switches it off; --ask-first turns every
-change into a proposal that waits for your yes (fllm-rs learn review). --skills only lets the agent read your skills.
+--skills lets the agent read your skills (the skill tool; their names are in the prompt). Nothing is learned from a run on its own any more: no skill is
+revised, no note or profile line is saved unless you ask for it with a tool or a command.
 The answer is printed on standard output. Exit codes: 0 finished, 1 error, 3 stopped at --max-steps (a report is still printed), 4 the --verify command still fails after the run.
 The agent tools only accept requests from the machine the server runs on, so --url must name this machine.";
 
@@ -97,14 +92,8 @@ pub struct Options {
     pub propose_skills: bool,
     pub auto_skills: bool,
     pub images: Vec<PathBuf>,
-    /// The self-improvement loop (skill usage notes, revisions and new skills, memory and profile reflection). On by default;
-    /// `--no-learn` switches it off for this run. Whether it runs also depends on `fllm-rs learn off` and the project's `.fllm/learn.json`.
-    pub learn: bool,
-    /// `--ask-first`: changes are proposals that wait for a yes instead of being applied.
-    pub ask_first: bool,
-    /// `--skills` (also on while learning): the agent can read the skills of the Studio folder and the project.
+    /// `--skills`: the agent can read the skills of the Studio folder and the project (the `skill` tool).
     pub skills: bool,
-    pub nudge_every: usize,
     /// `--steering NAME`: steering files (any inclusion mode) added to the system prompt.
     pub steering: Vec<String>,
     /// `--auto`: a model call judges the actions that the flags and rules do not decide (see `agent_auto`).
@@ -162,10 +151,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
         propose_skills: false,
         auto_skills: false,
         images: Vec::new(),
-        learn: true,
-        ask_first: false,
         skills: false,
-        nudge_every: 12,
         steering: Vec::new(),
         auto: false,
     };
@@ -254,21 +240,9 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 o.propose_skills = true;
                 o.auto_skills = true;
             }
-            "--learn" => {
-                o.learn = true;
-                o.skills = true;
-            }
-            "--no-learn" => o.learn = false,
-            // learning writes by itself unless told to ask first; the old flag stays accepted
-            "--auto-memory" => {
-                o.learn = true;
-                o.skills = true;
-            }
-            "--ask-first" => o.ask_first = true,
+            "--learn" | "--no-learn" | "--ask-first" | "--auto-memory" => return Err("learning from sessions was removed: the agent no longer learns from a run on its own. Your skills stay ordinary skill folders (fllm-rs skills list) and your memory stays in agent-memory.md and .fllm/memory.md; nothing is read from the old learning files any more.".into()),
+            "--nudge-every" => return Err("learning from sessions was removed: the agent no longer learns from a run on its own. Your skills stay ordinary skill folders (fllm-rs skills list) and your memory stays in agent-memory.md and .fllm/memory.md; nothing is read from the old learning files any more. --nudge-every belonged to the removed background reflection during a long run.".into()),
             "--skills" => o.skills = true,
-            "--nudge-every" => {
-                o.nudge_every = value(args, &mut i, flag)?.parse().ok().filter(|n| *n <= 500).ok_or("--nudge-every is a number from 0 to 500")?;
-            }
             "--auto" => o.auto = true,
             "--steering" => o.steering.push(value(args, &mut i, flag)?.clone()),
             "--quiet" | "-q" => o.quiet = true,
@@ -306,9 +280,6 @@ pub trait Backend {
     fn instructions(&mut self) -> Result<Value, String> {
         Ok(json!({}))
     }
-    /// Called by a front end after a run was answered (the gateway uses it so that a learning backend can note the run).
-    /// `from` is the index in `outcome.messages` of the first message of this run (earlier ones belong to a continued session).
-    fn after_run(&mut self, _outcome: &Outcome, _session: &str, _from: usize) {}
     /// Points the tools at another folder (the gateway does it per chat when routes give chats their own folders).
     fn switch_folder(&mut self, _folder: &str) -> Result<(), String> {
         Ok(())
@@ -500,14 +471,7 @@ pub fn instructions_block(answer: &Value) -> String {
         }
     }
     let mut text = clip(&text, MAX_INSTRUCTIONS_CHARS);
-    // the profile and the skill index are short and capped where they are made, so the cut above never takes them away
-    if let Some(profile) = answer["profile"].as_str().map(str::trim).filter(|p| !p.is_empty()) {
-        text.push_str(&format!("
-
-# About the user (profile)
-These notes come from earlier sessions and from the user's own edits. Adapt to them; do not mention them unless asked.
-{profile}"));
-    }
+    // the skill index is short and capped where it is made, so the cut above never takes it away
     if let Some(skills) = answer["skills"].as_str().map(str::trim).filter(|p| !p.is_empty()) {
         text.push_str(&format!("
 
@@ -1182,26 +1146,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     }
 
     let studio = studio_folder();
-    let learn_on = options.learn && crate::learn::enabled(&studio, Some(&folder));
-    if learn_on && crate::learn::take_notice(&studio) {
-        eprintln!("[learn] {}", crate::learn::NOTICE);
-    }
-    let mut lb = crate::learn_cli::LearnBackend::new(
-        &mut http,
-        &studio,
-        &folder,
-        &options.prompt,
-        crate::learn_cli::LearnConfig {
-            learn: learn_on,
-            skills: options.skills || learn_on,
-            auto: !(options.ask_first || crate::learn::ask_first(&studio)),
-            nudge_every: options.nudge_every,
-            quiet: options.quiet,
-            secrets: options.api_key.iter().cloned().collect(),
-            small_context: context.is_some_and(|c| c < 8192),
-            model: Some(model.clone()),
-        },
-    );
+    let mut lb = crate::skills_read::SkillBackend::new(&mut http, &studio, &folder, options.skills);
     let base = profile_base(options.profile.as_deref())?;
     let started = std::time::Instant::now();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
@@ -1319,8 +1264,6 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             }
         }
     };
-    // the first message of this run: what comes before it belongs to a continued session and is not learned from again
-    let run_from = history.len().saturating_sub(1);
     let mut outcome = run_loop_full(&mut lb, &cfg, &system, history, &mut progress, &mut approve, &mut observe);
 
     // self-review: look at the work before it counts as done, and let the agent fix what the checks find
@@ -1428,7 +1371,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let outcome = outcome?;
 
     // a long run may leave a skill behind: proposed (waits for approval) or saved at once
-    if options.propose_skills && !learn_on && outcome.status == Status::Done && outcome.tool_calls.len() >= 8 {
+    if options.propose_skills && outcome.status == Status::Done && outcome.tool_calls.len() >= 8 {
         propose_skill(&mut lb, &cfg, &system, &outcome, &base, options.auto_skills, &mut progress);
     }
 
@@ -1472,13 +1415,6 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         println!("{}", outcome.answer.trim_end());
     }
     io::stdout().flush().ok();
-    // the answer is out: now the agent learns from the run (skill notes and revisions, memory and profile proposals)
-    if learn_on {
-        let verify = if options.review { options.verify.as_ref().map(|_| !verify_failed) } else { None };
-        for line in lb.finish(&outcome, &session_id, verify, run_from) {
-            progress(&line);
-        }
-    }
     if out_of_steps {
         eprintln!("[stopped at --max-steps {}; the report above is what was found so far]", options.max_steps);
         return Ok(3);
@@ -1813,21 +1749,18 @@ mod tests {
     }
 
     #[test]
-    fn the_learning_flags_turn_the_loop_on_and_the_profile_and_skills_reach_the_prompt() {
-        let o = parse_args(&s(&["-p", "x"])).unwrap();
-        assert!(o.learn && !o.ask_first && !o.propose_skills && o.nudge_every == 12, "learning is on by default, nothing else changes");
-        assert!(!parse_args(&s(&["-p", "x", "--no-learn"])).unwrap().learn);
-        let o = parse_args(&s(&["-p", "x", "--ask-first", "--nudge-every", "0"])).unwrap();
-        assert!(o.learn && o.ask_first && o.nudge_every == 0);
-        assert!(parse_args(&s(&["-p", "x", "--no-learn", "--learn"])).unwrap().learn, "the last word wins");
-        assert!(parse_args(&s(&["-p", "x", "--auto-memory"])).unwrap().learn, "the old flag is accepted");
+    fn the_removed_learning_flags_are_refused_and_the_skill_index_reaches_the_prompt() {
+        for flag in ["--learn", "--no-learn", "--ask-first", "--auto-memory", "--nudge-every"] {
+            let err = parse_args(&s(&["-p", "x", flag])).unwrap_err();
+            assert!(err.contains("learning from sessions was removed"), "{flag}: {err}");
+        }
         assert!(parse_args(&s(&["-p", "x", "--skills"])).unwrap().skills);
-        assert!(parse_args(&s(&["-p", "x", "--nudge-every", "9999"])).is_err());
-        let block = instructions_block(&json!({"profile": "- Languages: Rust", "skills": "- build: Build it"}));
-        assert!(block.contains("# About the user (profile)") && block.contains("- Languages: Rust") && block.contains("# Skills\n- build: Build it"), "{block}");
-        let huge = json!({"files": [{"file": "A.md", "text": "x".repeat(50_000)}], "profile": "- keep me"});
-        assert!(instructions_block(&huge).contains("- keep me"), "a long instruction file never cuts the profile away");
-        assert_eq!(instructions_block(&json!({"profile": "  "})), "");
+        assert!(!parse_args(&s(&["-p", "x"])).unwrap().skills, "skills stay off unless asked for");
+        let block = instructions_block(&json!({"skills": "- build: Build it"}));
+        assert!(block.contains("# Skills\n- build: Build it"), "{block}");
+        let huge = json!({"files": [{"file": "A.md", "text": "x".repeat(50_000)}], "skills": "- keep me"});
+        assert!(instructions_block(&huge).contains("- keep me"), "a long instruction file never cuts the skill index away");
+        assert_eq!(instructions_block(&json!({"skills": "  "})), "");
     }
 
     #[test]

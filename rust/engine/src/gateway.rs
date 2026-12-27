@@ -217,7 +217,6 @@ pub fn handle_update(incoming: &Incoming, cfg: &GatewayConfig, backend: &mut dyn
         }
     };
     history.push(json!({"role": "user", "content": text}));
-    let from = history.len() - 1;
     let system = agent_cli::full_system(backend, folder, &loop_cfg.allow, system_extra, soul);
     match agent_cli::run_loop(backend, loop_cfg, &system, history, &mut |_| {}) {
         Ok(outcome) => {
@@ -227,8 +226,6 @@ pub fn handle_update(incoming: &Incoming, cfg: &GatewayConfig, backend: &mut dyn
                 answer.push_str("\n\n(stopped at the step limit)");
             }
             reply(chat, key, &answer);
-            // the answer is delivered; a learning backend (--learn) notes the run now
-            backend.after_run(&outcome, &name, from);
             Handled::Answered
         }
         Err(e) => {
@@ -742,22 +739,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         }
         eprintln!("[gateway] heartbeat every {} s to {} chat(s)", hb.every.as_secs(), hb.chats.len());
     }
-    let mut lb = crate::learn_cli::LearnBackend::new(
-        &mut http,
-        &agent_cli::studio_folder(),
-        &folder,
-        "",
-        crate::learn_cli::LearnConfig {
-            learn: parsed.learn && crate::learn::enabled(&agent_cli::studio_folder(), Some(&folder)),
-            skills: parsed.skills || (parsed.learn && crate::learn::enabled(&agent_cli::studio_folder(), Some(&folder))),
-            auto: !(parsed.ask_first || crate::learn::ask_first(&agent_cli::studio_folder())),
-            nudge_every: parsed.nudge_every,
-            quiet: false,
-            secrets: parsed.api_key.iter().cloned().collect(),
-            small_context: context.is_some_and(|c| c < 8192),
-            model: cfg.loop_cfg.model.clone(),
-        },
-    );
+    let mut lb = crate::skills_read::SkillBackend::new(&mut http, &agent_cli::studio_folder(), &folder, parsed.skills);
     eprintln!("[gateway] {kind}: {} chat(s) allowed, folder {}, permissions {:?}", cfg.allowed.len(), cfg.folder, cfg.loop_cfg.allow);
     let file = cursor_file(&base, kind);
     let mut cursor = load_cursor(&file);

@@ -245,14 +245,6 @@ fn router(context: Arc<http::HttpContext>) -> Router {
         .route("/api/studio/agent/computer/stop", post(api::agent_computer::route_stop))
         .route("/api/studio/agent/computer/begin", post(api::agent_computer::route_begin))
         .route("/api/studio/agent/hook", post(setup_no_model))
-        .route("/api/studio/learn", get(api::learn::overview))
-        .route("/api/studio/learn/settings", post(api::learn::settings))
-        .route("/api/studio/learn/log", get(api::learn::log))
-        .route("/api/studio/learn/undo", post(api::learn::undo))
-        .route("/api/studio/learn/skills", get(api::learn::skills))
-        .route("/api/studio/learn/feedback", post(api::learn::feedback))
-        .route("/api/studio/learn/memory", get(api::learn::memory).post(api::learn::memory_action))
-        .route("/api/studio/learn/profile", get(api::learn::profile).post(api::learn::profile_action))
         .layer(axum::middleware::from_fn_with_state(context, http::layer))
 }
 

@@ -14,15 +14,9 @@ pub const HELP: &str = "usage: fllm-rs skills list [--folder DIR]
        fllm-rs skills export NAME --to claude|codex|hermes|agentskills|DIR [--folder DIR] [--out DIR]
        fllm-rs skills import PATH [--folder DIR] [--dry-run] [--force]
        fllm-rs skills install OWNER/REPO[/SUBFOLDER] | GIT-URL [--folder DIR] [--dry-run] [--force]
-       fllm-rs skills usage [NAME] [--folder DIR]
-       fllm-rs skills improve NAME [--folder DIR] [--url URL] [--api-key KEY]
-       fllm-rs skills diff NAME | approve-revision NAME [--force] | reject-revision NAME [--folder DIR]
-       fllm-rs skills history NAME [--folder DIR]
-       fllm-rs skills rollback NAME [VERSION] [--folder DIR]
 Skills are folders with a SKILL.md (agentskills.io / Claude Code format). Skills of the Studio folder are yours in every project,
 --folder DIR uses DIR/.fllm/skills instead. import and install copy; a skill that already exists is kept unless --force is given.
-improve asks the loaded model to revise a skill from how it was used; the draft waits as a proposal (diff and reason) and the skill is not
-changed before approve-revision. Every approved revision and every rollback keeps the text it replaced: history lists the versions.";
+The verbs usage, improve, diff, approve-revision, reject-revision, history and rollback belonged to learning from sessions and were removed with it. A skill the agent once wrote is an ordinary skill in this list now: read it (the skill tool), edit it by hand, or delete its folder.";
 
 const MAX_SKILL_FILES_BYTES: u64 = 2 << 20;
 
@@ -245,8 +239,8 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let root = skills_root(&studio, folder.as_deref());
     let dry = args.iter().any(|a| a == "--dry-run");
     let force = args.iter().any(|a| a == "--force");
-    if let Some(done) = args.first().and_then(|verb| crate::learn_cli::skills_verb(verb, &args[1..])) {
-        return done;
+    if matches!(args.first().map(String::as_str), Some("usage" | "improve" | "diff" | "approve-revision" | "reject-revision" | "history" | "rollback")) {
+        return Err("that skills verb belonged to learning from sessions and was removed. Skills are ordinary folders now: list reads them, and you edit SKILL.md by hand.".into());
     }
     match args.first().map(String::as_str) {
         Some("list") => {
