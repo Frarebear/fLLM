@@ -38,7 +38,7 @@ behaviour between versions).
   line); `--no-calibration` ignores it, `calibrate --undo` removes it, typed options always
   win, serve flags after `--` are the user's setup every candidate starts with, and a stored
   `gpu-expert-cache` yields to a `--vram-elastic` start. `--prefill-threads`
-  is a serve flag of its own. `--quick` (3 sweep rounds, 5 confirmation rounds) takes about
+  is a serve flag of its own. `--quick` (3 sweep rounds, 7 confirmation rounds) takes about
   eleven minutes for a small model; `launch` offers a quick
   one before a first
   start. See [docs/calibration.md](docs/calibration.md).

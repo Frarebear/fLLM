@@ -90,8 +90,9 @@ paired confirmation rounds. Identical candidates therefore store nothing: with 5
 the nominee is a different value each sweep, and fresh rounds regress it to the default.
 `calibrate --aa N` measures the false-store rate directly: N confirmations with identical
 arguments on both sides (decode and prompt), reporting how many would have been kept. At
-three confirmation rounds the battery kept 2 of 30 prompt confirmations; `--quick` therefore
-uses five confirmation rounds (the sweep keeps three, it only nominates).
+three confirmation rounds the battery kept 2 of 30 prompt confirmations and at five it
+kept 3 of 30 decode confirmations; `--quick` therefore uses seven confirmation rounds
+(the sweep keeps three, it only nominates).
 The report shows every measured value, sweep and confirmation alike, the rounds and
 measurement counts used, plus the whole-set confirmation in both kinds. A stored
 `gpu-expert-cache` is not applied on a `--vram-elastic` start: the elastic pool resizes
@@ -119,7 +120,7 @@ without stored values (only in a terminal, only when asking).
 
 One engine start per candidate session, several candidates per knob (both confirmation
 servers stay alive when memory allows). On the quiet host used for the real runs below,
-`--quick` (3 sweep rounds, 5 confirmation rounds, the fixed prompt corpus) took about
-eleven minutes for the 0.5 B model; the default profile (5 sweep rounds) roughly doubles
+`--quick` (3 sweep rounds, 7 confirmation rounds, the fixed prompt corpus) took about
+fourteen minutes for the 0.5 B model (at the earlier five-round profile: about eleven); the default profile (5 sweep rounds) roughly doubles
 that. The walk from a winner adds one confirming pair per step. Every round's rate and
 the measurement count are in the calibration report itself.
