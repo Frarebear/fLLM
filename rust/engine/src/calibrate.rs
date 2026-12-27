@@ -62,7 +62,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub const HELP: &str = "usage: fllm-rs calibrate --model MODEL [--quick|--thorough] [--undo] [--device auto|cpu|BACKEND:N] [--ctx N] [--rounds N] [--report PATH]\nMeasure the machine-dependent settings of MODEL with real requests (threads for decoding and for prompts, the prompt piece size, expert slots against KV, speculation depth, KV residency) and store the winners per model file and this hardware. Each setting is confirmed in fresh rounds against the untouched default and the margin comes from the default's own measured spread, so identical candidates store nothing. At the next start the stored values apply (one log line); --no-calibration on serve/run ignores them, calibrate --undo removes them, and options typed by the user always win. --quick: fewer rounds (about a minute). --thorough: more rounds. A failed or interrupted calibration leaves the previous stored values untouched.";
+pub const HELP: &str = "usage: fllm-rs calibrate --model MODEL [--quick|--thorough] [--undo] [--device auto|cpu|BACKEND:N] [--ctx N] [--rounds N] [--report PATH] [-- SERVE_ARGS...]\nMeasure the machine-dependent settings of MODEL with real requests (threads for decoding and for prompts, the prompt piece size, expert slots against KV, speculation depth, KV residency) and store the winners per model file and this hardware. Each setting is confirmed in fresh rounds against the untouched default and the margin comes from the default's own measured spread, so identical candidates store nothing. Serve flags after `--` (for example `-- --threads 1`) are the user's own setup every candidate starts with. At the next start the stored values apply (one log line); --no-calibration on serve/run ignores them, calibrate --undo removes them, and options typed by the user always win. --quick: fewer rounds (about a minute). --thorough: more rounds. A failed or interrupted calibration leaves the previous stored values untouched.";
 
 /// Version of the stored calibration layout.
 pub const FORMAT: u64 = 2;
@@ -1441,6 +1441,10 @@ impl Drop for ServeFarm {
 }
 
 /// `fllm-rs calibrate` (and its `--undo`): parse, sweep, store, report.
+/// Everything after a bare `--` is the user's own serve setup (for example
+/// `-- --threads 1` measures against that unusual start, and a better value
+/// confirms against it): those flags ride along in every candidate's server,
+/// exactly like a normal `serve` with them.
 pub fn run(args: &[String]) -> Result<i32, String> {
     let mut model: Option<String> = None;
     let mut profile = Profile::Default;
@@ -1449,6 +1453,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let mut device = "auto".to_string();
     let mut ctx: Option<usize> = None;
     let mut report_path: Option<PathBuf> = None;
+    let mut user_args: Vec<String> = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -1478,6 +1483,10 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             "--report" => {
                 i += 1;
                 report_path = Some(PathBuf::from(args.get(i).cloned().ok_or("--report needs a path")?));
+            }
+            "--" => {
+                user_args.extend_from_slice(&args[i + 1..]);
+                break;
             }
             other if !other.starts_with('-') && model.is_none() => model = Some(other.to_string()),
             other => return Err(format!("unknown calibrate option: {other}\n{HELP}")),
@@ -1519,10 +1528,14 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         }
     }
     // The base serve arguments every candidate engine starts with: the user's own
-    // setup (device and context through the farm, plus `--no-calibration` so a
-    // stored value never contaminates the measurement). No knob is forced: the
-    // speculation depth is swept only where this setup already speculates.
-    let base_args: Vec<String> = vec!["--no-calibration".into()];
+    // setup (device and context through the farm, anything after `--`, plus
+    // `--no-calibration` so a stored value never contaminates the measurement).
+    // No knob is forced: the speculation depth is swept only where this setup
+    // already speculates. A knob flag the user typed here (`-- --threads 1`) is
+    // the *default* its candidates are measured against — and `args_for` replaces
+    // it per candidate, so the sweep still compares real alternatives.
+    let mut base_args: Vec<String> = vec!["--no-calibration".into()];
+    base_args.extend(user_args);
     let (decode_threads, prefill_threads) = default_threads();
     // Whether the model has routed experts (the slot knob) and whether its layers all
     // qualify for a KV window (the residency knob): read from the file header cheaply.
@@ -1922,6 +1935,17 @@ mod tests {
         let mut sink = |_: &str| {};
         let (calibration, _) = sweep(&mut farm, &[], Profile::Quick, None, 6, 6, false, false, &live_cpu(), &signal, &mut sink).unwrap();
         assert_eq!(calibration.settings.get("threads").map(String::as_str), Some("3"), "{calibration:?}");
+    }
+
+    /// A knob flag typed after `--` becomes the base setup every candidate starts
+    /// with, and `args_for` replaces it per candidate (the default candidate
+    /// keeps the typed value).
+    #[test]
+    fn user_setup_after_dashdash_is_the_default() {
+        let base: Vec<String> = vec!["--no-calibration".into(), "--threads".into(), "1".into()];
+        let knob = knob("threads");
+        assert_eq!(args_for(&base, knob, "1"), vec!["--no-calibration", "--threads", "1"]);
+        assert_eq!(args_for(&base, knob, "4"), vec!["--no-calibration", "--threads", "4"]);
     }
 
     #[test]
