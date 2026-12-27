@@ -849,6 +849,10 @@ pub enum Message {
     EngineSaved(Result<(), String>),
     EngineReset,
     RestartServer,
+    /// The file dialog of the first-start page answered (path picked).
+    FsFilePicked(Result<(String, Option<String>), String>),
+    /// *Choose file ...* of the first-start page: the server opens the dialog.
+    FsChooseFile,
     /// The first-start engine page (`firststart::FsEvent`).
     Fs(crate::firststart::FsEvent),
     /// A download of `firststart::stage_resume` reported a phase (with its run).
@@ -2248,6 +2252,15 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::FsFilePicked(Ok((path, _))) => {
+                self.fs.on(crate::firststart::FsEvent::FilePath(path));
+                Task::none()
+            }
+            Message::FsFilePicked(Err(_)) => Task::none(),
+            Message::FsChooseFile => {
+                let base = self.base.clone();
+                Task::perform(api::pick_file_with_text(base), Message::FsFilePicked)
+            }
             Message::Fs(event) => self.fs_event(event),
             Message::FsPhase(run, phase) => {
                 self.fs.on(crate::firststart::FsEvent::Phase(run, phase));
@@ -11577,7 +11590,8 @@ impl App {
                 self.fs_ctl.stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 Task::none()
             }
-            Some("file") => self.fs_file(),
+            Some("file") => self.fs_file(false),
+            Some("file-unchecked") => self.fs_file(true),
             _ => Task::none(),
         }
     }
@@ -11606,17 +11620,21 @@ impl App {
     }
 
     /// Stages the chosen file with the same checks as a download.
-    fn fs_file(&mut self) -> Task<Message> {
-        let variant = self.fs.downloading.unwrap_or_else(|| self.fs.offer.as_ref().map_or(crate::selfupdate::Variant::Base, |o| o.decision.recommended));
-        let Some(plan) = self.fs.plan_of(variant).cloned().or_else(|| self.fs.offer.as_ref().and_then(|o| o.plan.clone())) else {
-            self.fs.on(crate::firststart::FsEvent::Done(self.fs.run, Err(crate::firststart_strings::no_release_body().into())));
-            return Task::none();
-        };
+    fn fs_file(&mut self, confirmed_unchecked: bool) -> Task<Message> {
+        // the offline path never needs the network: the sum comes from beside
+        // the file or the pasted box; without any sum only the confirmed
+        // unchecked choice stages (and the page says so out loud)
         let file = std::path::PathBuf::from(self.fs.file_path.trim());
         let root = self.fs_stage_root.clone();
         let version = self.fs.release.as_ref().map_or_else(|| env!("CARGO_PKG_VERSION").to_string(), |r| r.tag.trim_start_matches('v').to_string());
         let run = self.fs.run;
-        Task::perform(async move { crate::firststart::stage_file(&plan, &file, &root, &version).await.map(|_| ()) }, move |r| Message::FsDone(run, r))
+        let sum = self.fs.file_sum.trim().to_string();
+        let os = std::env::consts::OS.to_string();
+        let arch = std::env::consts::ARCH.to_string();
+        Task::perform(
+            async move { crate::firststart::stage_file_offline(&file, (!sum.is_empty()).then_some(sum.as_str()), confirmed_unchecked, &root, &version, &os, &arch).await.map(|_| ()) },
+            move |r| Message::FsDone(run, r),
+        )
     }
 
     /// A first-start step finished: probe, then swap, then restart the sidecar.

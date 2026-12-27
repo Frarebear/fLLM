@@ -290,6 +290,51 @@ fn a_cancelled_run_deletes_its_part_file_and_writes_no_stage() {
 }
 
 #[test]
+fn the_chosen_file_stages_without_any_network_with_its_own_sha256() {
+    // the offline way with no server at all: the .sha256 file beside the
+    // chosen bundle is the check; build and version come from the archive name
+    let dir = tempfile::tempdir().unwrap();
+    let body = bundle(&[("fllm-rs", b"engine-offline"), ("variant.txt", b"cuda\n")]);
+    let chosen = dir.path().join("fllm-desktop-linux-x86_64-cuda.tar.gz");
+    std::fs::write(&chosen, &body).unwrap();
+    std::fs::write(dir.path().join("fllm-desktop-linux-x86_64-cuda.tar.gz.sha256"), format!("{}  fllm-desktop-linux-x86_64-cuda.tar.gz\n", sha(&body))).unwrap();
+    let root = dir.path().join("stage");
+    let run = rt();
+    let staged = run.block_on(fllm_app::firststart::stage_file_offline(&chosen, None, false, &root, "0.3.0", "linux", "x86_64")).expect("stages offline with its .sha256");
+    assert_eq!(std::fs::read(staged.join("fllm-rs")).unwrap(), b"engine-offline");
+    assert_eq!(fllm_app::selfupdate::Variant::detect(Some(&staged), ""), fllm_app::selfupdate::Variant::Cuda, "the build is read from the archive");
+}
+
+#[test]
+fn the_chosen_file_without_any_sum_stages_only_when_the_user_confirms() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = bundle(&[("fllm-rs", b"engine-unchecked")]);
+    let chosen = dir.path().join("fllm-desktop-linux-x86_64.tar.gz");
+    std::fs::write(&chosen, &body).unwrap();
+    let root = dir.path().join("stage");
+    let run = rt();
+    // no sum anywhere and not confirmed: refused by name, nothing staged
+    let err = run.block_on(fllm_app::firststart::stage_file_offline(&chosen, None, false, &root, "0.3.0", "linux", "x86_64")).unwrap_err();
+    assert!(err.contains("not checked"), "{err}");
+    assert!(!root.join("0.3.0/.complete").exists());
+    // confirmed: stages, and the unchecked origin is part of the result the page says out loud
+    let staged = run.block_on(fllm_app::firststart::stage_file_offline(&chosen, None, true, &root, "0.3.0", "linux", "x86_64")).expect("the confirmed unchecked file stages");
+    assert_eq!(std::fs::read(staged.join("fllm-rs")).unwrap(), b"engine-unchecked");
+}
+
+#[test]
+fn a_pasted_sum_is_checked_like_the_file_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let chosen = dir.path().join("fllm-desktop-windows-x86_64.zip");
+    std::fs::write(&chosen, [0x50, 0x4b, 0x03, 0x04]).unwrap(); // not a real zip: the sum check speaks first
+    let root = dir.path().join("stage");
+    let run = rt();
+    let sum = format!("{}  fllm-desktop-windows-x86_64.zip", sha(&[0x50, 0x4b, 0x03, 0x04]));
+    let err = run.block_on(fllm_app::firststart::stage_file_offline(&chosen, Some(&sum), false, &root, "0.3.0", "windows", "x86_64")).unwrap_err();
+    assert!(err.contains("Zip"), "the pasted sum matched, unpacking speaks next: {err}");
+}
+
+#[test]
 fn a_probe_start_answers_health_and_leaves_no_server() {
     // a stand-in engine: a tiny HTTP server on the port it is started with
     // that answers /health like the real one ({"status":"ok"})

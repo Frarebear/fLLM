@@ -179,7 +179,11 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
             body = body.push(small(t, crate::firststart_strings::file_hint()));
             body = body.push(text(crate::firststart_strings::file_path_label()).size(12).color(t.muted));
             body = body.push(text_input("", &fs.file_path).on_input(|p| fs_msg(E::FilePath(p))).padding([5, 10]).width(Length::Fill));
+            body = body.push(button(text(crate::firststart_strings::choose_file()).size(12)).on_press(Message::FsChooseFile).padding([5, 12]).style(theme::secondary_button(t)));
+            body = body.push(text(crate::firststart_strings::pasted_sum_label()).size(12).color(t.muted));
+            body = body.push(text_input("", &fs.file_sum).on_input(|p| fs_msg(E::FileSum(p))).padding([5, 10]).width(Length::Fill));
             actions = actions.push(primary(t, crate::firststart_strings::continue_app(), fs_msg(E::UseFile)));
+            actions = actions.push(ghost(t, crate::firststart_strings::use_unchecked(), fs_msg(E::UseUncheckedFile)));
             actions = actions.push(ghost(t, crate::firststart_strings::continue_without(), fs_msg(E::ContinueWithout)));
         }
         FsState::Ready => {

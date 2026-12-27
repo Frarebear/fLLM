@@ -300,3 +300,23 @@ pub fn arch_unknown() -> &'static str {
 pub fn amd_no_runtime() -> &'static str {
     "This HIP engine needs the ROCm runtime (libamdhip64), which was not found on this PC. Install ROCm, or use the standard engine through Vulkan."
 }
+
+/// No checksum beside the file and none pasted: the origin was not checked.
+pub fn origin_unchecked() -> &'static str {
+    "No checksum file lies beside this file and none was pasted, so its origin was not checked. Choose the file again and confirm, or paste the checksum from the release page."
+}
+
+/// The button that confirms an unchecked file.
+pub fn use_unchecked() -> &'static str {
+    "Use this file without a checksum check"
+}
+
+/// The label of the pasted-sum box.
+pub fn pasted_sum_label() -> &'static str {
+    "Checksum from the release page (optional):"
+}
+
+/// Opens the file dialog of the chosen-file page.
+pub fn choose_file() -> &'static str {
+    "Choose file ..."
+}

@@ -775,16 +775,69 @@ fn unpack_named(archive: &Path, named: &Path, dest: &Path) -> Result<(), String>
     }
 }
 
-/// Stages a file the user already has (the offline path): the same checks
-/// as a download (checksum against the release, unpack, `.complete`), from
-/// the path the user chose. The file itself is not moved.
+/// What a chosen bundle file is: its build, read from its name against the
+/// bundle names of this system (`selfupdate::asset_name` in reverse), or
+/// `None` when the name is not a desktop bundle of this system.
+pub fn bundle_of_name(name: &str, os: &str, arch: &str) -> Option<selfupdate::Variant> {
+    for v in [selfupdate::Variant::Base, selfupdate::Variant::Cuda, selfupdate::Variant::Amd] {
+        if selfupdate::asset_name(os, arch, v).as_deref() == Some(name) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Stages a file the user already has (the offline path) WITHOUT any network:
+/// the checksum comes from the `.sha256` file beside the chosen bundle, or
+/// from a pasted sum; with neither, the file stages only when the user
+/// confirmed the unchecked origin (`confirmed_unchecked`), and the caller
+/// says that out loud. The build is read from the archive name (and its
+/// `variant.txt` after unpacking must agree). The file itself is not moved,
+/// and it is hashed by streaming, never read whole.
+pub async fn stage_file_offline(file: &Path, pasted_sum: Option<&str>, confirmed_unchecked: bool, root: &Path, version: &str, os: &str, arch: &str) -> Result<PathBuf, String> {
+    let dest = root.join(version);
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let Some(_variant) = bundle_of_name(name, os, arch) else {
+        return Err(crate::firststart_strings::file_wrong_kind().to_string());
+    };
+    // where the wanted sum comes from: beside the file first, then pasted
+    let beside = file.with_file_name(format!("{name}.sha256"));
+    let want: Option<String> = std::fs::read_to_string(&beside).ok().and_then(|t| selfupdate::parse_sum(&t)).or_else(|| pasted_sum.and_then(selfupdate::parse_sum));
+    if want.is_none() && !confirmed_unchecked {
+        return Err(crate::firststart_strings::origin_unchecked().to_string());
+    }
+    let (f, d, w) = (file.to_path_buf(), dest.clone(), want);
+    let check = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        if let Some(want) = &w {
+            let got = hash_file(&f)?;
+            if &got != want {
+                return Err(crate::firststart_strings::wrong_checksum().to_string());
+            }
+        }
+        if d.exists() {
+            std::fs::remove_dir_all(&d).map_err(|e| e.to_string())?;
+        }
+        std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+        selfupdate::unpack(&f, &d)?;
+        std::fs::write(d.join(".complete"), b"").map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Err(e) = check {
+        let _ = std::fs::remove_dir_all(&dest);
+        return Err(e);
+    }
+    Ok(dest)
+}
+
+/// Stages a file the user already has with a plan from the release (the
+/// online variant of the offline path): the checksum comes from the release.
 pub async fn stage_file(plan: &Plan, file: &Path, root: &Path, version: &str) -> Result<PathBuf, String> {
     let dest = root.join(version);
     let want = fetch_sum(plan).await?;
     let (f, d) = (file.to_path_buf(), dest.clone());
     let check = tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let data = std::fs::read(&f).map_err(|e| format!("The file could not be read: {e}"))?;
-        let got = format!("{:x}", Sha256::digest(&data));
+        let got = hash_file(&f)?;
         if got != want {
             return Err(crate::firststart_strings::wrong_checksum().to_string());
         }
@@ -927,6 +980,10 @@ pub enum FsEvent {
     HaveFile,
     /// The file path box changed (the typed path of the choice).
     FilePath(String),
+    /// The pasted-sum box changed.
+    FileSum(String),
+    /// *Use this file without a checksum check* (after the refusal named it).
+    UseUncheckedFile,
     /// *Use this file*.
     UseFile,
     /// *Try again* (offline and error states).
@@ -951,6 +1008,8 @@ pub struct FirstStart {
     pub downloading: Option<selfupdate::Variant>,
     /// The path typed in the file choice (also set by a dialog later).
     pub file_path: String,
+    /// A checksum pasted in the file choice (optional).
+    pub file_sum: String,
     /// The detail of the last error (behind *Details*).
     pub detail: String,
     /// Set when the user chose *Continue without a download*: the page goes.
@@ -973,6 +1032,7 @@ impl Default for FirstStart {
             show_more: false,
             downloading: None,
             file_path: String::new(),
+            file_sum: String::new(),
             detail: String::new(),
             dismissed: false,
             done: false,
@@ -1146,6 +1206,11 @@ impl FirstStart {
                 self.file_path = p;
                 None
             }
+            FsEvent::FileSum(sum) => {
+                self.file_sum = sum;
+                None
+            }
+            FsEvent::UseUncheckedFile => Some("file-unchecked"),
             FsEvent::UseFile => {
                 if self.file_path.trim().is_empty() {
                     self.state = FsState::Failed { message: crate::firststart_strings::file_empty().into(), can_resume: false };
