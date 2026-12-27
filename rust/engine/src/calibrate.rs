@@ -62,7 +62,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub const HELP: &str = "usage: fllm-rs calibrate --model MODEL [--quick|--thorough] [--undo] [--device auto|cpu|BACKEND:N] [--ctx N] [--rounds N] [--report PATH] [-- SERVE_ARGS...]\nMeasure the machine-dependent settings of MODEL with real requests (threads for decoding and for prompts, the prompt piece size, expert slots against KV, speculation depth, KV residency) and store the winners per model file and this hardware. Each setting is confirmed in fresh rounds against the untouched default and the margin comes from the default's own measured spread, so identical candidates store nothing. Serve flags after `--` (for example `-- --threads 1`) are the user's own setup every candidate starts with. At the next start the stored values apply (one log line); --no-calibration on serve/run ignores them, calibrate --undo removes them, and options typed by the user always win. --quick: fewer rounds (about a minute). --thorough: more rounds. A failed or interrupted calibration leaves the previous stored values untouched.";
+pub const HELP: &str = "usage: fllm-rs calibrate --model MODEL [--quick|--thorough] [--undo] [--device auto|cpu|BACKEND:N] [--ctx N] [--rounds N] [--report PATH] [--aa N] [-- SERVE_ARGS...]\nMeasure the machine-dependent settings of MODEL with real requests (threads for decoding and for prompts, the prompt piece size, expert slots against KV, speculation depth, KV residency) and store the winners per model file and this hardware. Each setting is confirmed in fresh rounds against the untouched default and the margin comes from the default's own measured spread, so identical candidates store nothing. `--aa N` runs N identical-arguments confirmations (decode and prompt) and reports how many would have been kept; it stores nothing. Serve flags after `--` (for example `-- --threads 1`) are the user's own setup every candidate starts with. At the next start the stored values apply (one log line); --no-calibration on serve/run ignores them, calibrate --undo removes them, and options typed by the user always win. --quick: 3 sweep rounds and 3 confirmation rounds (about a minute). --thorough: 7 rounds. A failed or interrupted calibration leaves the previous stored values untouched.";
 
 /// Version of the stored calibration layout.
 pub const FORMAT: u64 = 3;
@@ -736,6 +736,14 @@ pub trait EngineFarm {
     /// (no restart, no warm-up beyond the start's own). `Err` fails that round.
     fn measure_one(&mut self, args: &[String], kind: KnobKind, profile: Profile, signal: &AtomicBool) -> Result<Measurement, String>;
 
+    /// Like `measure_one`, but on the `slot`-th distinct server for these exact
+    /// arguments (0 = the usual one). The A/A battery runs two servers with
+    /// identical arguments on slots 0 and 1, so both sides are real processes
+    /// that differ in nothing but their port. The default ignores the slot.
+    fn measure_one_on(&mut self, args: &[String], _slot: usize, kind: KnobKind, profile: Profile, signal: &AtomicBool) -> Result<Measurement, String> {
+        self.measure_one(args, kind, profile, signal)
+    }
+
     /// Stop every server this farm holds (between knobs, on failure, at the end).
     fn stop_all(&mut self) {}
 }
@@ -1334,8 +1342,10 @@ pub struct ServeFarm {
     pub model: String,
     pub device: String,
     pub ctx: Option<usize>,
-    /// Running servers by their full argument vector (the candidate identity).
-    servers: std::collections::HashMap<Vec<String>, FarmServer>,
+    /// Running servers by (full argument vector, slot): slot 0 is the usual
+    /// candidate server; slot 1 exists only for the A/A battery (identical
+    /// arguments, second process).
+    servers: std::collections::HashMap<(Vec<String>, usize), FarmServer>,
     /// How many servers may stay alive together (2 with enough free memory, else 1).
     max_alive: usize,
     /// The live defaults the last server answered.
@@ -1379,11 +1389,11 @@ impl ServeFarm {
     /// return its base URL and client. The server is the user's setup plus `args`
     /// (the accumulated winners and the knob's flag). When a third server would
     /// exceed the memory rule, the least recently used one stops first.
-    fn ensure(&mut self, args: &[String], signal: &AtomicBool) -> Result<(String, reqwest::blocking::Client, String), String> {
+    fn ensure_on(&mut self, args: &[String], slot: usize, signal: &AtomicBool) -> Result<(String, reqwest::blocking::Client, String), String> {
         if signal.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
-        if let Some(server) = self.servers.get_mut(args) {
+        if let Some(server) = self.servers.get_mut(&(args.to_vec(), slot)) {
             self.counter += 1;
             server.last_used = self.counter;
             return Ok((server.base.clone(), server.client.clone(), server.served_id.clone()));
@@ -1467,13 +1477,18 @@ impl ServeFarm {
         self.counter += 1;
         let last_used = self.counter;
         let server = FarmServer { child, base: base.clone(), client: client.clone(), served_id: served_id.clone(), last_used };
-        self.servers.insert(args.to_vec(), server);
+        self.servers.insert((args.to_vec(), slot), server);
         Ok((base, client, served_id))
     }
 
     /// Stop the server for `args` (if it is running).
     fn stop_one(&mut self, args: &[String]) {
-        if let Some(mut server) = self.servers.remove(args) {
+        self.stop_one_on(args, 0);
+    }
+
+    /// Stop the `slot`-th server for `args` (if it is running).
+    fn stop_one_on(&mut self, args: &[String], slot: usize) {
+        if let Some(mut server) = self.servers.remove(&(args.to_vec(), slot)) {
             let _ = server.child.kill();
             let _ = server.child.wait();
         }
@@ -1713,14 +1728,18 @@ impl EngineFarm for ServeFarm {
     }
 
     fn measure_one(&mut self, args: &[String], kind: KnobKind, profile: Profile, signal: &AtomicBool) -> Result<Measurement, String> {
-        let (base, client, served_id) = self.ensure(args, signal)?;
+        self.measure_one_on(args, 0, kind, profile, signal)
+    }
+
+    fn measure_one_on(&mut self, args: &[String], slot: usize, kind: KnobKind, profile: Profile, signal: &AtomicBool) -> Result<Measurement, String> {
+        let (base, client, served_id) = self.ensure_on(args, slot, signal)?;
         if self.live.max_batched_tokens.is_none() && self.live.threads.is_none() {
             self.read_live(&base, &client);
         }
         match self.measure_once(&base, &client, &served_id, kind, profile, signal) {
             Ok(measurement) => Ok(measurement),
             Err(reason) => {
-                self.stop_one(args);
+                self.stop_one_on(args, slot);
                 Err(reason)
             }
         }
@@ -1740,7 +1759,53 @@ impl Drop for ServeFarm {
     }
 }
 
-/// `fllm-rs calibrate` (and its `--undo`): parse, sweep, store, report.
+/// A real A/A confirmation battery (`calibrate --aa N`, never stores): N times,
+/// two servers with **identical arguments** (farm slots 0 and 1 — same flags,
+/// different ports) are measured in alternating rounds (decode and prompt), and
+/// the usual confirmation decision (`decide_confirmed` on side A against side B)
+/// is applied. On truly identical servers nothing may be kept; the count of
+/// keeps is the false-store rate of the decision at the current profile.
+/// Returns (kept_decode, total, kept_prompt, total).
+pub fn aa_battery(
+    farm: &mut dyn EngineFarm,
+    args: &[String],
+    profile: Profile,
+    count: usize,
+    signal: &AtomicBool,
+    say: &mut dyn FnMut(&str),
+) -> Result<(usize, usize, usize, usize), String> {
+    let rounds = profile.confirm_rounds();
+    let (mut kept_decode, mut kept_prompt) = (0usize, 0usize);
+    for i in 0..count {
+        if signal.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        for (kind, kept) in [(KnobKind::Decode, &mut kept_decode), (KnobKind::Prefill, &mut kept_prompt)] {
+            let mut side_a: Vec<f64> = Vec::new();
+            let mut side_b: Vec<f64> = Vec::new();
+            for round in 0..rounds {
+                // Alternating A B / B A, one measurement per side per round.
+                let order: [(usize, &mut Vec<f64>); 2] = if round % 2 == 0 {
+                    [(0, &mut side_a), (1, &mut side_b)]
+                } else {
+                    [(1, &mut side_b), (0, &mut side_a)]
+                };
+                for (slot, rates) in order {
+                    let measurement = farm.measure_one_on(args, slot, kind, profile, signal)?;
+                    rates.push(measurement.rate());
+                }
+            }
+            let fresh = BTreeMap::from([("a".to_string(), side_a), ("b".to_string(), side_b)]);
+            let (kept_value, _) = decide_confirmed(&fresh, "b", "a");
+            if kept_value == "a" {
+                *kept += 1;
+            }
+            say(&format!("  aa {}/{} {:?}: kept={}", i + 1, count, kind, kept_value == "a"));
+        }
+    }
+    farm.stop_all();
+    Ok((kept_decode, count, kept_prompt, count))
+}
 /// Everything after a bare `--` is the user's own serve setup (for example
 /// `-- --threads 1` measures against that unusual start, and a better value
 /// confirms against it): those flags ride along in every candidate's server,
@@ -1754,6 +1819,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let mut ctx: Option<usize> = None;
     let mut report_path: Option<PathBuf> = None;
     let mut user_args: Vec<String> = Vec::new();
+    let mut aa_count: Option<usize> = None;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -1783,6 +1849,10 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             "--report" => {
                 i += 1;
                 report_path = Some(PathBuf::from(args.get(i).cloned().ok_or("--report needs a path")?));
+            }
+            "--aa" => {
+                i += 1;
+                aa_count = Some(args.get(i).cloned().ok_or("--aa needs a count")?.parse().map_err(|_| "--aa needs a count")?);
             }
             "--" => {
                 user_args.extend_from_slice(&args[i + 1..]);
@@ -1835,7 +1905,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     // the *default* its candidates are measured against — and `args_for` replaces
     // it per candidate, so the sweep still compares real alternatives.
     let mut base_args: Vec<String> = vec!["--no-calibration".into()];
-    base_args.extend(user_args);
+    base_args.extend(user_args.clone());
     let (decode_threads, prefill_threads) = default_threads();
     // Whether the model has routed experts (the slot knob) and whether its layers all
     // qualify for a KV window (the residency knob): read from the file header cheaply.
@@ -1843,10 +1913,25 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let signal = AtomicBool::new(false);
     install_cancel_signal(&signal);
     let mut farm = ServeFarm::new(model.clone(), device, ctx);
+    // A/A battery: identical arguments on both sides, nothing stored. This is
+    // the real-server false-store measurement of the confirmation decision.
+    if let Some(count) = aa_count {
+        let mut say = |line: &str| println!("{line}");
+        let base: Vec<String> = {
+            let mut b = vec!["--no-calibration".to_string()];
+            b.extend(user_args.iter().cloned());
+            b
+        };
+        let (kept_decode, total_decode, kept_prompt, total_prompt) = aa_battery(&mut farm, &base, profile, count, &signal, &mut say)?;
+        println!(
+            "A/A battery: decode would have kept {kept_decode} of {total_decode}, prompt would have kept {kept_prompt} of {total_prompt} (nothing stored)."
+        );
+        return Ok(0);
+    }
     // Ask a running server what it really chose (threads, piece size, speculation
     // setup, device) before any candidate exists: one probe start with no knob
     // flags. A failed probe leaves the typed fallbacks in `candidates_for`.
-    let live = match farm.ensure(&base_args, &signal) {
+    let live = match farm.ensure_on(&base_args, 0, &signal) {
         Ok((base, client, _served)) => {
             farm.read_live(&base, &client);
             farm.stop_all();
