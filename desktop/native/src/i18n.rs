@@ -166,6 +166,10 @@ pub fn current() -> &'static str {
     *CURRENT.read().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Serializes the tests that switch the process language (the suite runs side by side in one process,
+/// so a test that reads the language takes this lock too, not only those that set it).
+pub static LANG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Sets the language `tr` answers in. Unknown codes are ignored (English stays).
 pub fn set_language(code: &str) {
     if let Some(l) = LANGUAGES.iter().find(|l| **l == code) {

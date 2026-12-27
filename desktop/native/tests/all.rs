@@ -3,6 +3,8 @@
 //!
 //! Three files stay programs of their own (`[[test]]` in Cargo.toml): they set `FLLM_EXPORT_DIR`, which belongs to the whole process.
 
+#[path = "i18n.rs"]
+mod i18n;
 #[path = "actions.rs"]
 mod actions;
 #[path = "amdnpu_fixtures.rs"]
