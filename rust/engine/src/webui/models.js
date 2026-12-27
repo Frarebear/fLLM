@@ -605,7 +605,7 @@
       try {
         const d = await (await apiFetch('/api/studio/hf-account')).json();
         $('hfAccountText').textContent = d.signed_in
-          ? `Signed in as ${d.name}${d.source === 'environment' ? ' (token from the environment)' : ''}.`
+          ? tr('Signed in as {0}{1}.', d.name, d.source === 'environment' ? tr(' (token from the environment)') : '')
           : (d.error ? `The saved token does not work: ${d.error}` : 'Not signed in. Public models need no account.');
         $('btnHfSignOut').style.display = d.signed_in && d.source === 'saved' ? '' : 'none';
       } catch { $('hfAccountText').textContent = tr("The account could not be checked."); }

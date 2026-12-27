@@ -470,46 +470,46 @@
       <section class="surface-view" id="surface-code">
         <header class="header-page">
           <div class="header-left">
-            <button class="btn-icon" id="btnExpandSidebarCode" style="display:none;" title="Open sidebar" data-i18n-title="Open sidebar">
+            <button class="btn-icon" id="btnExpandSidebarCode" style="display:none;" title="Open sidebar">
               <svg viewBox="0 0 24 24" class="icon"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
             </button>
-            <button class="model-pill" id="btnWorkspace" title="Choose the workspace folder" data-i18n-title="Choose the workspace folder">
+            <button class="model-pill" id="btnWorkspace" title="Choose the workspace folder">
               <svg viewBox="0 0 24 24" class="icon icon-sm" style="color:var(--primary);"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
-              <span id="wsName" data-i18n="Choose folder">Choose folder</span>
+              <span id="wsName">Choose folder</span>
               <span class="quant-chip" id="wsBranch" style="display:none;"></span>
             </button>
-            <div class="seg" id="agentSeg" role="group" aria-label="Which agent works" data-i18n-aria-label="Which agent works">
-              <button data-agent="build" class="active" title="Build: reads, changes files and runs commands (Alt+B switches)" data-i18n="Build" data-i18n-title="Build: reads, changes files and runs commands (Alt+B switches)">Build</button>
-              <button data-agent="plan" title="Plan: reads only and writes a plan, changes nothing (Alt+B switches)" data-i18n="Plan" data-i18n-title="Plan: reads only and writes a plan, changes nothing (Alt+B switches)">Plan</button>
+            <div class="seg" id="agentSeg" role="group" aria-label="Which agent works">
+              <button data-agent="build" class="active" title="Build: reads, changes files and runs commands (Alt+B switches)">Build</button>
+              <button data-agent="plan" title="Plan: reads only and writes a plan, changes nothing (Alt+B switches)">Plan</button>
             </div>
-            <div class="seg" id="permSeg" role="group" aria-label="What the build agent may do on its own" data-i18n-aria-label="What the build agent may do on its own">
-              <button data-perm="ask" class="active" title="Ask before every change and every command" data-i18n="Ask" data-i18n-title="Ask before every change and every command">Ask</button>
-              <button data-perm="edit" title="Allow file changes, ask before commands" data-i18n="Auto-edit" data-i18n-title="Allow file changes, ask before commands">Auto-edit</button>
+            <div class="seg" id="permSeg" role="group" aria-label="What the build agent may do on its own">
+              <button data-perm="ask" class="active" title="Ask before every change and every command">Ask</button>
+              <button data-perm="edit" title="Allow file changes, ask before commands">Auto-edit</button>
             </div>
             <div class="code-model-wrap">
-              <button class="model-pill" id="btnCodeModel" title="Model used by the agent" data-i18n-title="Model used by the agent">
-                <span id="codeModelLabel" data-i18n="Model">Model</span>
+              <button class="model-pill" id="btnCodeModel" title="Model used by the agent">
+                <span id="codeModelLabel">Model</span>
               </button>
               <div class="popover-panel code-model-menu" id="codeModelMenu"></div>
             </div>
           </div>
           <div class="header-right">
-            <div class="header-trace" id="codeTrace" title="Generated tokens per second" aria-hidden="true" data-i18n-title="Generated tokens per second">
+            <div class="header-trace" id="codeTrace" title="Generated tokens per second" aria-hidden="true">
               <svg viewBox="0 0 600 64" preserveAspectRatio="none"><polyline id="codeTraceLine" points="0,63 600,63"></polyline></svg>
               <span class="tabular" id="codeTps">0</span>
             </div>
-            <div class="ctx-meter" id="codeCtxMeter" title="How full the context of this session is" data-i18n-title="How full the context of this session is">
+            <div class="ctx-meter" id="codeCtxMeter" title="How full the context of this session is">
               <span class="ctx-bar"><i id="codeCtxFill"></i></span>
               <span class="tabular" id="codeCtxText">0 / 4096</span>
             </div>
-            <button class="btn-icon" id="btnCodeBrowser" title="Browser: watch and use the page the agent works with" aria-pressed="false" data-i18n-title="Browser: watch and use the page the agent works with">
+            <button class="btn-icon" id="btnCodeBrowser" title="Browser: watch and use the page the agent works with" aria-pressed="false">
               <svg viewBox="0 0 24 24" class="icon"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg>
               <span class="br-live" id="brLiveDot" hidden></span>
             </button>
-            <button class="btn-icon" id="btnCodeUndo" title="Undo the last file change" data-i18n-title="Undo the last file change">
+            <button class="btn-icon" id="btnCodeUndo" title="Undo the last file change">
               <svg viewBox="0 0 24 24" class="icon"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
             </button>
-            <button class="btn-icon" id="btnCodeNew" title="New session" data-i18n-title="New session">
+            <button class="btn-icon" id="btnCodeNew" title="New session">
               <svg viewBox="0 0 24 24" class="icon"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
             </button>
           </div>
@@ -523,21 +523,21 @@
               <div class="code-input-box">
                 <div class="mention-pop" id="mentionPop"></div>
                 <div class="code-attachments" id="codeAttachments" style="display:none;"></div>
-                <textarea id="codeTextarea" rows="1" placeholder="Describe the task. @ adds a file, / shows commands, ! runs a shell command." data-i18n-placeholder="Describe the task. @ adds a file, / shows commands, ! runs a shell command."></textarea>
+                <textarea id="codeTextarea" rows="1" placeholder="Describe the task. @ adds a file, / shows commands, ! runs a shell command."></textarea>
                 <div class="code-input-bar">
                   <input type="file" id="codeImageInput" multiple accept="image/*" style="display:none;">
-                  <button class="btn-icon btn-icon-xs" id="btnCodeAttach" title="Attach a picture (or paste it). Needs a model that can see." data-i18n-title="Attach a picture (or paste it). Needs a model that can see.">
+                  <button class="btn-icon btn-icon-xs" id="btnCodeAttach" title="Attach a picture (or paste it). Needs a model that can see.">
                     <svg viewBox="0 0 24 24" class="icon"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>
                   </button>
-                  <span class="code-hint" id="codeHint" data-i18n="Enter sends, Shift+Enter adds a new line">Enter sends, Shift+Enter adds a new line</span>
-                  <button class="send-circle-btn" id="btnCodeSend" title="Send (Enter)" data-i18n-title="Send (Enter)">
+                  <span class="code-hint" id="codeHint">Enter sends, Shift+Enter adds a new line</span>
+                  <button class="send-circle-btn" id="btnCodeSend" title="Send (Enter)">
                     <svg viewBox="0 0 24 24" class="icon icon-sm"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
                   </button>
                 </div>
               </div>
             </div>
           </div>
-          <aside class="code-browser" id="codeBrowser" hidden aria-label="Browser" data-i18n-aria-label="Browser"></aside>
+          <aside class="code-browser" id="codeBrowser" hidden aria-label="Browser"></aside>
           <aside class="code-side" id="codeSide"></aside>
         </div>
       </section>

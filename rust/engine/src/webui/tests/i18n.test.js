@@ -191,7 +191,7 @@ test('no multiword entry equals English unless allow-listed with a reason (point
     'API keys', 'APNG (browser playback)', 'Arena', 'BF16', 'ChatML (messages)', 'Alpaca (instruction/output)',
     'Claude Code CLI', 'Anthropic', 'D-Flash (GPU speculative drafter)', 'D-Spine (block-parallel draft spine)',
     'F32', 'Q4_K', 'Q8_0', 'fLLM Studio', 'Ollama', 'OpenAI Python', 'OpenAI TypeScript', 'OpenAI-compatible',
-    'Side A', 'Side B', 'Tie', 'Top K', 'Top P', 'Min P', 'Top-k', 'Top-p', 'Typical P',
+    'Side A', 'Side B', 'Tie', 'Top K', 'Top P', 'Min P', 'Top-k', 'Top-p', 'Typical P', 'ShareGPT (conversations)',
     // endpoint and format labels: the same wire text in every language
     'Format (apng / avi)', 'Format (chatml | alpaca | sharegpt)', 'Quant (auto/q4_k/q8_0/bf16/f32)',
     'Mirostat (0/1/2)', 'Authorization=Bearer ${MY_TOKEN}', 'GET /props (llama.cpp Server Properties)',

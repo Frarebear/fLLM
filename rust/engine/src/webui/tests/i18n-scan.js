@@ -104,7 +104,8 @@ function decodeEntities(s) {
 function usedKeys() {
   const used = new Set();
   const html = fs.readFileSync(path.join(webui, 'shell.html'), 'utf8');
-  for (const m of html.matchAll(/data-i18n(?:-[a-z]+)?="([^"]*)"/g)) {
+  // (-aria-label needs two suffix segments; the old (?:-[a-z]+)? matched only -aria and stopped there)
+  for (const m of html.matchAll(/data-i18n(?:-[a-z]+)*="([^"]*)"/g)) {
     const k = decodeEntities(m[1]);
     if (!CODEISH.has(k)) used.add(k);
   }
@@ -117,7 +118,8 @@ function usedKeys() {
   }
   for (const file of listDir(nativeSrc, '.rs')) {
     const base = path.basename(file);
-    if (REMOVED_SOON_NATIVE.includes(base) || PENDING_NATIVE.includes(base) || base === 'i18n.rs') continue;
+    const relRs = path.relative(nativeSrc, file).split(path.sep).join('/');
+    if (relRs.startsWith('code/') || REMOVED_SOON_NATIVE.includes(base) || PENDING_NATIVE.includes(base) || base === 'i18n.rs') continue;
     const src = fs.readFileSync(file, 'utf8');
     for (const m of src.matchAll(/\btr(?:_plural)?\s*\("((?:[^"\\]|\\.)*)"/g)) used.add(JSON.parse(`"${m[1]}"`));
     for (const m of src.matchAll(/\btext_in\([^,]+,\s*"((?:[^"\\]|\\.)*)"/g)) used.add(JSON.parse(`"${m[1]}"`));

@@ -2262,7 +2262,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
         let fits = e.variants.iter().find(|v| v.quant == quant).map_or(e.fits, |v| v.fits);
         let mut facts = format!("{} · {} · {} tokens of context", if e.parameters_b > 0.0 { format!("{:.1}B", e.parameters_b) } else { "?".into() }, size(bytes), crate::app::group(e.context));
         if e.vision {
-            facts.push_str(" · sees images");
+            facts.push_str(&crate::i18n::tr(" · sees images", &[]));
         }
         facts.push_str(if fits { " · fits in memory" } else { " · too big for this computer" });
         let mut chips = row![].spacing(4);

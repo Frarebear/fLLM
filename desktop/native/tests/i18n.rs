@@ -1,6 +1,7 @@
 //! The catalogue of the native app: every language carries every English key, no entry is empty, the
 //! placeholders match, and the plurals of Russian and Hebrew carry their special forms. The same files
 //! the Studio embeds (`rust/engine/src/webui/i18n/*.json`) are parsed here, so both interfaces share one text.
+//! Every catalogue key is used by the code or the page, and every used key exists (point 2).
 
 use fllm_app::i18n::{catalogue, english, is_rtl, plural_category, Entry, LANGUAGES};
 use std::collections::BTreeSet;
@@ -121,8 +122,8 @@ fn the_lookup_falls_back_and_fills() {
     assert_eq!(tr("Cancel", &[]), "Abbrechen");
     assert_eq!(tr("No such key anywhere", &[]), "No such key anywhere");
     set_language("ru");
-    assert_eq!(tr_plural("files.count", 5, &[]), "5 файлов");
-    assert_eq!(tr_plural("files.count", 2, &[]), "2 файла");
+    assert_eq!(tr_plural("chats.count", 5, &[]), "5 чатов");
+    assert_eq!(tr_plural("chats.count", 2, &[]), "2 чата");
     set_language("en");
     assert_eq!(plural_category("ru", 21), "one");
 }
@@ -148,4 +149,99 @@ fn the_tests_run_in_english() {
     set_language("en");
     assert_eq!(current(), "en");
     let _ = system_language();
+}
+
+#[test]
+fn every_key_is_used_and_every_used_key_exists() {
+    // The used set is computed the same way as in the web test (i18n-scan.js usedKeys()):
+    // shell data-i18n attributes, Studio tr()/trPlural() calls, native tr()/tr_plural()/text_in() calls.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    fn walk_files(dir: &std::path::Path, ext: &str, sink: &mut Vec<std::path::PathBuf>) {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() { walk_files(&p, ext, sink); }
+                else if p.extension().map(|x| x == ext).unwrap_or(false) { sink.push(p); }
+            }
+        }
+    };
+    let decode = |s: &str| s.replace("&amp;", "&").replace("&gt;", ">").replace("&lt;", "<").replace("&quot;", "\"").replace("&#39;", "'");
+    let shell_raw = std::fs::read_to_string(root.join("rust/engine/src/webui/shell.html")).unwrap();
+    // the removed coding surface is out of scope, exactly as in i18n-scan.js
+    let shell = match (shell_raw.find("surface-code"), shell_raw.find("</section>")) {
+        (Some(a), Some(b)) if b > a => format!("{}{}", &shell_raw[..a], &shell_raw[b..]),
+        _ => shell_raw,
+    };
+    for cap in shell.split("data-i18n").skip(1) {
+        if let Some(start) = cap.find('"') {
+            if let Some(end) = cap[start + 1..].find('"') {
+                let k = decode(&cap[start + 1..start + 1 + end]);
+                if !k.is_empty() { used.insert(k); }
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk_files(&root.join("rust/engine/src/webui"), "js", &mut files);
+    walk_files(&root.join("desktop/native/src"), "rs", &mut files);
+    let skip_web = ["code.js", "codeprompts.js", "agents.js", "hooks.js", "learn.js", "browser.js", "computer.js", "i18n.js"];
+    let skip_rs = ["code.rs", "learn.rs", "learncards.rs", "browser.rs", "browsercards.rs", "computer.rs", "subagents.rs", "agents.rs", "hooks.rs", "review.rs", "autoapprove.rs", "loopguard.rs", "specs.rs", "jobs.rs", "plugins.rs", "commands.rs", "skills.rs", "toolcard.rs", "mcp.rs", "i18n.rs"];
+    for f in &files {
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        let rel = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().replace('\\', "/");
+        // removed-soon trees (code/, pending shared files) are not scanned, mirroring i18n-scan.js
+        if rel.starts_with("desktop/native/src/code/") || rel.contains("/code/") || skip_web.contains(&name.as_str()) || skip_rs.contains(&name.as_str()) { continue; }
+        let src = std::fs::read_to_string(f).unwrap_or_default();
+        for pat in ["tr(\"", "trPlural(\"", "tr_plural(\""] {
+            let mut rest = src.as_str();
+            while let Some(i) = rest.find(pat) {
+                let tail = &rest[i + pat.len()..];
+                // keys are short English UI texts: skip escapes that start a non-key literal
+                // (newline joins, separators) — the catalogue is the authority, garbage here
+                // would only be "missing" noise.
+                if tail.starts_with("\\n") || tail.starts_with(" |") || tail.starts_with(" It") {
+                    rest = &rest[i + pat.len()..];
+                    continue;
+                }
+                let mut key = String::new();
+                let mut chars = tail.chars();
+                while let Some(c) = chars.next() {
+                    if c == '\\' {
+                        match chars.next() {
+                            Some('n') => key.push('\n'),
+                            Some('"') => key.push('"'),
+                            Some(other) => { key.push(other); }
+                            None => {}
+                        }
+                    } else if c == '"' {
+                        break;
+                    } else {
+                        key.push(c);
+                    }
+                }
+                if key.len() >= 2 && key.chars().any(|c| c.is_alphabetic()) { used.insert(key); }
+                rest = &rest[i + pat.len()..];
+            }
+        }
+        let mut rest = src.as_str();
+        while let Some(i) = rest.find("text_in(") {
+            let tail = &rest[i..];
+            if let Some(q) = tail.find('"') {
+                if let Some(j) = tail[q + 1..].find('"') { used.insert(tail[q + 1..q + 1 + j].to_string()); }
+            }
+            rest = &rest[i + 8..];
+        }
+    }
+    used.insert("catalogue.help".to_string());
+    // code-ish literals and sentence fragments that only continue a template (leading space/dot)
+    // are not catalogue keys; the JS scan applies the same CODEISH list.
+    used.retain(|k| {
+        let codeish = ["${NAME}", ".gguf", ".jsonl", ".safetensors", "/metrics", ".fllm/memory.md", "0 selected", "0/8 busy", "A", "CPU", "Down", "Enter", "Esc", "F32"];
+        !codeish.contains(&k.as_str())
+    });
+    let have: BTreeSet<&String> = english().keys().collect();
+    let unused: Vec<&String> = have.iter().copied().filter(|k| !used.contains(*k)).collect();
+    let missing: Vec<&String> = used.iter().filter(|k| !have.iter().any(|h| *h == *k)).collect();
+    assert!(unused.is_empty(), "unused catalogue keys: {:?}", unused.iter().take(5).collect::<Vec<_>>());
+    assert!(missing.is_empty(), "used keys missing from catalogue: {:?}", missing.iter().take(5).collect::<Vec<_>>());
 }

@@ -71,7 +71,7 @@ impl Engine {
             out.push_str(&format!(" · {}", self.url));
         }
         if !self.key.is_empty() {
-            out.push_str(" · key set");
+            out.push_str(&crate::i18n::tr(" · key set", &[]));
         }
         out
     }
