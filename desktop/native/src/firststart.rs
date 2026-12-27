@@ -813,12 +813,7 @@ fn unpack_named(archive: &Path, named: &Path, dest: &Path) -> Result<(), String>
 /// bundle names of this system (`selfupdate::asset_name` in reverse), or
 /// `None` when the name is not a desktop bundle of this system.
 pub fn bundle_of_name(name: &str, os: &str, arch: &str) -> Option<selfupdate::Variant> {
-    for v in [selfupdate::Variant::Base, selfupdate::Variant::Cuda, selfupdate::Variant::Amd] {
-        if selfupdate::asset_name(os, arch, v).as_deref() == Some(name) {
-            return Some(v);
-        }
-    }
-    None
+    [selfupdate::Variant::Base, selfupdate::Variant::Cuda, selfupdate::Variant::Amd].into_iter().find(|v| selfupdate::asset_name(os, arch, *v).as_deref() == Some(name))
 }
 
 /// Stages a file the user already has (the offline path) WITHOUT any network:
@@ -948,9 +943,9 @@ pub async fn probe_expect(binary: &Path, log: &Path, variant: selfupdate::Varian
                     }
                     // one small computation on the wanted device
                     let computed = gpu_check_ok(&client, &url, want_backend).await;
-                    if want_backend.is_some() && !computed {
+                    if let (Some(want), false) = (want_backend, computed) {
                         drop(sidecar);
-                        return Err(crate::firststart_strings::probe_no_compute(want_backend.unwrap()).to_string());
+                        return Err(crate::firststart_strings::probe_no_compute(want).to_string());
                     }
                     drop(sidecar);
                     return Ok(ProbeAnswer { url, compiled, devices, computed });

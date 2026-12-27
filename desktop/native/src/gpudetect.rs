@@ -580,7 +580,7 @@ pub fn hip_runtime_present_linux() -> bool {
         return true;
     }
     // the loader cache knows it even outside the paths above
-    std::process::Command::new("ldconfig").arg("-p").output().map_or(false, |o| String::from_utf8_lossy(&o.stdout).contains("libamdhip64"))
+    std::process::Command::new("ldconfig").arg("-p").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("libamdhip64"))
 }
 
 /// The AMD shader target of a Windows PCI device id, from the table below
