@@ -2614,7 +2614,7 @@ impl App {
                     None => self.store.assistants.push(draft.clone()),
                 }
                 self.asst_edit = None;
-                self.toast = Some(format!("Assistant \"{}\" saved", draft.name));
+                self.toast = Some(crate::i18n::tr("Assistant \"{0}\" saved", &[draft.name.to_string()]));
                 self.save();
                 if was_new || was_active {
                     return self.apply_assistant(&draft.id, true);
@@ -2647,8 +2647,8 @@ impl App {
                 let body = assistants::export_json(&a);
                 let path = chatlist::export_dir().join(format!("{}.assistant.json", chatlist::file_stem(&a.name)));
                 self.toast = Some(match std::fs::write(&path, body) {
-                    Ok(()) => format!("Saved to {}", path.display()),
-                    Err(e) => format!("The assistant could not be saved to {}: {e}", path.display()),
+                    Ok(()) => crate::i18n::tr("Saved to {0}", &[path.display().to_string()]),
+                    Err(e) => crate::i18n::tr("The assistant could not be saved to {0}: {1}", &[path.display().to_string(), e.to_string()]),
                 });
                 Task::none()
             }
@@ -2662,7 +2662,7 @@ impl App {
                             // a file that is not UTF-8 text cannot be an exported assistant
                             Ok((path, None)) => {
                                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path.as_str()).to_string();
-                                Err(format!("{name} is not a text file."))
+                                Err(crate::i18n::tr("{0} is not a text file.", &[name.to_string()]))
                             }
                             Err(e) => Err(e),
                         }
@@ -2674,7 +2674,7 @@ impl App {
                 let parsed = result.and_then(|text| assistants::parse_import(&text, assistants::new_id));
                 match parsed {
                     Ok(a) => {
-                        self.toast = Some(format!("Assistant \"{}\" imported", a.name));
+                        self.toast = Some(crate::i18n::tr("Assistant \"{0}\" imported", &[a.name.to_string()]));
                         self.store.assistants.push(a);
                         self.save();
                     }
@@ -2786,7 +2786,7 @@ impl App {
                 let id = store::uid("prj");
                 self.store.projects.push(store::Project {
                     id: id.clone(),
-                    name: name.clone(),
+                    name: name.to_string(),
                     instructions: String::new(),
                     docs: Vec::new(),
                     created: now,
@@ -2912,18 +2912,18 @@ impl App {
                         let name = path.rsplit(['/', '\\']).next().unwrap_or(path.as_str()).to_string();
                         let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
                         if ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico", "tiff"].contains(&ext.as_str()) {
-                            self.toast = Some(format!("{name}: images cannot be searched. Add text, PDF or Office files."));
+                            self.toast = Some(crate::i18n::tr("{0}: images cannot be searched. Add text, PDF or Office files.", &[name.to_string()]));
                         } else if let Some(text) = text {
                             self.store_doc(&name, text, None);
                         } else {
                             // the window reads the file itself and lets the server do the rest
                             match std::fs::read(&path) {
-                                Err(e) => self.toast = Some(format!("The file could not be read: {e}")),
+                                Err(e) => self.toast = Some(crate::i18n::tr("The file could not be read: {0}", &[e.to_string()])),
                                 Ok(bytes) => {
                                     if bytes.len() as u64 > rag::MAX_TEXT_ATTACHMENT {
-                                        self.toast = Some(format!("{name} is too large (more than 20.0 MB)."));
+                                        self.toast = Some(crate::i18n::tr("{0} is too large (more than {1}).", &[name.to_string(), "20.0 MB".to_string()]));
                                     } else if ["pdf", "docx", "xlsx", "epub", "html", "htm", "xhtml"].contains(&ext.as_str()) {
-                                        self.toast = Some(format!("Reading {name}..."));
+                                        self.toast = Some(crate::i18n::tr("Reading {0}...", &[name.to_string()]));
                                         let base = self.base.clone();
                                         return Task::perform(
                                             async move {
@@ -2933,7 +2933,7 @@ impl App {
                                             Message::PrjExtracted,
                                         );
                                     } else {
-                                        self.toast = Some(format!("{name} is not a text file."));
+                                        self.toast = Some(crate::i18n::tr("{0} is not a text file.", &[name.to_string()]));
                                     }
                                 }
                             }
@@ -3203,7 +3203,7 @@ impl App {
                 self.store.prefs.session_sent = done;
                 self.save();
                 self.refresh_past_info();
-                self.toast = Some(format!("{n} sessions copied"));
+                self.toast = Some(crate::i18n::tr_plural("chats.count", n as i64, &[]));
                 Task::none()
             }
             Message::PastClearAsk => {
@@ -3262,7 +3262,7 @@ impl App {
                         match std::process::Command::new(install.join(&name)).env("FLLM_ROLLBACK", "1").spawn() {
                             Ok(_) => iced::exit(),
                             Err(e) => {
-                                self.dk.update = crate::updates::State::Failed(format!("The previous version is back, but the app could not be started again: {e}. Start it by hand."));
+                                self.dk.update = crate::updates::State::Failed(crate::i18n::tr("The previous version is back, but the app could not be started again: {0}. Start it by hand.", &[e.to_string()]));
                                 Task::none()
                             }
                         }
@@ -3424,9 +3424,9 @@ impl App {
             // the prompt library of the settings
             Message::PromptAdd => {
                 if self.store.prefs.saved_prompts.len() >= promptlib::limits::PROMPTS {
-                    self.toast = Some(format!("The library holds at most {} prompts.", promptlib::limits::PROMPTS));
+                    self.toast = Some(crate::i18n::tr("The library holds at most {0} prompts.", &[promptlib::limits::PROMPTS.to_string()]));
                 } else {
-                    let title = format!("Prompt {}", self.store.prefs.saved_prompts.len() + 1);
+                    let title = crate::i18n::tr("Prompt {0}", &[(self.store.prefs.saved_prompts.len() + 1).to_string()]);
                     let id = store::uid("pr");
                     self.store.prefs.saved_prompts.push(promptlib::SavedPrompt {
                         id: id.clone(),
@@ -3670,7 +3670,7 @@ impl App {
                 let path = chatlist::export_dir().join(&name);
                 match std::fs::write(&path, svg.as_bytes()) {
                     Ok(()) => self.toast = Some("Saved to your downloads.".into()),
-                    Err(e) => self.toast = Some(format!("The picture could not be saved: {e}")),
+                    Err(e) => self.toast = Some(crate::i18n::tr("The picture could not be saved: {0}", &[e.to_string()])),
                 }
                 Task::none()
             }
@@ -4103,7 +4103,7 @@ impl App {
                             report.auto_choice.as_str(),
                         )
                     }
-                    Err(e) => format!("The speed test failed: {e}"),
+                    Err(e) => crate::i18n::tr("The speed test failed: {0}", &[e.to_string()]),
                 });
                 Task::none()
             }
@@ -4192,7 +4192,7 @@ impl App {
             }
             Message::RuntimeLoaded(Err(e)) => {
                 // `load()` of `runtime.js`: `Could not read the setting: …`
-                self.runtime_say = format!("Could not read the setting: {e}");
+                self.runtime_say = crate::i18n::tr("Could not read the setting: {0}", &[e.to_string()]);
                 Task::none()
             }
             Message::RuntimeSandbox(mode) => Task::perform(
@@ -4281,8 +4281,8 @@ impl App {
                 self.runtime_say = e.clone();
                 if let Some(kind) = self.runtime_notice.take() {
                     let note = match kind {
-                        RuntimeNotice::Turbo => format!("The runtime could not be changed: {e}"),
-                        RuntimeNotice::Sandbox => format!("The sandbox mode could not be changed: {e}"),
+                        RuntimeNotice::Turbo => crate::i18n::tr("The runtime could not be changed: {0}", &[e.to_string()]),
+                        RuntimeNotice::Sandbox => crate::i18n::tr("The sandbox mode could not be changed: {0}", &[e.to_string()]),
                     };
                     self.code.items.push(crate::code::Item::Note(note));
                 }
@@ -4364,7 +4364,7 @@ impl App {
                         Message::JinjaRendered,
                     ),
                     Err(e) => {
-                        self.jinja_out = format!("Invalid JSON: {e}");
+                        self.jinja_out = crate::i18n::tr("Invalid JSON: {0}", &[e.to_string()]);
                         Task::none()
                     }
                 }
@@ -4376,7 +4376,7 @@ impl App {
                         Message::JinjaRendered,
                     ),
                     Err(e) => {
-                        self.jinja_out = format!("Invalid JSON: {e}");
+                        self.jinja_out = crate::i18n::tr("Invalid JSON: {0}", &[e.to_string()]);
                         Task::none()
                     }
                 }
@@ -4386,7 +4386,7 @@ impl App {
                 Task::none()
             }
             Message::JinjaRendered(Err(e)) => {
-                self.jinja_out = format!("Invalid JSON: {e}");
+                self.jinja_out = crate::i18n::tr("Invalid JSON: {0}", &[e.to_string()]);
                 Task::none()
             }
             Message::SdkTab(lang) => {
@@ -4481,7 +4481,7 @@ impl App {
             }
             // a setting that could not be read says so the way the page says it
             Message::EmbedLoaded(Err(e)) => {
-                self.embed_status = format!("Could not read the setting: {e}");
+                self.embed_status = crate::i18n::tr("Could not read the setting: {0}", &[e.to_string()]);
                 Task::none()
             }
             Message::EmbedSave => Task::perform(
@@ -10871,7 +10871,7 @@ impl App {
         if IMAGE_EXTS.contains(&ext.as_str()) {
             return Task::perform(
                 async move {
-                    let bytes = std::fs::read(&path).map_err(|e| format!("The file could not be read: {e}"))?;
+                    let bytes = std::fs::read(&path).map_err(|e| crate::i18n::tr("The file could not be read: {0}", &[e.to_string()]))?;
                     let data_url = shrink_image(&bytes).map_err(|e| format!("{name}: {e}"))?;
                     Ok::<(String, String), String>((name, data_url))
                 },
@@ -10881,7 +10881,7 @@ impl App {
         if server_ext(&ext) {
             return Task::perform(
                 async move {
-                    let bytes = std::fs::read(&path).map_err(|e| format!("The file could not be read: {e}"))?;
+                    let bytes = std::fs::read(&path).map_err(|e| crate::i18n::tr("The file could not be read: {0}", &[e.to_string()]))?;
                     if bytes.len() as u64 > RAG_MAX_UPLOAD {
                         return Err(format!("{name} is too large (more than 50 MB)."));
                     }
@@ -10901,12 +10901,12 @@ impl App {
             Some(t) => t,
             None => match std::fs::read(&path) {
                 Err(e) => {
-                    self.toast = Some(format!("The file could not be read: {e}"));
+                    self.toast = Some(crate::i18n::tr("The file could not be read: {0}", &[e.to_string()]));
                     return Task::none();
                 }
                 Ok(bytes) => match String::from_utf8(bytes) {
                     Err(_) => {
-                        self.toast = Some(format!("{name} is not a text file."));
+                        self.toast = Some(crate::i18n::tr("{0} is not a text file.", &[name.to_string()]));
                         return Task::none();
                     }
                     Ok(t) => t,
@@ -10914,7 +10914,7 @@ impl App {
             },
         };
         if text.contains('\0') {
-            self.toast = Some(format!("{name} is not a text file."));
+            self.toast = Some(crate::i18n::tr("{0} is not a text file.", &[name.to_string()]));
             return Task::none();
         }
         self.rag_place(name, text, size, None, false);

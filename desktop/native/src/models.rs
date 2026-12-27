@@ -166,7 +166,7 @@ pub fn parse_hf_hits(v: &Value) -> Vec<HfHit> {
 /// The words under a hit: how often it was downloaded and liked.
 pub fn hit_facts(h: &HfHit) -> String {
     let short = |n: u64| if n >= 1_000_000 { format!("{:.1}M", n as f64 / 1e6) } else if n >= 1_000 { format!("{:.1}k", n as f64 / 1e3) } else { n.to_string() };
-    format!("{} downloads · {} likes", short(h.downloads), short(h.likes))
+    crate::i18n::tr("{0} downloads · {1} likes", &[short(h.downloads), short(h.likes)])
 }
 
 /// Which request takes a model away: a download is removed from the cache by its name, a file the user added is only taken off the list
@@ -303,7 +303,7 @@ pub fn estimate_text(e: Option<&Estimate>) -> String {
     let Some(e) = e else { return String::new() };
     let gb = |n: u64| format!("{:.1} GB", n as f64 / 1_073_741_824.0);
     let kv = match e.kv {
-        Some(k) => format!("conversation memory {} ({} tokens x {} chat{})", gb(k), e.context, e.seqs, if e.seqs > 1 { "s" } else { "" }),
+        Some(k) => crate::i18n::tr("conversation memory {0} ({1} tokens x {2} chat{3})", &[gb(k), e.context.to_string(), e.seqs.to_string(), if e.seqs > 1 { "s".to_string() } else { String::new() }]),
         None => "conversation memory unknown".to_string(),
     };
     let verdict = match e.status {
@@ -399,9 +399,9 @@ impl HfAccount {
     /// The line under the title of the card (the words of the Studio).
     pub fn line(&self) -> String {
         if self.signed_in {
-            format!("Signed in as {}{}.", self.name, if self.source == "environment" { " (token from the environment)" } else { "" })
+            crate::i18n::tr("Signed in as {0}{1}.", &[self.name.clone(), if self.source == "environment" { crate::i18n::tr(" (token from the environment)", &[]) } else { String::new() }])
         } else if !self.error.is_empty() {
-            format!("The saved token does not work: {}", self.error)
+            crate::i18n::tr("The saved token does not work: {0}", &[self.error.clone()])
         } else {
             "Not signed in. Public models need no account.".to_string()
         }

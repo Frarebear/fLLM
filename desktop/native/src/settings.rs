@@ -617,7 +617,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
         if group.others.len() == 1 {
             head = head.push(text(format!("+ {}", group.others[0].1)).size(12).color(t.muted));
         } else if !group.others.is_empty() {
-            head = head.push(text(format!("+ {} more interfaces", group.others.len())).size(12).color(t.muted));
+            head = head.push(text(crate::i18n::tr("+ {0} more interfaces", &[group.others.len().to_string()])).size(12).color(t.muted));
         }
         card_row = card_row.push(head);
         // the bar of what the card has used (`deviceMemory`: ok, a warning, high): the used part
@@ -875,7 +875,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
             let mut line = row![].spacing(12);
             line = line.push(cell(format!("#{}", slot.id), 80.0, t.fg));
             line = line.push(cell(slot.state.clone(), 200.0, t.fg));
-            line = line.push(cell(format!("{} tok", slot.n_ctx), 140.0, t.fg));
+            line = line.push(cell(crate::i18n::tr("{0} tok", &[slot.n_ctx.to_string()]), 140.0, t.fg));
             line = line.push(cell(
                 if slot.running { String::from("Running") } else { String::from("Idle") },
                 140.0,
