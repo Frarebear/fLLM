@@ -8,7 +8,7 @@ use axum::{
 use std::sync::OnceLock;
 
 const SHELL: &str = include_str!("webui/shell.html");
-const STYLE: [&str; 5] = [
+const STYLE: [&str; 4] = [
     include_str!("webui/style.css"),
     include_str!("webui/chat.css"),
     // the design system v2 refines the older sheets without rewriting every selector, v3 ("calm native") refines v2
