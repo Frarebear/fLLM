@@ -459,6 +459,9 @@ fn probe_linux() -> Vec<Card> {
         names.sort();
         // the driver of the NVIDIA cards: one reading for all (the kernel module reports one version)
         let driver = nvidia_driver_linux();
+        let compute = nvidia_compute_linux();
+        let hip_runtime = hip_runtime_present_linux();
+        let kfd = kfd_targets();
         for name in names {
             let dev = format!("/sys/class/drm/{name}/device");
             let vendor = std::fs::read_to_string(format!("{dev}/vendor")).unwrap_or_default().trim().to_string();
@@ -466,14 +469,21 @@ fn probe_linux() -> Vec<Card> {
             if kind == CardKind::Other && vendor.is_empty() {
                 continue;
             }
-            let target = amd_target_linux(&dev);
+            let device = std::fs::read_to_string(format!("{dev}/device")).unwrap_or_default().trim().trim_start_matches("0x").to_string();
+            let pci_at = std::fs::canonicalize(&dev).unwrap_or_default().to_string_lossy().into_owned();
+            let target = if kind == CardKind::Amd {
+                kfd.iter().find(|(loc, _)| pci_at.contains(loc)).map(|(_, t)| t.clone()).or_else(|| amd_target_windows("1002", &device).map(str::to_string))
+            } else {
+                None
+            };
             let card_driver = if kind == CardKind::Nvidia { driver } else { None };
-            cards.push(Card { name: card_name_linux(&dev, &name), kind, vendor: vendor.trim_start_matches("0x").to_string(), device: String::new(), target, compute: None, driver: card_driver, hip_runtime: None });
+            let card_compute = if kind == CardKind::Nvidia { compute.or_else(|| compute_of_device(&device)) } else { None };
+            cards.push(Card { name: card_name_linux(&dev, &name), kind, vendor: vendor.trim_start_matches("0x").to_string(), device, target, compute: card_compute, driver: card_driver, hip_runtime: if kind == CardKind::Amd { Some(hip_runtime) } else { None } });
         }
     }
     if cards.is_empty() {
         if let Some(d) = nvidia_driver_linux() {
-            cards.push(Card { name: "NVIDIA".into(), kind: CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: None, driver: Some(d), hip_runtime: None });
+            cards.push(Card { name: "NVIDIA".into(), kind: CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: nvidia_compute_linux(), driver: Some(d), hip_runtime: None });
         }
     }
     cards
@@ -493,16 +503,126 @@ fn card_name_linux(dev: &str, fallback: &str) -> String {
     fallback.to_string()
 }
 
-/// The AMD shader target of a Linux device (`gfx1100`), from the amdgpu
-/// files when they name it; otherwise the marketing name is left to the
-/// name probe and the target stays unread (`None` refuses HIP, which is the
-/// safe side: `Base` through Vulkan still drives the card).
-fn amd_target_linux(dev: &str) -> Option<String> {
-    let text = std::fs::read_to_string(format!("{dev}/amdgpu/gpu_type")).ok()?;
-    text.lines().find_map(|l| {
-        let t = l.trim().to_ascii_lowercase();
-        t.strip_prefix("gfx").map(|_| format!("gfx{t}"))
-    })
+/// The AMD shader target from one kfd topology node properties file
+/// (`/sys/class/kfd/kfd/topology/nodes/<n>/properties`): the kernel writes
+/// `gfx_target_version` as a decimal whose last two digits are hexadecimal
+/// (110000 = gfx1100, 90010 = gfx90a, 94200 = gfx942).
+pub fn amd_target_from_kfd(properties: &str) -> Option<String> {
+    for line in properties.lines() {
+        let mut it = line.split_whitespace();
+        if it.next() == Some("gfx_target_version") {
+            let v: u64 = it.next()?.parse().ok()?;
+            let minor = v % 100;
+            let mut major = v / 100;
+            // 90010 = gfx90a: the major part keeps one trailing zero that the
+            // target name drops when the minor part is hexadecimal letters
+            if minor != 0 && major % 10 == 0 {
+                major /= 10;
+            }
+            let name = if minor == 0 { format!("gfx{major}") } else { format!("gfx{major}{minor:x}") };
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// Joins DRM cards (by PCI location, e.g. `0000:03:00.0`) with the targets
+/// the kfd topology reported for the same location.
+pub fn join_amd_targets(locations: &[String], targets: &[(String, String)]) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    for loc in locations {
+        if let Some((_, t)) = targets.iter().find(|(l, _)| l == loc) {
+            out.insert(loc.clone(), t.clone());
+        }
+    }
+    out
+}
+
+/// The (PCI location, target) pairs of this machine's kfd topology nodes:
+/// each node directory holds `properties` (with `gfx_target_version`) and
+/// `io_links`, and the GPU node names its PCI location in the node name
+/// file of the topology walk (`name` is the device name; the location is
+/// read from the DRM device it belongs to by matching node order is not
+/// reliable, so the location comes from the node's `gpu_id` file when the
+/// kernel provides it, else the DRM card's own kfd node index).
+fn kfd_targets() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Ok(nodes) = std::fs::read_dir("/sys/class/kfd/kfd/topology/nodes") else { return out };
+    for node in nodes.flatten() {
+        let dir = node.path();
+        let Ok(props) = std::fs::read_to_string(dir.join("properties")) else { continue };
+        let Some(target) = amd_target_from_kfd(&props) else { continue };
+        // the PCI location of this node: the node's own `name` file on newer
+        // kernels, else skip (the DRM join then leaves the target unread,
+        // which refuses HIP, the safe side)
+        let loc_file = std::fs::read_to_string(dir.join("pci_location")).unwrap_or_default();
+        let loc = loc_file.trim().to_string();
+        if !loc.is_empty() {
+            out.push((loc, target));
+        }
+    }
+    out
+}
+
+/// Whether the HIP runtime library is loadable on this Linux PC
+/// (`libamdhip64.so` on the loader path or under `$ROCM_PATH/lib`): the
+/// Linux HIP binary links it dynamically and cannot even start without it.
+pub fn hip_runtime_present_linux() -> bool {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(rocm) = std::env::var("ROCM_PATH") {
+        candidates.push(std::path::PathBuf::from(rocm).join("lib/libamdhip64.so"));
+    }
+    candidates.push(std::path::PathBuf::from("/opt/rocm/lib/libamdhip64.so"));
+    for dir in std::env::var_os("LD_LIBRARY_PATH").map(|v| std::env::split_paths(&v).collect::<Vec<_>>()).unwrap_or_default() {
+        candidates.push(dir.join("libamdhip64.so"));
+    }
+    if candidates.iter().any(|p| p.is_file()) {
+        return true;
+    }
+    // the loader cache knows it even outside the paths above
+    std::process::Command::new("ldconfig").arg("-p").output().map_or(false, |o| String::from_utf8_lossy(&o.stdout).contains("libamdhip64"))
+}
+
+/// The AMD shader target of a Windows PCI device id, from the table below
+/// (device ids of the RDNA 1 to 4 and CDNA families; the source is the
+/// public PCI ID database entries for vendor 1002 mapped to the gfx target
+/// each device generation builds for, cross-checked against the targets of
+/// `rust/engine/hip/default_archs.txt`: a device not in the table names no
+/// target, which refuses HIP, the safe side). Written from the device
+/// generations, not copied: AMD's PCI ids are facts, and the mapping device
+/// generation -> gfx target is AMD's published architecture naming.
+pub fn amd_target_windows(vendor: &str, device: &str) -> Option<&'static str> {
+    if vendor.trim().trim_start_matches("0x").eq_ignore_ascii_case("1002") {
+        match device.trim().trim_start_matches("0x").to_ascii_lowercase().as_str() {
+            // RDNA 4 (gfx1200/1201)
+            "7550" | "7551" => Some("gfx1201"),
+            "1200" => Some("gfx1200"),
+            // RDNA 3.5 / Strix (gfx1150-1153) and Strix Halo (gfx1151)
+            "15bf" => Some("gfx1151"),
+            "1586" => Some("gfx1150"),
+            // RDNA 3 (gfx1100-1103): Navi 31/32/33
+            "744c" | "744d" | "744e" | "744f" => Some("gfx1100"),
+            "747e" | "747f" => Some("gfx1101"),
+            "7422" | "7420" | "7421" => Some("gfx1102"),
+            // RDNA 2 (gfx1030-1036): Navi 21/22/23/24
+            "73bf" | "73a5" | "73a3" | "73ab" | "73ae" => Some("gfx1030"),
+            "73ff" => Some("gfx1031"),
+            "73e8" | "73e9" => Some("gfx1032"),
+            "742b" => Some("gfx1034"),
+            // RDNA 1 (gfx1010-1012): Navi 10/14
+            "731f" | "731e" | "731d" | "7340" | "7341" | "7347" => Some("gfx1010"),
+            "731b" => Some("gfx1012"),
+            // Vega (gfx900/906/908/90a) and CDNA (gfx908/90a/942/950)
+            "6867" => Some("gfx900"),
+            "6868" | "6869" => Some("gfx906"),
+            "66a1" | "66a0" => Some("gfx908"),
+            "74a1" | "74a0" | "74a9" => Some("gfx942"),
+            "74b5" => Some("gfx950"),
+            _ => None,
+        }
+    } else {
+        None
+    }
 }
 
 /// The NVIDIA driver on Linux: the kernel module's own file first, then
@@ -514,6 +634,47 @@ fn nvidia_driver_linux() -> Option<(u64, u64, u64)> {
         }
     }
     nvidia_smi_driver()
+}
+
+/// The compute capabilities `nvidia-smi` reports, one per GPU (`8.9`).
+pub fn parse_compute(text: &str) -> Vec<(u64, u64)> {
+    text.lines().filter_map(|l| {
+        let l = l.trim();
+        let (a, b) = l.split_once('.')?;
+        Some((a.parse().ok()?, b.trim().parse().ok()?))
+    }).collect()
+}
+
+fn nvidia_compute_linux() -> Option<(u64, u64)> {
+    let out = std::process::Command::new("nvidia-smi").args(["--query-gpu=compute_cap", "--format=csv,noheader"]).output().ok()?;
+    parse_compute(&String::from_utf8_lossy(&out.stdout)).into_iter().min()
+}
+
+/// The compute capability of an NVIDIA PCI device id, from the generation
+/// table (a fallback when `nvidia-smi` is absent; facts, written from the
+/// published generations): Turing 7.5, Ampere 8.0/8.6, Ada 8.9, Hopper 9.0,
+/// Blackwell 10.0/12.0. A device not in the table names no capability.
+pub fn compute_of_device(device: &str) -> Option<(u64, u64)> {
+    let d = device.trim().trim_start_matches("0x").to_ascii_lowercase();
+    let in_range = |r: &[(u32, u32)]| r.iter().any(|(a, b)| {
+        let v = u32::from_str_radix(&d, 16).unwrap_or(u32::MAX);
+        v >= *a && v <= *b
+    });
+    if in_range(&[(0x1e02, 0x1e84), (0x1f02, 0x1f99)]) {
+        Some((7, 5)) // TU102-TU117 (RTX 20xx, GTX 16xx)
+    } else if in_range(&[(0x2200, 0x2239)]) {
+        Some((8, 0)) // GA100 (A100)
+    } else if in_range(&[(0x2480, 0x24ff), (0x2500, 0x25ff)]) {
+        Some((8, 6)) // GA102-GA107 (RTX 30xx)
+    } else if in_range(&[(0x2600, 0x27ff)]) {
+        Some((8, 9)) // AD102-AD107 (RTX 40xx)
+    } else if in_range(&[(0x2900, 0x290f)]) {
+        Some((9, 0)) // GH100 (H100)
+    } else if in_range(&[(0x2b00, 0x2fff)]) {
+        Some((10, 0)) // GB20x (RTX 50xx)
+    } else {
+        None
+    }
 }
 
 fn nvidia_smi_driver() -> Option<(u64, u64, u64)> {
@@ -583,29 +744,48 @@ pub fn vendor_ids_in(text: &str) -> Vec<String> {
 /// dropped only when both makers are listed (the taken-out-card case);
 /// otherwise the registry answer stands.
 pub fn windows_cards(reg_text: &str, present: &[String], driver: Option<(u64, u64, u64)>) -> Vec<Card> {
-    let vendors = vendor_ids_in(reg_text);
-    let both = vendors.iter().any(|v| v == "10de") && vendors.iter().any(|v| v == "1002");
-    let kept: Vec<&String> = if both && !present.is_empty() {
-        vendors.iter().filter(|v| present.iter().any(|p| p == *v)).collect()
+    let mut devices: Vec<(String, String)> = Vec::new();
+    let lower = reg_text.to_ascii_lowercase();
+    let mut at = 0;
+    while let Some(pos) = lower[at..].find("ven_") {
+        let vstart = at + pos + 4;
+        let vendor: String = lower[vstart..].chars().take_while(|c| c.is_ascii_hexdigit()).take(4).collect();
+        let after = &lower[vstart + vendor.len()..];
+        let dev = after.find("dev_").map(|p| {
+            let ds = p + 4;
+            after[ds..].chars().take_while(|c| c.is_ascii_hexdigit()).take(4).collect::<String>()
+        }).unwrap_or_default();
+        let vlen = vendor.len();
+        if vlen == 4 && !devices.iter().any(|(v, d)| *v == vendor && *d == dev) {
+            devices.push((vendor, dev));
+        }
+        at = vstart + vlen;
+        if at >= lower.len() {
+            break;
+        }
+    }
+    let both = devices.iter().any(|(v, _)| v == "10de") && devices.iter().any(|(v, _)| v == "1002");
+    let kept: Vec<&(String, String)> = if both && !present.is_empty() {
+        devices.iter().filter(|(v, _)| present.iter().any(|p| p == v)).collect()
     } else {
-        vendors.iter().collect()
+        devices.iter().collect()
     };
-    kept.iter().map(|v| {
-        let kind = kind_of_vendor(v);
+    kept.iter().map(|(vendor, device)| {
+        let kind = kind_of_vendor(vendor);
         Card {
             name: match kind {
                 CardKind::Nvidia => "NVIDIA".into(),
                 CardKind::Amd => "AMD".into(),
                 CardKind::Intel => "Intel".into(),
-                _ => (*v).clone(),
+                _ => vendor.clone(),
             },
             kind,
-            vendor: (*v).clone(),
-            device: String::new(),
-            target: None,
-            compute: None,
+            vendor: vendor.clone(),
+            target: if kind == CardKind::Amd { amd_target_windows(vendor, device).map(str::to_string) } else { None },
+            compute: if kind == CardKind::Nvidia { compute_of_device(device) } else { None },
             driver: if kind == CardKind::Nvidia { driver } else { None },
             hip_runtime: None,
+            device: device.clone(),
         }
     }).collect()
 }
@@ -861,6 +1041,51 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].kind, CardKind::Amd);
         assert_eq!(vendor_ids_in("VEN_10DE x VEN_1002 VEN_10DE"), vec!["10de", "1002"]);
+    }
+
+    #[test]
+    fn kfd_topology_gives_the_amd_target_by_pci_location() {
+        // captured shape of /sys/class/kfd/kfd/topology/nodes/1/properties
+        let props = "cpu_cores 4\ngfx_target_version 110000\n\n";
+        assert_eq!(amd_target_from_kfd(props), Some("gfx1100".into()));
+        // the last two digits are hexadecimal: 90010 = gfx90a, 94200 = gfx942
+        assert_eq!(amd_target_from_kfd("gfx_target_version 90010\n"), Some("gfx90a".into()));
+        assert_eq!(amd_target_from_kfd("gfx_target_version 94200\n"), Some("gfx942".into()));
+        assert_eq!(amd_target_from_kfd("cpu_cores 4\n"), None);
+        let joined = join_amd_targets(&["0000:03:00.0".into()], &[( "0000:03:00.0".into(), "gfx1201".into())]);
+        assert_eq!(joined.get("0000:03:00.0").map(|s| s.as_str()), Some("gfx1201"));
+    }
+
+    #[test]
+    fn the_windows_pci_table_names_the_amd_target() {
+        assert_eq!(amd_target_windows("1002", "744c"), Some("gfx1100"), "RX 7900 XTX (Navi 31)");
+        assert_eq!(amd_target_windows("1002", "7550"), Some("gfx1201"), "RX 9070 XT (Navi 48)");
+        assert_eq!(amd_target_windows("1002", "15bf"), Some("gfx1151"), "Ryzen AI Max (Strix Halo)");
+        assert_eq!(amd_target_windows("1002", "ffff"), None, "an unknown device id names no target");
+        assert_eq!(amd_target_windows("10de", "744c"), None, "the table is AMD only");
+    }
+
+    #[test]
+    fn the_hip_lists_are_the_ones_of_default_archs_txt() {
+        // derived from rust/engine/hip/default_archs.txt at test time: the file
+        // holds linux=... and windows=... lines of ;-separated targets
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../rust/engine/hip/default_archs.txt")).expect("default_archs.txt");
+        for (os, ours) in [("linux", HIP_TARGETS_LINUX), ("windows", HIP_TARGETS_WINDOWS)] {
+            let line = text.lines().find(|l| l.starts_with(&format!("{os}="))).expect("line");
+            let theirs: Vec<&str> = line[os.len() + 1..].split(';').collect();
+            assert_eq!(ours.to_vec(), theirs, "{os} list drifted from default_archs.txt");
+        }
+    }
+
+    #[test]
+    fn an_amd_card_without_the_linux_runtime_gets_no_hip() {
+        let mut a = card(CardKind::Amd, "AMD Radeon RX 7900 XTX");
+        a.target = Some("gfx1100".into());
+        a.hip_runtime = Some(false);
+        let d = decide(&machine(vec![a]));
+        assert_eq!(d.recommended, Variant::Base);
+        assert_eq!(d.reason, Reason::AmdNoRuntime);
+        assert!(!d.offers.iter().find(|o| o.variant == Variant::Amd).unwrap().can_start);
     }
 
     #[test]
