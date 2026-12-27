@@ -6,7 +6,7 @@
 //! `tests/toolcard_fixtures.rs` runs the page's own functions in a vm (`tests/fixtures/
 //! toolcard_fixtures.js`) and compares the port with them case by case.
 
-use crate::computer::{js_string, slice_units};
+use crate::jsvalues::{js_string, slice_units};
 use crate::jobs::truthy;
 use serde_json::Value;
 
@@ -51,7 +51,7 @@ pub fn label(name: &str, args: &Value, mcp: Option<(&str, &str)>) -> (String, St
         "ask_user" => (t("Question"), or(a("question"), "")),
         "spawn_agent" => (t("Sub-agent"), or(a("description"), "")),
         "task" => crate::subagents::task_label(args),
-        "patch" => (t("Apply patch"), crate::commands::patch_paths(&crate::computer::text_or_empty(a("patch").filter(|p| truthy(Some(p))))).join(", ")),
+        "patch" => (t("Apply patch"), crate::commands::patch_paths(&crate::jsvalues::text_or_empty(a("patch").filter(|p| truthy(Some(p))))).join(", ")),
         "review" => (t(if truthy_member(args, "security") { "Security review" } else { "Code review" }), or(a("scope"), "diff")),
         "diagnostics" => (t("Check code"), or(a("path"), "project")),
         "memory" => (
@@ -59,9 +59,6 @@ pub fn label(name: &str, args: &Value, mcp: Option<(&str, &str)>) -> (String, St
             format!("{}{}", or(a("scope"), "workspace"), if truthy_member(args, "text") { format!(": {}", or(a("text"), "")) } else { String::new() }),
         ),
         _ => {
-            if let Some(l) = crate::computer::tool_label(name, args).or_else(|| crate::browser::tool_label(name, args)) {
-                return l;
-            }
             if let Some((server, tool)) = mcp {
                 return (tool.to_string(), server.to_string());
             }
@@ -168,10 +165,9 @@ impl Status {
 }
 
 /// `defaultOpen(item)`: whether a card starts open.
-pub fn default_open(name: &str, status: Status, has_output: bool, has_image: bool, has_shot: bool, has_check: bool) -> bool {
+pub fn default_open(name: &str, status: Status, has_output: bool, has_check: bool) -> bool {
     status == Status::Pending
         || matches!(name, "write_file" | "edit_file" | "multi_edit" | "patch")
-        || (name.starts_with("computer_") && (has_image || has_shot))
         || name == "ask_user"
         || (name == "bash" && has_output && status == Status::Error)
         || (status == Status::Running && name == "bash")

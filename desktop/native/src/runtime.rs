@@ -1,12 +1,12 @@
-//! Settings > Runtime: how freely the app works — the sandbox for agent commands, computer use
-//! and the turbo switch. The three cards of `runtime.js` in the `spane-runtime` pane of
-//! `shell.html`, with the lines that file writes (`rtSandboxState`, `rtSandboxDetails`,
-//! `rtComputerState`, `rtStatus`) and the two questions it asks before a switch goes on.
+//! Settings > Runtime: how freely the app works — the sandbox for agent commands and the turbo switch.
+//! The two cards of `runtime.js` in the `spane-runtime` pane of `shell.html`, with the lines
+//! that file writes (`rtSandboxState`, `rtSandboxDetails`, `rtStatus`) and the question it asks
+//! before the turbo switch goes on.
 
 use crate::app::Message;
 use crate::models::{bold, card};
 use crate::theme::{self, Tokens};
-use iced::widget::{button, column, container, row, text, text_input, Space};
+use iced::widget::{button, column, container, row, text, Space};
 use iced::{Alignment, Element, Font, Length};
 
 /// What `GET /api/studio/runtime` answers (`status()` of `studio_mode.rs`).
@@ -18,8 +18,6 @@ pub struct Status {
     pub sandbox_from_env: bool,
     #[serde(default)]
     pub turbo: bool,
-    #[serde(default)]
-    pub computer: Option<Computer>,
     #[serde(default)]
     pub sandbox_status: Option<SandboxStatus>,
     /// `sandbox_available` of the runtime answer — the same value the page reads after `/sandbox`
@@ -54,26 +52,6 @@ pub struct SandboxWhere {
     pub reason: Option<String>,
 }
 
-/// `computer` of that answer (`status_json()` of `agent_computer.rs`).
-#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
-pub struct Computer {
-    #[serde(default)]
-    pub compiled: bool,
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub forbidden: bool,
-    #[serde(default)]
-    pub available: bool,
-    #[serde(default)]
-    pub reason: Option<String>,
-    #[serde(default)]
-    pub platform: String,
-    #[serde(default)]
-    pub rate_per_minute: u64,
-    #[serde(default)]
-    pub max_steps: u64,
-}
 
 /// `show()` of `runtime.js`: the line under the radios, the parts joined with ` · `.
 pub fn sandbox_state(d: &Status) -> String {
@@ -127,61 +105,20 @@ pub fn sandbox_details(st: &SandboxStatus) -> String {
     lines.join("\n")
 }
 
-/// `showComputer()` of `runtime.js`: what this machine can do with the screen and the mouse.
-pub fn computer_state(c: &Computer) -> String {
-    if !c.compiled {
-        "This build has no computer use (it was built without the computer-use feature).".into()
-    } else if c.forbidden {
-        "Computer use is forbidden on this server (FLLM_NO_COMPUTER_USE).".into()
-    } else if c.available {
-        format!(
-            "Possible on this computer ({}).{}",
-            c.platform,
-            if c.enabled { " It is ON." } else { "" }
-        )
-    } else {
-        format!(
-            "Not possible right now: {}",
-            c.reason
-                .clone()
-                .filter(|r| !r.is_empty())
-                .unwrap_or_else(|| "unknown reason".to_string())
-        )
-    }
-}
 
-/// `showComputer()` of `runtime.js`: the switch is off when the build or the server says no.
-pub fn computer_disabled(c: &Computer) -> bool {
-    c.forbidden || !c.compiled
-}
-
-/// The two limit boxes of `runtime.js`: `Math.round` of what was typed, and only a number of at
-/// least one is sent (the server clamps it to the maximum of its own: 600 and 5000). Rust's
-/// `round` rounds halves away from the zero, which is what `Math.round` does for the numbers a
-/// person types here.
-pub fn limit(typed: &str) -> Option<u64> {
-    let n: f64 = typed.trim().parse().ok()?;
-    let n = n.round();
-    if n >= 1.0 { Some(n as u64) } else { None }
-}
-
-/// What the settings page needs to draw the three cards. Every field is a borrow, so the view
-/// is copied into each of the three cards.
+/// What the settings page needs to draw the two cards. Every field is a borrow, so the view
+/// is copied into each of the two cards.
 #[derive(Clone, Copy)]
 pub struct RuntimeView<'a> {
     /// `None` until `GET /api/studio/runtime` answered.
     pub status: Option<&'a Status>,
     /// The line of `rtStatus`: `Saved.` or what went wrong.
     pub say: &'a str,
-    /// What is typed into the two limit boxes.
-    pub rate: &'a str,
-    pub steps: &'a str,
 }
 
 /// The question a switch asks before it goes on (`confirmDialog` of `runtime.js`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Confirm {
-    Computer,
     Turbo,
 }
 
@@ -189,7 +126,6 @@ impl Confirm {
     /// The sentence of the dialog.
     pub fn question(self) -> &'static str {
         match self {
-            Confirm::Computer => "Let the agent see your whole screen and use your mouse and keyboard? It can click and type in any open program as if you did it. Every action asks you first, and Esc three times (or Ctrl+Alt+Shift+Esc) stops it at once.",
             Confirm::Turbo => "Turbo removes every permission question and the sandbox. Continue?",
         }
     }
@@ -198,15 +134,14 @@ impl Confirm {
     /// asks with the sentence alone, like its other questions).
     pub fn title(self) -> &'static str {
         match self {
-            Confirm::Computer => "Computer use",
             Confirm::Turbo => "Turbo",
         }
     }
 }
 
-/// The three cards, in the order the Studio's pane draws them.
+/// The two cards, in the order the Studio's pane draws them.
 pub fn section<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
-    column![sandbox_card(t, v), computer_card(t, v), turbo_card(t, v)]
+    column![sandbox_card(t, v), turbo_card(t, v)]
         .spacing(14)
         .into()
 }
@@ -266,7 +201,7 @@ fn modes<'a>(t: Tokens, d: &Status, loaded: bool) -> Element<'a, Message> {
         .into()
 }
 
-/// The switch of a checkbox (`rtComputer`, `rtTurbo`): On and Off, the selected one filled.
+/// The switch of a checkbox (`rtTurbo`): On and Off, the selected one filled.
 fn switch<'a>(t: Tokens, on: bool, enabled: bool, when_on: Message, when_off: Message) -> Element<'a, Message> {
     let mut r = row![].spacing(2);
     for (label, selected, message) in [("On", on, when_on), ("Off", !on, when_off)] {
@@ -302,36 +237,11 @@ fn switch<'a>(t: Tokens, on: bool, enabled: bool, when_on: Message, when_off: Me
         .into()
 }
 
-/// One of the two limit boxes (`rtComputerRate`, `rtComputerSteps`): typed into as text and sent
-/// when Enter or the way out of the box takes it (the `change` of the HTML input).
-fn limit_box<'a>(t: Tokens, value: &'a str, typed: fn(String) -> Message, sent: Message) -> Element<'a, Message> {
-    text_input("", value)
-        .on_input(typed)
-        .on_submit(sent)
-        .size(13)
-        .padding([5, 8])
-        .width(76.0)
-        .style(move |_, status| text_input::Style {
-            background: iced::Background::Color(t.surface_2),
-            border: iced::Border {
-                radius: 8.0.into(),
-                width: 1.0,
-                color: if matches!(status, text_input::Status::Focused { .. }) { t.fg_soft } else { t.separator },
-            },
-            icon: t.muted,
-            placeholder: t.muted,
-            value: t.fg,
-            selection: t.primary_soft,
-        })
-        .into()
-}
 
 /// The description of the first card (the `<div class="app-item-desc">` of `runtime.js`, with
 /// its `<span class="mono">` words set like the rest of the sentence).
 pub const SANDBOX_HELP: &str = "Approvals decide whether a command may run; the sandbox decides what it can reach once it runs. workspace: the system is read-only, the workspace writable, private /tmp, own PID namespace. strict: also no network. off: a plain shell. How it is done depends on the system: bubblewrap on Linux, a restricted low-integrity token in a job object on Windows (strict is unavailable there), Seatbelt on macOS. Windows and macOS are implemented but not yet verified on real machines, so they stay off until you choose a mode. When the mechanism does not work, the command runs unwrapped and the status below says so.";
 
-/// The warning of the computer-use card.
-pub const COMPUTER_HELP: &str = "Warning. When this is on, the coding agent can look at your whole screen (everything that is open on it, including private messages, other windows and passwords you can see) and can move the mouse, click and type on this computer as if you did it. It can do anything you can do in the programs that are open. A mistake of the model can send a message, delete a file or pay for something. Every action asks you first, a red banner shows while it is on, and you can stop it at any time with the STOP button, by pressing Esc three times, or with Ctrl+Alt+Shift+Esc anywhere. It is meant for programs that have no command line and no API; for web pages use the browser tool. It only works with a model that can see pictures and find things on them, and most small local models are bad at that. It is off until you switch it on here, and it can only be used from this computer.";
 
 /// The description of the turbo card.
 pub const TURBO_HELP: &str = "No permission questions at all: every tool call runs, the sandbox is off, and the agent does not stop to ask. Meant for a machine you trust and work you can throw away. Deny rules are ignored too, because that is what \u{201c}no restrictions\u{201d} means \u{2014} turn it off again when the job is done.";
@@ -354,40 +264,6 @@ fn sandbox_card<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
     card(t, "Sandbox for agent commands", body.into())
 }
 
-fn computer_card<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
-    let c = v.status.and_then(|d| d.computer.clone()).unwrap_or_default();
-    let can = !computer_disabled(&c);
-    let state = if v.status.is_some() { computer_state(&c) } else { String::new() };
-    let body = column![
-        text(COMPUTER_HELP).size(13).color(t.fg_soft),
-        row![
-            text("Let the agent see the screen and use mouse and keyboard").size(13).width(Length::Fill),
-            switch(t, c.enabled, can, Message::RuntimeComputer(true), Message::RuntimeComputer(false)),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-        row![
-            row![
-                text("At most").size(12).color(t.fg_soft),
-                limit_box(t, v.rate, Message::RuntimeRate, Message::RuntimeRateSave),
-                text("actions per minute").size(12).color(t.fg_soft),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-            row![
-                text("At most").size(12).color(t.fg_soft),
-                limit_box(t, v.steps, Message::RuntimeSteps, Message::RuntimeStepsSave),
-                text("actions per task").size(12).color(t.fg_soft),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(16),
-        text(state).size(11).font(Font::MONOSPACE).color(t.muted),
-    ]
-    .spacing(10);
-    danger_card(t, "Computer use", body.into())
-}
 
 fn turbo_card<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
     let turbo = v.status.is_some_and(|d| d.turbo);
@@ -405,7 +281,7 @@ fn turbo_card<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
     danger_card(t, "Turbo", body.into())
 }
 
-/// The question before computer use or turbo goes on (`confirmDialog` of `runtime.js`).
+/// The question before turbo goes on (`confirmDialog` of `runtime.js`).
 pub fn confirm_window<'a>(t: Tokens, kind: Confirm) -> Element<'a, Message> {
     let window = container(
         column![
@@ -506,48 +382,4 @@ mod tests {
         assert_eq!(sandbox_details(&only), "Enforced: a");
     }
 
-    /// The line of the computer-use card: build, server, machine, reason — in that order.
-    #[test]
-    fn the_computer_line_says_what_this_machine_can_do() {
-        let base = Computer { platform: "linux".into(), ..Default::default() };
-        assert_eq!(
-            computer_state(&base),
-            "This build has no computer use (it was built without the computer-use feature)."
-        );
-        let forbidden = Computer { compiled: true, forbidden: true, ..base.clone() };
-        assert_eq!(computer_state(&forbidden), "Computer use is forbidden on this server (FLLM_NO_COMPUTER_USE).");
-        let ok = Computer { compiled: true, available: true, ..base.clone() };
-        assert_eq!(computer_state(&ok), "Possible on this computer (linux).");
-        let running = Computer { compiled: true, available: true, enabled: true, ..base.clone() };
-        assert_eq!(computer_state(&running), "Possible on this computer (linux). It is ON.");
-        let broken = Computer { compiled: true, reason: Some("no display".into()), ..base.clone() };
-        assert_eq!(computer_state(&broken), "Not possible right now: no display");
-        let quiet = Computer { compiled: true, ..base.clone() };
-        assert_eq!(computer_state(&quiet), "Not possible right now: unknown reason");
-        // a reason that is an empty string counts as no reason at all
-        let empty = Computer { compiled: true, reason: Some(String::new()), ..base };
-        assert_eq!(computer_state(&empty), "Not possible right now: unknown reason");
-    }
-
-    /// The switch is dead when the build or the server says no (`showComputer` of `runtime.js`).
-    #[test]
-    fn the_computer_switch_is_dead_when_the_server_says_no() {
-        assert!(computer_disabled(&Computer::default()), "not compiled");
-        assert!(computer_disabled(&Computer { compiled: true, forbidden: true, ..Default::default() }), "forbidden");
-        assert!(!computer_disabled(&Computer { compiled: true, ..Default::default() }), "there");
-    }
-
-    /// The limit boxes: rounded like `Math.round`, and only a number of at least one is sent.
-    #[test]
-    fn a_limit_is_rounded_and_only_sent_when_it_is_at_least_one() {
-        assert_eq!(limit("12"), Some(12));
-        assert_eq!(limit("12.4"), Some(12));
-        assert_eq!(limit("12.5"), Some(13), "halves go away from the zero, as in JavaScript");
-        assert_eq!(limit(" 30 "), Some(30));
-        assert_eq!(limit("0"), None, "zero is not sent");
-        assert_eq!(limit("0.4"), None, "rounds to zero, so it is not sent");
-        assert_eq!(limit("-5"), None, "negative is not sent");
-        assert_eq!(limit(""), None, "an empty box sends nothing");
-        assert_eq!(limit("abc"), None, "a text sends nothing");
-    }
 }

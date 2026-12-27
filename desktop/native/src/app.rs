@@ -301,8 +301,6 @@ pub struct App {
     mem_clear: bool,
     /// The dialog *Delete all chats?* of Settings > General.
     chats_delete: bool,
-    /// The window is minimized: the browser panel does not poll.
-    minimized: bool,
     /// Where the window is and how big (kept in `desktop.json` when it stops changing and when it closes).
     win: Option<crate::desktop::WindowState>,
     win_seq: u64,
@@ -373,8 +371,6 @@ pub struct App {
     /// The line of `rtStatus`: `Saved.` or what went wrong.
     runtime_say: String,
     /// The two limit boxes, as typed.
-    runtime_rate: String,
-    runtime_steps: String,
     /// The question before computer use or turbo goes on.
     pub runtime_confirm: Option<crate::runtime::Confirm>,
     /// That the runtime was asked by a command of the Code page, which wants the answer as a
@@ -468,8 +464,6 @@ pub struct App {
     /// the form (`skCurrent` of `skills.js`).
     pub sk_remove: Option<(String, String)>,
     pub sk_current: Option<(String, String)>,
-    /// Settings > Browser (`browser.js`).
-    pub bp: crate::browsercards::BrowserPane,
     /// Settings > Desktop app (`desktop.js`).
     pub dk: crate::desktopcards::DesktopPane,
     /// The hotkey and the tray (made on the first tick of the clock, after the window exists; never in a test).
@@ -606,8 +600,6 @@ pub struct App {
     /// The command palette (`searchModal` of `shell.html`): open, what was typed, which row is
     /// active and the rows in the order they are shown.
     pub palette_open: bool,
-    /// A repeat of a held Esc is being handled: it does not count for the three presses of computer use.
-    esc_held: bool,
     pub palette_query: String,
     pub palette_active: i32,
     pub palette_rows: Vec<(palette::PaletteItem, PaletteAction)>,
@@ -709,12 +701,6 @@ pub enum Message {
     /// The Esc key: it ends a running answer or a research run (the title of the Studio's send
     /// button says "Stop the answer (Esc)").
     Esc,
-    /// Esc held down: it repeats, and the repeats do not count as presses of computer use.
-    EscHeld,
-    /// A key the window did not use itself: the browser panel passes it on to the page when it has the focus.
-    BrKey(crate::browser::KeyPress),
-    /// Ctrl+Alt+Shift+Esc: stops computer use (`isPanicChord`).
-    Panic,
     /// The reasoning of a message is shown or folded away (the `details` box of the Studio).
     ReasoningToggle(usize),
     /// The import of chats beside the select mode (the btnImportThreads of the Studio).
@@ -934,8 +920,6 @@ pub enum Message {
     /// Settings > General: the refresh of the version line, *Delete all chats* (asked first) and
     /// *Name new chats automatically*.
     GeneralRefresh,
-    /// Whether the window is minimized (the page checks `document.hidden` before it polls the browser panel).
-    MinimizedProbe,
     /// Ctrl+V / Cmd+V: look whether a picture is on the clipboard.
     PasteKey,
     /// *Restart to update*: the unpacked version is put in place and the app starts again.
@@ -950,7 +934,6 @@ pub enum Message {
     WinResized(iced::Size),
     WinSave(u64),
     InstanceTick,
-    Minimized(bool),
     /// *Search of past chats* (`sessions.js`): the box, the hits, the copy on the computer.
     PastQuery(String),
     PastRun(u64),
@@ -1085,13 +1068,6 @@ pub enum Message {
     RuntimeSandbox(&'static str),
     /// Turbo goes on (the Studio asks first) or off (`rtTurbo`).
     RuntimeTurbo(bool),
-    /// Computer use goes on (the Studio asks first) or off (`rtComputer`).
-    RuntimeComputer(bool),
-    /// What is typed into one of the two limit boxes, and the box is left (`change`).
-    RuntimeRate(String),
-    RuntimeRateSave,
-    RuntimeSteps(String),
-    RuntimeStepsSave,
     /// The question before a switch goes on (`confirmDialog` of `runtime.js`).
     RuntimeConfirm(crate::runtime::Confirm),
     RuntimeConfirmOk,
@@ -1249,7 +1225,6 @@ pub enum Message {
     SkDeleted(String, String, Result<serde_json::Value, String>),
     SkWritten(Result<serde_json::Value, String>),
     SkLoaded(Result<crate::skills::SkillsAnswer, String>),
-    Bp(crate::browsercards::BpMsg),
     Dk(crate::desktopcards::DkMsg),
     /// The clock the hotkey and the tray are looked at with.
     ShellTick,
@@ -1580,7 +1555,6 @@ impl App {
             mem_edit: None,
             mem_clear: false,
             chats_delete: false,
-            minimized: false,
             win: None,
             win_seq: 0,
             instance: INSTANCE.get().cloned(),
@@ -1620,8 +1594,6 @@ impl App {
             runtime: crate::runtime::Status::default(),
             runtime_loaded: false,
             runtime_say: String::new(),
-            runtime_rate: String::new(),
-            runtime_steps: String::new(),
             runtime_confirm: None,
             runtime_notice: None,
             providers: crate::providers::ProviderList::default(),
@@ -1697,7 +1669,6 @@ impl App {
             sk_text: iced::widget::text_editor::Content::default(),
             sk_remove: None,
             sk_current: None,
-            bp: crate::browsercards::BrowserPane::default(),
             dk,
             shell: None,
             desktop_live: false,
@@ -1744,7 +1715,6 @@ impl App {
             voice_names: Vec::new(),
             voice_can_notify: true,
             palette_open: false,
-            esc_held: false,
             palette_query: String::new(),
             palette_active: -1,
             palette_rows: Vec::new(),
@@ -2223,7 +2193,6 @@ impl App {
                     session_file: &session_file,
                     ctx_max: self.model_info().max_context as usize,
                     vision: self.model_info().vision,
-                    visible: self.browser_visible(),
                     hooks: code::HookGates {
                         submit: self.code.hook_events.iter().any(|e| e == "user_prompt_submit"),
                         stop: self.code.hook_events.iter().any(|e| e == "stop"),
@@ -3156,9 +3125,6 @@ impl App {
                 self.refresh_past_info();
                 Task::none()
             }
-            Message::MinimizedProbe => iced::window::oldest()
-                .and_then(iced::window::is_minimized)
-                .map(|m| Message::Minimized(m.unwrap_or(false))),
             Message::ChatPaste => iced::clipboard::read().map(Message::ChatPasted),
             Message::ChatPasted(text) => {
                 let Some(text) = text.filter(|t| !t.is_empty()) else { return Task::none() };
@@ -3242,15 +3208,6 @@ impl App {
             Message::InstanceTick => {
                 if self.instance.as_ref().is_some_and(|f| f.swap(false, std::sync::atomic::Ordering::SeqCst)) {
                     return self.show_window();
-                }
-                Task::none()
-            }
-            Message::Minimized(m) => {
-                let was = self.minimized;
-                self.minimized = m;
-                // the poll of the panel was waiting: look again as the window comes back
-                if was && !m && self.page == View::Code {
-                    return self.update(Message::Code(crate::code::CodeMsg::Br(crate::code::BrMsg::Poke)));
                 }
                 Task::none()
             }
@@ -3629,28 +3586,7 @@ impl App {
                 }
                 Task::none()
             }
-            Message::BrKey(press) => {
-                // Ctrl+L / Cmd+L: into the address box, as in any browser
-                if self.page == View::Code && !self.code.br_focus && self.code.browser.open && (press.ctrl || press.meta) && !press.alt && press.key.to_lowercase() == "l" {
-                    return self.update(Message::Code(code::CodeMsg::Br(code::BrMsg::FocusAddress)));
-                }
-                if self.page == View::Code && self.code.br_focus {
-                    return self.update(Message::Code(code::CodeMsg::Br(code::BrMsg::Key(press))));
-                }
-                Task::none()
-            }
-            Message::EscHeld => {
-                self.esc_held = true;
-                let task = self.update(Message::Esc);
-                self.esc_held = false;
-                task
-            }
-            Message::Panic => self.update(Message::Code(code::CodeMsg::ComputerStop("You pressed Ctrl+Alt+Shift+Esc.".into()))),
             Message::Esc => {
-                // Esc three times stops computer use, wherever the window is (the capture listener of computer.js)
-                if self.page == View::Code && !self.esc_held && self.code.computer_esc(now_ms()) {
-                    return self.update(Message::Code(code::CodeMsg::ComputerStop("You pressed Esc three times.".into())));
-                }
                 // closeOverlays of boot.js: the windows go before anything else happens
                 if self.palette_open {
                     self.palette_open = false;
@@ -4134,46 +4070,11 @@ impl App {
                 models::post_runtime(self.base.clone(), serde_json::json!({ "turbo": on })),
                 Message::RuntimeSaved,
             ),
-            Message::RuntimeComputer(true) => {
-                self.runtime_confirm = Some(crate::runtime::Confirm::Computer);
-                Task::none()
-            }
-            Message::RuntimeComputer(on) => Task::perform(
-                models::post_runtime(self.base.clone(), serde_json::json!({ "computer_use": on })),
-                Message::RuntimeSaved,
-            ),
-            Message::RuntimeRate(text) => {
-                self.runtime_rate = text;
-                Task::none()
-            }
-            Message::RuntimeRateSave => match crate::runtime::limit(&self.runtime_rate) {
-                Some(n) => Task::perform(
-                    models::post_runtime(self.base.clone(), serde_json::json!({ "computer_rate": n })),
-                    Message::RuntimeSaved,
-                ),
-                // a box that is not a number of at least one sends nothing (`if (n >= 1)`)
-                None => Task::none(),
-            },
-            Message::RuntimeSteps(text) => {
-                self.runtime_steps = text;
-                Task::none()
-            }
-            Message::RuntimeStepsSave => match crate::runtime::limit(&self.runtime_steps) {
-                Some(n) => Task::perform(
-                    models::post_runtime(self.base.clone(), serde_json::json!({ "computer_max_steps": n })),
-                    Message::RuntimeSaved,
-                ),
-                None => Task::none(),
-            },
             Message::RuntimeConfirm(kind) => {
                 self.runtime_confirm = Some(kind);
                 Task::none()
             }
             Message::RuntimeConfirmOk => match self.runtime_confirm.take() {
-                Some(crate::runtime::Confirm::Computer) => Task::perform(
-                    models::post_runtime(self.base.clone(), serde_json::json!({ "computer_use": true })),
-                    Message::RuntimeSaved,
-                ),
                 Some(crate::runtime::Confirm::Turbo) => Task::perform(
                     models::post_runtime(self.base.clone(), serde_json::json!({ "turbo": true })),
                     Message::RuntimeSaved,
@@ -5499,16 +5400,6 @@ impl App {
                 } else {
                     iced::exit()
                 }
-            }
-            Message::Bp(m) => {
-                let saved = matches!(m, crate::browsercards::BpMsg::Saved(_));
-                let task = self.bp.update(m, &self.base);
-                if saved && std::mem::take(&mut self.bp.changed) {
-                    // `fllmBrowserChanged`: the panel reads its status again and the tools are asked for
-                    let changed = self.update(Message::Code(code::CodeMsg::BrowserChanged));
-                    return Task::batch([task, changed]);
-                }
-                task
             }
             Message::ScLoaded(Ok(answer)) => {
                 let note = crate::skills::schedule_note(&answer);
@@ -7132,8 +7023,6 @@ impl App {
                     // the skills and the tasks are read on every click of the menu entry
                     let sk = self.sk_refresh();
                     let sc = self.sc_refresh();
-                    // the Browser pane reads its settings when its button is clicked
-                    let bp = crate::browsercards::BrowserPane::refresh(&self.base);
                     let dk = crate::desktopcards::DesktopPane::refresh();
                     // the skills that come with the app are read once, when the pane is built
                     // (`load()` at the end of `skilllibrary.js`)
@@ -7192,7 +7081,6 @@ impl App {
                             mcp,
                             sk,
                             sc,
-                            bp,
                             dk,
                             lib,
                             logs,
@@ -8120,18 +8008,6 @@ impl App {
         // running answer (the title of the Studio's send button promises it)
         let dropped = iced::event::listen_with(|event, _status, _id| match event {
             iced::Event::Window(iced::window::Event::FileDropped(path)) => Some(Message::FilesDropped(vec![path])),
-            // Ctrl+Alt+Shift+Esc, the same chord the server watches for
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                key: keyboard::Key::Named(keyboard::key::Named::Escape),
-                modifiers,
-                ..
-            }) if modifiers.control() && modifiers.alt() && modifiers.shift() => Some(Message::Panic),
-            // a held key repeats: only the first press counts for the three presses
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                key: keyboard::Key::Named(keyboard::key::Named::Escape),
-                repeat: true,
-                ..
-            }) => Some(Message::EscHeld),
             iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                 key: keyboard::Key::Named(keyboard::key::Named::Escape),
                 ..
@@ -8142,13 +8018,6 @@ impl App {
             iced::Event::Window(iced::window::Event::Focused) => Some(Message::WindowFocus(true)),
             iced::Event::Window(iced::window::Event::Unfocused) => {
                 Some(Message::WindowFocus(false))
-            }
-            _ => None,
-        });
-        // the keys nothing in the window used go to the page of the browser panel when it has the focus
-        let browser_keys = iced::event::listen_with(|event, status, _id| match event {
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modified_key, modifiers, .. }) if status == iced::event::Status::Ignored => {
-                crate::browser::key_press(&key, &modified_key, modifiers, false).map(Message::BrKey)
             }
             _ => None,
         });
@@ -8171,11 +8040,9 @@ impl App {
         let instance = if self.instance.is_some() { iced::time::every(std::time::Duration::from_millis(400)).map(|_| Message::InstanceTick) } else { Subscription::none() };
         // the hotkey and the tray are looked at four times a second
         let shell = if self.desktop_live { iced::time::every(std::time::Duration::from_millis(250)).map(|_| Message::ShellTick) } else { Subscription::none() };
-        // while the panel of the browser is open the window is asked whether it is minimized
-        let minimized = if self.page == View::Code && self.code.browser.open { iced::time::every(std::time::Duration::from_secs(2)).map(|_| Message::MinimizedProbe) } else { Subscription::none() };
         // the copy on the computer is brought up to date every twenty seconds (`ssPush`)
         let past = if self.store.prefs.session_index && !matches!(self.server, Server::Down(_)) { iced::time::every(std::time::Duration::from_secs(20)).map(|_| Message::PastPush) } else { Subscription::none() };
-        Subscription::batch([retry, poll, hero, inbox, dropped, browser_keys, closes, shell, past, minimized, place, instance, paste, video])
+        Subscription::batch([retry, poll, hero, inbox, dropped, closes, shell, past, place, instance, paste, video])
     }
 
     // ---- view ------------------------------------------------------------------------------------------------------------
@@ -8381,12 +8248,8 @@ impl App {
                 Message::ScDeleteCancel,
             ));
         }
-        if self.bp.confirming {
-            // the `confirmDialog` of `browser.js` before the browser is switched on
-            layers = layers.push(backdrop(Message::Bp(crate::browsercards::BpMsg::EnableCancel))).push(crate::browsercards::dialog_window(t));
-        }
         if let Some(kind) = self.runtime_confirm {
-            // the `confirmDialog` of `runtime.js` before computer use or turbo goes on
+            // the `confirmDialog` of `runtime.js` before turbo goes on
             layers = layers
                 .push(backdrop(Message::RuntimeConfirmCancel))
                 .push(crate::runtime::confirm_window(t, kind));
@@ -8496,7 +8359,6 @@ impl App {
             matches!(self.server, Server::Ready(_)),
             &self.store.prefs.recent_folders,
             self.store.colored_bubble,
-            self.runtime.turbo,
         );
         }
         let page: Element<'_, Message> = if self.page == View::Settings {
@@ -8511,7 +8373,6 @@ impl App {
                 &self.sampling_text,
                 engine_settings::view(t, &self.engine, !matches!(self.server, Server::Down(_))),
                 self.personal_view(),
-                crate::browsercards::view(t, &self.bp),
                 crate::desktopcards::view(t, &self.dk, crate::desktop::log_folder().display().to_string()),
                 crate::generalcards::view(
                     t,
@@ -8571,8 +8432,6 @@ impl App {
                     // `runtime.js` runs with the data of the pane)
                     status: self.runtime_loaded.then_some(&self.runtime),
                     say: &self.runtime_say,
-                    rate: &self.runtime_rate,
-                    steps: &self.runtime_steps,
                 },
                 crate::providers::ProvidersView {
                     list: &self.providers,
@@ -11270,10 +11129,6 @@ impl App {
         self.win
     }
 
-    /// Whether the panel of the browser is looked at: the Code page is shown and the window is not minimized.
-    pub fn browser_visible(&self) -> bool {
-        self.page == View::Code && !self.minimized
-    }
 
     /// Every searchable document of this window: the chats that are not temporary and the saved code sessions.
     pub fn past_docs(&self) -> Vec<crate::pastsearch::Doc> {
@@ -11679,19 +11534,8 @@ impl App {
     }
 
     /// Whether a load, unload or restart is under way.
-    /// Takes a fresh answer of `GET /api/studio/runtime` and fills the boxes of the card with it
-    /// (`show()` of `runtime.js`).
+    /// Takes a fresh answer of `GET /api/studio/runtime` (`show()` of `runtime.js`).
     fn fill_runtime(&mut self, status: crate::runtime::Status) {
-        self.runtime_rate = status
-            .computer
-            .as_ref()
-            .map(|c| c.rate_per_minute.to_string())
-            .unwrap_or_default();
-        self.runtime_steps = status
-            .computer
-            .as_ref()
-            .map(|c| c.max_steps.to_string())
-            .unwrap_or_default();
         self.runtime = status;
         self.runtime_loaded = true;
     }
@@ -12882,10 +12726,6 @@ async fn switch_probe(base: String) -> Result<models::Status, String> {
     }
 }
 
-/// The clock in milliseconds (`Date.now()`), for the presses of Esc.
-fn now_ms() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
-}
 
 #[cfg(test)]
 mod tests {

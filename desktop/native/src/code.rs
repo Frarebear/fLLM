@@ -36,8 +36,6 @@ pub enum Permission {
     Command,
     Memory,
     Network,
-    /// Operating the screen: only offered when computer use is switched on, which this window does not do.
-    Computer,
     Other,
 }
 
@@ -49,7 +47,6 @@ impl Permission {
             "command" => Permission::Command,
             "memory" => Permission::Memory,
             "network" => Permission::Network,
-            "computer" => Permission::Computer,
             _ => Permission::Other,
         }
     }
@@ -73,7 +70,7 @@ impl Mode {
         match p {
             Permission::Read | Permission::Memory => true,
             Permission::Edit => matches!(self, Mode::AutoEdit | Mode::Auto),
-            Permission::Command | Permission::Network | Permission::Computer | Permission::Other => self == Mode::Auto,
+            Permission::Command | Permission::Network | Permission::Other => self == Mode::Auto,
         }
     }
 }
@@ -175,8 +172,6 @@ pub struct Call {
     pub sent: Option<String>,
     /// A `task` card: the conversation of its sub-agent as the card draws it (`item.children`).
     pub kid: Option<Box<KidView>>,
-    /// A computer tool's card: the pictures (`item.image`, `item.shot`).
-    pub cu: Option<Box<CuView>>,
     /// The media an MCP tool answered with (pictures, sound, files from the server's media
     /// cache): drawn on the card, and the pictures forwarded to a vision model.
     pub media: Vec<MediaItem>,
@@ -215,8 +210,7 @@ impl Call {
     pub fn is_open(&self) -> bool {
         self.open.unwrap_or_else(|| {
             let has_output = matches!(&self.state, CallState::Done { output, .. } if !output.is_empty());
-            let cu = self.cu.as_ref();
-            crate::toolcard::default_open(&self.name, self.status(), has_output, cu.is_some_and(|v| v.image.is_some()), cu.is_some_and(|v| v.shot.is_some()), self.check.is_some())
+            crate::toolcard::default_open(&self.name, self.status(), has_output, self.check.is_some())
         })
     }
 }
@@ -303,106 +297,6 @@ pub struct Reverted {
     pub title: String,
 }
 
-/// A screenshot a computer tool answered with (`r.image` of the page): the picture, the data URL
-/// the model is sent, and its size in the pixels the coordinates refer to.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Shot {
-    pub url: String,
-    pub handle: iced::widget::image::Handle,
-    pub width: f64,
-    pub height: f64,
-}
-
-impl Shot {
-    /// `data:<mime>;base64,<data>` as the page builds it from the reply of the tool.
-    pub fn from_reply(image: &Value) -> Option<Shot> {
-        let data = image.get("data").and_then(Value::as_str).filter(|d| !d.is_empty())?;
-        let mime = image.get("mime").and_then(Value::as_str).filter(|m| !m.is_empty()).unwrap_or("image/png");
-        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data).ok()?;
-        let num = |k: &str| image.get(k).and_then(Value::as_f64).unwrap_or(0.0);
-        Some(Shot { url: format!("data:{mime};base64,{data}"), handle: iced::widget::image::Handle::from_bytes(bytes), width: num("width"), height: num("height") })
-    }
-}
-
-/// What a card of a computer tool shows besides its words (`item.image`, `item.shot`, `item.gone`).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct CuView {
-    /// What the tool answered with: the screen after the action.
-    pub image: Option<Shot>,
-    /// The screenshot the action refers to: the card draws the marks on it.
-    pub shot: Option<Shot>,
-    /// The picture was not kept when the session was saved.
-    pub gone: bool,
-}
-
-/// Everything the browser panel asks and answers (`browser.js`).
-#[derive(Debug, Clone)]
-pub enum BrMsg {
-    /// The Browser button of the header (`setOpen(!br.open)`).
-    Toggle,
-    Hide,
-    /// *Wider* / *Narrower* of the panel.
-    Wide,
-    /// Ctrl+L: into the address box.
-    FocusAddress,
-    /// One of the addresses under *Nothing is open yet* (`localhost:3000`).
-    Quick(String),
-    /// What `GET /api/studio/agent/browser` answered; `then_tick` when the panel was just opened.
-    Status { then_tick: bool, answer: Option<Value> },
-    Tick(u64),
-    TickDone { epoch: u64, status: Option<Option<Value>>, frame: Option<Value> },
-    /// `poke()`: look again now.
-    Poke,
-    Answered(crate::browser::Input, Result<Value, String>),
-    UrlEdit(String),
-    Submit,
-    Back,
-    Forward,
-    Reload,
-    CloseAsk,
-    CloseOk,
-    CloseCancel,
-    Comment,
-    /// Where the mouse is on the picture, and how big the picture is drawn.
-    Move(iced::Point, iced::Size),
-    Click,
-    Double,
-    Scroll(iced::mouse::ScrollDelta),
-    WheelFlush,
-    Key(crate::browser::KeyPress),
-    Pasted(Option<String>),
-    NoteEdit(iced::widget::text_editor::Action),
-    NoteAdd,
-    NoteCancel,
-    Del(usize),
-    SendComments,
-    OpenSettings,
-}
-
-/// What the server says of computer use (`GET /api/studio/agent/computer`).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct CuStatus {
-    pub enabled: bool,
-    pub available: bool,
-    pub steps_used: u64,
-    pub max_steps: u64,
-}
-
-/// The window's side of computer use (`computer` and `code.lastShot` of the page).
-#[derive(Debug, Clone, Default)]
-pub struct Computer {
-    pub status: Option<CuStatus>,
-    /// What an action is doing right now, for the banner.
-    pub busy: String,
-    pub warned_vision: bool,
-    pub stopping: bool,
-    /// The times of the last presses of Esc (`computer.esc`).
-    pub esc: Vec<f64>,
-    /// Which chain of polls is the live one; an answer of an older one is ignored.
-    pub epoch: u64,
-    /// The last screenshot: the coordinates of the next action refer to it.
-    pub last_shot: Option<Shot>,
-}
 
 /// An item of a session as it is kept on disk.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -474,7 +368,7 @@ fn saved_call(c: &Call) -> Saved {
         children,
         agent: c.kid.as_ref().map(|k| k.agent_type.clone()),
         // screenshots are never written to the disk: they are large, and they show the screen
-        gone: c.cu.as_ref().is_some_and(|v| v.image.is_some() || v.shot.is_some() || v.gone),
+        gone: false,
         media: c.media.clone(),
     }
 }
@@ -482,7 +376,7 @@ fn saved_call(c: &Call) -> Saved {
 /// The call of a kept session (`kind` is the server's: the kinds of the window's own tools do
 /// not matter for a call that is over).
 fn restored_call(saved: Saved) -> Call {
-    let Saved::Call { id, name, args, permission, ok, output, sent, children, agent, gone, media } = saved else {
+    let Saved::Call { id, name, args, permission, ok, output, sent, children, agent, gone: _gone, media } = saved else {
         unreachable!("restored_call is given calls")
     };
     let description = serde_json::from_str::<Value>(&args)
@@ -501,7 +395,7 @@ fn restored_call(saved: Saved) -> Call {
             })
             .collect(),
     }));
-    Call { id, name, args, permission: Permission::parse(&permission), kind: ToolKind::Server, state: CallState::Done { ok, output }, auto_note: None, check: None, sent, kid, cu: gone.then(|| Box::new(CuView { gone: true, ..Default::default() })), media, media_bytes: Vec::new(), media_large: false, open: None, expanded: false }
+    Call { id, name, args, permission: Permission::parse(&permission), kind: ToolKind::Server, state: CallState::Done { ok, output }, auto_note: None, check: None, sent, kid, media, media_bytes: Vec::new(), media_large: false, open: None, expanded: false }
 }
 
 fn todo_saved(t: &Todo) -> crate::sessions::SavedTodo {
@@ -599,7 +493,6 @@ fn permission_name(p: Permission) -> &'static str {
         Permission::Command => "command",
         Permission::Memory => "memory",
         Permission::Network => "network",
-        Permission::Computer => "computer",
         Permission::Other => "other",
     }
 }
@@ -662,8 +555,6 @@ pub enum CodeMsg {
     /// What `user_prompt_submit` answered: the turn starts with its context in the prompt
     /// (`submitted.context` of `submitText`).
     SubmitHookDone { prompt: String, display: String, answer: HookFire },
-    /// `computerBegin` was answered: the first request of the run goes out now.
-    ComputerBegun { prompt: String, display: String },
     /// What the stop hook answered after the review (`fireHook('stop', …)` there).
     StopHookDone(HookFire),
     /// A `notification` hook was fired for a waiting card; nothing comes of it.
@@ -680,19 +571,10 @@ pub enum CodeMsg {
     MediaToggle(String),
     /// *Save* under a media block: the bytes go to the downloads folder.
     MediaSave(String, usize),
-    /// The browser panel.
-    Br(BrMsg),
     /// The sessions, the rewind and the compaction (row 79) and the blocks of the side that go with them.
     Sess(SessMsg),
-    /// The browser settings were saved (`fllmBrowserChanged`): the panel reads its status again and the tools are asked for.
-    BrowserChanged,
-    /// What the server says of computer use (a poll of the chain `epoch`).
-    ComputerStatus(u64, Option<CuStatus>),
-    /// The STOP of the banner, Esc three times, Ctrl+Alt+Shift+Esc (`stopComputer(why)`).
-    ComputerStop(String),
-    ComputerStopped(String),
     /// A tool answered, with the picture it may have taken (`r.image`).
-    ToolReply(String, Result<String, String>, Option<Shot>),
+    ToolReply(String, Result<String, String>),
     /// *Output* of a background job: opens or closes its box, reading the output when it opens.
     JobOutput(String),
     JobOutputDone(String, Result<String, String>),
@@ -759,10 +641,8 @@ pub struct Env<'a> {
     /// Which hook events the window could ask about (empty in tests, and then no request is
     /// made at all — the page gets an empty answer from a server without the route).
     pub hooks: HookGates,
-    /// Whether the loaded model can look at pictures (a computer tool's screenshots go to it).
+    /// Whether the loaded model can look at pictures.
     pub vision: bool,
-    /// Whether the Code page is the one shown (the browser panel does not poll behind another page).
-    pub visible: bool,
     /// The names `/model` offers (`modelNames()` of the page: the models of the computer).
     pub models: &'a [String],
 }
@@ -916,8 +796,6 @@ pub struct CodeState {
     pub queue: Vec<String>,
     /// The agent is told that the window draws charts, diagrams and math (*Charts, diagrams and math in answers*; the app sets it).
     pub rich_answers: bool,
-    /// The first request of a run waits for the answer of `computer/begin`.
-    pub beginning: bool,
     /// Whether the server answered `GET /api/studio/agent/changes` (the page: `code.changes === null`).
     pub changes_known: bool,
     /// A session the app has to write the file for (the page calls `saveCodeSession()` itself).
@@ -925,23 +803,6 @@ pub struct CodeState {
 
     /// The commands the agent started in the background (`code.jobs`).
     pub jobs: Vec<crate::jobs::Job>,
-    /// Computer use: what the server says, the banner, the last screenshot.
-    pub computer: Computer,
-    /// The browser panel (`br` of `browser.js`) and what the window adds to draw it.
-    pub browser: crate::browser::Panel,
-    pub br_epoch: u64,
-    br_sending: bool,
-    br_queue: std::collections::VecDeque<crate::browser::Input>,
-    br_handle: Option<iced::widget::image::Handle>,
-    br_src: String,
-    br_pointer: Option<(iced::Point, iced::Size)>,
-    pub br_focus: bool,
-    /// The wide panel (*Wider*) instead of the narrow one.
-    pub br_wide: bool,
-    br_note: Content,
-    br_confirm_close: bool,
-    /// The comments the user left on the page, taken at the start of a task (`notes` of `agentRunNow`).
-    br_notes: String,
     /// Whether the loaded model can look at pictures (a screenshot of the browser goes to it).
     vision: bool,
 }
@@ -1013,7 +874,6 @@ impl Default for CodeState {
             skill_asking: false,
             queue: Vec::new(),
             rich_answers: false,
-            beginning: false,
             pending_toast: None,
             pending: Vec::new(),
             pending_turbo: None,
@@ -1058,19 +918,6 @@ impl Default for CodeState {
             changes_known: false,
             wants_save: false,
             jobs: Vec::new(),
-            computer: Computer::default(),
-            browser: crate::browser::Panel::default(),
-            br_epoch: 0,
-            br_sending: false,
-            br_queue: std::collections::VecDeque::new(),
-            br_handle: None,
-            br_src: String::new(),
-            br_pointer: None,
-            br_focus: false,
-            br_wide: false,
-            br_note: Content::new(),
-            br_confirm_close: false,
-            br_notes: String::new(),
             vision: true,
         }
     }
@@ -1086,21 +933,15 @@ pub fn parse_workspace(v: &Value) -> Result<Workspace, String> {
     Ok(Workspace { name: v.get("name").and_then(Value::as_str).unwrap_or(&root).to_string(), branch: v.get("git_branch").and_then(Value::as_str).map(str::to_string), root })
 }
 
+
 /// The tools of the agent: the OpenAI-format list for the model, and name and permission of each for the window.
 pub fn parse_tools(v: &Value) -> (Vec<Tool>, Value) {
-    parse_tools_with(v, false)
-}
-
-/// The same with the screen and input tools when computer use is on: they only count when the
-/// status route says so (`computerOn()` in `loadRegistry`).
-pub fn parse_tools_with(v: &Value, computer_on: bool) -> (Vec<Tool>, Value) {
     let list: Vec<Value> = v
         .get("tools")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
         .into_iter()
-        .filter(|t| computer_on || t.get("permission").and_then(Value::as_str) != Some("computer"))
         .collect();
     let tools = list
         .iter()
@@ -1346,57 +1187,9 @@ pub async fn pick_folder(base: String) -> Result<Option<String>, String> {
     Ok(v.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).map(str::to_string))
 }
 
-/// `GET /api/studio/agent/browser`: `None` when the server does not answer or has no such route.
-pub async fn fetch_browser(base: String) -> Option<Value> {
-    call(&base, reqwest::Method::GET, "/api/studio/agent/browser", None).await.ok()
-}
 
-/// One of the inputs of the panel (`post('/input', body)`): the answer's body whatever the status, an error only when nothing came.
-async fn post_browser(base: String, path: &'static str, body: Value) -> Result<Value, String> {
-    let resp = reqwest::Client::new().post(format!("{base}/api/studio/agent/browser{path}")).json(&body).send().await.map_err(|e| e.to_string())?;
-    Ok(resp.json().await.unwrap_or_else(|_| json!({})))
-}
-
-/// One tick of the panel: the status now and then, and the frame.
-async fn browser_tick(base: String, read_status: bool, since: String, enabled_hint: bool) -> (Option<Option<Value>>, Option<Value>) {
-    let status = if read_status { Some(fetch_browser(base.clone()).await) } else { None };
-    let enabled = match &status {
-        Some(Some(v)) => crate::browser::Status::parse(v).enabled,
-        Some(None) => false,
-        None => enabled_hint,
-    };
-    let frame = if enabled { post_browser(base, "/frame", json!({ "since": since })).await.ok() } else { None };
-    (status, frame)
-}
-
-/// `GET /api/studio/agent/computer`: `None` when the server does not answer or does not know it.
-pub async fn fetch_computer(base: String) -> Option<CuStatus> {
-    let v = call(&base, reqwest::Method::GET, "/api/studio/agent/computer", None).await.ok()?;
-    let flag = |k: &str| v.get(k).is_some_and(|x| crate::jobs::truthy(Some(x)));
-    let count = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
-    Some(CuStatus { enabled: flag("enabled"), available: flag("available"), steps_used: count("steps_used"), max_steps: count("max_steps") })
-}
-
-/// `POST` of `computer/stop` and `computer/begin`: the answer does not matter.
-async fn post_computer(base: String, what: &'static str) {
-    let _ = call(&base, reqwest::Method::POST, &format!("/api/studio/agent/computer/{what}"), Some(json!({}))).await;
-}
-
-/// The next look at the status after `delay_ms` (`scheduleComputerPoll`), for the chain `epoch`.
-fn computer_poll(base: String, epoch: u64, delay_ms: u64) -> Task<Message> {
-    Task::perform(
-        async move {
-            if delay_ms > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-            }
-            fetch_computer(base).await
-        },
-        move |status| Message::Code(CodeMsg::ComputerStatus(epoch, status)),
-    )
-}
-
-pub async fn fetch_tools(base: String, computer_on: bool) -> Result<(Vec<Tool>, Value), String> {
-    let (mut tools, for_model) = call(&base, reqwest::Method::GET, "/api/studio/agent/tools", None).await.map(|v| parse_tools_with(&v, computer_on))?;
+pub async fn fetch_tools(base: String) -> Result<(Vec<Tool>, Value), String> {
+    let (mut tools, for_model) = call(&base, reqwest::Method::GET, "/api/studio/agent/tools", None).await.map(|v| parse_tools(&v))?;
     let mut defs = for_model.as_array().cloned().unwrap_or_default();
     let (client, client_defs) = client_tools();
     tools.extend(client);
@@ -1553,36 +1346,6 @@ pub fn fire_answer(value: &Value) -> HookFire {
     }
 }
 
-/// `SHOT_MARK` of the page: how the message with a screenshot of the browser begins.
-const BROWSER_SHOT_MARK: &str = "[Screenshot of the browser page,";
-
-/// `dropOldImages(ctx.messages, 2)`: only the last two screenshot messages keep their pictures; an
-/// older one says the picture was taken out.
-fn drop_old_screenshots(wire: &mut [WireMessage]) {
-    let carriers: Vec<usize> = wire.iter().enumerate().filter(|(_, m)| m.parts.is_some() && m.content.starts_with("[Screenshot from the computer tools")).map(|(i, _)| i).collect();
-    let mut msgs: Vec<crate::computer::Msg> = carriers
-        .iter()
-        .map(|&i| crate::computer::Msg { role: wire[i].role.clone(), content: wire[i].content.clone(), images: vec![String::new()] })
-        .collect();
-    crate::computer::drop_old_images(&mut msgs, 2);
-    for (&i, m) in carriers.iter().zip(&msgs) {
-        if m.images.is_empty() {
-            wire[i].content = m.content.clone();
-            wire[i].parts = None;
-        }
-    }
-}
-
-/// A tool's answer with the picture it may carry (`r.image`: the screen after a computer action).
-pub async fn run_tool_full(base: String, name: String, args: Value) -> (Result<String, String>, Option<Shot>) {
-    match call(&base, reqwest::Method::POST, "/api/studio/agent/tool", Some(json!({ "name": name, "args": args }))).await {
-        Ok(v) => {
-            let shot = (v.get("ok").and_then(Value::as_bool) == Some(true)).then(|| v.get("image").and_then(Shot::from_reply)).flatten();
-            (tool_result(&v), shot)
-        }
-        Err(e) => (Err(e), None),
-    }
-}
 
 pub async fn run_tool(base: String, name: String, args: Value) -> Result<String, String> {
     tool_result(&call(&base, reqwest::Method::POST, "/api/studio/agent/tool", Some(json!({ "name": name, "args": args }))).await?)
@@ -2074,35 +1837,6 @@ impl CodeState {
                         t.tool_call_id = Some(c.id.clone());
                         wire.push(t);
                     }
-                    // `computerAttachImages`: the screenshots of this step go to the model as one message with pictures
-                    let shots: Vec<(&Shot, String)> = calls
-                        .iter()
-                        .filter(|c| c.permission == Permission::Computer)
-                        .filter_map(|c| {
-                            let shot = c.cu.as_ref()?.image.as_ref()?;
-                            let CallState::Done { ok: true, output } = &c.state else { return None };
-                            Some((shot, output.clone()))
-                        })
-                        .collect();
-                    if !shots.is_empty() {
-                        let content = shots
-                            .iter()
-                            .map(|(s, text)| format!("[Screenshot from the computer tools: {}x{} px. {}]", crate::loopguard::js_number(s.width), crate::loopguard::js_number(s.height), crate::computer::slice_units(text, 300)))
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        let mut parts = vec![json!({ "type": "text", "text": content })];
-                        parts.extend(shots.iter().map(|(s, _)| json!({ "type": "image_url", "image_url": { "url": s.url } })));
-                        wire.push(WireMessage::with_parts("user", content, parts));
-                    }
-                    // `attachShots`: a screenshot of the browser tool goes to a model that can see as a user
-                    // message with the picture (a tool message cannot carry one); only the newest stays
-                    if self.vision {
-                        if let Some(shot) = calls.iter().rev().filter(|c| c.permission != Permission::Computer).find_map(|c| c.cu.as_ref()?.image.as_ref()) {
-                            let text = format!("{BROWSER_SHOT_MARK} taken by browser_screenshot]");
-                            let parts = vec![json!({ "type": "text", "text": text }), json!({ "type": "image_url", "image_url": { "url": shot.url } })];
-                            wire.push(WireMessage::with_parts("user", text, parts));
-                        }
-                    }
                     // pictures an MCP tool answered with: to a vision model as a user message
                     // with the cache refs (the server resolves them); a model without vision
                     // gets the tool text, which already names each picture's route
@@ -2126,13 +1860,6 @@ impl CodeState {
             let covered = c.covered.min(wire.len() - 1);
             let prefix: Vec<WireMessage> = c.prefix.iter().map(|(role, content)| WireMessage::new(role, content.clone())).collect();
             wire.splice(1..1 + covered, prefix);
-        }
-        drop_old_screenshots(&mut wire);
-        // only the newest picture of the browser stays in the conversation
-        let browser_shots: Vec<usize> = wire.iter().enumerate().filter(|(_, m)| m.parts.is_some() && m.content.starts_with(BROWSER_SHOT_MARK)).map(|(i, _)| i).collect();
-        for &i in browser_shots.iter().rev().skip(1) {
-            wire[i].content = "[an older screenshot of the browser was removed to save space]".into();
-            wire[i].parts = None;
         }
         wire
     }
@@ -2185,7 +1912,7 @@ impl CodeState {
         if self.workspace.is_none() || env.model.is_none() || self.running {
             return Task::none();
         }
-        let mut sent_full = format!("{}{prompt}", std::mem::take(&mut self.br_notes));
+        let mut sent_full = prompt.to_owned();
         if !self.pending.is_empty() {
             let shared = std::mem::take(&mut self.pending);
             sent_full = format!("{}\n\n{sent_full}", shared.join("\n\n"));
@@ -2219,7 +1946,6 @@ impl CodeState {
         let id = format!("call_{}_u{}", self.steps, self.items.len());
         let call = Call {
             kid: None,
-            cu: None,
             media: Vec::new(),
             media_bytes: Vec::new(),
             media_large: false,
@@ -2265,7 +1991,6 @@ impl CodeState {
             check: None,
             sent: None,
             kid: None,
-            cu: None,
             media: Vec::new(),
             media_bytes: Vec::new(),
             media_large: false,
@@ -2500,7 +2225,6 @@ impl CodeState {
     fn stop_now(&mut self, env: &Env) -> Task<Message> {
         self.handle = None;
         self.running = false;
-        self.beginning = false;
         // what was queued is yours again (the page puts it back in the box)
         if !self.queue.is_empty() {
             let back = self.queue.join("\n\n");
@@ -2615,7 +2339,6 @@ impl CodeState {
             }
         };
         let kind = c.kind.clone();
-        let permission = c.permission;
         let (base, name, id) = (base.to_string(), c.name.clone(), id.to_string());
         match kind {
             ToolKind::Todo { write } => {
@@ -2659,10 +2382,7 @@ impl CodeState {
                 if let Some(c) = self.call_mut(&id) {
                     c.state = CallState::Running;
                 }
-                if permission == Permission::Computer {
-                    self.computer_activity(&id, false);
-                }
-                Task::perform(run_tool_full(base, name, args), move |(r, shot)| Message::Code(CodeMsg::ToolReply(id.clone(), r, shot)))
+                Task::perform(run_tool(base, name, args), move |r| Message::Code(CodeMsg::ToolReply(id.clone(), r)))
             }
         }
     }
@@ -2672,39 +2392,20 @@ impl CodeState {
     /// `user_prompt_submit` hook the turn waits for its answer — `context` arrives in the
     /// prompt, the words of the box stay as they were typed.
     fn begin_run(&mut self, prompt: String, display: String, env: &Env) -> Task<Message> {
-        if self.workspace.is_none() || env.model.is_none() || self.running || self.beginning {
+        if self.workspace.is_none() || env.model.is_none() || self.running {
             return Task::none();
         }
         self.change_mark = self.changes.iter().map(|c| c.id).max().unwrap_or(0);
         self.main_run = true;
         self.tail = TailPhase::Review;
-        // `computerBegin()`: the step count and the remembered screenshot start again, and the
-        // tool list follows the setting (the window does not wait for it)
-        self.computer.last_shot = None;
-        self.computer.busy.clear();
-        // the comments the user left on the browser page go with this message, once
-        self.br_notes = self.browser.take_comments();
         if env.hooks.submit {
             Task::perform(
                 fire_hook(env.base.to_string(), "user_prompt_submit", "", json!({ "prompt": prompt.clone() })),
                 move |answer| Message::Code(CodeMsg::SubmitHookDone { prompt, display, answer }),
             )
         } else {
-            self.run_after_begin(prompt, display, env)
+            self.run_prompt(&prompt, &display, env)
         }
-    }
-
-    /// `await computerBegin()` of the page, which comes after the submit hook and before the first
-    /// request: when computer use is on, the server starts counting its actions, and only when it
-    /// has answered does the run go on (a server that does not answer counts anyway).
-    fn run_after_begin(&mut self, prompt: String, display: String, env: &Env) -> Task<Message> {
-        if !self.computer_on() {
-            return self.run_prompt(&prompt, &display, env);
-        }
-        // nothing else starts a run in the meantime
-        self.beginning = true;
-        let base = env.base.to_string();
-        Task::perform(post_computer(base, "begin"), move |()| Message::Code(CodeMsg::ComputerBegun { prompt: prompt.clone(), display: display.clone() }))
     }
 
     /// The state one call starts in, and the words under its card when it ran without a
@@ -2743,16 +2444,7 @@ impl CodeState {
             ToolKind::Mcp { server, tool } => Some((server.as_str(), tool.as_str())),
             _ => None,
         };
-        let mut parsed: Value = serde_json::from_str(args).unwrap_or(Value::Null);
-        // the browser tools without an address are judged by the page the browser is on, so that
-        // per-domain network rules cover them too
-        if permission == Permission::Network && name.starts_with("browser_") {
-            if let Some(o) = parsed.as_object_mut() {
-                if o.get("url").is_none_or(Value::is_null) && o.get("query").is_none_or(Value::is_null) {
-                    o.insert("url".into(), json!(self.browser.current_url()));
-                }
-            }
-        }
+        let parsed: Value = serde_json::from_str(args).unwrap_or(Value::Null);
         let outcome = crate::commands::call_decision(
             turbo,
             &self.rules,
@@ -2805,7 +2497,6 @@ impl CodeState {
             Permission::Edit => "edit",
             Permission::Network => "network",
             Permission::Memory => "memory",
-            Permission::Computer => "computer",
             Permission::Read | Permission::Other => "read",
         }
     }
@@ -2822,7 +2513,6 @@ impl CodeState {
             Permission::Edit => "edit",
             Permission::Network => "network",
             Permission::Memory => "memory",
-            Permission::Computer => "computer",
             Permission::Read | Permission::Other => "read",
         }
     }
@@ -2861,23 +2551,11 @@ impl CodeState {
                     }
                 }
             }
-            // computer use: the card shows what the model saw last with a marker where the action goes
-            let mut cu = None;
-            if permission == Permission::Computer && !matches!(state, CallState::Done { .. }) {
-                match self.computer_prepare(&p.name) {
-                    Err(early) => state = CallState::Done { ok: false, output: early.into() },
-                    Ok(shot) => cu = shot.map(|shot| Box::new(CuView { shot: Some(shot), ..Default::default() })),
-                }
-            }
             let run_now = state == CallState::Running && kind != ToolKind::Task;
             let start_task = state == CallState::Running && kind == ToolKind::Task;
             let waiting = state == CallState::Pending;
             let tool_name = p.name.clone();
-            let activity = (permission == Permission::Computer && matches!(state, CallState::Pending | CallState::Running)).then_some(waiting);
-            self.items.push(Item::Call(Box::new(Call { id: id.clone(), name: p.name, args: p.args, permission, kind, state, auto_note, check: None, sent, kid: None, cu, media: Vec::new(), media_bytes: Vec::new(), media_large: false, open: None, expanded: false })));
-            if let Some(waiting) = activity {
-                self.computer_activity(&id, waiting);
-            }
+            self.items.push(Item::Call(Box::new(Call { id: id.clone(), name: p.name, args: p.args, permission, kind, state, auto_note, check: None, sent, kid: None, media: Vec::new(), media_bytes: Vec::new(), media_large: false, open: None, expanded: false })));
             if start_task {
                 tasks.push(self.start_task(&id, env));
             }
@@ -3112,9 +2790,6 @@ impl CodeState {
             }
             CodeMsg::Close => {
                 self.workspace = None;
-                self.computer.epoch += 1;
-                self.computer.last_shot = None;
-                self.computer.busy.clear();
                 self.context = Context::default();
                 self.todos.clear();
                 self.items.clear();
@@ -3166,79 +2841,8 @@ impl CodeState {
                 }
                 Task::none()
             }
-            CodeMsg::Br(m) => self.br_update(m, env),
             CodeMsg::Sess(m) => self.sess_update(m, env),
-            CodeMsg::BrowserChanged => {
-                let tools = Task::perform(fetch_tools(env.base.to_string(), self.computer_on()), |r| Message::Code(CodeMsg::ToolsLoaded(r)));
-                Task::batch([self.br_status_task(env, false), tools])
-            }
-            CodeMsg::ComputerStatus(epoch, status) => {
-                if epoch != self.computer.epoch || self.workspace.is_none() {
-                    return Task::none();
-                }
-                let was = self.computer_on();
-                self.computer.status = status;
-                let now = self.computer_on();
-                let mut tasks = Vec::new();
-                if was && !now && !self.computer.stopping {
-                    // switched off behind the window's back: the panic chord on the keyboard, or the setting in another window
-                    if self.running {
-                        tasks.push(self.stop_now(env));
-                    }
-                    self.items.push(Item::Note("Computer use was stopped and switched off. Switch it on again in Settings > Runtime if you want to continue.".into()));
-                }
-                if self.tools.iter().any(|t| t.name == "computer_screenshot") != now && !self.tools.is_empty() {
-                    tasks.push(Task::perform(fetch_tools(env.base.to_string(), now), |r| Message::Code(CodeMsg::ToolsLoaded(r))));
-                }
-                if !now {
-                    self.computer.busy.clear();
-                }
-                self.computer.stopping = false;
-                tasks.push(computer_poll(env.base.to_string(), epoch, if now { 1500 } else { 15000 }));
-                Task::batch(tasks)
-            }
-            CodeMsg::ComputerStop(why) => {
-                self.computer.stopping = true;
-                let base = env.base.to_string();
-                Task::perform(post_computer(base, "stop"), move |()| Message::Code(CodeMsg::ComputerStopped(why.clone())))
-            }
-            CodeMsg::ComputerStopped(why) => {
-                let mut tasks = Vec::new();
-                if self.running {
-                    tasks.push(self.stop_now(env));
-                }
-                self.computer.last_shot = None;
-                self.computer.busy.clear();
-                self.items.push(Item::Note(format!("{why} Computer use is switched off; the agent cannot see or touch the screen any more. Switch it on again in Settings > Runtime.")));
-                self.pending_toast = Some("Computer use stopped and switched off".into());
-                // the status is read again at once; `stopping` ends with that answer
-                tasks.push(computer_poll(env.base.to_string(), self.computer.epoch, 0));
-                Task::batch(tasks)
-            }
-            CodeMsg::ToolReply(id, result, shot) => {
-                if let Some(shot) = shot {
-                    let computer = self.call_mut(&id).is_some_and(|c| c.permission == Permission::Computer);
-                    if let Some(c) = self.call_mut(&id) {
-                        c.cu.get_or_insert_with(Default::default).image = Some(shot.clone());
-                    }
-                    if computer && result.is_ok() {
-                        self.computer.last_shot = Some(shot);
-                        if !self.computer.warned_vision && !env.vision && !env.model.is_some_and(|m| m.starts_with(crate::providers::REMOTE_PREFIX)) {
-                            self.computer.warned_vision = true;
-                            self.items.push(Item::Note("The loaded model cannot look at pictures, so it will not see the screenshots. Choose a vision model (the model list marks them with \"vision\"), or use a provider model that can see images.".into()));
-                        }
-                    }
-                }
-                self.computer.busy.clear();
-                // `fllmBrowserPoke`: a browser tool just did something, look at the page now
-                let poke = if self.call_mut(&id).is_some_and(|c| c.name.starts_with("browser_")) {
-                    Task::done(Message::Code(CodeMsg::Br(BrMsg::Poke)))
-                } else {
-                    Task::none()
-                };
-                let done = self.update(CodeMsg::ToolDone(id, result), env);
-                Task::batch([done, poke])
-            }
+            CodeMsg::ToolReply(id, result) => self.update(CodeMsg::ToolDone(id, result), env),
             CodeMsg::JobOutput(id) => match crate::jobs::toggle_output(&mut self.jobs, &id) {
                 Some(true) => {
                     let args = json!({ self.job_arg_name(): id });
@@ -3401,9 +3005,7 @@ impl CodeState {
                 }
                 let base = env.base.to_string();
                 Task::batch([
-                    Task::perform(fetch_tools(base.clone(), self.computer_on()), |r| Message::Code(CodeMsg::ToolsLoaded(r))),
-                    self.computer_start_poll(&base),
-                    self.br_status_task(env, false),
+                    Task::perform(fetch_tools(base.clone()), |r| Message::Code(CodeMsg::ToolsLoaded(r))),
                     Task::perform(fetch_changes(base.clone()), |r| Message::Code(CodeMsg::ChangesLoaded(r))),
                     Task::perform(fetch_context(base.clone()), |r| Message::Code(CodeMsg::ContextLoaded(r))),
                     // the custom commands of the folder come with it (`loadCustomCommands`
@@ -3515,7 +3117,7 @@ impl CodeState {
                 }
                 // while the agent works: `/stop` stops it, and an empty line does too (the page's
                 // `submitCode`); everything else waits in the queue and is sent when the run is over
-                if self.running || self.beginning {
+                if self.running {
                     let stop = typed.is_empty() || typed.eq_ignore_ascii_case("/stop");
                     self.editor = Content::new();
                     if !stop {
@@ -3616,7 +3218,6 @@ impl CodeState {
                 if let Some(c) = self.call_mut(&id).filter(|c| c.state == CallState::Pending) {
                     let output = if c.kind == ToolKind::Ask { "The user did not answer. Decide yourself or go on without it." } else { "The user declined this call. Do not repeat it; ask what to do instead or take another way." };
                     c.state = CallState::Done { ok: false, output: output.into() };
-                    self.computer.busy.clear();
                 }
                 self.continue_if_done(env)
             }
@@ -3733,13 +3334,6 @@ impl CodeState {
                 } else {
                     format!("{prompt}\n\n[hooks]\n{}", answer.context)
                 };
-                self.run_after_begin(prompt, display, env)
-            }
-            CodeMsg::ComputerBegun { prompt, display } => {
-                // a stop in the meantime has taken the run back
-                if !std::mem::take(&mut self.beginning) {
-                    return Task::none();
-                }
                 self.run_prompt(&prompt, &display, env)
             }
             CodeMsg::StopHookDone(answer) => {
@@ -3941,325 +3535,6 @@ pub async fn create_agent_file(base: String, root: String, args: Value) -> Resul
 }
 
 impl CodeState {
-    /// The pause of `schedule(ms)`: the tick of this chain comes after it.
-    fn br_schedule(&mut self, ms: u64) -> Task<Message> {
-        self.br_epoch += 1;
-        let epoch = self.br_epoch;
-        Task::perform(
-            async move {
-                if ms > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-                }
-            },
-            move |()| Message::Code(CodeMsg::Br(BrMsg::Tick(epoch))),
-        )
-    }
-
-    /// The next input goes to the server when none is on its way (the page chains them so that fast typing arrives in order).
-    fn br_pump(&mut self, env: &Env) -> Task<Message> {
-        if self.br_sending {
-            return Task::none();
-        }
-        let Some(input) = self.br_queue.pop_front() else { return Task::none() };
-        self.br_sending = true;
-        let base = env.base.to_string();
-        let body = input.body();
-        Task::perform(post_browser(base, "/input", body), move |r| Message::Code(CodeMsg::Br(BrMsg::Answered(input.clone(), r))))
-    }
-
-    fn br_send(&mut self, input: crate::browser::Input, env: &Env) -> Task<Message> {
-        self.br_queue.push_back(input);
-        self.br_pump(env)
-    }
-
-    fn br_status_task(&self, env: &Env, then_tick: bool) -> Task<Message> {
-        Task::perform(fetch_browser(env.base.to_string()), move |answer| Message::Code(CodeMsg::Br(BrMsg::Status { then_tick, answer })))
-    }
-
-    /// The picture of a frame as the stage draws it.
-    fn br_take_picture(&mut self) {
-        match &self.browser.image {
-            None => {
-                self.br_handle = None;
-                self.br_src.clear();
-            }
-            Some(src) if *src != self.br_src => {
-                self.br_src = src.clone();
-                let data = src.split_once(',').map_or(src.as_str(), |(_, d)| d);
-                self.br_handle = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data).ok().map(iced::widget::image::Handle::from_bytes);
-            }
-            Some(_) => {}
-        }
-    }
-
-    /// The stage as the window draws it: where it is and how big (the picture starts at its corner).
-    fn br_rect(&self) -> Option<(crate::browser::Rect, (f64, f64))> {
-        let (p, size) = self.br_pointer?;
-        let rect = crate::browser::Rect { left: 0.0, top: 0.0, width: f64::from(size.width), height: f64::from(size.height) };
-        Some((rect, (f64::from(p.x), f64::from(p.y))))
-    }
-
-    fn br_update(&mut self, m: BrMsg, env: &Env) -> Task<Message> {
-        match m {
-            BrMsg::Toggle => {
-                self.browser.open = !self.browser.open;
-                if self.browser.open {
-                    self.br_status_task(env, true)
-                } else {
-                    // the timer ends
-                    self.br_epoch += 1;
-                    Task::none()
-                }
-            }
-            BrMsg::Hide => {
-                self.browser.open = false;
-                self.br_epoch += 1;
-                Task::none()
-            }
-            BrMsg::Wide => {
-                self.br_wide = !self.br_wide;
-                Task::none()
-            }
-            BrMsg::FocusAddress => {
-                if !self.browser.open {
-                    return Task::none();
-                }
-                self.br_focus = false;
-                iced::widget::operation::focus(iced::widget::Id::new("br-address"))
-            }
-            BrMsg::Quick(address) => {
-                self.browser.url_input = address;
-                self.browser.url_focused = false;
-                match self.browser.submit() {
-                    Some(i) => self.br_send(i, env),
-                    None => Task::none(),
-                }
-            }
-            BrMsg::Status { then_tick, answer } => {
-                self.browser.apply_status(answer.as_ref());
-                if then_tick && self.browser.open { self.br_schedule(0) } else { Task::none() }
-            }
-            BrMsg::Tick(epoch) => {
-                if epoch != self.br_epoch || !self.browser.open {
-                    return Task::none();
-                }
-                if !env.visible {
-                    return self.br_schedule(1500);
-                }
-                let read = self.browser.tick_reads_status();
-                let since = self.browser.key.clone();
-                let hint = self.browser.tick_asks_frame();
-                Task::perform(browser_tick(env.base.to_string(), read, since, hint), move |(status, frame)| Message::Code(CodeMsg::Br(BrMsg::TickDone { epoch, status, frame })))
-            }
-            BrMsg::TickDone { epoch, status, frame } => {
-                if epoch != self.br_epoch || !self.browser.open {
-                    return Task::none();
-                }
-                if let Some(answer) = status {
-                    self.browser.apply_status(answer.as_ref());
-                }
-                if let Some(data) = frame {
-                    self.browser.apply_frame(&data);
-                    self.br_take_picture();
-                }
-                let pause = self.browser.tick_pause_ms();
-                self.br_schedule(pause)
-            }
-            BrMsg::Poke => {
-                if self.browser.open { self.br_schedule(0) } else { self.br_status_task(env, false) }
-            }
-            BrMsg::Answered(input, answer) => {
-                self.br_sending = false;
-                let was_locate = matches!(input, crate::browser::Input::Locate { .. });
-                if let Some(toast) = self.browser.input_answered(&input, answer) {
-                    self.pending_toast = Some(toast);
-                }
-                if was_locate && self.browser.draft.is_some() {
-                    self.br_note = Content::new();
-                }
-                let mut tasks = vec![self.br_pump(env)];
-                match input {
-                    crate::browser::Input::Close => {
-                        self.browser.closed();
-                        self.br_take_picture();
-                        tasks.push(self.br_status_task(env, false));
-                    }
-                    other => {
-                        // `setTimeout(poke, 120)`, and a new address is followed by `loadStatus()`
-                        tasks.push(Task::perform(async { tokio::time::sleep(std::time::Duration::from_millis(120)).await }, |()| Message::Code(CodeMsg::Br(BrMsg::Poke))));
-                        if matches!(other, crate::browser::Input::Navigate(_)) {
-                            tasks.push(self.br_status_task(env, false));
-                        }
-                    }
-                }
-                Task::batch(tasks)
-            }
-            BrMsg::UrlEdit(v) => {
-                self.browser.url_input = v;
-                self.browser.url_focused = true;
-                self.br_focus = false;
-                Task::none()
-            }
-            BrMsg::Submit => {
-                self.browser.url_focused = false;
-                match self.browser.submit() {
-                    Some(i) => self.br_send(i, env),
-                    None => Task::none(),
-                }
-            }
-            BrMsg::Back => self.br_send(crate::browser::Input::Back, env),
-            BrMsg::Forward => self.br_send(crate::browser::Input::Forward, env),
-            BrMsg::Reload => self.br_send(crate::browser::Input::Reload, env),
-            BrMsg::CloseAsk => {
-                self.br_confirm_close = true;
-                Task::none()
-            }
-            BrMsg::CloseCancel => {
-                self.br_confirm_close = false;
-                Task::none()
-            }
-            BrMsg::CloseOk => {
-                self.br_confirm_close = false;
-                self.br_send(crate::browser::Input::Close, env)
-            }
-            BrMsg::Comment => {
-                self.browser.toggle_commenting();
-                if !self.browser.commenting {
-                    self.br_note = Content::new();
-                }
-                Task::none()
-            }
-            BrMsg::Move(point, size) => {
-                self.br_pointer = Some((point, size));
-                Task::none()
-            }
-            BrMsg::Click => {
-                let Some((rect, at)) = self.br_rect() else { return Task::none() };
-                match self.browser.click(at, rect, false) {
-                    Some(input) => {
-                        // `stage.focus()`: the keys go to the page now
-                        self.br_focus = true;
-                        self.browser.url_focused = false;
-                        self.br_send(input, env)
-                    }
-                    None => Task::none(),
-                }
-            }
-            BrMsg::Double => {
-                let Some((rect, at)) = self.br_rect() else { return Task::none() };
-                match self.browser.dblclick(at, rect) {
-                    Some(input) => self.br_send(input, env),
-                    None => Task::none(),
-                }
-            }
-            BrMsg::Scroll(delta) => {
-                let Some((rect, at)) = self.br_rect() else { return Task::none() };
-                // the window's wheel turns the other way round: up is positive there, down on the web
-                let (d, unit) = match delta {
-                    iced::mouse::ScrollDelta::Lines { x, y } => ((-f64::from(x), -f64::from(y)), crate::browser::WheelUnit::Lines),
-                    iced::mouse::ScrollDelta::Pixels { x, y } => ((-f64::from(x), -f64::from(y)), crate::browser::WheelUnit::Pixels),
-                };
-                if self.browser.wheel(at, rect, d, unit) {
-                    Task::perform(async { tokio::time::sleep(std::time::Duration::from_millis(50)).await }, |()| Message::Code(CodeMsg::Br(BrMsg::WheelFlush)))
-                } else {
-                    Task::none()
-                }
-            }
-            BrMsg::WheelFlush => match self.browser.flush_wheel() {
-                Some(input) => self.br_send(input, env),
-                None => Task::none(),
-            },
-            BrMsg::Key(press) => {
-                if !self.br_focus || !self.browser.open || !env.visible {
-                    return Task::none();
-                }
-                // the paste shortcut is handled by the paste event, which has the text
-                if (press.ctrl || press.meta) && !press.alt && press.key.to_lowercase() == "v" && self.browser.running {
-                    return iced::clipboard::read().map(|text| Message::Code(CodeMsg::Br(BrMsg::Pasted(text))));
-                }
-                match self.browser.key(&press) {
-                    Some(input) => self.br_send(input, env),
-                    None => Task::none(),
-                }
-            }
-            BrMsg::Pasted(text) => match text.and_then(|t| self.browser.paste(&t)) {
-                Some(input) => self.br_send(input, env),
-                None => Task::none(),
-            },
-            BrMsg::NoteEdit(action) => {
-                self.br_focus = false;
-                self.br_note.perform(action);
-                Task::none()
-            }
-            BrMsg::NoteAdd => {
-                let note = self.br_note.text();
-                if self.browser.add_comment(&note) {
-                    self.br_note = Content::new();
-                }
-                Task::none()
-            }
-            BrMsg::NoteCancel => {
-                self.browser.cancel_note();
-                self.br_note = Content::new();
-                Task::none()
-            }
-            BrMsg::Del(i) => {
-                self.browser.delete_comment(i);
-                Task::none()
-            }
-            BrMsg::SendComments => {
-                // the box gets the sentence when it is empty, and the message goes
-                if self.editor.text().trim().is_empty() {
-                    let sentence = self.browser.send_text("");
-                    self.editor = Content::with_text(&sentence);
-                }
-                self.update(CodeMsg::Send, env)
-            }
-            BrMsg::OpenSettings => Task::done(Message::Go(crate::app::View::Settings)),
-        }
-    }
-
-    /// `computerOn()`.
-    pub fn computer_on(&self) -> bool {
-        self.computer.status.as_ref().is_some_and(|s| s.enabled && s.available)
-    }
-
-    /// The chain of polls starts again (a folder was opened): the older one ends by itself.
-    fn computer_start_poll(&mut self, base: &str) -> Task<Message> {
-        self.computer.epoch += 1;
-        computer_poll(base.to_string(), self.computer.epoch, 0)
-    }
-
-    /// One press of Esc (`escapeStreak`): `true` when the third one came within the time.
-    pub fn computer_esc(&mut self, now_ms: f64) -> bool {
-        if !self.computer_on() {
-            return false;
-        }
-        let (times, fire) = crate::computer::escape_streak_default(&self.computer.esc, now_ms);
-        self.computer.esc = times;
-        fire
-    }
-
-    /// `computerActivity(item, waiting)`: what the banner says an action is doing.
-    fn computer_activity(&mut self, id: &str, waiting: bool) {
-        let Some(c) = self.call_mut(id) else { return };
-        let args: Value = serde_json::from_str(&c.args).unwrap_or(Value::Null);
-        let (verb, target) = crate::computer::tool_label(&c.name, &args).unwrap_or_else(|| (c.name.clone(), String::new()));
-        self.computer.busy = format!("{} {verb} {target}", if waiting { "Waiting for your answer:" } else { "Operating your computer:" });
-    }
-
-    /// `computerPrepare(item)` at the start of a computer card: the screenshot the action refers
-    /// to is remembered; an action before the first screenshot is an error.
-    fn computer_prepare(&self, name: &str) -> Result<Option<Shot>, &'static str> {
-        if crate::computer::is_look(name) {
-            return Ok(None);
-        }
-        match &self.computer.last_shot {
-            Some(shot) => Ok(Some(shot.clone())),
-            None => Err("Take a screenshot first (computer_screenshot): coordinates refer to the last screenshot you took."),
-        }
-    }
-
     /// `jobArgName()`: what the server calls the id in `bash_output`.
     pub fn job_arg_name(&self) -> String {
         let props: Vec<String> = self
@@ -4486,7 +3761,7 @@ impl CodeState {
             // what a sub-agent is refused before anything is asked (`runToolCall`, depth one)
             let client = matches!(kind, ToolKind::Todo { .. } | ToolKind::Ask | ToolKind::Task | ToolKind::CreateAgent);
             let denial = tool.as_ref().and_then(|_| {
-                crate::subagents::child_denial(&p.name, client, permission == Permission::Computer, permission == Permission::Read && kind == ToolKind::Server, read_only)
+                crate::subagents::child_denial(&p.name, client, permission == Permission::Read && kind == ToolKind::Server, read_only)
             });
             let (state, auto_note, sent) = match denial {
                 Some((card, reply)) => (CallState::Done { ok: false, output: card.into() }, None, Some(reply)),
@@ -4507,7 +3782,7 @@ impl CodeState {
             let run_now = state == CallState::Running;
             let waiting = state == CallState::Pending;
             let tool_name = p.name.clone();
-            let call = Call { id: id.clone(), name: p.name, args: p.args, permission, kind, state, auto_note, check: None, sent, kid: None, cu: None, media: Vec::new(), media_bytes: Vec::new(), media_large: false, open: None, expanded: false };
+            let call = Call { id: id.clone(), name: p.name, args: p.args, permission, kind, state, auto_note, check: None, sent, kid: None, media: Vec::new(), media_bytes: Vec::new(), media_large: false, open: None, expanded: false };
             if let Some(view) = self.call_mut(call_id).and_then(|c| c.kid.as_mut()) {
                 view.items.push(KidItem::Call(Box::new(call)));
             }
@@ -4686,7 +3961,7 @@ fn call_card<'a>(t: Tokens, c: &'a Call) -> Element<'a, Message> {
     if open {
         // a command stands in its card as the page draws it (`tool-cmd`)
         if c.name == "bash" {
-            body = body.push(mono_box(t, text(format!("$ {}", crate::computer::text_or_empty(args.get("command").filter(|v| crate::jobs::truthy(Some(v)))))).size(12).font(Font::MONOSPACE).color(t.fg).into()));
+            body = body.push(mono_box(t, text(format!("$ {}", crate::jsvalues::text_or_empty(args.get("command").filter(|v| crate::jobs::truthy(Some(v)))))).size(12).font(Font::MONOSPACE).color(t.fg).into()));
         }
         // an edit shows what it removes and adds, each line on a tinted band, sixty lines at first
         let rows = crate::toolcard::diff_rows(&c.name, &args);
@@ -4738,11 +4013,6 @@ fn call_card<'a>(t: Tokens, c: &'a Call) -> Element<'a, Message> {
             ]
             .spacing(4),
         );
-    }
-    if open && (c.permission == Permission::Computer || c.cu.as_ref().is_some_and(|v| v.image.is_some())) {
-        if let Some(picture) = computer_body(t, c, &args) {
-            body = body.push(picture);
-        }
     }
     if open && !c.media.is_empty() {
         // the media of an MCP answer: pictures scaled (a click shows them full-size) with
@@ -4804,9 +4074,6 @@ fn call_card<'a>(t: Tokens, c: &'a Call) -> Element<'a, Message> {
         };
         // the middle button of the page's `permissionHtml`: it shows up only for what `Always`
         // could remember, and for a command the part behind `bash:` stands in its label
-        if c.permission == Permission::Computer {
-            body = body.push(text(crate::computer::computer_question(&c.name, &args_value)).size(14).font(Font { weight: iced::font::Weight::Bold, ..Font::default() }));
-        }
         let always = crate::commands::always_key(CodeState::permission_word(c.permission), kind_mcp, &c.name, &args_value);
         let mut buttons = row![button(text("Allow").size(13))
             .on_press(Message::Code(CodeMsg::Approve(c.id.clone())))
@@ -4891,7 +4158,6 @@ pub fn page<'a>(
     can_send: bool,
     recent: &'a [String],
     tint: bool,
-    turbo: bool,
 ) -> Element<'a, Message> {
     let Some(w) = &s.workspace else {
         let input = text_input("/path/to/your/project", &s.path_input)
@@ -4944,16 +4210,12 @@ pub fn page<'a>(
     let header = row![
         container(column![row![text(w.name.as_str()).size(15).font(bold()), text(branch).size(12).color(t.muted).font(Font::MONOSPACE), text(side_views::meter_text(s).unwrap_or_default()).size(12).color(t.muted).wrapping(text::Wrapping::None)].spacing(8).align_y(Alignment::Center), text(w.root.as_str()).size(12).color(t.muted).font(Font::MONOSPACE).wrapping(text::Wrapping::None)].spacing(2)).clip(true).width(Length::Fill),
         mode,
-        button(text(if s.browser.running { "Browser ●" } else { "Browser" }).size(13).wrapping(text::Wrapping::None))
-            .on_press(Message::Code(CodeMsg::Br(BrMsg::Toggle)))
-            .padding([5, 14])
-            .style(pick_style(t, s.browser.open, false)),
         button(text("New session").size(13).wrapping(text::Wrapping::None)).on_press_maybe((!s.running).then_some(Message::Code(CodeMsg::NewSession))).padding([5, 14]).style(theme::secondary_button(t)),
         button(text("Other folder").size(13).wrapping(text::Wrapping::None)).on_press_maybe((!s.running).then_some(Message::Code(CodeMsg::Close))).padding([5, 14]).style(theme::secondary_button(t)),
     ]
     .spacing(10)
     .align_y(Alignment::Center)
-    // with the Browser panel open the column is narrow: what does not fit goes to the next line
+    // what does not fit goes to the next line
     .wrap()
     .vertical_spacing(6);
     let header = container(container(header).max_width(820).width(Length::Fill)).center_x(Length::Fill).padding([10, 24]);
@@ -5038,16 +4300,8 @@ pub fn page<'a>(
     let composer = container(composer).width(Length::Fill).center_x(Length::Fill).padding(Padding { top: 8.0, right: 24.0, bottom: 20.0, left: 24.0 });
     let bar = container(container(bar).max_width(820).width(Length::Fill)).center_x(Length::Fill).padding(Padding { top: 0.0, right: 24.0, bottom: 0.0, left: 24.0 });
 
-    let mut main = column![].width(Length::Fill).height(Length::Fill);
-    if let Some(banner) = computer_banner(s, t, turbo) {
-        main = main.push(banner);
-    }
-    let main = main.push(header).push(rule(t)).push(timeline(s, t, theme, tint)).push(bar).push(composer);
-    let mut layout = row![main].align_y(Alignment::Start).width(Length::Fill).height(Length::Fill);
-    if s.browser.open {
-        layout = layout.push(browser_panel(s, t));
-    }
-    layout.push(side_settings(s, t)).into()
+    let main = column![].width(Length::Fill).height(Length::Fill).push(header).push(rule(t)).push(timeline(s, t, theme, tint)).push(bar).push(composer);
+    row![main].align_y(Alignment::Start).width(Length::Fill).height(Length::Fill).push(side_settings(s, t)).into()
 }
 
 /// The primary style when `primary`, else the ghost one (`ghost`) or the secondary one.
@@ -5057,433 +4311,6 @@ fn pick_style(t: Tokens, primary: bool, ghost: bool) -> impl Fn(&iced::Theme, bu
         (false, true) => theme::ghost_button(t)(th, st),
         (false, false) => theme::secondary_button(t)(th, st),
     }
-}
-
-/// The width of the browser panel: the narrow one next to the conversation, or the wide one for a page that needs room.
-fn browser_width(s: &CodeState) -> f32 {
-    if s.br_wide {
-        660.0
-    } else {
-        400.0
-    }
-}
-
-/// An icon of the panel in one color.
-fn br_svg<'a>(bytes: &'static [u8], size: f32, color: iced::Color) -> Element<'a, Message> {
-    iced::widget::svg(crate::app::icon(bytes)).width(size).height(size).style(move |_, _| iced::widget::svg::Style { color: Some(color) }).into()
-}
-
-/// A round icon button with a tip under it; gray and silent while there is nothing it can do.
-fn br_icon_button<'a>(t: Tokens, bytes: &'static [u8], tip: &'static str, msg: Option<BrMsg>, active: bool) -> Element<'a, Message> {
-    let color = if msg.is_none() {
-        iced::Color { a: 0.45, ..t.muted }
-    } else if active {
-        t.primary
-    } else {
-        t.fg_soft
-    };
-    let face = container(br_svg(bytes, 18.0, color)).center_x(Length::Fill).center_y(Length::Fill);
-    let b = button(face).width(34).height(34).padding(0).on_press_maybe(msg.map(|m| Message::Code(CodeMsg::Br(m)))).style(move |th, st| {
-        let mut s = theme::ghost_button(t)(th, st);
-        s.border.radius = 10.0.into();
-        if active && !matches!(st, button::Status::Hovered | button::Status::Pressed) {
-            s.background = Some(iced::Background::Color(t.primary_soft));
-        }
-        s
-    });
-    iced::widget::tooltip(b, text(tip).size(11), iced::widget::tooltip::Position::Bottom).gap(4).into()
-}
-
-/// A pill with an icon and a word (*Comment*, *Close browser*).
-fn br_pill<'a>(t: Tokens, bytes: &'static [u8], label: &'a str, msg: Option<BrMsg>, active: bool, danger: bool) -> Element<'a, Message> {
-    let color = if msg.is_none() {
-        iced::Color { a: 0.45, ..t.muted }
-    } else if active {
-        t.primary
-    } else if danger {
-        t.danger
-    } else {
-        t.fg_soft
-    };
-    button(row![br_svg(bytes, 13.0, color), text(label).size(12)].spacing(6).align_y(Alignment::Center))
-        .padding([5, 12])
-        .on_press_maybe(msg.map(|m| Message::Code(CodeMsg::Br(m))))
-        .style(move |th, st| {
-            let mut s = theme::secondary_button(t)(th, st);
-            s.text_color = color;
-            if active {
-                s.background = Some(iced::Background::Color(t.primary_soft));
-                s.border = iced::Border { width: 1.0, color: t.primary, radius: 999.0.into() };
-            }
-            s
-        })
-        .into()
-}
-
-/// What the agent is doing in the browser right now (a browser tool that runs or waits for you), in the words of its card.
-fn br_agent_action(s: &CodeState) -> Option<(bool, String)> {
-    s.items.iter().rev().find_map(|it| match it {
-        Item::Call(c) if c.name.starts_with("browser_") && matches!(c.state, CallState::Running | CallState::Pending) => {
-            let args: Value = serde_json::from_str(&c.args).unwrap_or(Value::Null);
-            let (what, more) = crate::browser::tool_label(&c.name, &args)?;
-            let line = if more.is_empty() { what } else { format!("{what} {}", crate::computer::slice_units(&more, 48)) };
-            Some((matches!(c.state, CallState::Pending), line))
-        }
-        _ => None,
-    })
-}
-
-/// The host of an address for the caption under the picture.
-fn br_host(url: &str) -> String {
-    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
-    rest.split(['/', '?', '#']).next().unwrap_or("").trim_start_matches("www.").to_string()
-}
-
-/// *Browser* of the Code page (`codeBrowser`): the live page, the address bar, the comments.
-fn browser_panel<'a>(s: &'a CodeState, t: Tokens) -> Element<'a, Message> {
-    let b = &s.browser;
-    let v = b.view();
-    let bold = Font { weight: iced::font::Weight::Bold, ..Font::default() };
-    let semibold = Font { weight: iced::font::Weight::Semibold, ..Font::default() };
-    let panel_width = browser_width(s);
-    let running = v.back_enabled;
-    let agent = br_agent_action(s);
-
-    // the head: what it is, whether it runs, and the two things you do with the panel itself
-    let logo = container(br_svg(ICON_BR_GLOBE, 16.0, t.primary)).padding(7).style(move |_| container::Style {
-        background: Some(iced::Background::Color(t.primary_soft)),
-        border: iced::border::rounded(10),
-        ..Default::default()
-    });
-    let dot_color = if v.live_dot { t.ok } else { iced::Color { a: 0.6, ..t.muted } };
-    let dot = container(Space::new()).width(7).height(7).style(move |_| container::Style { background: Some(iced::Background::Color(dot_color)), border: iced::border::rounded(999), ..Default::default() });
-    let title = column![text("Browser").size(14).font(bold), row![dot, text(v.state.clone()).size(11).color(t.muted)].spacing(5).align_y(Alignment::Center)].spacing(1);
-    let head = row![
-        logo,
-        title,
-        Space::new().width(Length::Fill),
-        br_icon_button(t, ICON_BR_EXPAND_OR_SHRINK[s.br_wide as usize], if s.br_wide { "Narrower" } else { "Wider" }, Some(BrMsg::Wide), false),
-        br_icon_button(t, ICON_BR_X, "Hide the panel", Some(BrMsg::Hide), false),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-
-    // navigation and the address in one pill
-    let secure = v.url_input.starts_with("https://");
-    let lead = br_svg(if secure { ICON_BR_LOCK } else { ICON_BR_GLOBE }, 14.0, if secure { t.ok } else { t.muted });
-    let input = {
-        let input = text_input("Search or enter an address, for example localhost:3000", &v.url_input)
-            .id("br-address")
-            .size(13)
-            .padding([6, 4])
-            .on_submit(Message::Code(CodeMsg::Br(BrMsg::Submit)))
-            .style(move |th, st| {
-                let mut s = iced::widget::text_input::default(th, st);
-                s.background = iced::Background::Color(iced::Color::TRANSPARENT);
-                s.border = iced::Border { width: 0.0, color: iced::Color::TRANSPARENT, radius: 0.0.into() };
-                s.value = t.fg;
-                s.placeholder = t.muted;
-                s.selection = t.primary_soft;
-                s
-            });
-        if v.url_enabled { input.on_input(|x| Message::Code(CodeMsg::Br(BrMsg::UrlEdit(x)))) } else { input }
-    };
-    let go = button(container(br_svg(ICON_BR_ARROW, 14.0, t.on_primary)).center_x(Length::Fill).center_y(Length::Fill))
-        .width(26)
-        .height(26)
-        .padding(0)
-        .on_press_maybe(v.url_enabled.then_some(Message::Code(CodeMsg::Br(BrMsg::Submit))))
-        .style(move |th, st| {
-            let mut s = theme::primary_button(t)(th, st);
-            s.border.radius = 999.0.into();
-            s
-        });
-    let focused = b.url_focused;
-    let pill = container(row![lead, input, go].spacing(6).align_y(Alignment::Center))
-        .padding(iced::Padding { top: 2.0, right: 3.0, bottom: 2.0, left: 10.0 })
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(iced::Background::Color(t.fill)),
-            border: iced::Border { width: 1.0, color: if focused { t.primary } else { iced::Color::TRANSPARENT }, radius: 999.0.into() },
-            ..Default::default()
-        });
-    let bar = row![
-        br_icon_button(t, ICON_BR_BACK, "Back", running.then_some(BrMsg::Back), false),
-        br_icon_button(t, ICON_BR_FORWARD, "Forward", running.then_some(BrMsg::Forward), false),
-        br_icon_button(t, ICON_BR_RELOAD, "Reload", running.then_some(BrMsg::Reload), false),
-        pill,
-    ]
-    .spacing(2)
-    .align_y(Alignment::Center);
-
-    // what the agent is doing
-    let activity: Option<Element<'a, Message>> = agent.as_ref().map(|(waits, line)| {
-        let colour = if *waits { t.danger } else { t.primary };
-        let words = if *waits { format!("Waiting for you: {line}") } else { format!("The agent: {line}") };
-        container(row![br_svg(ICON_BR_BOT, 14.0, colour), text(words).size(12).color(t.fg).wrapping(text::Wrapping::None)].spacing(8).align_y(Alignment::Center))
-            .padding([6, 12])
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(iced::Background::Color(t.primary_soft)),
-                border: iced::Border { width: 1.0, color: iced::Color { a: 0.5, ..colour }, radius: 999.0.into() },
-                ..Default::default()
-            })
-            .into()
-    });
-
-    // the picture of the page, in a card
-    let width = panel_width - 28.0;
-    let busy = agent.is_some();
-    let stage: Element<'a, Message> = match (&s.br_handle, v.show_image) {
-        (Some(handle), true) => {
-            let inner = width - 4.0;
-            let height = inner * (b.view.1 / b.view.0) as f32;
-            let size = iced::Size::new(inner, height);
-            let picture = iced::widget::image(handle.clone()).width(inner).height(height);
-            let layered: Element<'a, Message> = match b.pin(f64::from(inner)) {
-                Some([x, y, w, h]) => {
-                    let frame = container(Space::new()).width(w as f32).height(h as f32).style(move |_| container::Style {
-                        background: Some(iced::Background::Color(iced::Color { a: 0.14, ..t.primary })),
-                        border: iced::Border { width: 2.0, color: t.primary, radius: 3.0.into() },
-                        ..Default::default()
-                    });
-                    iced::widget::stack![picture, container(frame).padding(iced::Padding { top: y as f32, right: 0.0, bottom: 0.0, left: x as f32 })].into()
-                }
-                None => picture.into(),
-            };
-            let layered: Element<'a, Message> = if v.commenting {
-                let chip = container(text("Comment mode: click an element").size(11).color(t.on_primary))
-                    .padding([3, 10])
-                    .style(move |_| container::Style { background: Some(iced::Background::Color(t.danger)), border: iced::border::rounded(999), ..Default::default() });
-                iced::widget::stack![layered, container(chip).padding(10).width(Length::Fill).height(Length::Fill).align_x(Alignment::Center).align_y(iced::alignment::Vertical::Bottom)].into()
-            } else {
-                layered
-            };
-            let area = iced::widget::mouse_area(layered)
-                .on_move(move |p| Message::Code(CodeMsg::Br(BrMsg::Move(p, size))))
-                .on_press(Message::Code(CodeMsg::Br(BrMsg::Click)))
-                .on_double_click(Message::Code(CodeMsg::Br(BrMsg::Double)))
-                .on_scroll(|d| Message::Code(CodeMsg::Br(BrMsg::Scroll(d))))
-                .interaction(if v.commenting { iced::mouse::Interaction::Crosshair } else { iced::mouse::Interaction::Pointer });
-            let ring = if s.br_focus {
-                t.primary
-            } else if v.commenting {
-                t.danger
-            } else if busy {
-                iced::Color { a: 0.7, ..t.primary }
-            } else {
-                t.separator
-            };
-            let ring_width = if s.br_focus || v.commenting || busy { 2.0 } else { 1.0 };
-            let mut card = column![container(area).style(move |_| container::Style { border: iced::Border { radius: 8.0.into(), ..Default::default() }, ..Default::default() }).clip(true)];
-            let host = br_host(&b.url);
-            if !b.title.is_empty() || !host.is_empty() {
-                let mut caption = row![].spacing(8).align_y(Alignment::Center);
-                caption = caption.push(text(crate::computer::slice_units(&b.title, 46)).size(12).font(semibold).wrapping(text::Wrapping::None));
-                if !host.is_empty() {
-                    caption = caption.push(text(host).size(11).color(t.muted).wrapping(text::Wrapping::None));
-                }
-                caption = caption.push(Space::new().width(Length::Fill));
-                if s.br_focus {
-                    caption = caption.push(text("you are typing in the page").size(11).color(t.primary));
-                }
-                card = card.push(container(caption).padding([7, 10]).width(Length::Fill));
-            }
-            container(card.spacing(0))
-                .width(Length::Fill)
-                .padding(1)
-                .clip(true)
-                .style(move |_| container::Style {
-                    background: Some(iced::Background::Color(t.bg)),
-                    border: iced::Border { width: ring_width, color: ring, radius: 10.0.into() },
-                    ..Default::default()
-                })
-                .into()
-        }
-        _ => {
-            let (icon, headline) = if !running { (ICON_BR_GLOBE, "") } else { (ICON_BR_POINTER, "") };
-            let _ = headline;
-            let mut empty = column![br_svg(icon, 34.0, iced::Color { a: 0.55, ..t.muted }), text(v.empty.text.clone()).size(13).color(t.muted).align_x(iced::alignment::Horizontal::Center)]
-                .spacing(12)
-                .align_x(Alignment::Center);
-            if let Some((label, primary)) = v.empty.button {
-                empty = empty.push(button(text(label).size(12)).on_press(Message::Code(CodeMsg::Br(BrMsg::OpenSettings))).padding([5, 14]).style(pick_style(t, primary, false)));
-            }
-            if running && b.url.is_empty() && v.url_enabled {
-                let mut chips = row![].spacing(6);
-                for quick in ["localhost:3000", "localhost:5173", "localhost:8080"] {
-                    chips = chips.push(button(text(quick).size(11)).on_press(Message::Code(CodeMsg::Br(BrMsg::Quick(quick.to_string())))).padding([3, 10]).style(theme::secondary_button(t)));
-                }
-                empty = empty.push(chips);
-            }
-            container(empty)
-                .padding(24)
-                .width(Length::Fill)
-                .center_x(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(iced::Background::Color(t.bg)),
-                    border: iced::Border { width: 1.0, color: t.separator, radius: 10.0.into() },
-                    ..Default::default()
-                })
-                .into()
-        }
-    };
-
-    let mut body = column![head, bar].spacing(12);
-    if let Some(a) = activity {
-        body = body.push(a);
-    }
-    body = body.push(stage);
-    body = body.push(
-        row![
-            br_pill(t, ICON_BR_COMMENT, "Comment", running.then_some(BrMsg::Comment), v.commenting, false),
-            br_pill(t, ICON_BR_POWER, "Close browser", running.then_some(BrMsg::CloseAsk), false, true),
-            Space::new().width(Length::Fill),
-            text(if v.show_image { format!("page {}×{}", b.view.0 as i64, b.view.1 as i64) } else { String::new() }).size(11).color(t.muted),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-    );
-    if s.br_confirm_close {
-        body = body.push(
-            container(
-                column![
-                    text("Close the browser? Pages that are open are lost; logins stay in its profile.").size(12),
-                    row![
-                        button(text("Close").size(12)).on_press(Message::Code(CodeMsg::Br(BrMsg::CloseOk))).padding([4, 12]).style(theme::primary_button(t)),
-                        button(text("Cancel").size(12)).on_press(Message::Code(CodeMsg::Br(BrMsg::CloseCancel))).padding([4, 12]).style(theme::ghost_button(t)),
-                    ]
-                    .spacing(6),
-                ]
-                .spacing(8),
-            )
-            .padding(12)
-            .width(Length::Fill)
-            .style(move |_| container::Style { background: Some(iced::Background::Color(t.fill)), border: iced::border::rounded(10), ..Default::default() }),
-        );
-    }
-    if b.draft.is_some() {
-        let note = text_editor(&s.br_note)
-            .placeholder("What should be changed or checked here?")
-            .on_action(|a| Message::Code(CodeMsg::Br(BrMsg::NoteEdit(a))))
-            .padding(8)
-            .size(12)
-            .height(Length::Fixed(76.0))
-            .style(crate::skills::editor_style(t));
-        body = body.push(
-            container(
-                column![
-                    text(b.note_parts().map(|(h, _)| h).unwrap_or_default()).size(12).font(Font::MONOSPACE),
-                    text(b.note_parts().map(|(_, x)| x).unwrap_or_default()).size(11).color(t.muted),
-                    note,
-                    row![
-                        Space::new().width(Length::Fill),
-                        button(text("Cancel").size(12)).on_press(Message::Code(CodeMsg::Br(BrMsg::NoteCancel))).padding([4, 12]).style(theme::ghost_button(t)),
-                        button(text("Add comment").size(12)).on_press(Message::Code(CodeMsg::Br(BrMsg::NoteAdd))).padding([4, 12]).style(theme::primary_button(t)),
-                    ]
-                    .spacing(6),
-                ]
-                .spacing(6),
-            )
-            .padding(12)
-            .width(Length::Fill)
-            .style(move |_| container::Style { border: iced::Border { width: 1.0, color: t.danger, radius: 10.0.into() }, ..Default::default() }),
-        );
-    }
-    if !b.comments.is_empty() {
-        let mut list = column![text(format!("Comments for the agent ({})", b.comments.len())).size(12).font(bold)].spacing(6);
-        for (i, cm) in b.comments.iter().enumerate() {
-            let name = if cm.name.is_empty() { String::new() } else { format!(" \"{}\"", crate::computer::slice_units(&cm.name, 40)) };
-            list = list.push(
-                container(
-                    row![
-                        column![text(format!("{}{}", cm.role, name)).size(11).font(Font::MONOSPACE).color(t.muted), text(cm.note.clone()).size(12)].spacing(2).width(Length::Fill),
-                        br_icon_button(t, ICON_BR_X, "Remove", Some(BrMsg::Del(i)), false),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .padding([6, 10])
-                .width(Length::Fill)
-                .style(move |_| container::Style { background: Some(iced::Background::Color(t.fill)), border: iced::border::rounded(10), ..Default::default() }),
-            );
-        }
-        list = list.push(
-            row![
-                button(text("Send to the agent").size(12)).on_press(Message::Code(CodeMsg::Br(BrMsg::SendComments))).padding([4, 12]).style(theme::primary_button(t)),
-                text("They are also added to your next message.").size(11).color(t.muted),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
-        body = body.push(list);
-    }
-    if !v.foot.is_empty() {
-        body = body.push(text(v.foot.clone()).size(11).color(t.muted));
-    }
-    container(scrollable(body.padding(14).spacing(12)))
-        .width(Length::Fixed(panel_width))
-        .height(Length::Fill)
-        .style(move |_| container::Style { background: Some(iced::Background::Color(t.surface)), border: iced::Border { width: 1.0, color: t.separator, ..Default::default() }, ..Default::default() })
-        .into()
-}
-
-const ICON_BR_GLOBE: &[u8] = include_bytes!("../icons/globe.svg");
-const ICON_BR_X: &[u8] = include_bytes!("../icons/x.svg");
-const ICON_BR_LOCK: &[u8] = include_bytes!("../icons/lock.svg");
-const ICON_BR_ARROW: &[u8] = include_bytes!("../icons/arrow-right.svg");
-const ICON_BR_BACK: &[u8] = include_bytes!("../icons/chevron-left.svg");
-const ICON_BR_FORWARD: &[u8] = include_bytes!("../icons/chevron-right.svg");
-const ICON_BR_RELOAD: &[u8] = include_bytes!("../icons/reload.svg");
-const ICON_BR_COMMENT: &[u8] = include_bytes!("../icons/comment.svg");
-const ICON_BR_POWER: &[u8] = include_bytes!("../icons/power.svg");
-const ICON_BR_BOT: &[u8] = include_bytes!("../icons/bot.svg");
-const ICON_BR_POINTER: &[u8] = include_bytes!("../icons/pointer.svg");
-const ICON_BR_EXPAND_OR_SHRINK: [&[u8]; 2] = [include_bytes!("../icons/expand.svg"), include_bytes!("../icons/shrink.svg")];
-
-/// The banner on top while computer use is on (`renderComputerBanner`): what the agent is doing
-/// or that it is allowed to, how many actions are used, and the STOP button.
-fn computer_banner<'a>(s: &'a CodeState, t: Tokens, turbo: bool) -> Option<Element<'a, Message>> {
-    if !s.computer_on() {
-        return None;
-    }
-    let bold = Font { weight: iced::font::Weight::Bold, ..Font::default() };
-    let st = s.computer.status.as_ref()?;
-    let line: Element<'a, Message> = if s.computer.busy.is_empty() {
-        let mut r = row![text("Computer use is ON.").size(13).font(bold), text(" The agent can see your screen and use your mouse and keyboard").size(13)].align_y(Alignment::Center);
-        r = if turbo { r.push(text(" WITHOUT ASKING (turbo)").size(13).font(bold)) } else { r.push(text(", and asks you before every action").size(13)) };
-        r.push(text(".").size(13)).into()
-    } else {
-        text(s.computer.busy.as_str()).size(13).font(bold).into()
-    };
-    let used = if st.steps_used > 0 { format!(" {} of {} actions used in this task.", st.steps_used, st.max_steps) } else { String::new() };
-    let keys = text(format!("Emergency stop: press Esc three times, or Ctrl+Alt+Shift+Esc anywhere.{used}")).size(11);
-    let colour = if turbo { t.danger } else { t.primary };
-    let dot = container(Space::new()).width(9).height(9).style(move |_| container::Style { background: Some(iced::Background::Color(colour)), border: iced::border::rounded(999), ..Default::default() });
-    let stop = button(text("STOP").size(13).font(bold)).on_press(Message::Code(CodeMsg::ComputerStop("You pressed STOP.".into()))).padding([5, 16]).style(theme::primary_button(t));
-    Some(
-        container(row![dot, column![line, keys].spacing(2).width(Length::Fill), stop].spacing(10).align_y(Alignment::Center))
-            .padding([8, 24])
-            .width(Length::Fill)
-            .style(move |_| container::Style { background: Some(iced::Background::Color(t.primary_soft)), border: iced::Border { width: 1.0, color: colour, radius: 0.0.into() }, ..Default::default() })
-            .into(),
-    )
-}
-
-/// What a computer card shows under its words (`computerBodyHtml`): the screen after the action,
-/// or the screen the action refers to with its marks drawn on it.
-fn computer_body<'a>(t: Tokens, c: &'a Call, args: &Value) -> Option<Element<'a, Message>> {
-    let cu = c.cu.as_ref()?;
-    let Some(shot) = cu.image.as_ref().or(cu.shot.as_ref()) else {
-        return cu.gone.then(|| text("(the screenshot is not kept after the session was saved)").size(12).color(t.muted).into());
-    };
-    let picture = iced::widget::image(shot.handle.clone()).width(Length::Fill);
-    let marks = if cu.image.is_some() { String::new() } else { crate::computer::marks_svg(shot.width, shot.height, &crate::computer::computer_marks(&c.name, args)) };
-    Some(if marks.is_empty() {
-        picture.into()
-    } else {
-        iced::widget::stack![picture, iced::widget::svg(iced::widget::svg::Handle::from_memory(marks.into_bytes())).width(Length::Fill)].into()
-    })
 }
 
 /// *Background jobs* of the side (`jobsHtml`): a dot, the command, *Output*, *Stop* while it runs and
@@ -5762,7 +4589,6 @@ mod tests {
             ctx_max: 8192,
             hooks: HookGates::default(),
             vision: true,
-            visible: true,
             models: &[],
         }
     }

@@ -632,21 +632,3 @@ fn what_a_sub_agent_did_is_not_counted_against_the_conversation() {
     assert!(matches!(find_call(&app, "a").unwrap().state, CallState::Done { ok: true, .. }), "{:?}", find_call(&app, "a").unwrap().state);
 }
 
-#[test]
-fn a_sub_agent_may_not_use_the_screen() {
-    let (mut app, _dir) = app("light");
-    open_folder(&mut app);
-    // the server offers a screen tool when the setting is on
-    let mut all = vec![Tool::server("read_file", Permission::Read), Tool::server("computer_click", Permission::Computer)];
-    let mut defs: Vec<Value> = all.iter().map(|t| def(&t.name)).collect();
-    let (client, client_defs) = client_tools();
-    all.extend(client);
-    defs.extend(client_defs);
-    code(&mut app, CodeMsg::ToolsLoaded(Ok((all, Value::Array(defs)))));
-    code(&mut app, CodeMsg::SetMode(Mode::Auto));
-    start(&mut app, r#"{"description":"d","prompt":"p","agent":"general"}"#);
-    kid_calls(&mut app, "t1", "", &[("computer_click", r#"{"x":1,"y":2}"#)]);
-    let c = find_call(&app, "t1~0.0").unwrap();
-    assert_eq!(c.state, CallState::Done { ok: false, output: "Not available to sub-agents.".into() }, "even a general agent in the mode Everything");
-    assert_eq!(c.sent.as_deref(), Some("Denied: a sub-agent may not use the screen, mouse or keyboard. Do that work yourself."));
-}

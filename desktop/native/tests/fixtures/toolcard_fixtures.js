@@ -41,7 +41,7 @@ vm.runInContext(harness, context, { filename: 'toolcard.js' });
 const run = (expr, vars) => { Object.assign(context, vars); return JSON.parse(JSON.stringify(vm.runInContext(`(() => { const r = ${expr}; return r === undefined ? { __undefined: true } : r; })()`, context))); };
 
 const NAMES = ['list_dir', 'read_file', 'write_file', 'edit_file', 'multi_edit', 'glob', 'grep', 'bash', 'bash_output', 'bash_kill', 'web_fetch', 'web_search',
-  'computer_click', 'browser_open', 'browser_type', 'browser_scroll', 'browser_close', 'todo_write', 'todo_read', 'ask_user', 'spawn_agent', 'task', 'patch', 'review', 'diagnostics', 'memory',
+  'todo_write', 'todo_read', 'ask_user', 'spawn_agent', 'task', 'patch', 'review', 'diagnostics', 'memory',
   'notebook_edit', 'notebook_read', 'create_agent', 'skill', 'something_else'];
 const ARGS = [null, {}, { path: 'src/a.rs' }, { path: 'src/a.rs', offset: 12 }, { path: 'src/a.rs', offset: 0 }, { path: '' }, { path: 'a', edits: [1, 2, 3] }, { path: 'a', edits: [] }, { path: 'a', edits: 'x' },
   { pattern: '*.rs' }, { pattern: 'foo', glob: '*.js' }, { pattern: 'foo', glob: '' }, { command: 'ls -la' }, { command: 'npm run dev', background: true }, { command: 'x', background: 0 },
@@ -84,8 +84,8 @@ outputs.push({ text: 5, expanded: false, ...(() => { const html = run('outputHtm
 
 const opens = [];
 const STATUSES = ['pending', 'running', 'ok', 'error', 'denied'];
-const NAMES2 = ['bash', 'read_file', 'write_file', 'edit_file', 'multi_edit', 'patch', 'ask_user', 'task', 'computer_screenshot', 'computer_click', 'browser_screenshot'];
-for (const name of NAMES2) for (const status of STATUSES) for (const extra of [{}, { output: 'x' }, { image: { url: 'u' } }, { shot: { url: 'u' } }, { check: 'problems' }]) {
+const NAMES2 = ['bash', 'read_file', 'write_file', 'edit_file', 'multi_edit', 'patch', 'ask_user', 'task'];
+for (const name of NAMES2) for (const status of STATUSES) for (const extra of [{}, { output: 'x' }, { check: 'problems' }]) {
   const item = { name, status, ...extra };
   opens.push({ item, open: run('defaultOpen(__i)', { __i: item }) });
 }

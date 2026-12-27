@@ -875,7 +875,7 @@ pub async fn fetch_npu(base: String) -> Result<Value, String> {
     get_json(&base, "/api/studio/npu").await
 }
 
-/// `GET /api/studio/runtime`: the sandbox mode, the turbo switch, what the computer can do and
+/// `GET /api/studio/runtime`: the sandbox mode and the turbo switch, and
 /// what the sandbox really enforces here (`load()` of `runtime.js` reads the same answer).
 /// `GET /api/studio/connect?tool=`: what a coding tool needs to talk to this server, written by
 /// the same code as `fllm-rs connect`.
@@ -1489,8 +1489,8 @@ pub async fn fetch_runtime(base: String) -> Result<crate::runtime::Status, Strin
         .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
 }
 
-/// `POST /api/studio/runtime`: one of `{sandbox, turbo, computer_use, computer_rate,
-/// computer_max_steps}`; the answer is the status again. A failure reads the way `save()` of
+/// `POST /api/studio/runtime`: one of `{sandbox, turbo}`; the answer is the status again.
+/// A failure reads the way `save()` of
 /// `runtime.js` writes it: the message of the server, or `Could not save it.` when it sent none.
 pub async fn post_runtime(base: String, body: Value) -> Result<crate::runtime::Status, String> {
     post_fallback(&base, "/api/studio/runtime", body, "Could not save it.")

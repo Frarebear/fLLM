@@ -230,17 +230,14 @@ pub fn child_budget(ctx_max: usize) -> usize {
 }
 
 /// What the page's `runToolCall` refuses a sub-agent before it asks about anything: a tool of
-/// the page itself, the screen tools, and (for a read-only agent) every tool that is not a plain
-/// read. `(card text, reply to the model)`.
-pub fn child_denial(name: &str, client: bool, computer: bool, plain_read: bool, read_only: bool) -> Option<(&'static str, String)> {
+/// the page itself, and (for a read-only agent) every tool that is not a plain read.
+/// `(card text, reply to the model)`.
+pub fn child_denial(name: &str, client: bool, plain_read: bool, read_only: bool) -> Option<(&'static str, String)> {
     if client {
         return Some((
             "Not available to sub-agents.",
             format!("Denied: {name} is not available to a sub-agent. Do the work yourself and put the answer in your report."),
         ));
-    }
-    if computer {
-        return Some(("Not available to sub-agents.", "Denied: a sub-agent may not use the screen, mouse or keyboard. Do that work yourself.".to_string()));
     }
     if read_only && !plain_read {
         return Some((

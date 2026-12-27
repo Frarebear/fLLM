@@ -125,7 +125,7 @@ impl CodeState {
             .rev()
             .filter(|(i, _)| self.turn_allowed(*i))
             .take(15)
-            .filter_map(|(i, it)| if let Item::User { text, .. } = it { Some((crate::computer::slice_units(&text.split_whitespace().collect::<Vec<_>>().join(" "), 80), i.to_string())) } else { None })
+            .filter_map(|(i, it)| if let Item::User { text, .. } = it { Some((crate::jsvalues::slice_units(&text.split_whitespace().collect::<Vec<_>>().join(" "), 80), i.to_string())) } else { None })
             .collect()
     }
 
@@ -274,7 +274,7 @@ impl CodeState {
         let compaction = self.compaction.clone();
         self.reset_session();
         self.session_id = sessions::new_id();
-        self.title = crate::computer::slice_units(&format!("{base} (fork)"), 64);
+        self.title = crate::jsvalues::slice_units(&format!("{base} (fork)"), 64);
         self.title_locked = true;
         self.marks = marks;
         self.compaction = compaction;

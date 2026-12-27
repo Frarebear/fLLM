@@ -10,7 +10,7 @@
 
 use crate::api::WireMessage;
 use crate::code::Saved;
-use crate::computer::slice_units;
+use crate::jsvalues::slice_units;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -176,9 +176,9 @@ fn truthy_str(v: Option<&Value>) -> Option<String> {
     let v = v?;
     match v {
         Value::String(s) if !s.is_empty() => Some(s.clone()),
-        Value::Number(n) if n.as_f64().is_some_and(|f| f != 0.0) => Some(crate::computer::js_string(v)),
+        Value::Number(n) if n.as_f64().is_some_and(|f| f != 0.0) => Some(crate::jsvalues::js_string(v)),
         Value::Bool(true) => Some("true".into()),
-        Value::Array(_) | Value::Object(_) => Some(crate::computer::js_string(v)),
+        Value::Array(_) | Value::Object(_) => Some(crate::jsvalues::js_string(v)),
         _ => None,
     }
 }
@@ -270,7 +270,7 @@ fn content_tokens(m: &WireMessage) -> usize {
     match &m.parts {
         Some(parts) => parts
             .iter()
-            .map(|p| if p.get("type").and_then(Value::as_str) == Some("image_url") { 1000 } else { estimate_tokens(&crate::computer::text_or_empty(p.get("text"))) })
+            .map(|p| if p.get("type").and_then(Value::as_str) == Some("image_url") { 1000 } else { estimate_tokens(&crate::jsvalues::text_or_empty(p.get("text"))) })
             .sum(),
         None => estimate_tokens(&m.content),
     }

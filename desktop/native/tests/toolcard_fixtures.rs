@@ -12,13 +12,13 @@ fn fixtures() -> Value {
 /// A label's word as the page's template shows it: `String(x)` of JavaScript (a number is its
 /// digits, an array its items joined by commas, an object `[object Object]`).
 fn text_of(v: &Value) -> String {
-    fllm_app::computer::js_string(v)
+    fllm_app::jsvalues::js_string(v)
 }
 
 #[test]
 fn every_tool_is_named_as_the_page_names_it() {
     let data = fixtures();
-    assert!(data["labels"].as_array().unwrap().len() > 1000);
+    assert!(data["labels"].as_array().unwrap().len() > 900); // the computer and browser tool names are out with their tools
     for row in data["labels"].as_array().unwrap() {
         let name = row["name"].as_str().unwrap();
         let args = row.get("args").cloned().unwrap_or(Value::Null);
@@ -78,7 +78,7 @@ fn a_card_starts_open_when_the_page_opens_it() {
             "error" => Status::Error,
             _ => Status::Denied,
         };
-        let got = default_open(item["name"].as_str().unwrap(), status, item.get("output").is_some(), item.get("image").is_some(), item.get("shot").is_some(), item.get("check").is_some());
+        let got = default_open(item["name"].as_str().unwrap(), status, item.get("output").is_some(), item.get("check").is_some());
         assert_eq!(got, row["open"].as_bool().unwrap(), "defaultOpen({item})");
     }
 }

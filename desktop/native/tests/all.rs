@@ -15,30 +15,12 @@ mod assistants;
 mod attachments;
 #[path = "autoapprove_window.rs"]
 mod autoapprove_window;
-#[path = "browser_fixtures.rs"]
-mod browser_fixtures;
-#[path = "browser_live.rs"]
-mod browser_live;
-#[path = "browser_look.rs"]
-mod browser_look;
-#[path = "browser_panel_logic.rs"]
-mod browser_panel_logic;
-#[path = "browser_window.rs"]
-mod browser_window;
 #[path = "code_page.rs"]
 mod code_page;
 #[path = "commands_fixtures.rs"]
 mod commands_fixtures;
 #[path = "commands_window.rs"]
 mod commands_window;
-#[path = "computer_begin.rs"]
-mod computer_begin;
-#[path = "computer_fixtures.rs"]
-mod computer_fixtures;
-#[path = "computer_live.rs"]
-mod computer_live;
-#[path = "computer_window.rs"]
-mod computer_window;
 #[path = "connect_window.rs"]
 mod connect_window;
 #[path = "desktop_window.rs"]
@@ -79,8 +61,6 @@ mod math_window;
 mod mcp_media_window;
 #[path = "mcp_window.rs"]
 mod mcp_window;
-#[path = "minimized.rs"]
-mod minimized;
 #[path = "model_details.rs"]
 mod model_details;
 #[path = "modelpicker_window.rs"]

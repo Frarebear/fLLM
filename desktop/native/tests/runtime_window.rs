@@ -1,6 +1,6 @@
-//! Settings > Runtime in the window: the three cards of `runtime.js` with the lines the server
-//! sent, the two questions before a switch goes on, and the line that says a save worked (the
-//! `spane-runtime` pane of `shell.html`).
+//! Settings > Runtime in the window: the two cards of `runtime.js` with the lines the server
+//! sent, the question before the turbo switch goes on, and the line that says a save worked
+//! (the `spane-runtime` pane of `shell.html`).
 
 use fllm_app::app::{App, Message, View};
 use fllm_app::runtime::{Confirm, Status};
@@ -30,7 +30,7 @@ fn sim(app: &App) -> Simulator<'_, Message> {
     Simulator::with_size(settings(), Size::new(1280.0, 1600.0), app.view())
 }
 
-/// Writes the drawing under `ui-snapshots/<name>.png`: the three cards of the pane on their own,
+/// Writes the drawing under `ui-snapshots/<name>.png`: the two cards of the pane on their own,
 /// with the question over them when there is one. The settings page is taller than a texture the
 /// CI GPUs accept — wgpu refuses more than 4096 there, which is what turned the wide drawing of
 /// the whole page red on Windows and macOS — and the drawing is of the section either way; the
@@ -38,8 +38,8 @@ fn sim(app: &App) -> Simulator<'_, Message> {
 fn save_png(app: &App, name: &str, say: &str, confirm: Option<Confirm>) {
     let t = app.tokens();
     let theme = app.theme();
-    let status = answer(false, false);
-    let view = fllm_app::runtime::RuntimeView { status: Some(&status), say, rate: "30", steps: "40" };
+    let status = answer(false);
+    let view = fllm_app::runtime::RuntimeView { status: Some(&status), say };
     let mut content = fllm_app::runtime::section(t, view);
     if let Some(kind) = confirm {
         content = iced::widget::stack![
@@ -63,17 +63,12 @@ fn save_png(app: &App, name: &str, say: &str, confirm: Option<Confirm>) {
 }
 
 /// The answer of `GET /api/studio/runtime` as the server sends it: a workspace sandbox that
-/// works, turbo off, a machine that can do computer use, and a status that says what is enforced.
-fn answer(turbo: bool, enabled: bool) -> Status {
+/// works, turbo off, and a status that says what is enforced.
+fn answer(turbo: bool) -> Status {
     serde_json::from_value(json!({
         "sandbox": if turbo { "off" } else { "workspace" },
         "sandbox_from_env": false,
         "turbo": turbo,
-        "computer": {
-            "compiled": true, "enabled": enabled, "forbidden": false, "available": true,
-            "reason": null, "platform": "linux", "rate_per_minute": 30, "max_steps": 40,
-            "steps_used": 0, "has_screenshot": false, "panic_chord": "Ctrl+Alt+Shift+Esc", "max_side": 1280
-        },
         "file": "/home/marco/.fllm/runtime.json",
         "sandbox_available": true,
         "sandbox_status": {
@@ -91,23 +86,19 @@ fn answer(turbo: bool, enabled: bool) -> Status {
 
 /// The three cards with the lines of that answer, and the boxes with the numbers in it.
 #[test]
-fn the_three_cards_say_what_the_server_said() {
+fn the_two_cards_say_what_the_server_said() {
     let (mut app, _dir) = app("dark");
     let _ = app.update(Message::Go(View::Settings));
-    let _ = app.update(Message::RuntimeLoaded(Ok(answer(false, false))));
+    let _ = app.update(Message::RuntimeLoaded(Ok(answer(false))));
 
     let mut ui = sim(&app);
     ui.find("Sandbox for agent commands").expect("the first card");
     ui.find(fllm_app::runtime::SANDBOX_HELP).expect("its description");
     ui.find("sandbox: workspace · bubblewrap is active").expect("the line under the radios");
-    let status = answer(false, false);
+    let status = answer(false);
     let details = fllm_app::runtime::sandbox_details(status.sandbox_status.as_ref().expect("the status"));
     ui.find(details.as_str()).expect("the block of the status");
-    ui.find("Computer use").expect("the second card");
-    ui.find("Possible on this computer (linux).").expect("what this machine can do");
-    ui.find("At most").expect("the two limits");
-    ui.find("actions per task").expect("the second limit");
-    ui.find("Turbo").expect("the third card");
+    ui.find("Turbo").expect("the second card");
     ui.find("Enable turbo").expect("its switch");
     save_png(&app, "runtime-cards", "", None);
 }
@@ -118,7 +109,7 @@ fn the_three_cards_say_what_the_server_said() {
 fn a_switch_asks_before_it_goes_on_and_the_answer_says_so() {
     let (mut app, _dir) = app("light");
     let _ = app.update(Message::Go(View::Settings));
-    let _ = app.update(Message::RuntimeLoaded(Ok(answer(false, false))));
+    let _ = app.update(Message::RuntimeLoaded(Ok(answer(false))));
 
     let _ = app.update(Message::RuntimeTurbo(true));
     assert_eq!(app.runtime_confirm, Some(Confirm::Turbo), "the Studio asks first");
@@ -132,43 +123,13 @@ fn a_switch_asks_before_it_goes_on_and_the_answer_says_so() {
     let _ = app.update(Message::RuntimeConfirmCancel);
     assert!(app.runtime_confirm.is_none(), "the dialog is closed");
 
-    // computer use asks its own question
-    let _ = app.update(Message::RuntimeComputer(true));
-    assert_eq!(app.runtime_confirm, Some(Confirm::Computer));
-    let mut ui = sim(&app);
-    ui.find(Confirm::Computer.question()).expect("the question of computer use");
-    drop(ui);
-    let _ = app.update(Message::RuntimeConfirmOk);
-    assert!(app.runtime_confirm.is_none(), "the dialog is answered");
 
     // the answer of the save draws the card again and says it worked
-    let _ = app.update(Message::RuntimeSaved(Ok(answer(true, true))));
+    let _ = app.update(Message::RuntimeSaved(Ok(answer(true))));
     let mut ui = sim(&app);
     ui.find("Saved.").expect("the line of rtStatus");
     ui.find("sandbox: off · sandbox is off · turbo is on: no questions, sandbox off")
         .expect("the card follows the answer");
-    ui.find("Possible on this computer (linux). It is ON.").expect("the switch went on");
-}
-
-/// A limit box keeps what was typed, and a text that is not a number of at least one sends
-/// nothing (`if (n >= 1)` of `runtime.js`).
-#[test]
-fn a_limit_box_keeps_what_was_typed_and_a_text_sends_nothing() {
-    let (mut app, _dir) = app("light");
-    let _ = app.update(Message::Go(View::Settings));
-    let _ = app.update(Message::RuntimeLoaded(Ok(answer(false, false))));
-
-    let _ = app.update(Message::RuntimeRate("12.5".into()));
-    let mut ui = sim(&app);
-    ui.find("12.5").expect("the box holds what was typed");
-    drop(ui);
-
-    // a text in the box is not a number: the save sends nothing and says nothing
-    let _ = app.update(Message::RuntimeRate("abc".into()));
-    let _ = app.update(Message::RuntimeRateSave);
-    let mut ui = sim(&app);
-    ui.find("abc").expect("the box still holds it");
-    assert!(ui.find("Saved.").is_err(), "nothing was sent, so nothing was saved");
 }
 
 /// A server that does not answer says so in the line of `rtStatus` (`Could not read the
