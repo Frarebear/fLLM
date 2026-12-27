@@ -26,7 +26,7 @@
               <span>fLLM</span>
             </div>
             <div style="display:flex;align-items:center;gap:2px;">
-              <button class="btn-icon btn-icon-xs" id="btnCollapseSidebar" title="Collapse the sidebar (Ctrl+B)">
+              <button class="btn-icon btn-icon-xs" id="btnCollapseSidebar" data-i18n-title="Collapse the sidebar (Ctrl+B)" title="Collapse the sidebar (Ctrl+B)">
                 <svg viewBox="0 0 24 24" class="icon"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
               </button>
             </div>
@@ -36,11 +36,11 @@
           <div class="nav-tabs" id="sidebarModeTabs">
             <button class="nav-tab active" data-tab="chat">
               <svg viewBox="0 0 24 24" class="icon icon-sm"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
-              <span>Chat</span>
+              <span data-i18n="Chat">Chat</span>
             </button>
-            <button class="nav-tab" data-tab="code" title="Coding agent: reads, edits and runs programs inside one folder of this computer.">
+            <button class="nav-tab" data-tab="code" data-i18n-title="Coding agent: reads, edits and runs programs inside one folder of this computer." title="Coding agent: reads, edits and runs programs inside one folder of this computer.">
               <svg viewBox="0 0 24 24" class="icon icon-sm"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-              <span>Code</span>
+              <span data-i18n="Code">Code</span>
             </button>
           </div>
 
@@ -48,25 +48,25 @@
           <nav class="nav-main">
             <button class="nav-item" id="navNewChat">
               <svg viewBox="0 0 24 24" class="icon"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M8 12h8"/><path d="M12 8v8"/></svg>
-              <span>New chat</span>
+              <span data-i18n="New chat">New chat</span>
               <span class="kbd-group">Ctrl N</span>
             </button>
             <button class="nav-item" id="navOpenSearch">
               <svg viewBox="0 0 24 24" class="icon"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <span>Search</span>
+              <span data-i18n="Search">Search</span>
               <span class="kbd-group">Ctrl K</span>
             </button>
             <button class="nav-item" data-surface="create" id="navCreate">
               <svg viewBox="0 0 24 24" class="icon"><path d="M12 3l1.9 5.8L20 10.7l-5.8 1.9L12 19l-1.9-6.4L4 10.7l6.1-1.9Z"/></svg>
-              <span>Create</span>
+              <span data-i18n="Create">Create</span>
             </button>
             <button class="nav-item" data-surface="hub" id="navHub">
               <svg viewBox="0 0 24 24" class="icon"><rect width="7" height="7" x="14" y="3" rx="1"/><path d="M10 21V8a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1H3"/></svg>
-              <span>Models</span>
+              <span data-i18n="Models">Models</span>
             </button>
             <button class="nav-item" data-surface="settings" id="navSettings">
               <svg viewBox="0 0 24 24" class="icon"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
-              <span>Settings</span>
+              <span data-i18n="Settings">Settings</span>
             </button>
           </nav>
         </div>
@@ -76,34 +76,34 @@
           <!-- Projects (projects.js) -->
           <div class="chats-only" id="projectsBlock">
             <div class="sidebar-group-header">
-              <span>Projects</span>
-              <button class="btn-icon btn-icon-xs" id="btnNewProject" title="New project">
+              <span data-i18n="Projects">Projects</span>
+              <button class="btn-icon btn-icon-xs" id="btnNewProject" data-i18n-title="New project" title="New project">
                 <svg viewBox="0 0 24 24" class="icon icon-sm"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
               </button>
             </div>
             <div class="thread-list" id="projectList"></div>
-            <div class="drop-zone" data-drop="pin">Drop a chat here to pin it</div>
-            <div class="drop-zone" data-drop="unfile">Drop a chat here to take it out of its project</div>
+            <div class="drop-zone" data-drop="pin" data-i18n="Drop a chat here to pin it">Drop a chat here to pin it</div>
+            <div class="drop-zone" data-drop="unfile" data-i18n="Drop a chat here to take it out of its project">Drop a chat here to take it out of its project</div>
           </div>
           <div class="sidebar-group-header">
-            <span id="threadGroupTitle">Chats</span>
+            <span id="threadGroupTitle" data-i18n="Chats">Chats</span>
             <div class="chats-only" style="display:flex;gap:2px;">
-              <button class="btn-icon btn-icon-xs" id="btnSelectMode" title="Select several chats (delete, move, archive, export)">
+              <button class="btn-icon btn-icon-xs" id="btnSelectMode" data-i18n-title="Select several chats (delete, move, archive, export)" title="Select several chats (delete, move, archive, export)">
                 <svg viewBox="0 0 24 24" class="icon icon-sm"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="m3 6 1 1 2-2"/><path d="m3 12 1 1 2-2"/><path d="m3 18 1 1 2-2"/></svg>
               </button>
               <input type="file" id="fileImportThreads" accept="application/json,.json" style="display:none;">
-              <button class="btn-icon btn-icon-xs" id="btnImportThreads" title="Import chats (JSON)">
+              <button class="btn-icon btn-icon-xs" id="btnImportThreads" data-i18n-title="Import chats (JSON)" title="Import chats (JSON)">
                 <svg viewBox="0 0 24 24" class="icon icon-sm"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
               </button>
-              <button class="btn-icon btn-icon-xs" id="btnExportThreads" title="Export all chats (JSON)">
+              <button class="btn-icon btn-icon-xs" id="btnExportThreads" data-i18n-title="Export all chats (JSON)" title="Export all chats (JSON)">
                 <svg viewBox="0 0 24 24" class="icon icon-sm"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
               </button>
-              <button class="btn-icon btn-icon-xs" id="btnDeleteAllThreads" title="Delete all chats">
+              <button class="btn-icon btn-icon-xs" id="btnDeleteAllThreads" data-i18n-title="Delete all chats" title="Delete all chats">
                 <svg viewBox="0 0 24 24" class="icon icon-sm"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
               </button>
             </div>
           </div>
-          <input type="search" class="thread-search chats-only" id="threadSearch" placeholder="Search chats" aria-label="Search chats">
+          <input type="search" class="thread-search chats-only" id="threadSearch" data-i18n-placeholder="Search chats" data-i18n-aria-label="Search chats" placeholder="Search chats" aria-label="Search chats">
 <div class="thread-list" id="threadList"></div>
           <div class="bulk-bar" id="bulkBar" style="display:none;">
             <span id="bulkCount">0 selected</span>
@@ -117,9 +117,9 @@
 
         <!-- Subtle Footer: Engine Status & Active SIMD Tier -->
         <div class="sidebar-footer">
-          <span class="mono" id="footerSimdLabel" title="Where the model runs">CPU</span>
+          <span class="mono" id="footerSimdLabel" data-i18n-title="Where the model runs" title="Where the model runs">CPU</span>
           <span class="mono fallback-chip" id="footerFallback" style="display:none;" role="button" tabindex="0"></span>
-          <span class="mono tabular" id="footerSlotsLabel" title="Requests being answered right now, out of the number the server handles at once">0/8 busy</span>
+          <span class="mono tabular" id="footerSlotsLabel" data-i18n-title="Requests being answered right now, out of the number the server handles at once" title="Requests being answered right now, out of the number the server handles at once">0/8 busy</span>
         </div>
       </div>
     </aside>
@@ -135,7 +135,7 @@
       <section class="surface-view active" id="surface-chat">
         <header class="header-page">
           <div class="header-left">
-            <button class="btn-icon" id="btnExpandSidebarChat" style="display:none;" title="Open sidebar">
+            <button class="btn-icon" id="btnExpandSidebarChat" style="display:none;" data-i18n-title="Open sidebar" title="Open sidebar">
               <svg viewBox="0 0 24 24" class="icon"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
             </button>
             <!-- DropdownModelProvider -->
@@ -148,53 +148,53 @@
               </button>
               <div class="popover-panel" id="modelDropdownMenu" style="top:calc(100% + 6px);bottom:auto;width:300px;">
                 <div class="popover-head">
-                  <span>Loaded model</span>
-                  <button class="btn btn-xs btn-ghost" id="btnModelMenuGoHub">Open models</button>
+                  <span data-i18n="Loaded model">Loaded model</span>
+                  <button class="btn btn-xs btn-ghost" id="btnModelMenuGoHub" data-i18n="Open models">Open models</button>
                 </div>
                 <div class="popover-body" id="modelDropdownItems"></div>
-                <div class="popover-head" id="modelDropdownMoreHead" style="display:none;"><span>Downloaded models</span></div>
+                <div class="popover-head" id="modelDropdownMoreHead" style="display:none;"><span data-i18n="Downloaded models">Downloaded models</span></div>
                 <div class="popover-body" id="modelDropdownMore" style="display:none;"></div>
               </div>
             </div>
             <div style="position:relative;">
-              <button class="model-pill" id="btnPresets" title="Assistant: instructions and sampling for this chat">
+              <button class="model-pill" id="btnPresets" data-i18n-title="Assistant: instructions and sampling for this chat" title="Assistant: instructions and sampling for this chat">
                 <span id="presetBadge"></span>
                 <span id="presetLabel">Standard</span>
                 <svg viewBox="0 0 24 24" class="icon icon-sm" style="color:var(--muted-foreground);"><path d="m6 9 6 6 6-6"/></svg>
               </button>
               <div class="popover-panel" id="presetMenu" style="top:calc(100% + 6px);bottom:auto;width:360px;">
                 <div class="popover-head">
-                  <span>Assistants</span>
+                  <span data-i18n="Assistants">Assistants</span>
                   <span style="display:flex;gap:2px;">
                     <input type="file" id="fileImportAssistant" accept="application/json,.json" style="display:none;">
-                    <button class="btn btn-xs btn-ghost" id="btnAsNew">New</button>
-                    <button class="btn btn-xs btn-ghost" id="btnAsImport" title="Import an assistant (JSON)">Import</button>
-                    <button class="btn btn-xs btn-ghost" id="btnPresetSave" title="Save the current instructions and sampling as an assistant">Save current</button>
+                    <button class="btn btn-xs btn-ghost" id="btnAsNew" data-i18n="New">New</button>
+                    <button class="btn btn-xs btn-ghost" id="btnAsImport" data-i18n-title="Import an assistant (JSON)" data-i18n="Import" title="Import an assistant (JSON)">Import</button>
+                    <button class="btn btn-xs btn-ghost" id="btnPresetSave" data-i18n-title="Save the current instructions and sampling as an assistant" data-i18n="Save current" title="Save the current instructions and sampling as an assistant">Save current</button>
                   </span>
                 </div>
                 <div class="popover-body" id="presetItems"></div>
               </div>
             </div>
-            <button class="model-pill" id="prjBadge" style="display:none;" title="Open the project page">
+            <button class="model-pill" id="prjBadge" style="display:none;" data-i18n-title="Open the project page" title="Open the project page">
               <svg viewBox="0 0 24 24" class="icon icon-sm" style="color:var(--primary);"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
               <span id="prjBadgeName"></span>
             </button>
           </div>
 
           <div class="header-right">
-            <div class="header-trace" id="headerTrace" title="Generated tokens per second" aria-hidden="true">
+            <div class="header-trace" id="headerTrace" data-i18n-title="Generated tokens per second" title="Generated tokens per second" aria-hidden="true">
               <svg viewBox="0 0 600 64" preserveAspectRatio="none"><polyline id="headerTraceLine" points="0,63 600,63"></polyline></svg>
               <span class="tabular" id="headerTps">0</span>
             </div>
-            <div class="ctx-meter" id="ctxMeter" title="How full the context of this chat is">
+            <div class="ctx-meter" id="ctxMeter" data-i18n-title="How full the context of this chat is" title="How full the context of this chat is">
               <span class="ctx-bar"><i id="ctxFill"></i></span>
               <span class="tabular" id="ctxText">0 / 4096</span>
             </div>
-            <button class="btn-icon" id="btnTemporary" title="Temporary chat: not saved, gone when you close it" aria-pressed="false">
+            <button class="btn-icon" id="btnTemporary" data-i18n-title="Temporary chat: not saved, gone when you close it" title="Temporary chat: not saved, gone when you close it" aria-pressed="false">
               <svg viewBox="0 0 24 24" class="icon"><path d="M9 10h.01"/><path d="M15 10h.01"/><path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"/></svg>
             </button>
             <div style="position:relative;">
-              <button class="btn-icon" id="btnChatMenu" title="More" aria-haspopup="true">
+              <button class="btn-icon" id="btnChatMenu" data-i18n-title="More" title="More" aria-haspopup="true">
                 <svg viewBox="0 0 24 24" class="icon"><circle cx="12" cy="5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="19" r="1.2"/></svg>
               </button>
               <div class="popover-panel menu-panel" id="chatMenu" style="top:calc(100% + 6px);bottom:auto;left:auto;right:0;width:230px;">
@@ -214,8 +214,8 @@
         </header>
 
         <div class="chat-container is-empty" id="chatContainer">
-          <div class="temp-banner" id="tempBanner" hidden>Temporary chat: it is not saved and disappears when you close it or start another chat.</div>
-          <div class="drop-overlay" id="dropOverlay"><span>Drop files here</span></div>
+          <div class="temp-banner" id="tempBanner" hidden><span data-i18n="<span data-i18n="Temporary chat: it is not saved and disappears when you close it or start another chat.">Temporary chat: it is not saved and disappears when you close it or start another chat.</span>"><span data-i18n="Temporary chat: it is not saved and disappears when you close it or start another chat.">Temporary chat: it is not saved and disappears when you close it or start another chat.</span></span></div>
+          <div class="drop-overlay" id="dropOverlay"><span data-i18n="Drop files here">Drop files here</span></div>
           <!-- Messages Scroll Area -->
           <div class="chat-messages-scroll" id="chatMessagesScroll">
             <div class="messages-column" id="messagesColumn"></div>
@@ -227,12 +227,12 @@
               <h1 id="welcomeHeading">Ready</h1>
               <p id="welcomeSub">Loading the model.</p>
               <div id="heroStart" style="display:none;margin:14px auto 0;max-width:520px;"></div>
-              <div class="hero-trace" id="heroTrace" role="img" aria-label="Generated tokens per second, last two minutes">
+              <div class="hero-trace" id="heroTrace" role="img" data-i18n-aria-label="Generated tokens per second, last two minutes" aria-label="Generated tokens per second, last two minutes">
                 <svg viewBox="0 0 600 64" preserveAspectRatio="none" aria-hidden="true">
                   <line class="hero-trace-base" x1="0" y1="63" x2="600" y2="63"></line>
                   <polyline class="hero-trace-line" id="heroTraceLine" points="0,63 600,63"></polyline>
                 </svg>
-                <div class="hero-trace-read"><b class="tabular" id="heroTps">0</b> <span id="heroTpsLabel">tokens per second</span></div>
+                <div class="hero-trace-read"><b class="tabular" id="heroTps">0</b> <span id="heroTpsLabel" data-i18n="tokens per second">tokens per second</span></div>
               </div>
             </div>
 
@@ -240,10 +240,10 @@
               <!-- Sampling Parameters Popover (containers/SamplerPopover.tsx) -->
               <div class="popover-panel" id="samplerPopover">
                 <div class="popover-head">
-                  <span>Sampling parameters</span>
+                  <span data-i18n="Sampling parameters">Sampling parameters</span>
                   <div style="display:flex;gap:4px;">
-                    <button class="btn btn-xs btn-ghost" id="btnResetSampler">Reset</button>
-                    <button class="btn btn-xs btn-primary" id="btnSaveSamplerToRust" title="Saves the parameters as the server default">Save as default</button>
+                    <button class="btn btn-xs btn-ghost" id="btnResetSampler" data-i18n="Reset">Reset</button>
+                    <button class="btn btn-xs btn-primary" id="btnSaveSamplerToRust" data-i18n-title="Saves the parameters as the server default" data-i18n="Save as default" title="Saves the parameters as the server default">Save as default</button>
                   </div>
                 </div>
                 <div class="popover-body">
@@ -354,7 +354,7 @@
               <!-- Assistant / System Prompt Popover -->
               <div class="popover-panel" id="assistantPopover" style="width:360px;">
                 <div class="popover-head">
-                  <span>System prompt of this chat</span>
+                  <span data-i18n="System prompt of this chat">System prompt of this chat</span>
                   <button class="btn btn-xs btn-primary" id="btnSaveSystemPromptRust">Save as default</button>
                 </div>
                 <div class="popover-body">
@@ -375,50 +375,50 @@
                   id="chatTextarea"
                   class="chat-textarea"
                   rows="1"
-                  placeholder="Ask anything or give an instruction"
+                  data-i18n-placeholder="Ask anything or give an instruction" placeholder="Ask anything or give an instruction"
                 ></textarea>
 
                 <div class="chat-input-toolbar">
                   <div class="toolbar-left">
                     <input type="file" id="fileAttachInput" multiple style="display:none;" accept="image/*,.pdf,.docx,.xlsx,.epub,.htm,.txt,.md,.markdown,.json,.csv,.tsv,.log,.rs,.py,.js,.mjs,.ts,.tsx,.jsx,.c,.h,.cpp,.hpp,.cc,.cs,.java,.kt,.go,.rb,.php,.swift,.toml,.yaml,.yml,.ini,.html,.css,.scss,.sh,.ps1,.bat,.sql,.xml,.tex">
-                    <button class="btn-icon btn-icon-xs" id="btnAttach" title="Attach an image or file (or drop or paste it)">
+                    <button class="btn-icon btn-icon-xs" id="btnAttach" data-i18n-title="Attach an image or file (or drop or paste it)" title="Attach an image or file (or drop or paste it)">
                       <svg viewBox="0 0 24 24" class="icon"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
                     </button>
 
                     <!-- Assistant Switcher Chip -->
-                    <button class="composer-chip" id="btnToggleAssistantPop" title="System Prompt & Assistant">
+                    <button class="composer-chip" id="btnToggleAssistantPop" data-i18n-title="System Prompt & Assistant" title="System Prompt & Assistant">
                       <svg viewBox="0 0 24 24" class="icon icon-sm"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>
-                      <span>System prompt</span>
+                      <span data-i18n="System prompt">System prompt</span>
                     </button>
 
                     <!-- SamplerPopover Trigger (IconAdjustmentsHorizontal) -->
-                    <button class="composer-chip" id="btnToggleSamplerPop" title="Sampling parameters">
+                    <button class="composer-chip" id="btnToggleSamplerPop" data-i18n-title="Sampling parameters" title="Sampling parameters">
                       <svg viewBox="0 0 24 24" class="icon icon-sm"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>
-                      <span>Sampling</span>
+                      <span data-i18n="Sampling">Sampling</span>
                     </button>
 
                     <!-- Thinking / Reasoning Toggle -->
-                    <button class="composer-chip" id="btnToggleThinking" style="display:none;" title="Let the model think first">
+                    <button class="composer-chip" id="btnToggleThinking" style="display:none;" data-i18n-title="Let the model think first" title="Let the model think first">
                       <svg viewBox="0 0 24 24" class="icon icon-sm"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/></svg>
-                      <span id="thinkingChipLabel">Thinking</span>
+                      <span id="thinkingChipLabel" data-i18n="Thinking">Thinking</span>
                     </button>
 
                     <!-- Web search for the question -->
-                    <button class="composer-chip" id="btnToggleWeb" title="Let the model search the web and read pages when it decides it needs to (needs a server with the web tools)">
+                    <button class="composer-chip" id="btnToggleWeb" data-i18n-title="Let the model search the web and read pages when it decides it needs to (needs a server with the web tools)" title="Let the model search the web and read pages when it decides it needs to (needs a server with the web tools)">
                       <svg viewBox="0 0 24 24" class="icon icon-sm"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20a15 15 0 0 1 0-20"/></svg>
-                      <span>Allow web access</span>
+                      <span data-i18n="Allow web access">Allow web access</span>
                     </button>
 
                     <!-- Research: plan, search, read, take notes, write a cited report -->
-                    <button class="composer-chip" id="btnToggleResearch" title="Research the question in several steps on the web and write a cited report (needs a server with the web tools; slower than a normal answer)">
+                    <button class="composer-chip" id="btnToggleResearch" data-i18n-title="Research the question in several steps on the web and write a cited report (needs a server with the web tools; slower than a normal answer)" title="Research the question in several steps on the web and write a cited report (needs a server with the web tools; slower than a normal answer)">
                       <svg viewBox="0 0 24 24" class="icon icon-sm"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-                      <span>Research</span>
+                      <span data-i18n="Research">Research</span>
                     </button>
                     <!-- Response style of this chat -->
                     <span style="position:relative;display:inline-flex;">
-                      <button class="composer-chip" id="btnStyle" title="Response length and style for this chat">
+                      <button class="composer-chip" id="btnStyle" data-i18n-title="Response length and style for this chat" title="Response length and style for this chat">
                         <svg viewBox="0 0 24 24" class="icon icon-sm"><path d="M4 7h16"/><path d="M4 12h10"/><path d="M4 17h13"/></svg>
-                        <span id="styleLabel">Style</span>
+                        <span id="styleLabel" data-i18n="Style">Style</span>
                       </button>
                       <div class="popover-panel menu-panel" id="styleMenu" style="width:190px;"></div>
                     </span>
@@ -427,17 +427,17 @@
 
                   <div class="toolbar-right">
                     <!-- TokenCounter -->
-                    <span class="mono tabular" style="font-size:11px;color:var(--muted-foreground);margin-right:4px;" id="liveTokenCounter" aria-live="off" title="Tokens in this message, and the context size of the model"></span>
+                    <span class="mono tabular" style="font-size:11px;color:var(--muted-foreground);margin-right:4px;" id="liveTokenCounter" aria-live="off" data-i18n-title="Tokens in this message, and the context size of the model" title="Tokens in this message, and the context size of the model"></span>
 
                     <!-- voice: stop reading aloud, and dictation (shown by voice.js when the browser can do it) -->
-                    <button class="btn-icon btn-icon-xs" id="btnStopSpeaking" style="display:none;" title="Stop reading aloud">
+                    <button class="btn-icon btn-icon-xs" id="btnStopSpeaking" style="display:none;" data-i18n-title="Stop reading aloud" title="Stop reading aloud">
                       <svg viewBox="0 0 24 24" class="icon"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/></svg>
                     </button>
-                    <button class="btn-icon btn-icon-xs" id="btnMic" style="display:none;" title="Dictate with the microphone">
+                    <button class="btn-icon btn-icon-xs" id="btnMic" style="display:none;" data-i18n-title="Dictate with the microphone" title="Dictate with the microphone">
                       <svg viewBox="0 0 24 24" class="icon"><rect width="6" height="12" x="9" y="2" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
                     </button>
 
-                    <button class="send-circle-btn" id="btnSendChat" title="Send (Enter)">
+                    <button class="send-circle-btn" id="btnSendChat" data-i18n-title="Send (Enter)" title="Send (Enter)">
                       <svg viewBox="0 0 24 24" class="icon icon-sm"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
                     </button>
                   </div>
@@ -448,16 +448,16 @@
             <!-- Subtle quick-start pills on empty chat -->
             <div class="chat-starter-pills" id="starterPills">
               <button class="starter-pill" data-prompt="Explain in simple words how a language model writes a text word by word.">
-                <span>How does a language model write text?</span>
+                <span data-i18n="How does a language model write text?">How does a language model write text?</span>
               </button>
               <button class="starter-pill" data-prompt="Write a fast Rust function for the dot product of two f32 slices.">
-                <span>Write a dot product in Rust</span>
+                <span data-i18n="Write a dot product in Rust">Write a dot product in Rust</span>
               </button>
               <button class="starter-pill" data-action="open-keys">
-                <span>Create an API key</span>
+                <span data-i18n="Create an API key">Create an API key</span>
               </button>
               <button class="starter-pill" data-action="open-hub">
-                <span>Manage models</span>
+                <span data-i18n="Manage models">Manage models</span>
               </button>
             </div>
           </div>
@@ -925,7 +925,7 @@
             </button>
             <button class="settings-nav-btn" data-spane="models">
               <svg viewBox="0 0 24 24" class="icon"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
-              <span>Models</span>
+              <span data-i18n="Models">Models</span>
             </button>
             <button class="settings-nav-btn" data-spane="hardware">
               <svg viewBox="0 0 24 24" class="icon"><rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/></svg>
