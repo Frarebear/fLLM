@@ -232,7 +232,7 @@ impl RustDecoder {
     /// on the primary and the processor; the refusal is logged once at load.
     pub(super) fn helper_layer_ok(&self, moe: &Moe, layer_idx: usize) -> bool {
         let Some(backend) = self.helper_backend.as_ref() else { return false };
-        if !backend.moe_device_available() || !backend.moe_slot_ops_supported() {
+        if !backend.moe_slot_ops_supported() {
             return false;
         }
         if !self.moe_slots_ok(moe, layer_idx) {
@@ -517,7 +517,13 @@ impl RustDecoder {
                     "expert-helper-batch-failed",
                     &format!("expert helper batch failed ({reason}); the experts run on the processor instead"),
                 );
-                self.moe_slots_host_inner(layer_idx, moe, routed, helper_experts, host_in, rows, false)
+                // The fallback runs serially on this thread (`cpu_spin::serial`
+                // makes every kernel dispatch run inline): the helper thread
+                // is outside the decoder pool, and a broadcast dispatch from
+                // here while the step thread waits on this join inside its own
+                // pool install would deadlock. Serial is slower, but a failed
+                // helper batch is the rare path, and correctness comes first.
+                crate::cpu_spin::serial(|| self.moe_slots_host_inner(layer_idx, moe, routed, helper_experts, host_in, rows, false))
             }
         }
     }
@@ -540,8 +546,24 @@ impl RustDecoder {
         let cfg = self.cfg.moe.as_ref().ok_or("MoE layer without MoE configuration")?;
         let plain_act = act_code(self.cfg.activation);
         let mode = self.device_glu_mode(layer_idx).ok_or("expert helper layer without a device GLU mode")?;
-        let pool_guard = self.helper_pool.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(pool) = pool_guard.as_ref() else { return Err("expert helper pool missing".into()) };
+        // Snapshot the pool slots for the experts of this batch (cloned buffer
+        // handles), then release the pool lock: a gated run on the helper stream
+        // takes buffer locks inside the CPU backend, and holding the pool lock
+        // across it deadlocks against a concurrent promotion apply. The slots
+        // cannot change under a running batch (promotions apply between steps
+        // on the step thread; the helper thread only reads).
+        let cells: Vec<Option<(crate::backend::DeviceBuffer, crate::backend::DeviceBuffer, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>)>> = {
+            let pool_guard = self.helper_pool.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(pool) = pool_guard.as_ref() else { return Err("expert helper pool missing".into()) };
+            helper_experts
+                .iter()
+                .map(|&e| {
+                    let slot = dm.slots.as_ref().and_then(|s| s.helper_slot_of.lock().unwrap_or_else(|x| x.into_inner()).get(e).copied().flatten());
+                    slot.and_then(|s| pool.get(s))
+                        .map(|c| (c.up.clone(), c.down.clone(), c.gate.clone(), c.gate_bias.clone(), c.up_bias.clone(), c.down_bias.clone(), c.gate_extra.clone(), c.up_extra.clone()))
+                })
+                .collect()
+        };
         let Some(mut stream) = self.helper_stream.as_ref().map(|s| s.lock().unwrap_or_else(|e| e.into_inner())) else {
             return Err("expert helper stream missing".into());
         };
@@ -554,18 +576,17 @@ impl RustDecoder {
         let mut host_out = vec![0.0f32; rows * hidden];
         let mut acc = scratch.acquire(rows * hidden * 4).map_err(err)?;
         stream.zero_buffer(&mut acc).map_err(err)?;
-        for &e in helper_experts {
+        for (hi, &e) in helper_experts.iter().enumerate() {
             let assigned = routed.get(e).ok_or("routed table out of range")?;
             if assigned.is_empty() {
                 continue;
             }
-            let Some(slot) = dm.slots.as_ref().and_then(|s| s.helper_slot_of.lock().unwrap_or_else(|x| x.into_inner()).get(e).copied().flatten()) else {
+            let Some((cell_up, cell_down, cell_gate, cell_gate_bias, cell_up_bias, cell_down_bias, cell_gate_extra, _cell_up_extra)) = cells.get(hi).cloned().flatten() else {
                 // The policy moved this expert off the helper between the split
                 // decision and the batch: the caller falls back to the processor
                 // for the whole batch (never a partial wrong sum).
                 return Err(format!("expert {e} left the helper before its batch"));
             };
-            let Some(cell) = pool.get(slot) else { return Err(format!("helper pool slot {slot} missing")) };
             let cnt = assigned.len();
             let idx: Vec<i32> = assigned.iter().map(|&(t, _)| t as i32).collect();
             let weights: Vec<f32> = assigned.iter().map(|&(_, w)| w).collect();
@@ -597,33 +618,33 @@ impl RustDecoder {
             let view = DeviceExpert {
                 gate: expert.gate.as_ref().map(|g| crate::backend::DeviceWeight {
                     name: format!("blk.{layer_idx}.helper{e}.gate"),
-                    buffer: cut(cell.gate.as_ref().unwrap_or(&cell.up), backend.device_weight_bytes(kinds[0], g.rows, g.cols) as usize),
+                    buffer: cut(cell_gate.as_ref().unwrap_or(&cell_up), backend.device_weight_bytes(kinds[0], g.rows, g.cols) as usize),
                     quant_type: kinds[0],
                     rows: g.rows,
                     cols: g.cols,
-                    bias: cell.gate_bias.clone(),
+                    bias: cell_gate_bias.clone(),
                     scale: g.scale,
-                    perm: cell.gate_extra.clone(),
+                    perm: cell_gate_extra.clone(),
                 }),
                 up: crate::backend::DeviceWeight {
                     name: format!("blk.{layer_idx}.helper{e}.up"),
-                    buffer: cut(&cell.up, backend.device_weight_bytes(kinds[1], expert.up.rows, expert.up.cols) as usize),
+                    buffer: cut(&cell_up, backend.device_weight_bytes(kinds[1], expert.up.rows, expert.up.cols) as usize),
                     quant_type: kinds[1],
                     rows: expert.up.rows,
                     cols: expert.up.cols,
-                    bias: cell.up_bias.clone(),
+                    bias: cell_up_bias.clone(),
                     scale: expert.up.scale,
-                    perm: cell.up_extra.clone(),
+                    perm: _cell_up_extra.clone(),
                 },
                 down: crate::backend::DeviceWeight {
                     name: format!("blk.{layer_idx}.helper{e}.down"),
-                    buffer: cut(&cell.down, backend.device_weight_bytes(kinds[2], expert.down.rows, expert.down.cols) as usize),
+                    buffer: cut(&cell_down, backend.device_weight_bytes(kinds[2], expert.down.rows, expert.down.cols) as usize),
                     quant_type: kinds[2],
                     rows: expert.down.rows,
                     cols: expert.down.cols,
-                    bias: cell.down_bias.clone(),
+                    bias: cell_down_bias.clone(),
                     scale: expert.down.scale,
-                    perm: cell.down_extra.clone(),
+                    perm: None,
                 },
             };
             let expert_mode = if view.gate.is_some() { mode } else { GluMode::Plain(plain_act) };
@@ -635,7 +656,6 @@ impl RustDecoder {
             scratch.recycle(result);
             scratch.recycle(xe);
         }
-        drop(pool_guard);
         // Return one vector per token (the reduced partial sum crosses back).
         stream.download(cast_f32_to_u8_mut(&mut host_out), &acc).map_err(err)?;
         bytes_out += (rows * hidden * 4) as u64;

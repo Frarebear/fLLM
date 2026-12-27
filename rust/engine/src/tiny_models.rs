@@ -2767,12 +2767,16 @@ mod tests {
     struct HelperStandIn {
         inner: crate::backend::cpu::CpuBackend,
         fail_after: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        fail_upload_after: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        uploads: std::sync::Arc<std::sync::atomic::AtomicU64>,
         batches: std::sync::Arc<std::sync::atomic::AtomicU64>,
     }
 
     impl HelperStandIn {
-        fn new(device_id: usize, fail_after: u64) -> (Self, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::atomic::AtomicU64>) {
+        fn new(device_id: usize, fail_after: u64) -> (Self, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::atomic::AtomicU64>) {
             let batches = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let uploads = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let fail_uploads = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
             let fail = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(fail_after));
             (
                 Self {
@@ -2782,10 +2786,14 @@ mod tests {
                         b
                     },
                     fail_after: fail.clone(),
+                    fail_upload_after: fail_uploads.clone(),
+                    uploads: uploads.clone(),
                     batches: batches.clone(),
                 },
                 batches,
                 fail,
+                uploads,
+                fail_uploads,
             )
         }
     }
@@ -2807,12 +2815,19 @@ mod tests {
             }
             struct FailStream {
                 inner: Box<dyn crate::backend::Stream>,
+                uploads: std::sync::Arc<std::sync::atomic::AtomicU64>,
+                fail_upload_after: std::sync::Arc<std::sync::atomic::AtomicU64>,
             }
             impl crate::backend::Stream for FailStream {
                 fn synchronize(&mut self) -> Result<(), crate::backend::BackendError> {
                     self.inner.synchronize()
                 }
                 fn upload(&mut self, dst: &mut crate::backend::DeviceBuffer, src: &[u8]) -> Result<(), crate::backend::BackendError> {
+                    let n = self.uploads.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let limit = self.fail_upload_after.load(std::sync::atomic::Ordering::Relaxed);
+                    if limit != 0 && n > limit {
+                        return Err(crate::backend::BackendError::DriverError("helper stand-in: device gone during batch".into()));
+                    }
                     self.inner.upload(dst, src)
                 }
                 fn download(&mut self, dst: &mut [u8], src: &crate::backend::DeviceBuffer) -> Result<(), crate::backend::BackendError> {
@@ -2939,7 +2954,7 @@ mod tests {
                     self.inner.scatter_add_rows(out, x, indices, weights, hidden)
                 }
             }
-            Ok(Box::new(FailStream { inner: self.inner.create_stream()? }))
+            Ok(Box::new(FailStream { inner: self.inner.create_stream()?, uploads: self.uploads.clone(), fail_upload_after: self.fail_upload_after.clone() }))
         }
         fn allocate_buffer(&self, size: usize) -> Result<crate::backend::DeviceBuffer, crate::backend::BackendError> {
             self.inner.allocate_buffer(size)
@@ -3064,7 +3079,7 @@ mod tests {
             // The helper backend must be attached BEFORE init_backend: the layer
             // install reads it (the pools are built during the upload, exactly
             // like serve attaches it before the primary load).
-            let (stand_in, _batches, _fail) = HelperStandIn::new(1, 0);
+            let (stand_in, _batches, _fail, _uploads, _fail_uploads) = HelperStandIn::new(1, 0);
             dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
             let primary_backend: Arc<dyn Backend> = Arc::new(CpuBackend::new());
             dec.init_backend(primary_backend).unwrap();
@@ -3137,7 +3152,7 @@ mod tests {
         crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
         crate::gpu_expert_cache::set_adapt_for_test(true);
         let mut dec = RustDecoder::load(&model, "cpu").unwrap();
-        let (stand_in, _batches, _fail) = HelperStandIn::new(1, 0);
+        let (stand_in, _batches, _fail, _uploads, _fail_uploads) = HelperStandIn::new(1, 0);
         dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
         let primary_backend: Arc<dyn Backend> = Arc::new(CpuBackend::new());
         dec.init_backend(primary_backend).unwrap();
@@ -3189,6 +3204,237 @@ mod tests {
         eprintln!("expert-helper two-seq: same {d:.3e}, reversed {d2:.3e}; helper batches {} -> {}, rows_helper {} -> {}", before.batches, after.batches, before.rows_helper, after.rows_helper);
         std::env::remove_var("FLLM_CPU_MOE_GROUPED");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    /// A helper that dies mid-run (its stream creation starts failing after a
+    /// few batches, as a card that disappears would) and a helper promotion
+    /// that fails: the logits must stay the host logits (the request continues
+    /// on the processor), the fallback and failure counters must move, no slot
+    /// or buffer may leak (the policy's staged marks clear and the slot counts
+    /// stay constant), and a following request on the same decoder still works.
+    #[test]
+    fn expert_helper_failure_falls_back_without_wrong_text() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        use crate::backend::cpu::CpuBackend;
+        use crate::backend::Backend;
+        let dir = scratch("moe-helper-fail");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &PROMPT, STEPS, None).unwrap();
+
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        // Fail helper stream creation from the next batch on (armed after the
+        // load, whose own stream creations must succeed).
+        let (stand_in, batches, fail, uploads, fail_uploads) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        // Fail uploads from the next batch on (the load's uploads succeeded).
+        fail_uploads.store(uploads.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
+        let before = crate::parallel::helper::snapshot();
+        let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
+        let after = crate::parallel::helper::snapshot();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        let mut worst = 0f32;
+        for (g, w) in got.logits.iter().zip(&reference.logits) {
+            worst = worst.max(relative_difference(g, w).0);
+        }
+        assert!(worst < 1e-4, "failed helper changed the logits by {worst:.3e}");
+        assert_eq!(got.tokens, reference.tokens, "forced tokens differ after helper failure");
+        eprintln!("helper-fail diag: uploads {} limit {} batches {} rows_helper {} -> {}", uploads.load(std::sync::atomic::Ordering::Relaxed), fail_uploads.load(std::sync::atomic::Ordering::Relaxed), batches.load(std::sync::atomic::Ordering::Relaxed), before.rows_helper, after.rows_helper);
+        assert!(after.failures > before.failures || after.fallbacks > before.fallbacks, "the failure was not counted (failures {} -> {}, fallbacks {} -> {})", before.failures, after.failures, before.fallbacks, after.fallbacks);
+        // No slot or staged mark leaked: the policy still holds exactly its
+        // planned slots, filled or not, and nothing stays staged.
+        if let Some(shared) = dec.gpu_experts() {
+            let policy = shared.policy.lock().unwrap();
+            assert_eq!(policy.slot_count() + policy.helper_slot_count(), total / 2, "slot counts changed");
+            assert_eq!(policy.staged_count(), 0, "a promotion stayed staged after the failure");
+        }
+        // A following request on the same decoder (fresh KV, as a new request
+        // would) still gives the host logits with the helper dead.
+        fail_uploads.store(0, std::sync::atomic::Ordering::Relaxed);
+        let got2 = decode(&dec, &model, &PROMPT, 4, Some(&reference.tokens[..4])).unwrap();
+        let mut worst2 = 0f32;
+        for (g, w) in got2.logits.iter().zip(&reference.logits[..got2.logits.len()]) {
+            worst2 = worst2.max(relative_difference(g, w).0);
+        }
+        assert!(worst2 < 1e-4, "second request after helper failure differs by {worst2:.3e}");
+        eprintln!("expert-helper failure: worst {worst:.3e}, failures {} -> {}, fallbacks {} -> {}, second request worst {worst2:.3e}", before.failures, after.failures, before.fallbacks, after.fallbacks);
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The helper converts for itself: with the CPU probe backend storing F16
+    /// experts as BF16 on the helper (and as the file type on the primary), a
+    /// helper promotion must leave the helper's layout in the helper slots -
+    /// compared byte for byte with a first upload through the helper backend -
+    /// and the logits must stay within the BF16 rounding of the host run.
+    #[test]
+    fn expert_helper_promotion_uses_the_helper_layout() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        // No grouped env: the CPU grouped kernels reject the probe's BF16 kind,
+        // the plain per-expert path (primary and helper alike) serves it - the
+        // same shape as `a_promoted_expert_has_the_layout_of_the_device`.
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        use crate::backend::cpu::{CpuBackend, PROBE_F16_AS_BF16, PROBE_OFF};
+        let dir = scratch("moe-helper-layout");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F16, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 128, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let prompt = [1i64, 5, 9, 3, 17, 40];
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &prompt, 60, None).unwrap();
+        // The reference for the layout comparison runs the same BF16 conversion
+        // on the primary alone (the conversion both sides share): the helper run
+        // must match it closely, and both stay within BF16 rounding of the host.
+        let bf16_reference = {
+            crate::rust_decoder::set_gpu_expert_slots(layers, total / 2);
+            crate::gpu_expert_cache::set_adapt_for_test(true);
+            crate::backend::cpu::PROBE_MODE.store(PROBE_F16_AS_BF16, std::sync::atomic::Ordering::Relaxed);
+            let dec = RustDecoder::load(&model, "cpu").unwrap();
+            dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+            let run = decode(&dec, &model, &prompt, 60, Some(&reference.tokens)).unwrap();
+            crate::rust_decoder::clear_gpu_expert_slots();
+            crate::gpu_expert_cache::set_adapt_for_test(true);
+            crate::backend::cpu::PROBE_MODE.store(PROBE_OFF, std::sync::atomic::Ordering::Relaxed);
+            run
+        };
+
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::backend::cpu::PROBE_MODE.store(PROBE_F16_AS_BF16, std::sync::atomic::Ordering::Relaxed);
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _b, _f, _u, _fu) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        crate::backend::cpu::PROBE_MODE.store(PROBE_F16_AS_BF16, std::sync::atomic::Ordering::Relaxed);
+        let got = decode(&dec, &model, &prompt, 60, Some(&reference.tokens)).unwrap();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        crate::backend::cpu::PROBE_MODE.store(PROBE_OFF, std::sync::atomic::Ordering::Relaxed);
+        let mut worst = 0f32;
+        for (g, w) in got.logits.iter().zip(&reference.logits) {
+            worst = worst.max(relative_difference(g, w).0);
+        }
+        let mut worst_bf16 = 0f32;
+        for (g, w) in got.logits.iter().zip(&bf16_reference.logits) {
+            worst_bf16 = worst_bf16.max(relative_difference(g, w).0);
+        }
+        // BF16 rounding moves this fixture's worst logit by up to a quarter
+        // against the F32 host (the primary probe test bounds it at 0.5 with
+        // adaptation); against the primary-only BF16 run the helper split must
+        // agree to summation order. The byte check below is the exact proof.
+        assert!(worst < 0.5, "helper BF16 layout changed the logits by {worst:.3e}");
+        assert!(worst_bf16 < 1e-3, "helper run differs from the primary-only BF16 run by {worst_bf16:.3e}");
+        // Every occupied helper slot carries the helper conversion's bytes.
+        let backend = CpuBackend::new();
+        let mut stream = backend.create_stream().unwrap();
+        let mut checked = 0usize;
+        if let Some(shared) = dec.gpu_experts() {
+            let pool_guard = dec.helper_pool_for_check();
+            if let Some(pool) = pool_guard.as_ref() {
+                let policy = shared.policy.lock().unwrap();
+                for slot in 0..policy.helper_slot_count() {
+                    let Some(key) = policy.helper_resident(slot) else { continue };
+                    let layer = shared.layer_of_pos[key.layer];
+                    let crate::rust_decoder::Ffn::Moe(m) = &dec.layers_for_check()[layer].ffn else { continue };
+                    let expert = &m.experts[key.expert];
+                    let Some(cell) = pool.get(slot) else { continue };
+                    checked += 1;
+                    for (lin, buf, what) in [((&expert.up), &cell.up, "up"), ((&expert.down), &cell.down, "down")] {
+                        let raw = lin.packed_weights().map_or(crate::rust_decoder::bytewise_f32_pub(&lin.weight.data), |(_, b)| b.to_vec());
+                        let kind = crate::backend::QuantType::from_gguf_type_id(lin.packed_weights().map_or(0, |(k, _)| k));
+                        crate::backend::cpu::PROBE_MODE.store(PROBE_F16_AS_BF16, std::sync::atomic::Ordering::Relaxed);
+                        let (dtype, want, _) = backend.expert_device_part("check", &raw, kind, lin.rows, lin.cols, lin.bias.as_deref(), lin.scale, lin.input_scale).unwrap();
+                        crate::backend::cpu::PROBE_MODE.store(PROBE_OFF, std::sync::atomic::Ordering::Relaxed);
+                        let mut have = vec![0u8; buf.size];
+                        stream.download(&mut have, buf).unwrap();
+                        assert!(
+                            have.len() >= want.len() && have[..want.len()] == want[..],
+                            "helper slot {slot} layer {layer} expert {} {what} ({dtype:?}): {} of {} bytes differ from a first helper upload",
+                            key.expert,
+                            have.iter().zip(want.iter()).filter(|(a, b)| a != b).count(),
+                            want.len()
+                        );
+                    }
+                    if let Some(gate) = expert.gate.as_ref() {
+                        if let Some(gbuf) = cell.gate.as_ref() {
+                            let raw = gate.packed_weights().map_or(crate::rust_decoder::bytewise_f32_pub(&gate.weight.data), |(_, b)| b.to_vec());
+                            let kind = crate::backend::QuantType::from_gguf_type_id(gate.packed_weights().map_or(0, |(k, _)| k));
+                            crate::backend::cpu::PROBE_MODE.store(PROBE_F16_AS_BF16, std::sync::atomic::Ordering::Relaxed);
+                            let (_, want, _) = backend.expert_device_part("check-gate", &raw, kind, gate.rows, gate.cols, gate.bias.as_deref(), gate.scale, gate.input_scale).unwrap();
+                            crate::backend::cpu::PROBE_MODE.store(PROBE_OFF, std::sync::atomic::Ordering::Relaxed);
+                            let mut have = vec![0u8; gbuf.size];
+                            stream.download(&mut have, gbuf).unwrap();
+                            assert!(have.len() >= want.len() && have[..want.len()] == want[..], "helper gate slot {slot}: bytes differ");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 0, "no helper slot was checked (occupancy or pool missing)");
+        eprintln!("expert-helper layout: worst vs host {worst:.3e}, vs primary-BF16 {worst_bf16:.3e} over 60 steps, {checked} helper slots byte-checked");
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The helper policy's cost per token stays flat: the split planner and the
+    /// gate touch only the chosen experts of a layer, never grow with the number
+    /// of tokens run. (The policy-side half of this is
+    /// `the_policy_cost_stays_flat_after_warmup`; here the split and gate run in
+    /// the same per-token pattern as the engine.)
+    #[test]
+    fn expert_helper_policy_cost_per_token_stays_flat() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        let (sizes_off, layers) = (vec![vec![1_000_000u64; 64]; 4], vec![64usize; 4]);
+        let mut policy = crate::gpu_expert_cache::Policy::new(&layers, &sizes_off, 64, None, true, crate::gpu_expert_cache::PolicyConfig::default());
+        policy.with_helper_slots(64);
+        // Warmup.
+        for _ in 0..50 {
+            for l in 0..4 {
+                policy.on_route(l, &[1, 2, 3]);
+            }
+            let _ = policy.plan_round();
+            let _ = policy.plan_helper_round();
+        }
+        let ops0 = policy.ops();
+        let started = std::time::Instant::now();
+        let tokens = 400u64;
+        for _ in 0..tokens {
+            for l in 0..4 {
+                policy.on_route(l, &[1, 2, 3]);
+            }
+            let _ = policy.plan_round();
+            let helper = policy.plan_helper_round();
+            policy.apply(&helper);
+        }
+        let secs = started.elapsed().as_secs_f64();
+        let per_token_us = secs * 1e6 / tokens as f64;
+        eprintln!("expert-helper policy cost {per_token_us:.1} us/token (debug), ops/token {:.1}", (policy.ops() - ops0) as f64 / tokens as f64);
+        assert_eq!(policy.ops() - ops0, tokens * 4, "one routing event per layer per token");
+        assert!(per_token_us < 5000.0, "per-token policy cost {per_token_us:.1} us is not flat/small");
+        // The split planner is a closed-form function of the budgets: calling it
+        // per token (as a re-plan would) costs the same at token 1 and token 400.
+        let (p1, h1) = crate::parallel::helper::plan_split(4 << 30, 2 << 30, 10_000_000, 256, 300.0, 150.0);
+        let (p2, h2) = crate::parallel::helper::plan_split(4 << 30, 2 << 30, 10_000_000, 256, 300.0, 150.0);
+        assert_eq!((p1, h1), (p2, h2));
+        assert!(p1 + h1 <= 256);
     }
 
 }

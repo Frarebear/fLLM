@@ -79,6 +79,10 @@ pub(crate) struct Expert {
 
 /// File bytes of one host expert (gate + up + down packed bytes, or the f32 rows when a
 /// projection is unpacked): the byte count the host miss price is measured over.
+pub(crate) fn bytewise_f32_pub(data: &[f32]) -> Vec<u8> {
+    data.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
 fn expert_bytes_of(expert: &Expert) -> u64 {
     let proj = |l: &Linear| -> u64 {
         match l.packed_storage() {
@@ -4564,17 +4568,18 @@ impl RustDecoder {
                         }
                     }
                 }
-                let _ = any_helper;
                 if let (Some(shared), Some(pos)) = (self.gpu_experts(), policy_pos) {
                     let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
                     policy.on_route(pos, &chosen_set);
                 }
-                if !any_missing {
+                if !any_missing && !any_helper {
                     // Nothing else is transferred: the whole layer (with its shared expert, joined
                     // once in the device combination) runs on the device. The ids/weights buffers
                     // above hold the routing this chunk needs, but `moe_device` re-routes in its
                     // own buffers (unchanged whole-layer behaviour); the download was the split
-                    // decision only.
+                    // decision only. A helper-held chosen expert takes the split branch below:
+                    // the primary pool tables hold a hole for it, so the whole-layer run would
+                    // silently drop its contribution.
                     scratch.recycle(both);
                     let out = self.slots_device_whole(stream, scratch, layer_idx, dm, x, rows)?;
                     return Ok(out);
@@ -5323,6 +5328,11 @@ impl RustDecoder {
     /// The host layers for the slot-check command (the expert tensors it compares against).
     pub(crate) fn layers_for_check(&self) -> &[Layer] {
         &self.layers
+    }
+
+    /// The helper pool guard for the slot-check and tests (read back after a decode).
+    pub fn helper_pool_for_check(&self) -> std::sync::MutexGuard<'_, Option<ExpertPool>> {
+        self.helper_pool.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Whether this dispatch position starts a new token step (the layer index wrapped or jumped

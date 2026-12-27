@@ -330,7 +330,10 @@ impl Backend for CpuBackend {
     }
 
     fn moe_slot_ops_supported(&self) -> bool {
-        self.moe_device_available()
+        // Every operation the slot path calls is implemented here; the env gate
+        // above selects the grouped kernels, not the slot operations (the plain
+        // per-expert path serves a slotted layer without them).
+        true
     }
 
     fn moe_grouped_supported(&self, _quant_type: QuantType, _cols: usize, _block: usize) -> bool {

@@ -429,7 +429,12 @@ impl RustDecoder {
             let mut primary = policy.plan_round();
             // The helper round shares the decay the primary round just applied
             // (one decay per token, never two) and the same byte/count bounds.
-            let helper_promos = if self.helper_active() && policy.has_helper() { policy.plan_helper_round() } else { Vec::new() };
+            // (never `helper_active()` here: it locks the policy this block holds)
+            let helper_promos = if policy.has_helper() && !policy.helper_switched_off() && crate::parallel::helper::helper_enabled() && self.helper_backend.is_some() {
+                policy.plan_helper_round()
+            } else {
+                Vec::new()
+            };
             primary.extend(helper_promos);
             primary
         };
