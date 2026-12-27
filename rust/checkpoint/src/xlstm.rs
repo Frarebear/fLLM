@@ -14,8 +14,14 @@ fn flt(cfg: &Value, key: &str) -> Option<f64> {
 }
 
 pub(crate) fn config(cfg: &Value) -> Result<Value, String> {
-    let hidden = num(cfg, "hidden_size").ok_or("config.json requires hidden_size")?;
+    // Released checkpoints (NX-AI/xLSTM-7b) omit `hidden_size` and carry `embedding_dim` and `head_dim`
+    // instead; the configuration class defaults hidden_size to 4096. Follow the class: explicit
+    // hidden_size, else embedding_dim, else head_dim * num_heads, else 4096.
     let heads = num(cfg, "num_heads").ok_or("config.json requires num_heads")?;
+    let hidden = num(cfg, "hidden_size")
+        .or_else(|| num(cfg, "embedding_dim"))
+        .or_else(|| num(cfg, "head_dim").map(|d| d * heads))
+        .unwrap_or(4096);
     let layers = num(cfg, "num_blocks").or_else(|| num(cfg, "num_hidden_layers")).ok_or("config.json requires num_blocks")?;
     if num(cfg, "embedding_dim").is_some_and(|e| e != hidden) {
         return Err("xLSTM with embedding_dim different from hidden_size is not supported".into());
