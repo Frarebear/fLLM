@@ -94,7 +94,18 @@ pub fn dispatch(args: &[String]) -> Result<bool, String> {
             eprintln!("fllm-rs learn was removed with learning from sessions. Your files stay where they are: skills are ordinary skill folders now (fllm-rs skills list), memory stays in agent-memory.md and .fllm/memory.md, and the profile file is no longer read. Nothing is learned from a run any more.");
             std::process::exit(1);
         }
-        "import" | "doctor" | "update" | "insights" | "usage" | "sessions" | "mcp-server" | "acp" | "spec" | "review" | "plugins" | "watch" => {
+        "doctor" | "update" | "sessions" => {
+            let code = match command {
+                "doctor" => crate::doctor::doctor(&args[1..])?,
+                "update" => crate::doctor::update(&args[1..])?,
+                _ => crate::doctor::sessions(&args[1..])?,
+            };
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(true)
+        }
+        "import" | "insights" | "usage" | "mcp-server" | "acp" | "spec" | "review" | "plugins" | "watch" => {
             eprintln!("fllm-rs {command} was removed with the coding agent. For programming with an agent use PrimeCortex or another agent (Claude Code, OpenCode) with this server (http://127.0.0.1:8000/v1).");
             std::process::exit(1);
         }
@@ -208,9 +219,10 @@ TYPE: q4_0, q4_1, q5_0, q5_1, q8_0, q4_k_s, q4_k_m, q5_k_s, q5_k_m, q6_k. Float 
         "skills" => crate::skills_cli::HELP,
         "learn" => "fllm-rs learn was removed with learning from sessions. Skills stay ordinary folders (fllm-rs skills list); memory stays in agent-memory.md and .fllm/memory.md.",
         "import" => "fllm-rs import was removed with the coding agent.",
-        "doctor" => "fllm-rs doctor was removed with the coding agent.",
+        "doctor" => crate::doctor::DOCTOR_HELP,
         "insights" | "usage" => "fllm-rs insights was removed with the coding agent.",
-        "sessions" => "fllm-rs sessions was removed with the coding agent.",
+        "sessions" => crate::doctor::SESSIONS_HELP,
+        "update" => crate::doctor::UPDATE_HELP,
         "mcp-server" => "fllm-rs mcp-server was removed with the coding agent (it served the agent tools). The server's MCP routes stay.",
         "acp" => "fllm-rs acp was removed with the coding agent.",
         "spec" => "fllm-rs spec was removed with the coding agent.",
@@ -1526,6 +1538,21 @@ mod tests {
         assert!(text.contains("was removed with learning from sessions"), "{text}");
         assert!(text.contains("fllm-rs skills list"), "{text}");
         assert!(help("unknown-command").is_empty(), "an unknown command still has no help text");
+    }
+
+    #[test]
+    fn doctor_update_and_sessions_search_are_back_without_the_agent() {
+        // `doctor --gpu` and `doctor --bundle` were never agent features (the app itself starts
+        // the bundle one); `update --check` only asks GitHub; `sessions search` searches chats.
+        let doctor = help("doctor");
+        assert!(doctor.contains("--gpu") && doctor.contains("--bundle"), "{doctor}");
+        assert!(!doctor.contains("was removed"), "{doctor}");
+        let update = help("update");
+        assert!(update.contains("--check"), "{update}");
+        assert!(!update.contains("was removed"), "{update}");
+        let sessions = help("sessions");
+        assert!(sessions.contains("search"), "{sessions}");
+        assert!(!sessions.contains("was removed"), "{sessions}");
     }
 
     #[test]

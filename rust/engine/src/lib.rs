@@ -245,6 +245,7 @@ pub mod plan;
 pub mod launch;
 pub mod monitor;
 pub mod diagnostics;
+pub mod doctor;
 pub mod live_telemetry;
 pub mod model_inspect;
 pub mod model_scan;
