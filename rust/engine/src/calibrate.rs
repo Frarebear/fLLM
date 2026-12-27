@@ -62,7 +62,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub const HELP: &str = "usage: fllm-rs calibrate --model MODEL [--quick|--thorough] [--undo] [--device auto|cpu|BACKEND:N] [--ctx N] [--rounds N] [--report PATH] [--aa N] [-- SERVE_ARGS...]\nMeasure the machine-dependent settings of MODEL with real requests (threads for decoding and for prompts, the prompt piece size, expert slots against KV, speculation depth, KV residency) and store the winners per model file and this hardware. Each setting is confirmed in fresh rounds against the untouched default and the margin comes from the default's own measured spread, so identical candidates store nothing. `--aa N` runs N identical-arguments confirmations (decode and prompt) and reports how many would have been kept; it stores nothing. Serve flags after `--` (for example `-- --threads 1`) are the user's own setup every candidate starts with. At the next start the stored values apply (one log line); --no-calibration on serve/run ignores them, calibrate --undo removes them, and options typed by the user always win. --quick: 3 sweep rounds and 3 confirmation rounds (about a minute). --thorough: 7 rounds. A failed or interrupted calibration leaves the previous stored values untouched.";
+pub const HELP: &str = "usage: fllm-rs calibrate --model MODEL [--quick|--thorough] [--undo] [--device auto|cpu|BACKEND:N] [--ctx N] [--rounds N] [--report PATH] [--aa N] [-- SERVE_ARGS...]\nMeasure the machine-dependent settings of MODEL with real requests (threads for decoding and for prompts, the prompt piece size, expert slots against KV, speculation depth, KV residency) and store the winners per model file and this hardware. Each setting is confirmed in fresh rounds against the untouched default and the margin comes from the default's own measured spread, so identical candidates store nothing. `--aa N` runs N identical-arguments confirmations (decode and prompt) and reports how many would have been kept; it stores nothing. Serve flags after `--` (for example `-- --threads 1`) are the user's own setup every candidate starts with. At the next start the stored values apply (one log line); --no-calibration on serve/run ignores them, calibrate --undo removes them, and options typed by the user always win. --quick: 3 sweep rounds and 5 confirmation rounds (about a minute). --thorough: 7 rounds. A failed or interrupted calibration leaves the previous stored values untouched.";
 
 /// Version of the stored calibration layout.
 pub const FORMAT: u64 = 3;
@@ -135,9 +135,13 @@ impl Profile {
     }
 
     /// Fresh confirmation rounds (winner against the untouched default).
+    /// Quick uses five: at three, the real-server A/A battery kept 2 of 30
+    /// prompt confirmations (identically-argued servers), above the ≤1/30 bar;
+    /// five rounds is the profile the battery holds at, together with the
+    /// spread margin. The sweep keeps three rounds (it only nominates).
     pub fn confirm_rounds(&self) -> usize {
         match self {
-            Profile::Quick => 3,
+            Profile::Quick => 5,
             Profile::Default => 5,
             Profile::Thorough => 7,
         }
