@@ -79,6 +79,7 @@ pub(crate) struct Expert {
 
 /// File bytes of one host expert (gate + up + down packed bytes, or the f32 rows when a
 /// projection is unpacked): the byte count the host miss price is measured over.
+#[cfg(test)]
 pub(crate) fn bytewise_f32_pub(data: &[f32]) -> Vec<u8> {
     data.iter().flat_map(|v| v.to_le_bytes()).collect()
 }

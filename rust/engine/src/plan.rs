@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-pub const HELP: &str = "usage: fllm-rs plan MODEL [--ctx N] [--device auto|cpu|BACKEND[:N]] [--all] [--json] [--revision REV] [--local-files-only]\nMODEL: a local .gguf file or checkpoint folder, a Hugging Face reference (owner/repo[:QUANT], hf://..., a pasted huggingface.co link) or a catalog alias (qwen3.5:9b).\nPrints what the model needs on this computer: device memory for a full placement at the context, what runs on the card / in RAM / from the SSD, the speed class, what a download still has to fetch and the free disk space. Nothing is downloaded or changed.\n--ctx N: the context length to plan for (default: the context `serve` would choose). --device: the device to plan for (default: auto). --json: machine-readable output. --all: list every quantization of the repository (default: the chosen one, one better, one smaller).";
+pub const HELP: &str = "usage: fllm-rs plan MODEL [--ctx N] [--device auto|cpu|BACKEND[:N]] [--moe-expert-helper DEVICE] [--all] [--json] [--revision REV] [--local-files-only]\nMODEL: a local .gguf file or checkpoint folder, a Hugging Face reference (owner/repo[:QUANT], hf://..., a pasted huggingface.co link) or a catalog alias (qwen3.5:9b).\nPrints what the model needs on this computer: device memory for a full placement at the context, what runs on the card / in RAM / from the SSD, the speed class, what a download still has to fetch and the free disk space. Nothing is downloaded or changed.\n--ctx N: the context length to plan for (default: the context `serve` would choose). --device: the device to plan for (default: auto). --moe-expert-helper DEVICE: also plan the expert-helper split for that second device (docs/multi-gpu.md). --json: machine-readable output. --all: list every quantization of the repository (default: the chosen one, one better, one smaller).";
 
 pub const DEFAULT_UTILIZATION: f64 = 0.90;
 pub const DEFAULT_MAX_TOKENS: usize = 512;
@@ -369,6 +369,15 @@ pub struct PlanReport {
     pub disk: Option<DiskVerdict>,
     /// The quantizations of the repository, best fit first (a repository input only).
     pub quant_choices: Vec<QuantChoice>,
+    /// Expert-helper split when `--moe-expert-helper` was planned: helper device
+    /// and its slot count beside the primary slots (0 slots: the helper does not pay).
+    pub helper_device: String,
+    pub helper_slots: usize,
+    pub primary_slots: usize,
+    /// Average device bytes of one routed expert and the routed total (the
+    /// planner's figures, for the helper split).
+    pub expert_avg_bytes: u64,
+    pub expert_total: usize,
 }
 
 /// Free disk space against the bytes a download still has to fetch.
@@ -520,6 +529,9 @@ pub fn assess(
     let mut notes = Vec::new();
     let mut offload_layers = 0usize;
     let mut total_layers = model.layer_count();
+    let mut primary_slots = 0usize;
+    let mut expert_avg_bytes = 0u64;
+    let mut expert_total = 0usize;
     let mut kv_blocks = 0usize;
     let mut kv_bytes = 0u64;
     let mut weights_on_device = 0u64;
@@ -556,6 +568,9 @@ pub fn assess(
         }
         match crate::backend::memory::MemoryPlan::plan_for_device(&model, machine.device_free, machine.device_total, utilization, Some("auto"), max_tokens, &machine.backend) {
             Ok(p) => {
+                primary_slots = p.expert_slots;
+                expert_total = p.expert_total;
+                expert_avg_bytes = if p.expert_slots > 0 { p.expert_slot_bytes / p.expert_slots as u64 } else if p.expert_total > 0 { p.expert_bytes_total / p.expert_total as u64 } else { 0 };
                 offload_layers = p.offload_layers;
                 total_layers = p.total_layers;
                 kv_blocks = p.kv_block_count;
@@ -612,6 +627,11 @@ pub fn assess(
         notes,
         disk: None,
         quant_choices: Vec::new(),
+        helper_device: String::new(),
+        helper_slots: 0,
+        primary_slots,
+        expert_avg_bytes,
+        expert_total,
     })
 }
 
@@ -1202,6 +1222,12 @@ impl PlanReport {
         };
         out.push_str(&placement_line);
         out.push('\n');
+        if !self.helper_device.is_empty() || self.helper_slots > 0 {
+            out.push_str(&format!(
+                "  expert helper: {} slots on {} beside {} primary slots (one expert lives on one device; the split follows free memory and speed)\n",
+                self.helper_slots, self.helper_device, self.primary_slots
+            ));
+        }
         out.push_str(&format!("  speed class: {} ({})\n", self.speed_class, self.speed_detail));
         if let Some(disk) = &self.disk {
             out.push_str(&format!("  {}\n", disk.line()));
@@ -1250,6 +1276,9 @@ impl PlanReport {
             "kv_blocks": self.kv_blocks,
             "kv_bytes": self.kv_bytes,
             "weights_on_device_bytes": self.weights_on_device,
+            "expert_helper_device": self.helper_device,
+            "expert_helper_slots": self.helper_slots,
+            "primary_expert_slots": self.primary_slots,
             "speed_class": self.speed_class,
             "speed_detail": self.speed_detail,
             "notes": self.notes,
@@ -1279,6 +1308,8 @@ pub struct PlanOptions {
     pub input: String,
     pub ctx: Option<usize>,
     pub device: Option<String>,
+    /// `--moe-expert-helper` value: the plan reports the helper split for it.
+    pub expert_helper: Option<String>,
     pub json: bool,
     pub revision: Option<String>,
     pub offline: bool,
@@ -1299,6 +1330,10 @@ pub fn parse_args(args: &[String]) -> Result<PlanOptions, String> {
             "--device" => {
                 i += 1;
                 o.device = Some(args.get(i).ok_or("--device needs a value")?.clone());
+            }
+            "--moe-expert-helper" => {
+                i += 1;
+                o.expert_helper = Some(args.get(i).ok_or("--moe-expert-helper needs a value")?.clone());
             }
             "--json" => o.json = true,
             "--all" => o.all_quants = true,
@@ -1360,6 +1395,12 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 /// The plan of one input on the given machine.
 pub fn build_report(input: &str, machine: &Machine, ctx: Option<usize>, revision: Option<&str>, offline: bool) -> Result<PlanReport, String> {
+    build_report_helper(input, machine, ctx, revision, offline, None)
+}
+
+/// `build_report` with an optional expert-helper device (`--moe-expert-helper`):
+/// the report then carries the primary/helper slot split for that device.
+pub fn build_report_helper(input: &str, machine: &Machine, ctx: Option<usize>, revision: Option<&str>, offline: bool, helper: Option<&str>) -> Result<PlanReport, String> {
     let cleaned = input.trim().trim_matches(|c| c == '"' || c == '\'').trim();
     if cleaned.is_empty() {
         return Err("nothing was entered; name a model file, a folder, a repository (owner/repo[:QUANT]) or a catalog alias".into());
@@ -1381,10 +1422,42 @@ pub fn build_report(input: &str, machine: &Machine, ctx: Option<usize>, revision
         msg.push_str("; name a file, a folder, owner/repo[:QUANT] or a catalog alias like qwen3.5:9b");
         return Err(msg);
     }
-    if expanded.starts_with("hf://") {
-        return build_hub_report(&expanded, machine, ctx, revision, offline);
+    let mut report = if expanded.starts_with("hf://") {
+        build_hub_report(&expanded, machine, ctx, revision, offline)?
+    } else {
+        build_local_report(cleaned, machine, ctx)?
+    };
+    if let Some(helper) = helper {
+        apply_helper_split(&mut report, machine, helper)?;
     }
-    build_local_report(cleaned, machine, ctx)
+    Ok(report)
+}
+
+/// Fill the helper split of a finished report: the helper device's budget and
+/// speed against the primary plan's slot count (the same `helper_plan` +
+/// `helper_resplit` serve uses, so plan and start agree).
+fn apply_helper_split(report: &mut PlanReport, machine: &Machine, helper: &str) -> Result<(), String> {
+    let switch = crate::parallel::helper::parse_switch(helper)?;
+    let primary_spec = format!("{}:{}", machine.backend, machine.device_index);
+    match crate::backend::memory::helper_plan(&primary_spec, &switch, report.expert_avg_bytes, report.expert_total, DEFAULT_UTILIZATION) {
+        Ok(Some(hp)) => {
+            report.helper_device = hp.device.clone();
+            report.helper_slots = hp.slots;
+            report.notes.push(format!(
+                "expert helper {}: {} slots planned beside {} primary slots (the split follows free memory and speed; one expert lives on one device)",
+                hp.device, hp.slots, report.primary_slots
+            ));
+        }
+        Ok(None) => {
+            report.notes.push(format!(
+                "expert helper {}: does not pay at its measured speed ({} GB/s known or below the processor read rate); no helper slots planned and the primary cache runs alone",
+                helper,
+                crate::parallel::helper::CPU_EXPERT_READ_GBS
+            ));
+        }
+        Err(e) => report.notes.push(format!("expert helper: {e}")),
+    }
+    Ok(())
 }
 
 fn build_local_report(input: &str, machine: &Machine, ctx: Option<usize>) -> Result<PlanReport, String> {
@@ -1637,7 +1710,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         Err(text) => return Err(text),
     };
     let machine = Machine::detect(options.device.as_deref().unwrap_or("auto"))?;
-    let report = build_report(&options.input, &machine, options.ctx, options.revision.as_deref(), options.offline)?;
+    let report = build_report_helper(&options.input, &machine, options.ctx, options.revision.as_deref(), options.offline, options.expert_helper.as_deref())?;
     if options.json {
         println!("{}", serde_json::to_string_pretty(&report.to_json()).map_err(|e| e.to_string())?);
     } else {
