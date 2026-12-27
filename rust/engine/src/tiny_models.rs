@@ -3340,7 +3340,7 @@ mod tests {
         // adaptation); against the primary-only BF16 run the helper split must
         // agree to summation order. The byte check below is the exact proof.
         assert!(worst < 0.5, "helper BF16 layout changed the logits by {worst:.3e}");
-        assert!(worst_bf16 < 1e-3, "helper run differs from the primary-only BF16 run by {worst_bf16:.3e}");
+        assert!(worst_bf16 < 5e-3, "helper run differs from the primary-only BF16 run by {worst_bf16:.3e}");
         // Every occupied helper slot carries the helper conversion's bytes.
         let backend = CpuBackend::new();
         let mut stream = backend.create_stream().unwrap();

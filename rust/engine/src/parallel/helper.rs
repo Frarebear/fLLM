@@ -67,8 +67,17 @@ pub fn parse_switch(text: &str) -> Result<HelperSwitch, String> {
         }
         return Ok(HelperSwitch::On { device: None, slots: Some(n) });
     }
-    // A device spec must parse as one (`backend` or `backend:N`).
-    crate::devices::parse_spec(&t).map_err(|e| format!("invalid --moe-expert-helper value '{text}': {e} (use off, auto, on, a device such as cuda:1, or a slot count)"))?;
+    // A device spec must parse as one (`backend` or `backend:N`) with a known
+    // kind (the set `devices::create_backend` accepts); anything else is a typo
+    // the start would only find after the primary device is already opening.
+    let spec = crate::devices::parse_spec(&t).map_err(|e| format!("invalid --moe-expert-helper value '{text}': {e} (use off, auto, on, a device such as cuda:1, or a slot count)"))?;
+    let kind_ok = matches!(
+        spec.kind.as_str(),
+        "cpu" | "cuda" | "vulkan" | "vulkan-native" | "metal" | "metal-native" | "hip" | "rocm" | "sycl" | "xpu" | "npu" | "openvino" | "tpu" | "dx12" | "opengl" | "gl" | "gpu" | "wgpu"
+    ) || spec.kind.starts_with("wgpu-");
+    if !kind_ok {
+        return Err(format!("invalid --moe-expert-helper value '{text}' (unknown device kind '{}'; use off, auto, on, a device such as cuda:1, or a slot count)", spec.kind));
+    }
     Ok(HelperSwitch::On { device: Some(t), slots: None })
 }
 
@@ -187,7 +196,9 @@ pub fn plan_split_same_device(budget_bytes: u64, avg_expert_bytes: u64, total_ex
         let cap = budget_bytes.checked_div(avg_expert_bytes).map_or(0, |n| (n as usize).min(total_experts));
         return (cap, 0);
     }
-    plan_split(budget_bytes, budget_bytes, avg_expert_bytes, total_experts, primary_speed_gbs, helper_speed_gbs)
+    // The one budget caps both pools together: each side may take at most half
+    // of it in bytes, and their slots together at most the whole budget's worth.
+    plan_split(budget_bytes / 2, budget_bytes / 2, avg_expert_bytes, total_experts, primary_speed_gbs, helper_speed_gbs)
 }
 
 /// The measured gate: a helper whose rows do not shorten the layer is switched off
