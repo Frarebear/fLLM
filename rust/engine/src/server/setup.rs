@@ -126,8 +126,9 @@ async fn setup_no_model() -> Response {
 
 fn router(context: Arc<http::HttpContext>) -> Router {
     Router::new()
-        .route("/", get(|| async { crate::webui::page(false) }))
+        .route("/", get(|headers: axum::http::HeaderMap| async move { crate::webui::page(false, &headers) }))
         .route("/studio/runner.js", get(|| async { crate::webui::runner() }))
+        .route("/studio/catalogue/{lang}.json", get(|axum::extract::Path(lang): axum::extract::Path<String>| async move { crate::webui::catalogue_response(&lang) }))
         .route("/health", get(|| async { Json(json!({"status": "ok"})) }))
         .route("/ready", get(|| async { Json(json!({"status": "ok"})) }))
         .route("/health_generate", get(setup_no_model))

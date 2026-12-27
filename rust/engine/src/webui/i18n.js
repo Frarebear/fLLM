@@ -48,13 +48,29 @@ function savedUiLanguage() {
 }
 function saveUiLanguage(v) {
   try { localStorage.setItem(UI_LANG_STORAGE_KEY, v); } catch (_) {}
+  try { document.cookie = 'fllm_lang=' + v + '; path=/; max-age=31536000; samesite=lax'; } catch (_) {}
+}
+/** Loads a catalogue that the embedded page did not carry (point 6) from its route. Resolves
+ * false when the route is unreachable: the caller then keeps the English fallback, so an
+ * offline page still works with exactly what was embedded. */
+function uiLoadCatalogue(lang) {
+  if (!uiCatalog || uiCatalog[lang]) return Promise.resolve(true);
+  return fetch('/studio/catalogue/' + lang + '.json')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((json) => { if (json) { uiCatalog[lang] = json; return true; } return false; })
+    .catch(() => false);
+}
+/** At boot: a saved language the embedded page did not carry comes from its route now. */
+function uiBootCatalogue() {
+  if (uiLang === 'en' || uiLang === 'pseudo') return;
+  uiLoadCatalogue(uiLang).then((ok) => { if (ok) applyUiLanguage(); });
 }
 let uiLang = savedUiLanguage() || systemUiLanguage();
 let uiCatalog = null;      // { en: {...}, de: {...}, ... } as embedded by the server
 let uiCatalogReady = false;
 
 function uiLocaleTag() {
-  return uiLang === 'zh' ? 'zh-CN' : uiLang === 'he' ? 'he-IL' : uiLang === 'pt' ? 'pt-BR' : uiLang;
+  return uiLang === 'zh' ? 'zh-CN' : uiLang === 'he' ? 'he-IL' : uiLang === 'pt' ? 'pt-BR' : uiLang === 'en' ? 'en-US' : uiLang;
 }
 function pluralCategory(n) {
   if (uiLang === 'ru') {
@@ -151,7 +167,9 @@ function setUiLanguage(v, redraw) {
   if (!UI_LANGUAGE_KEYS.has(v)) return;
   uiLang = v;
   saveUiLanguage(v);
-  applyUiLanguage();
+  // A catalogue the embedded page did not carry comes from its route first (point 6); the
+  // switch applies at once either way, with English fallback while it loads or if it fails.
+  uiLoadCatalogue(v).then(() => applyUiLanguage());
 }
 /** The picker of the first start and of Settings: one <select> that applies at once. */
 function uiLanguageSelect(id) {

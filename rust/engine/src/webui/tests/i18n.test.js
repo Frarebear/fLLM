@@ -241,4 +241,12 @@ test('no multiword entry equals English unless allow-listed with a reason (point
   }
 });
 
+
+test('the embedded page carries English and the active language only (point 6)', () => {
+  const rs = fs.readFileSync(path.join(__dirname, '..', '..', 'webui.rs'), 'utf8');
+  assert(/fn catalogue_script\(lang: &str\)/.test(rs), 'catalogue_script(lang) not found in webui.rs');
+  assert(!/for \(index, \(lang, json\)\) in CATALOGUES\.iter/.test(rs), 'catalogue_script must not embed every language');
+  assert(rs.includes('studio/catalogue'), 'catalogue route missing in webui.rs');
+});
+
 console.log(`${n} tests passed`);
