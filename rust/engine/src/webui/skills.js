@@ -409,7 +409,7 @@
     let scEditing = null; // id of the task in the form
     const SC_SEEN = 'fllm.studio.scheduleSeen.v1';
 
-    const scWhen = (t) => new uiFormatNumber(Date(t * 1000));
+    const scWhen = (t) => uiFormatDateTime(t * 1000);
 
     async function scCheckWhen(when) {
       try { return await skRequest('GET', `/api/studio/schedule/check?${skQuery({ when })}`); } catch (e) { return { ok: false, error: e.message }; }
