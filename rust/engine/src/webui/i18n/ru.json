@@ -927,7 +927,6 @@
   "Off: the app opens at once and the last model loads when you send your first message, so no memory is used before you need it. On: it loads at start.": "Off: the app opens at once and the last model loads when you send your first message, so no memory is used before you need it. On: it loads at start.",
   "Optional Input File Path (.pdf, .docx, .md, .txt, .json — click Extract text to inspect or leave blank to use text below)": "Optional Input File Path (.pdf, .docx, .md, .txt, .json — click Extract text to inspect or leave blank to use text below)",
   "POST /v1/videos/generations": "POST /v1/videos/generations",
-  "Personalization are sent in this chat\">Personalization: on": "Personalization are sent in this chat\">Personalization: on",
   "Pick Image…": "Pick Image…",
   "Privacy:": "Privacy:",
   "Put in front of the system prompt of your chats (switch it off for one chat in the chat menu). Everything on this page stays in this browser; it is sent only to the model you are chatting with.": "Put in front of the system prompt of your chats (switch it off for one chat in the chat menu). Everything on this page stays in this browser; it is sent only to the model you are chatting with.",
@@ -1011,5 +1010,6 @@
     "few": "{0} чата",
     "many": "{0} чатов",
     "other": "{0} чата"
-  }
+  },
+  "Whether your instructions and memory from Settings > Personalization are sent in this chat": "Whether your instructions and memory from Settings > Personalization are sent in this chat"
 }

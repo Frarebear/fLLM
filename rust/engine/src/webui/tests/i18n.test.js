@@ -192,6 +192,32 @@ test('no multiword entry equals English unless allow-listed with a reason (point
     'Claude Code CLI', 'Anthropic', 'D-Flash (GPU speculative drafter)', 'D-Spine (block-parallel draft spine)',
     'F32', 'Q4_K', 'Q8_0', 'fLLM Studio', 'Ollama', 'OpenAI Python', 'OpenAI TypeScript', 'OpenAI-compatible',
     'Side A', 'Side B', 'Tie', 'Top K', 'Top P', 'Min P', 'Top-k', 'Top-p', 'Typical P',
+    // endpoint and format labels: the same wire text in every language
+    'Format (apng / avi)', 'Format (chatml | alpaca | sharegpt)', 'Quant (auto/q4_k/q8_0/bf16/f32)',
+    'Mirostat (0/1/2)', 'Authorization=Bearer ${MY_TOKEN}', 'GET /props (llama.cpp Server Properties)',
+    'GET /v1/models (Models List)', 'POST /api/chat (Ollama Chat)', 'POST /v1/chat/completions (OpenAI Chat)',
+    'POST /v1/embeddings (Embeddings)', 'POST /v1/messages (Anthropic Messages)', 'POST /v1/rerank (Document Reranker)',
+    'POST /v1/responses (OpenAI Responses)', 'POST /v1/chat/completions/render (Template & Token IDs)',
+    'GET /admin/prefix-cache (Prefix & StateTier Stats)', 'POST /v1/videos/generations',
+    'RPM (∞)', 'TPM (∞)', 'LoRA .safetensors (diffusers / ComfyUI / kohya)',
+    'adapter.gguf / safetensors', 'auto (0.90)', 'auto (or all, or a number)', 'cache GGUF on disk',
+    'direct (in-memory mmap)', 'preserve dtype', 'scalar (Reference)', 'quant: auto',
+    'mxfp4 (MXFP4)', 'nvfp4 (NVFP4)', 'f16 (unquantized GGUF)', 'q2_k (ultra-small)', 'q3_k (compact)',
+    'q4_0 (quarter of the size)', 'q4_k_m (balanced, recommended)', 'q5_k_m (higher quality)',
+    'q8_0 (half the size)', 'q8_0 (near lossless)', 'name (lowercase, dashes)',
+    'text_encoder (optional: Qwen3-4B / clip_l path or owner/repo:file)',
+    'text_encoder_2 (optional: T5-XXL fp16 / fp8 / GGUF for FLUX)',
+    'vae (optional: ae.safetensors path or owner/repo:file)',
+    'webhook:https://... | ntfy:https://ntfy.host/topic | telegram:CHAT_ID',
+    // model names and example values, identical by definition
+    'FLUX.1-schnell Q4_K_S (GGUF)', 'FLUX.2 klein 4B (Diffusers)', 'SDXL Turbo (checkpoint)',
+    'Stable Diffusion XL base (Diffusers)', 'Tongyi-MAI/Z-Image-Turbo (Diffusers)',
+    'Wan2.1-T2V-1.3B (Diffusers)', 'Wan2.2-TI2V-5B (T2V + I2V)',
+    'Z-Image-Turbo BF16 (ComfyUI ST)', 'Z-Image-Turbo Q4_K_M (GGUF)',
+    'Temp A', 'Temp B', 'fllm-rs 0.1.2', 'fllm-rs doctor --gpu', 'e.g. claude-3-sonnet',
+    'daily at 08:30', 'every 30 minutes', 'weekdays at 09:00', 'weekly on mon at 09:00',
+    'C:\\Models\\model.gguf, a model folder, or owner/name', 'Blind A/B',
+    'Prompt {0}', '{0} tok', 'Frames (4k+1: 5, 9, 17, 33, 49, 81, 121)',
   ]);
   const decode = (s) => s.replace(/&amp;/g, '&').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
   for (const lang of LANGS.filter((l) => l !== 'en')) {
