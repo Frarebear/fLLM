@@ -877,6 +877,8 @@ impl RustDecoder {
             embedding: Embedding::load_named(model, "token_embd.weight")?,
             layers: vec![layer],
             head: Linear::load(mapping, "output", cfg.vocab, hidden)?,
+            head_scales: None,
+            head_scales_dev: std::sync::Mutex::new(None),
             final_norm: Norm { weight: vec![1.0; hidden], bias: None },
             ple: None,
             altup: None,

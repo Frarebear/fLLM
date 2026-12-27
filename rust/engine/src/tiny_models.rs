@@ -515,10 +515,14 @@ fn config_json(arch: Arch) -> Value {
             });
         }
         Arch::Baichuan => {
+            // Baichuan2 shape (rotary + NormHead): the released name and both length keys.
+            // The tiny vocab is not 64000, so the generation rule reads it as Baichuan2.
             cfg["model_type"] = "baichuan".into();
-            cfg["architectures"] = json!(["BaiChuanForCausalLM"]);
+            cfg["architectures"] = json!(["BaichuanForCausalLM"]);
             cfg["num_layers"] = LAYERS.into();
             cfg["num_hidden_layers"] = LAYERS.into();
+            cfg["max_position_embeddings"] = 4096.into();
+            cfg["model_max_length"] = 4096.into();
         }
         Arch::Ministral => {
             // the released Ministral-8B declares `mistral` with a per-layer pattern; the
@@ -1394,6 +1398,62 @@ mod tests {
     #[test]
     fn cpu_backend_matches_host_path_baichuan_f32() {
         run("baichuan-f32", Arch::Baichuan, Encoding::F32, 1e-3);
+    }
+
+    /// Baichuan2's NormHead must not unpack the head: the packed bytes stay packed and the
+    /// factor 1/|w_i| per row is applied to the logits instead. For every head encoding the
+    /// scaled logits equal the raw logits times the row factors computed from the same rows.
+    #[test]
+    fn baichuan_norm_head_scales_logits_without_unpacking() {
+        for (label, enc, tol) in [
+            ("baichuan-nh-f32", Encoding::F32, 1e-5f32),
+            ("baichuan-nh-f16", Encoding::F16, 2e-3),
+            ("baichuan-nh-q8", Encoding::Quant("q8_0"), 1.5e-1),
+            ("baichuan-nh-q4k", Encoding::Quant("q4_k_m"), 3e-1),
+        ] {
+            let dir = scratch(label);
+            let gguf = build_gguf(&dir, Arch::Baichuan, enc, 0x9e37_79b9_7f4a_7c15);
+            let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+            assert!(model.config().head_norm_rows, "{label}: the tiny baichuan must read as a NormHead model");
+            let host = RustDecoder::load(&model, "cpu").unwrap();
+            // no float copy of the head: a packed encoding keeps its packed bytes (the scales
+            // are the only extra storage), an F32 head needs no packed copy either way
+            match enc {
+                Encoding::F32 => assert!(host.head_is_packed().is_none(), "{label}: F32 head unexpectedly packed"),
+                _ => assert!(host.head_is_packed().is_some(), "{label}: packed head was unpacked at load"),
+            }
+            let scales = host.head_logit_scales().expect("NormHead logit scales");
+            assert_eq!(scales.len(), model.config().vocab, "{label}: one scale per row");
+            // numeric claim: head_logits returns raw dots times 1/|w_i|. Capture the last
+            // hidden row of a one-token forward, then compare against raw dots recomputed
+            // from the kept rows (host.head_rows gives rows by token id; the scale for row i
+            // must turn the raw dot into the returned logit).
+            let mut key = vec![0u16; model.key_buffer_len().unwrap()];
+            let mut value = vec![0u16; model.value_buffer_len().unwrap()];
+            let stride = model.table_stride();
+            let table: Vec<i64> = (0..stride as i64).collect();
+            let rows = PROMPT.len();
+            let tables: Vec<i64> = (0..rows).flat_map(|_| table.iter().copied()).collect();
+            let lengths: Vec<i64> = (1..=rows as i64).collect();
+            let mut capture = Vec::new();
+            host.forward_with_hidden(&PROMPT, &lengths, &tables, &mut key, &mut value, &[rows - 1], false, &[], Some(&mut capture))
+                .unwrap_or_else(|e| panic!("{label}: capture forward failed: {e}"));
+            assert_eq!(capture.len(), PROMPT.len() * model.config().hidden, "{label}: captured hidden rows");
+            let last = &capture[(PROMPT.len() - 1) * model.config().hidden..];
+            let scaled = host.head_logits(last).unwrap();
+            for i in 0..model.config().vocab {
+                let row = host.head_rows(&[i as i64]).unwrap();
+                let raw: f64 = row.iter().zip(last.iter()).map(|(&w, &h)| w as f64 * h as f64).sum();
+                let want = (raw * scales[i] as f64) as f32;
+                let tol = tol * (1.0 + want.abs());
+                assert!((scaled[i] - want).abs() <= tol, "{label} row {i}: scaled {scaled_i} want {want}", scaled_i = scaled[i]);
+            }
+            let run = decode(&host, &model, &PROMPT, 4, None).unwrap();
+            let _ = fs::remove_dir_all(&dir);
+            assert!(scales.iter().all(|s| s.is_finite() && *s > 0.0), "{label}: scales positive and finite");
+            let top = run.logits.iter().flatten().fold(0f32, |m, v| m.max(v.abs()));
+            assert!(top > 1e-3 && run.logits.iter().flatten().all(|v| v.is_finite()), "{label}: degenerate logits");
+        }
     }
 
     #[test]

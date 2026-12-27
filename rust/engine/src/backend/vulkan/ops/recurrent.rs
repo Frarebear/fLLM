@@ -369,6 +369,20 @@ pub fn plan_logit_cap(count: usize, scale: f32, cap: Option<f32>) -> Result<OpPl
     )
 }
 
+/// `Stream::logit_row_scale_inplace` (`misc_logit_row_scale`): `x[i] *= scales[i % cols]` over a `rows x cols` logit matrix.
+pub fn plan_logit_row_scale(rows: usize, cols: usize) -> Result<OpPlan, BackendError> {
+    let count = rows.checked_mul(cols).filter(|n| *n > 0).ok_or_else(|| invalid("logit row scale of an empty tensor"))?;
+    if cols == 0 {
+        return Err(invalid("logit row scale with zero columns"));
+    }
+    plan(
+        "misc_logit_row_scale",
+        Push::new().u("count", count).u("cols", cols),
+        groups_1d(count, 256),
+        Slots::new().rw("x").read("scales"),
+    )
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // RWKV-6 / RWKV-7
 // ---------------------------------------------------------------------------------------------------------------------------------------------

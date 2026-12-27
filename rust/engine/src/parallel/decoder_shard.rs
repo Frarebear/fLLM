@@ -303,6 +303,11 @@ pub(super) fn shard_head(par: &ParCtx, head: Linear, vocab: usize) -> Result<Lin
     shard_linear(&head, ShardSpec::from_range(ShardDim::Rows, range), true, "output.weight")
 }
 
+/// The row alignment `shard_head` cuts a packed head by (1 for an unpacked head).
+pub(super) fn head_align_n(kind: u32, gpu: bool) -> usize {
+    alignment(kind, gpu).map(|a| a.n).unwrap_or(1)
+}
+
 /// Vocabulary-parallel embedding: this rank keeps the rows `first..first+held`; the other rows read as zeros and the lookups are summed.
 /// The table reader keeps the same slice: its file offset moves by the dropped rows, a RAM copy is rebased to the
 /// shard (built from the whole table above), and its hot-row cache is emptied, because its ids now name shard-local

@@ -144,18 +144,21 @@ fn set_meta(meta: &mut Vec<(String, Meta)>, key: &str, value: Meta) {
 /// Baichuan positions and head, from the nine released repositories (first generation against
 /// Baichuan2, checked against each repository's `modeling_baichuan.py`): the 7B shapes carry
 /// `max_position_embeddings` and use rotary positions, the 13B shapes carry only
-/// `model_max_length` and use ALiBi; the first generation (vocab 64000) uses a plain linear
-/// head in both shapes, Baichuan2 (vocab 125696) uses a `NormHead` in both. The architecture
-/// name does not separate the generations (both 13B generations declare
-/// `BaichuanForCausalLM`), and the tiny-random repositories carry the same keys at 2 layers,
-/// so neither the layer count nor the name is part of the rule. A config with neither length
-/// key is refused: its positions cannot be told apart.
+/// `model_max_length` and use ALiBi. The generations are the tokenizers: the first generation
+/// (vocab 64000: Baichuan-7B, Baichuan-13B-Base/Chat) uses a plain linear head in both shapes;
+/// Baichuan2 (vocab 125696) uses a `NormHead` in both. The architecture name does not separate
+/// the generations (both 13B generations declare `BaichuanForCausalLM`), and no other config
+/// key does either (`z_loss_weight` and `tokenizer_class` appear on only some Baichuan2
+/// configs), so the rule is: plain head exactly for the 64k generation. The tiny-random
+/// repositories carry the same keys at 2 layers, so neither the layer count nor the name is
+/// part of the rule. A config with neither length key is refused: its positions cannot be
+/// told apart.
 pub(crate) fn baichuan_variant(cfg: &Value) -> Result<BaichuanVariant, String> {
     let has_rope_len = cfg.get("max_position_embeddings").and_then(Value::as_u64).is_some();
     let has_model_len = cfg.get("model_max_length").and_then(Value::as_u64).is_some();
-    // Baichuan2 (vocab 125696) normalizes the head rows on its first evaluation forward pass;
-    // the first generation (vocab 64000) keeps the plain linear head.
-    let norm_head = num(cfg, "vocab_size") == Some(125696);
+    // Baichuan2 normalizes the head rows on its first evaluation forward pass; the first
+    // generation (the 64000 tokenizer) keeps the plain linear head.
+    let norm_head = num(cfg, "vocab_size") != Some(64000);
     match (has_rope_len, has_model_len) {
         (true, _) => Ok(BaichuanVariant::Rope { norm_head }),
         (false, true) => Ok(BaichuanVariant::Alibi { norm_head }),

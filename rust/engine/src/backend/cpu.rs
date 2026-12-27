@@ -1195,6 +1195,24 @@ impl Stream for CpuStream {
         })
     }
 
+    fn logit_row_scale_inplace(&mut self, x: &mut DeviceBuffer, scales: &DeviceBuffer, rows: usize, cols: usize) -> Result<(), BackendError> {
+        if x.size != rows * cols * 4 || scales.size != cols * 4 {
+            return Err(crate::backend::BackendError::InvalidShape("logit row scale shape mismatch".into()));
+        }
+        let s = read_f32(scales)?;
+        with_typed_mut::<f32, _>(x, |vals| {
+            for row in vals.chunks_exact_mut(cols) {
+                for (v, &f) in row.iter_mut().zip(s.iter()) {
+                    *v *= f;
+                }
+            }
+        })
+    }
+
+    fn supports_logit_row_scale(&self) -> bool {
+        true
+    }
+
     fn supports_glu_clamped(&self) -> bool {
         true
     }
