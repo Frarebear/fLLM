@@ -683,6 +683,16 @@ pub struct App {
     first_start: bool,
     /// The tour waits for the hardware that is being read (set by that first answer).
     tour_pending: bool,
+    /// The first-start engine page (`firststart`): the card, the offer and the download.
+    fs: crate::firststart::FirstStart,
+    /// The pause flag of the running engine download.
+    fs_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The stage folder of the running engine download.
+    fs_stage_root: std::path::PathBuf,
+    /// The file the probe start of a downloaded engine checks (engine binary, log).
+    fs_probe: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// A pending engine swap this start found (kept or rolled back on the page).
+    fs_pending: Option<crate::firststart::EnginePending>,
 }
 
 /// What the Code page asked of the runtime, so its answer can be noted there.
@@ -839,6 +849,12 @@ pub enum Message {
     EngineSaved(Result<(), String>),
     EngineReset,
     RestartServer,
+    /// The first-start engine page (`firststart::FsEvent`).
+    Fs(crate::firststart::FsEvent),
+    /// A download of `firststart::stage_resume` reported a phase.
+    FsPhase(crate::selfupdate::Phase),
+    /// A first-start step (download, probe, install, file) finished.
+    FsDone(Result<(), String>),
     RestartDone(Result<(), String>),
     TogglePicker,
     ClosePicker,
@@ -1522,6 +1538,23 @@ impl App {
         app.sidecar = sidecar;
         app.sidecar_stdin = sidecar_stdin;
         app.sidecar_note = note;
+        // an interrupted engine swap is repaired first (the previous engine back),
+        // like an interrupted app update at the start of `run`
+        {
+            let root = crate::firststart::engine_root(&app.data_file);
+            for v in [crate::selfupdate::Variant::Base, crate::selfupdate::Variant::Cuda, crate::selfupdate::Variant::Amd] {
+                if let Ok(Some(p)) = crate::firststart::recover_engine(&root, v) {
+                    app.fs_pending = Some(p);
+                }
+            }
+            // a pending app update waits for this run too; the engine swap is the newer word
+            let _ = &root;
+        }
+        // the first-start engine page opens when this installation has no engine
+        // that fits the card (no stored engine, or the stored one is older than
+        // the release the offer comes from); it is armed here and read by the
+        // first answer of the server, so the window never waits on the network
+        app.fs.state = crate::firststart::FsState::Looking;
         // a server the app just started needs a moment: look every second until it answers
         app.switching = app.sidecar.is_some();
         app.desktop_live = true;
@@ -1549,6 +1582,7 @@ impl App {
         let store = Store::load(&data_file);
         let dk = crate::desktopcards::DesktopPane::load(&data_file.with_file_name("desktop.json"));
         let system_dark = std::env::var("FLLM_THEME").map(|v| v == "dark").unwrap_or(false);
+        let data_file_stage = data_file.clone();
         let mut app = App {
             plugins: Vec::new(),
             plugins_folder: String::new(),
@@ -1822,6 +1856,11 @@ impl App {
             sidecar: None,
             sidecar_stdin: None,
             sidecar_note: None,
+            fs: crate::firststart::FirstStart::default(),
+            fs_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            fs_stage_root: data_file_stage.with_file_name("engine-stage"),
+            fs_probe: None,
+            fs_pending: None,
         };
         app.system_editor = Content::with_text(&app.store.prefs.system_prompt);
         app.spec_editor = Content::with_text(&app.store.prefs.sampling.constraint_spec);
@@ -2209,6 +2248,12 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Fs(event) => return self.fs_event(event),
+            Message::FsPhase(phase) => {
+                self.fs.on(crate::firststart::FsEvent::Phase(phase));
+                return Task::none();
+            }
+            Message::FsDone(result) => return self.fs_done(result),
             Message::Connected(Ok(model)) => {
                 self.server = Server::Ready(model);
                 self.switching = false;
@@ -2217,7 +2262,34 @@ impl App {
                 // waits for it too). Only the first answer of the server since the start counts, and only when the program
                 // found no data of its own: a model that is switched, a server that comes back or a data file that was
                 // reset do not bring it again, and an existing user never sees it
-                if std::mem::take(&mut self.first_start) && !self.store.prefs.tour_seen && self.store.chats.is_empty() {
+                if self.first_start {
+                    // the first-start engine page: this start found no stored engine
+                    // of this release (neither a downloaded one nor, for a standard
+                    // installation, one that is kept by the installer of the next
+                    // start); look at the card and the release list in the background
+                    let root = crate::firststart::engine_root(&self.data_file);
+                    let fits = self.fs.already_fits(&root);
+                    if fits {
+                        // carry the flag into the offer Build builds
+                        self.fs.offer = Some(crate::firststart::Offer {
+                            decision: crate::gpudetect::decide(&crate::gpudetect::Machine::default()),
+                            release_tag: String::new(),
+                            plan: None,
+                            other_plans: Vec::new(),
+                            free_bytes: None,
+                            installed_fits: true,
+                        });
+                    }
+                    if !fits {
+                        let stage = self.fs_stage_root.clone();
+                        return Task::batch([
+                            Task::perform(async move { crate::gpudetect::probe() }, |m| Message::Fs(crate::firststart::FsEvent::Looked(Ok(m)))),
+                            Task::perform(async move { crate::updates::check(crate::updates::RELEASES_URL).await }, |r| Message::Fs(crate::firststart::FsEvent::ReleaseRead(r))),
+                            Task::perform(async move { let _ = stage; }, |_| Message::Fs(crate::firststart::FsEvent::Build)),
+                        ]);
+                    }
+                }
+                if std::mem::take(&mut self.first_start) && !self.store.prefs.tour_seen && self.store.chats.is_empty() && self.fs.state == crate::firststart::FsState::Looking && self.fs.offer.is_none() {
                     self.tour_pending = true;
                     let base = self.base.clone();
                     return Task::perform(
@@ -8424,6 +8496,9 @@ impl App {
         // built — and cover the sidebar too.
         let base = container(body).width(Length::Fill).height(Length::Fill).style(theme::page(t));
         let mut layers = stack![base];
+        if self.fs_open() {
+            layers = layers.push(crate::firststart_view::view(t, &self.fs, self.fs_pending.as_ref()));
+        }
         if self.art.as_ref().is_some_and(|p| p.large) {
             // the large view of the panel: dimmed over the chat, the panel itself in the middle
             // (the fixed inset of `.art-panel.is-large`, whose `box-shadow` is this colour)
@@ -11446,6 +11521,139 @@ impl App {
             }
             MpMsg::Cancel => {
                 self.models.picker.open = false;
+                Task::none()
+            }
+        }
+    }
+
+    /// Whether the first-start engine page is over the window.
+    pub fn fs_open(&self) -> bool {
+        !self.fs.dismissed && !self.fs.done && matches!(self.fs.state, crate::firststart::FsState::Looking | crate::firststart::FsState::Offer | crate::firststart::FsState::Offline { .. } | crate::firststart::FsState::Error { .. } | crate::firststart::FsState::NoRelease | crate::firststart::FsState::Downloading { .. } | crate::firststart::FsState::Verifying | crate::firststart::FsState::Unpacking | crate::firststart::FsState::Testing | crate::firststart::FsState::Installing | crate::firststart::FsState::FileChoice | crate::firststart::FsState::Failed { .. })
+    }
+
+    /// One event of the first-start page: the pane decides, the app runs the named step.
+    pub fn fs_event(&mut self, event: crate::firststart::FsEvent) -> Task<Message> {
+        use crate::firststart::FsEvent as E;
+        // the events that need a step run here; the pane only changes state
+        let step = self.fs.on(event);
+        match step {
+            Some("release") => {
+                self.fs.state = crate::firststart::FsState::Looking;
+                Task::batch([
+                    Task::perform(async { crate::gpudetect::probe() }, |m| Message::Fs(E::Looked(Ok(m)))),
+                    Task::perform(async { crate::updates::check(crate::updates::RELEASES_URL).await }, |r| Message::Fs(E::ReleaseRead(r))),
+                ])
+            }
+            Some("build") => {
+                // the free space next to the stage folder belongs to the offer
+                if let Some(o) = &mut self.fs.offer {
+                    o.free_bytes = crate::selfupdate::free_bytes(&self.fs_stage_root);
+                }
+                Task::none()
+            }
+            Some("download") => self.fs_download(),
+            Some("pause") => {
+                self.fs_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                Task::none()
+            }
+            Some("cancel") => {
+                crate::firststart::cancel_part(&self.fs_stage_root);
+                self.fs_stop.store(false, std::sync::atomic::Ordering::Relaxed);
+                Task::none()
+            }
+            Some("file") => self.fs_file(),
+            _ => Task::none(),
+        }
+    }
+
+    /// Starts (or resumes) the download of the variant the pane named.
+    fn fs_download(&mut self) -> Task<Message> {
+        let Some(variant) = self.fs.downloading.or_else(|| self.fs.offer.as_ref().map(|o| o.decision.recommended)) else { return Task::none() };
+        let Some(plan) = self.fs.plan_of(variant).cloned() else {
+            self.fs.on(crate::firststart::FsEvent::Done(Err("This release has no engine bundle for this system. Try again later, or choose a downloaded file.".into())));
+            return Task::none();
+        };
+        self.fs_stop.store(false, std::sync::atomic::Ordering::Relaxed);
+        let stop = self.fs_stop.clone();
+        let root = self.fs_stage_root.clone();
+        let version = self.fs.release.as_ref().map_or_else(|| env!("CARGO_PKG_VERSION").to_string(), |r| r.tag.trim_start_matches('v').to_string());
+        let stream = iced::stream::channel(32, move |mut out: futures::channel::mpsc::Sender<Message>| async move {
+            use futures::SinkExt;
+            let mut progress = out.clone();
+            let result = crate::firststart::stage_resume(&plan, &root, &version, stop, |phase| {
+                let _ = progress.try_send(Message::FsPhase(phase));
+            }).await;
+            let _ = out.send(match result { Ok(_) => Message::FsDone(Ok(())), Err(e) => Message::FsDone(Err(e)) }).await;
+        });
+        Task::run(stream, std::convert::identity)
+    }
+
+    /// Stages the chosen file with the same checks as a download.
+    fn fs_file(&mut self) -> Task<Message> {
+        let variant = self.fs.downloading.unwrap_or_else(|| self.fs.offer.as_ref().map_or(crate::selfupdate::Variant::Base, |o| o.decision.recommended));
+        let Some(plan) = self.fs.plan_of(variant).cloned().or_else(|| self.fs.offer.as_ref().and_then(|o| o.plan.clone())) else {
+            self.fs.on(crate::firststart::FsEvent::Done(Err(crate::firststart_strings::no_release_body().into())));
+            return Task::none();
+        };
+        let file = std::path::PathBuf::from(self.fs.file_path.trim());
+        let root = self.fs_stage_root.clone();
+        let version = self.fs.release.as_ref().map_or_else(|| env!("CARGO_PKG_VERSION").to_string(), |r| r.tag.trim_start_matches('v').to_string());
+        Task::perform(async move { crate::firststart::stage_file(&plan, &file, &root, &version).await.map(|_| ()) }, Message::FsDone)
+    }
+
+    /// A first-start step finished: probe, then swap, then restart the sidecar.
+    pub fn fs_done(&mut self, result: Result<(), String>) -> Task<Message> {
+        match self.fs.on(crate::firststart::FsEvent::Done(result)) {
+            _ => {}
+        }
+        match &self.fs.state {
+            crate::firststart::FsState::Testing => self.fs_probe_step(),
+            crate::firststart::FsState::Installing => self.fs_install_step(),
+            _ => Task::none(),
+        }
+    }
+
+    fn fs_probe_step(&mut self) -> Task<Message> {
+        let Some(_variant) = self.fs.downloading.or_else(|| self.fs.offer.as_ref().map(|o| o.decision.recommended)) else { return Task::none() };
+        let version = self.fs.release.as_ref().map_or_else(|| env!("CARGO_PKG_VERSION").to_string(), |r| r.tag.trim_start_matches('v').to_string());
+        let stage = self.fs_stage_root.join(&version);
+        let binary = stage.join(if cfg!(windows) { "fllm-rs.exe" } else { "fllm-rs" });
+        let log = self.data_file.with_file_name("engine-probe.log");
+        self.fs_probe = Some((binary.clone(), log.clone()));
+        Task::perform(async move { crate::firststart::probe_start(&binary, &log).await.map(|_| ()) }, Message::FsDone)
+    }
+
+    fn fs_install_step(&mut self) -> Task<Message> {
+        let Some(variant) = self.fs.downloading.or_else(|| self.fs.offer.as_ref().map(|o| o.decision.recommended)) else { return Task::none() };
+        let version = self.fs.release.as_ref().map_or_else(|| env!("CARGO_PKG_VERSION").to_string(), |r| r.tag.trim_start_matches('v').to_string());
+        let stage = self.fs_stage_root.join(&version);
+        let root = crate::firststart::engine_root(&self.data_file);
+        let dir = crate::firststart::variant_dir(&root, variant);
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let result = crate::firststart::apply_engine(&stage, &dir, variant, &current, &version);
+        match result {
+            Ok(_) => {
+                self.fs.on(crate::firststart::FsEvent::Done(Ok(())));
+                // the running engine is stopped only now that the new one is in
+                // place and answered /health once: the sidecar on the new binary
+                self.sidecar = None;
+                self.sidecar_stdin = None;
+                let log = self.data_file.with_file_name("server.log");
+                let (base, sidecar, sidecar_stdin, note) = crate::sidecar::choose_managed(&log);
+                self.base = base;
+                self.sidecar = sidecar;
+                self.sidecar_stdin = sidecar_stdin;
+                self.sidecar_note = note;
+                if self.sidecar.is_some() || self.sidecar_note.is_none() {
+                    self.switching = true;
+                    self.server = Server::Connecting;
+                    let url = self.base.clone();
+                    return Task::perform(async move { api::fetch_model(&url).await }, Message::Connected);
+                }
+                Task::none()
+            }
+            Err(e) => {
+                self.fs.on(crate::firststart::FsEvent::Done(Err(e)));
                 Task::none()
             }
         }

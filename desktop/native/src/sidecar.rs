@@ -33,11 +33,23 @@ fn binary_name() -> &'static str {
 
 /// Where the server binary is: `FLLM_RS`, then next to this program, then the PATH.
 pub fn locate() -> Option<PathBuf> {
-    locate_in(std::env::var_os("FLLM_RS").map(PathBuf::from), std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)), std::env::var_os("PATH"))
+    let stored = crate::firststart::stored_engine(&crate::firststart::engine_root(&crate::store::data_file()), std::env::consts::OS, std::env::consts::ARCH).map(|(_, p)| p);
+    locate_in_stored(std::env::var_os("FLLM_RS").map(PathBuf::from), std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)), std::env::var_os("PATH"), stored)
 }
 
 pub fn locate_in(explicit: Option<PathBuf>, beside: Option<PathBuf>, path: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    locate_in_stored(explicit, beside, path, None)
+}
+
+/// [`locate_in`] with the downloaded-engine store (`firststart::stored_engine`):
+/// a stored engine that is whole and of this app's release wins over the binary
+/// beside the app, so a first-start download takes effect at the next start
+/// (and a packaged, read-only install folder is never written).
+pub fn locate_in_stored(explicit: Option<PathBuf>, beside: Option<PathBuf>, path: Option<std::ffi::OsString>, stored: Option<PathBuf>) -> Option<PathBuf> {
     if let Some(p) = explicit.filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    if let Some(p) = stored.filter(|p| p.is_file()) {
         return Some(p);
     }
     if let Some(p) = beside.map(|d| d.join(binary_name())).filter(|p| p.is_file()) {

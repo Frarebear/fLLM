@@ -1,0 +1,281 @@
+//! Every visible string of the first-start engine page (`firststart.rs`), one
+//! function per string. A sibling task adds translations at the same time, so
+//! the page words live only here: a translation wraps these functions, it does
+//! not hunt for sentences through the page code. English is the source.
+
+/// The heading of the page.
+pub fn welcome_title() -> &'static str {
+    "Welcome to fLLM"
+}
+
+/// While the graphics card is looked at.
+pub fn looking() -> &'static str {
+    "Looking at your graphics card ..."
+}
+
+/// The label over the card that was found.
+pub fn found_card_label() -> &'static str {
+    "Your graphics card:"
+}
+
+/// The note when more than one card was found: the recommendation is for the
+/// first one; the rest stays reachable behind *More engines*.
+pub fn multi_card_note(cards: usize) -> String {
+    format!("{cards} cards were found. The recommended engine is for the first one listed; the others are behind More engines.")
+}
+
+/// No card the picker knows: the standard engine in the installer is the answer.
+pub fn no_card() -> &'static str {
+    "fLLM did not recognize a supported graphics card. The standard engine (CPU and Vulkan) in this installation is enough for this PC."
+}
+
+/// Over the recommended engine.
+pub fn recommended_title() -> &'static str {
+    "Recommended engine"
+}
+
+/// The sentence that names the download.
+pub fn needs_download() -> &'static str {
+    "To run models on your graphics card, fLLM needs one download:"
+}
+
+/// The offer line: the engine name and its size from the release.
+pub fn engine_offer(name: &str, megabytes: f64) -> String {
+    format!("{name}: {megabytes:.1} MB")
+}
+
+/// Where it comes from and what happens with a wrong file.
+pub fn checked_note() -> &'static str {
+    "It comes from the fLLM release and is checked against its checksum before it is used. Your models and chats are never touched by it."
+}
+
+/// The NVIDIA driver fits the CUDA build.
+pub fn driver_fits(driver: &str) -> String {
+    format!("Driver {driver} fits this CUDA build.")
+}
+
+/// The NVIDIA driver version could not be read on this PC.
+pub fn driver_unknown() -> &'static str {
+    "The NVIDIA driver version could not be read here, so the CUDA engine can only be offered when the driver is known to fit."
+}
+
+/// The NVIDIA driver is older than the CUDA build needs.
+pub fn driver_too_old(have: &str, need: &str) -> String {
+    format!("Driver {have} is too old for this CUDA build (it needs {need} or newer). Update the NVIDIA driver, or use the standard engine through Vulkan.")
+}
+
+/// An NVIDIA card is there but no driver answers.
+pub fn driver_missing() -> &'static str {
+    "No NVIDIA driver was found. Install the NVIDIA driver and try again, or use the standard engine through Vulkan."
+}
+
+/// The AMD card's target is not in the HIP build.
+pub fn amd_not_built(target: &str) -> String {
+    format!("This HIP build has no kernels for {target} cards. The standard engine through Vulkan drives this card.")
+}
+
+/// The download button of the recommended engine.
+pub fn download_engine() -> &'static str {
+    "Download the engine"
+}
+
+/// The download button of an engine behind *More engines*.
+pub fn download() -> &'static str {
+    "Download"
+}
+
+/// Opens the list of the other engines.
+pub fn more_engines() -> &'static str {
+    "More engines"
+}
+
+/// Closes the list of the other engines.
+pub fn fewer_engines() -> &'static str {
+    "Fewer engines"
+}
+
+/// The offline path: a file the user downloaded elsewhere.
+pub fn have_file() -> &'static str {
+    "I already have the file ..."
+}
+
+/// Continues to the app.
+pub fn continue_app() -> &'static str {
+    "Continue"
+}
+
+/// Leaves the page with the engine that is installed now.
+pub fn continue_without() -> &'static str {
+    "Continue without a download"
+}
+
+/// Reads the card and the release again.
+pub fn try_again() -> &'static str {
+    "Try again"
+}
+
+/// Stops the download; the bytes written so far stay.
+pub fn pause() -> &'static str {
+    "Pause"
+}
+
+/// Goes on with a paused or broken download.
+pub fn resume() -> &'static str {
+    "Resume"
+}
+
+/// Gives a download up; the part file goes.
+pub fn cancel_download() -> &'static str {
+    "Cancel"
+}
+
+/// The heading while the engine comes down.
+pub fn downloading() -> &'static str {
+    "Downloading the engine"
+}
+
+/// The progress line: how much of how much, in percent.
+pub fn progress_line(written_mb: f64, total_mb: f64, percent: u64) -> String {
+    format!("{written_mb:.1} MB of {total_mb:.1} MB ({percent} %)")
+}
+
+/// Under the bar while paused or after the window was closed.
+pub fn paused_line() -> &'static str {
+    "Paused. You can close fLLM; the download picks up where it stopped."
+}
+
+/// While the checksum is compared.
+pub fn verifying() -> &'static str {
+    "Checking the download ..."
+}
+
+/// While the bundle is unpacked.
+pub fn unpacking() -> &'static str {
+    "Unpacking the engine ..."
+}
+
+/// While the new engine is started once on a side port.
+pub fn testing() -> &'static str {
+    "Starting the new engine once to check it ..."
+}
+
+/// While the stage goes into the engine folder.
+pub fn installing() -> &'static str {
+    "Putting the engine in place ..."
+}
+
+/// The heading when the new engine answered.
+pub fn ready_title() -> &'static str {
+    "The engine is ready."
+}
+
+/// The line under the ready heading.
+pub fn ready_line() -> &'static str {
+    "The app now starts this engine. You can change it later in Settings, Desktop app."
+}
+
+/// The download server could not be reached.
+pub fn offline_body() -> &'static str {
+    "fLLM could not reach the download server. Check your connection and try again, or download the engine file on another PC and choose it here."
+}
+
+/// The release has no bundle for this system and build.
+pub fn no_release_body() -> &'static str {
+    "This release has no engine bundle for this system. Try again later, or choose a downloaded file."
+}
+
+/// The download list could not be read (not the offline case).
+pub fn error_body() -> &'static str {
+    "fLLM could not read the download list, so it cannot pick an engine yet. Press Try again, or choose a downloaded file below."
+}
+
+/// The disclosure of the raw reason under an error.
+pub fn details() -> &'static str {
+    "Details"
+}
+
+/// Not enough room for the download and its unpacked copy.
+pub fn no_space(need_mb: f64, free_mb: f64) -> String {
+    format!("The engine needs about {need_mb:.1} MB of free space and only {free_mb:.1} MB is free. Free some space, then try again.")
+}
+
+/// The file is not the one the release published.
+pub fn wrong_checksum() -> &'static str {
+    "The file does not match the checksum of the release, so it was thrown away. Download it again, or choose another file."
+}
+
+/// The download broke off in the middle.
+pub fn broken_download() -> &'static str {
+    "The download broke off. Resume picks it up where it stopped."
+}
+
+/// The server sent more bytes than the release says the file has.
+pub fn size_lie() -> &'static str {
+    "The download sent more bytes than the release says. It was thrown away."
+}
+
+/// The heading of the file choice.
+pub fn file_title() -> &'static str {
+    "Choose the engine file you downloaded"
+}
+
+/// What kind of file the choice wants.
+pub fn file_hint() -> &'static str {
+    "It must be the desktop bundle of this release (a .zip on Windows, a .tar.gz on Linux and macOS). It is checked before it is used."
+}
+
+/// The chosen file is not a bundle of this release.
+pub fn file_wrong_kind() -> &'static str {
+    "That file is not a desktop bundle of this release."
+}
+
+/// The path box of the file choice is empty.
+pub fn file_empty() -> &'static str {
+    "Choose a file first."
+}
+
+/// The engine that is installed now.
+pub fn current_engine(name: &str) -> String {
+    format!("Currently installed: {name}")
+}
+
+/// The installed engine already fits this card: nothing to download.
+pub fn already_fits() -> &'static str {
+    "The installed engine already fits this card."
+}
+
+/// The heading of the list behind *More engines*.
+pub fn other_engines() -> &'static str {
+    "Other engines"
+}
+
+/// The text path box exists so the choice also works where no file dialog is
+/// wired (tests, and systems without one): the label says what to type.
+pub fn file_path_label() -> &'static str {
+    "Path of the downloaded file:"
+}
+
+/// The new engine did not answer on the side port; the old one stays.
+pub fn test_failed() -> &'static str {
+    "The new engine did not answer when it was started to check it, so the engine that was installed stays in place."
+}
+
+/// The HIP build carries kernels for this AMD target.
+pub fn amd_fits(target: &str) -> String {
+    format!("HIP kernels for {target} are in this build.")
+}
+
+/// Intel cards run through Vulkan in the standard engine.
+pub fn intel_vulkan() -> &'static str {
+    "Intel cards run through Vulkan in the standard engine."
+}
+
+/// The Mac build is the only desktop build for Apple silicon.
+pub fn apple_only() -> &'static str {
+    "The Mac build is the only desktop build for Apple silicon."
+}
+
+/// The forced build of the environment.
+pub fn forced(variant: &str) -> String {
+    format!("Forced by FLLM_ENGINE_VARIANT: {variant}.")
+}
