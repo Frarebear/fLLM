@@ -432,3 +432,48 @@ fn system_language_order_env_before_system_list() {
     assert_eq!(system_language_from(None, &[]), "en");
     assert_eq!(system_language_from(None, &sys(&["pt-PT"])), "pt");
 }
+
+#[test]
+fn model_prompt_is_byte_identical_in_every_interface_language() {
+    // prompts::build is the native mirror of the Studio's spBuild: the model prompt, family
+    // notes and tool texts must not change with the interface language (point 8).
+    let _guard = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let now = chrono::DateTime::from_timestamp(1_792_512_300, 0).unwrap().fixed_offset();
+    let facts = |size| fllm_app::prompts::Facts {
+        size,
+        family: fllm_app::prompts::Family::Qwen,
+        now,
+        locale: "en-US".to_string(),
+        local: true,
+        model_name: "Qwen3.5 9B".to_string(),
+        thinking: true,
+        tools: fllm_app::prompts::Tools { web: true, memory: true, chats: true },
+    };
+    let _ = fllm_app::prompts::build(&facts(fllm_app::prompts::Size::Full));
+    fllm_app::i18n::set_language("en");
+    let en: Vec<String> = [fllm_app::prompts::Size::Full, fllm_app::prompts::Size::Compact, fllm_app::prompts::Size::Tiny]
+        .iter().map(|s| fllm_app::prompts::build(&facts(*s))).collect();
+    for lang in ["de", "fr", "es", "pt", "ru", "zh", "ja", "ko", "he"] {
+        fllm_app::i18n::set_language(lang);
+        let got: Vec<String> = [fllm_app::prompts::Size::Full, fllm_app::prompts::Size::Compact, fllm_app::prompts::Size::Tiny]
+            .iter().map(|s| fllm_app::prompts::build(&facts(*s))).collect();
+        assert_eq!(got, en, "native prompt differs in {lang}");
+    }
+    fllm_app::i18n::set_language("en");
+    // The prompt builders reach for no catalogue: the source gate mirrors the web one.
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/prompts.rs")).unwrap();
+    assert!(!src.contains("i18n::tr"), "prompts.rs must not call the lookup");
+    // Tool definitions (names, descriptions, schemas) are model text too.
+    let flags = fllm_app::tools::Flags { web: true, memory: true, chats: true };
+    fllm_app::i18n::set_language("en");
+    let en_defs = fllm_app::tools::defs(flags, false).to_string();
+    let en_defs_small = fllm_app::tools::defs(flags, true).to_string();
+    for lang in ["de", "fr", "es", "pt", "ru", "zh", "ja", "ko", "he"] {
+        fllm_app::i18n::set_language(lang);
+        assert_eq!(fllm_app::tools::defs(flags, false).to_string(), en_defs, "tool schemas differ in {lang}");
+        assert_eq!(fllm_app::tools::defs(flags, true).to_string(), en_defs_small, "compact tool schemas differ in {lang}");
+    }
+    fllm_app::i18n::set_language("en");
+    let tsrc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/tools.rs")).unwrap();
+    assert!(!tsrc.contains("i18n::tr"), "tools.rs must not call the lookup");
+}

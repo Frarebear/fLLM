@@ -1408,5 +1408,6 @@
   " Memory and chat search are not offered to the model at this speed.": " Speicher und Chat-Suche werden dem Modell bei diesem Tempo nicht angeboten.",
   "The speed is measured at the first reply and remembered for this model.": "Das Tempo wird bei der ersten Antwort gemessen und für dieses Modell gemerkt.",
   "This computer read the last prompt of {0} at {1} tokens/s. {2}{3}": "Dieser Computer las den letzten Prompt von {0} mit {1} Token/s. {2}{3}",
-  "No instructions": "Keine Anweisungen"
+  "No instructions": "Keine Anweisungen",
+  "undone": "rückgängig gemacht"
 }

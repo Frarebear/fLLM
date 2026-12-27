@@ -1410,5 +1410,6 @@
   " Memory and chat search are not offered to the model at this speed.": " При такой скорости память и поиск по чатам модели не предлагаются.",
   "The speed is measured at the first reply and remembered for this model.": "Скорость измеряется при первом ответе и запоминается для этой модели.",
   "This computer read the last prompt of {0} at {1} tokens/s. {2}{3}": "Этот компьютер прочитал последний промпт {0} со скоростью {1} токенов/с. {2}{3}",
-  "No instructions": "Без инструкций"
+  "No instructions": "Без инструкций",
+  "undone": "отменено"
 }

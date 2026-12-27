@@ -1408,5 +1408,6 @@
   " Memory and chat search are not offered to the model at this speed.": " 在此速度下不会向模型提供记忆和聊天搜索。",
   "The speed is measured at the first reply and remembered for this model.": "速度在第一次回复时测量，并为此模型记住。",
   "This computer read the last prompt of {0} at {1} tokens/s. {2}{3}": "此电脑以每秒 {1} 个标记的速度读取了 {0} 的最后一个提示词。{2}{3}",
-  "No instructions": "无说明"
+  "No instructions": "无说明",
+  "undone": "已撤销"
 }

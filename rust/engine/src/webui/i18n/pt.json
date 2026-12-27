@@ -19,7 +19,7 @@
   "Coding agent: reads, edits and runs programs inside one folder of this computer.": "Agente de código: lê, edita e executa programas numa pasta deste computador.",
   "Ask anything or give an instruction": "Pergunta algo ou dá uma instrução",
   "Stop": "Parar",
-  "Undo": "Anular",
+  "Undo": "Desfazer",
   "Copy": "Copiar",
   "Delete": "Eliminar",
   "Save": "Guardar",
@@ -1408,5 +1408,6 @@
   " Memory and chat search are not offered to the model at this speed.": " A memória e a pesquisa de conversas não são oferecidas ao modelo nesta velocidade.",
   "The speed is measured at the first reply and remembered for this model.": "A velocidade é medida na primeira resposta e lembrada para este modelo.",
   "This computer read the last prompt of {0} at {1} tokens/s. {2}{3}": "Este computador leu o último prompt de {0} a {1} tokens/s. {2}{3}",
-  "No instructions": "Sem instruções"
+  "No instructions": "Sem instruções",
+  "undone": "desfeito"
 }

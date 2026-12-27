@@ -19,7 +19,7 @@
   "Coding agent: reads, edits and runs programs inside one folder of this computer.": "סוכן קוד: קורא, עורך ומריץ תוכניות בתוך תיקייה אחת במחשב זה.",
   "Ask anything or give an instruction": "שאל משהו או תן הוראה",
   "Stop": "עצור",
-  "Undo": "בטל",
+  "Undo": "ביטול",
   "Copy": "העתק",
   "Delete": "מחק",
   "Save": "שמור",
@@ -1410,5 +1410,6 @@
   " Memory and chat search are not offered to the model at this speed.": " במהירות זו הזיכרון וחיפוש הצ׳אטים לא מוצעים למודל.",
   "The speed is measured at the first reply and remembered for this model.": "המהירות נמדדת בתשובה הראשונה ונשמרת למודל זה.",
   "This computer read the last prompt of {0} at {1} tokens/s. {2}{3}": "מחשב זה קרא את ההנחיה האחרונה של {0} ב-{1} טוקנים לשנייה. {2}{3}",
-  "No instructions": "אין הוראות"
+  "No instructions": "אין הוראות",
+  "undone": "בוטל"
 }

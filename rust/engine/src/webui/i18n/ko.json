@@ -1408,5 +1408,6 @@
   " Memory and chat search are not offered to the model at this speed.": " 이 속도에서는 메모리와 채팅 검색이 모델에 제공되지 않습니다.",
   "The speed is measured at the first reply and remembered for this model.": "속도는 첫 답변에서 측정되어 이 모델에 대해 기억됩니다.",
   "This computer read the last prompt of {0} at {1} tokens/s. {2}{3}": "이 컴퓨터는 {0}의 마지막 프롬프트를 초당 {1}토큰으로 읽었습니다. {2}{3}",
-  "No instructions": "지침 없음"
+  "No instructions": "지침 없음",
+  "undone": "실행 취소됨"
 }

@@ -326,7 +326,7 @@
   "Skip": "スキップ",
   "Source Q&A / TAB Pairs / Knowledge Blocks (blank line separates examples)": "ソース Q&A / TAB ペア / ナレッジブロック（空行で例を区切ります）",
   "Source folder or GGUF": "ソースフォルダーまたは GGUF",
-  "Sources": "出典",
+  "Sources": "ソース",
   "Spec head (optional)": "スペックヘッド（オプション）",
   "Speculative": "推測的",
   "Start local server": "ローカルサーバーを起動",
@@ -1408,5 +1408,6 @@
   " Memory and chat search are not offered to the model at this speed.": " この速度ではメモリとチャット検索はモデルに提供されません。",
   "The speed is measured at the first reply and remembered for this model.": "速度は最初の返信で測定され、このモデル用に記憶されます。",
   "This computer read the last prompt of {0} at {1} tokens/s. {2}{3}": "このコンピューターは {0} の最後のプロンプトを {1} トークン/秒で読みました。{2}{3}",
-  "No instructions": "指示なし"
+  "No instructions": "指示なし",
+  "undone": "取り消し済み"
 }
