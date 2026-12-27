@@ -45,7 +45,18 @@ larger prefill pool routinely wins on long prompts while losing on short ones (m
 on the quiet host used below: 16 threads against 8 lost 12.7 % on 30-token prompts and
 won 6.6 % on 1500-token ones). Every class is judged on its own: a value is kept only
 when the total wins by its margin and no length class loses by more than its margin; the
-whole-set check judges the prompt kind the same way. The prompt-rate text is
+whole-set check judges the prompt kind the same way.
+
+The engine's own pool switch mirrors this: batches of at least 8 rows run on the larger
+prefill pool when one exists (`PREFILL_ROWS` in `rust_decoder.rs`). Measured on the
+quiet host below (three servers alive at once, shuffled order, paired evaluation, an
+identical-arguments server as the noise control; prompt pieces of 8..1024 rows), the
+larger pool won at **every** row count on both models (Qwen2.5-0.5B, 4 decode threads
+against 8 prefill: +59 % at 8 rows to +74 % at 128 and +67 % at 1024, 12/12 or 5/5 paired
+wins; LFM2-350M, 3 against 6: +68 % at 8 rows to +88 % at 1024), while the control's
+paired-median noise stayed within a few percent. There is no crossover to implement:
+the constant stays 8, and calibration's per-class rule above is what protects short
+prompts when a larger pool is offered as a candidate value. The prompt-rate text is
 varied prose (distinct sentences, rotating passages), because MoE routing and prefix
 structure depend on the text. Rounds alternate between candidates one measurement at a
 time (`A B B A …`, the farm measures one round of one candidate per call), so machine drift
