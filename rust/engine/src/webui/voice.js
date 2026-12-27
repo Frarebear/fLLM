@@ -354,7 +354,7 @@
       $('tourSkip').addEventListener('click', closeTour);
       $('tourModal').addEventListener('click', (e) => { if (e.target === $('tourModal')) closeTour(); });
       $('btnShowTour').addEventListener('click', () => { switchSurface('chat'); openTour(); });
-      $('btnShowShortcuts').addEventListener('click', openShortcuts);
+      $('btnShowShortcuts').addEventListener('click', () => openShortcuts());
       // first start only: wait until the hardware is known (the Models code fetches it), then show the tour once
       setTimeout(() => {
         if (localStorage.getItem(TOUR_KEY)) return;

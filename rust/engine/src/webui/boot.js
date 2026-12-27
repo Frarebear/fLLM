@@ -3,11 +3,11 @@
     // ==========================================================================
     function toggleSidebar() {
       const collapsed = $('appShell').classList.toggle('sidebar-collapsed');
-      ['btnExpandSidebarChat', 'btnExpandSidebarCode', 'btnExpandSidebarCreate', 'btnExpandSidebarHub', 'btnExpandSidebarSettings'].forEach((id) => {
+      ['btnExpandSidebarChat', 'btnExpandSidebarCreate', 'btnExpandSidebarHub', 'btnExpandSidebarSettings'].forEach((id) => {
         $(id).style.display = collapsed ? 'inline-flex' : 'none';
       });
     }
-    ['btnCollapseSidebar', 'btnExpandSidebarChat', 'btnExpandSidebarCode', 'btnExpandSidebarCreate', 'btnExpandSidebarHub', 'btnExpandSidebarSettings'].forEach((id) => $(id).addEventListener('click', toggleSidebar));
+    ['btnCollapseSidebar', 'btnExpandSidebarChat', 'btnExpandSidebarCreate', 'btnExpandSidebarHub', 'btnExpandSidebarSettings'].forEach((id) => $(id).addEventListener('click', toggleSidebar));
 
     // On a phone the sidebar is a drawer over the page: closed at the start, closed again after a choice or a tap on the dimmed page.
     const narrowScreen = window.matchMedia('(max-width: 760px)');
@@ -367,7 +367,6 @@
     updateRouteTesterSample();
     refreshStudioStatus().then(() => {
       if (state.setup) return;
-      loadWorkspace();
       // the message that asked for the model to be loaded (models.js: loadLastModelFor) goes out now
       let pending = null;
       try { pending = JSON.parse(sessionStorage.getItem('fllm.pendingSend') || 'null'); } catch { /* not ours */ }
