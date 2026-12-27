@@ -1538,6 +1538,11 @@ impl ModelConfig {
                 "arcee" | "bitnet" | "nemotron" | "nemotron_h" | "nemotron_h_moe" | "jais2" | "nanochat"
                 | "persimmon" | "ergo" => Activation::ReluSquared,
                 "gptneox" => Activation::GeluErf,
+                // cwm takes the activation from its config (gelu in the tiny-random repo,
+                // silu in the released checkpoints); gelu is the exact erf form here
+                "cwm" if mkey(mapping, a, "hidden_act").and_then(Value::as_str) == Some("gelu") => {
+                    Activation::GeluErf
+                }
                 _ => Activation::Silu,
             },
             gated_ffn,

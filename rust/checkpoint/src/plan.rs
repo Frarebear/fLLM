@@ -1304,6 +1304,9 @@ impl Plan {
             _ if arch == "apertus" => &["xielu"],
             _ if arch == "phi" => &["gelu_new", "gelu_pytorch_tanh", "gelu_fast", "gelu"],
             _ if arch == "muse-glimmer" => &["silu"],
+            // transformers' CwmMLP takes ACT2FN[config.hidden_act]: the tiny-random repo
+            // names gelu, the released checkpoints name silu
+            _ if arch == "cwm" => &["silu", "gelu"],
             Family::Gemma => &["gelu_pytorch_tanh", "gelu_new", "gelu_fast", "gelu"],
             Family::Starcoder2 => &["gelu_pytorch_tanh", "gelu_new", "gelu_fast"],
             Family::Neox => &["gelu"],
@@ -2021,6 +2024,13 @@ impl Plan {
 
         // family specifics
         match arch {
+            "cwm" => {
+                // the feed-forward activation is the config's choice (gelu or silu)
+                meta.push((
+                    format!("{arch}.hidden_act"),
+                    Meta::Str(activation.clone()),
+                ));
+            }
             "command-r" | "cohere2" | "cohere2_moe" => {
                 if cfg.get("use_qk_norm").and_then(Value::as_bool) == Some(true) {
                     return Err("Cohere models with use_qk_norm are unsupported".into());
@@ -3550,6 +3560,26 @@ mod tests {
     fn base(model_type: &str) -> Value {
         json!({"model_type": model_type, "hidden_size": 32, "num_attention_heads": 4,
                "num_hidden_layers": 4, "intermediate_size": 64, "num_key_value_heads": 2})
+    }
+
+    #[test]
+    fn cwm_activation_follows_the_config() {
+        // transformers' CwmMLP uses ACT2FN[config.hidden_act]: the tiny-random repo names
+        // gelu, the released checkpoints name silu. Both must load.
+        let mut gelu = base("cwm");
+        gelu["hidden_act"] = json!("gelu");
+        let plan = Plan::from_config(&gelu).expect("cwm with gelu must load");
+        assert!(
+            matches!(plan.meta.iter().find(|(k, _)| k == "cwm.hidden_act"), Some((_, Meta::Str(s))) if s == "gelu"),
+            "gelu must ride in the metadata"
+        );
+        let mut silu = base("cwm");
+        silu["hidden_act"] = json!("silu");
+        let plan = Plan::from_config(&silu).expect("cwm with silu must load");
+        assert!(
+            matches!(plan.meta.iter().find(|(k, _)| k == "cwm.hidden_act"), Some((_, Meta::Str(s))) if s == "silu"),
+            "silu must ride in the metadata"
+        );
     }
 
     #[test]

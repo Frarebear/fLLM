@@ -358,7 +358,9 @@ pub fn prepare_checkpoint(
     let tie = cfg
         .get("tie_word_embeddings")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        // the gemma configuration classes tie by default; the released vaultgemma
+        // configs omit the key
+        .unwrap_or(matches!(arch, "gemma" | "gemma2" | "gemma3" | "gemma3_text" | "vaultgemma"));
     if !crate::dspine::is_dspine_arch(arch) {
         let (_real_token_count, tokenmeta) = tokenizer(root, vocab, &cfg)?;
         meta.extend(tokenmeta);
