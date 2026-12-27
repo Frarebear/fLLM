@@ -186,6 +186,9 @@ pub struct KnobResult {
     pub confirm: BTreeMap<String, Vec<f64>>,
     /// Tokens really measured for this knob (sweep + confirmation).
     pub tokens_measured: u64,
+    /// Measurements spent on this knob (sweep rounds + confirmation rounds, all
+    /// candidates): the cost stays bounded and visible here.
+    pub measurements: u64,
 }
 
 /// The whole-set confirmation of `sweep`: the accumulated winners against the
@@ -232,7 +235,7 @@ impl Calibration {
                 let rounds: Map<String, Value> = k.rounds.iter().map(|(c, rates)| (c.clone(), json!(rates))).collect();
                 let medians: Map<String, Value> = k.medians.iter().map(|(c, m)| (c.clone(), json!(m))).collect();
                 let confirm: Map<String, Value> = k.confirm.iter().map(|(c, rates)| (c.clone(), json!(rates))).collect();
-                json!({"key": k.key, "rounds": rounds, "medians": medians, "default": k.default, "kept": k.kept, "gain": k.gain, "confirm": confirm, "tokens_measured": k.tokens_measured})
+                json!({"key": k.key, "rounds": rounds, "medians": medians, "default": k.default, "kept": k.kept, "gain": k.gain, "confirm": confirm, "tokens_measured": k.tokens_measured, "measurements": k.measurements})
             })
             .collect();
         let settings: Map<String, Value> = self.settings.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
@@ -303,6 +306,7 @@ impl Calibration {
                             gain: k.get("gain").and_then(Value::as_f64).unwrap_or(0.0),
                             confirm,
                             tokens_measured: k.get("tokens_measured").and_then(Value::as_u64).unwrap_or(0),
+                            measurements: k.get("measurements").and_then(Value::as_u64).unwrap_or(0),
                         })
                     })
                     .collect()
@@ -752,16 +756,20 @@ pub fn candidates_for(key: &str, profile: Profile, serve_threads: usize, prefill
         "threads" => {
             let hi = live_default(key, live, serve_threads, prefill_threads).and_then(|t| t.parse().ok()).unwrap_or_else(|| serve_threads.max(1));
             let mut values = vec![Candidate { text: hi.to_string(), is_default: true }];
-            for n in [hi / 2, hi.saturating_sub(1), hi + 1, hi * 2] {
-                if n >= 1 && n != hi && !values.iter().any(|v| v.text == n.to_string()) {
+            let mut push = |n: usize, values: &mut Vec<Candidate>| {
+                if n >= 1 && !values.iter().any(|v| v.text == n.to_string()) {
                     values.push(c(&n.to_string()));
                 }
+            };
+            // The machine's own default is always a candidate when the start
+            // differs from it (a `-- --threads 1` start must be able to reach 8).
+            push(serve_threads.max(1), &mut values);
+            for n in [hi / 2, hi.saturating_sub(1), hi + 1, hi * 2] {
+                push(n, &mut values);
             }
             if matches!(profile, Profile::Thorough) {
                 for n in [1usize, 3] {
-                    if n != hi && !values.iter().any(|v| v.text == n.to_string()) {
-                        values.push(c(&n.to_string()));
-                    }
+                    push(n, &mut values);
                 }
             }
             values.retain(|v| v.text.parse::<usize>().is_ok_and(|n| n >= 1));
@@ -769,11 +777,20 @@ pub fn candidates_for(key: &str, profile: Profile, serve_threads: usize, prefill
         }
         "prefill-threads" => {
             let hi = live_default(key, live, serve_threads, prefill_threads).and_then(|t| t.parse().ok()).unwrap_or_else(|| prefill_threads.max(serve_threads).max(1));
+            let topology = crate::cpu_topology::detect();
             let mut values = vec![Candidate { text: hi.to_string(), is_default: true }];
-            for n in [serve_threads.max(1), hi * 2] {
-                if n != hi && !values.iter().any(|v| v.text == n.to_string()) {
+            let mut push = |n: usize, values: &mut Vec<Candidate>| {
+                if n >= 1 && !values.iter().any(|v| v.text == n.to_string()) {
                     values.push(c(&n.to_string()));
                 }
+            };
+            // The machine's own defaults: the prefill default the topology
+            // picks, the physical core count, and the logical count.
+            push(prefill_threads.max(1), &mut values);
+            push(topology.physical_cores().max(1), &mut values);
+            push(topology.logical_count().max(1), &mut values);
+            for n in [serve_threads.max(1), hi * 2] {
+                push(n, &mut values);
             }
             values
         }
@@ -903,6 +920,7 @@ pub fn sweep_knob(
     let sweep_rounds = rounds_override.unwrap_or_else(|| profile.rounds()).max(1);
     let mut rounds: BTreeMap<String, Vec<f64>> = candidates.iter().map(|c| (c.text.clone(), Vec::new())).collect();
     let mut tokens_measured: u64 = 0;
+    let mut measurements: u64 = 0;
     let mut failed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     // Alternating rounds: round r visits every live candidate once, order reversed
     // on odd rounds (A B B A …). Each visit is one farm call measuring one round.
@@ -920,6 +938,7 @@ pub fn sweep_knob(
             match farm.measure_one(&args, knob.kind, profile, signal) {
                 Ok(measurement) => {
                     tokens_measured += measurement.tokens as u64;
+                    measurements += 1;
                     rounds.get_mut(&candidate.text).expect("candidate").push(measurement.rate());
                 }
                 Err(reason) => {
@@ -955,20 +974,49 @@ pub fn sweep_knob(
             gain: 0.0,
             confirm: BTreeMap::new(),
             tokens_measured,
+            measurements,
         });
     }
     // Fresh confirmation, truly interleaved: both servers alive when free memory
     // allows, otherwise restarted between rounds (the farm warms each start).
     let nominee_args = args_for(base_args, knob, &nominee);
     let default_args = args_for(base_args, knob, &default);
-    let (confirm, confirm_tokens) = interleave_pair(farm, knob, &nominee_args, &default_args, &nominee, &default, profile.confirm_rounds(), knob.kind, profile, signal, say)?;
+    let (mut confirm, confirm_tokens) = interleave_pair(farm, knob, &nominee_args, &default_args, &nominee, &default, profile.confirm_rounds(), knob.kind, profile, signal, say)?;
     tokens_measured += confirm_tokens;
-    let (kept, gain) = decide_confirmed(&confirm, &default, &nominee);
+    measurements += confirm.values().map(|v| v.len() as u64).sum::<u64>();
+    let (mut kept, mut gain) = decide_confirmed(&confirm, &default, &nominee);
     say(&format!(
         "  {}: sweep nominee {} -> kept {} ({:+.1}% fresh)",
         knob.key, nominee, kept,
         gain * 100.0
     ));
+    // Walk on from a confirmed winner: step further in the same direction
+    // (away from the default) and confirm that step fresh against the value
+    // kept so far (each step freshly interleaved, so drift cannot carry it),
+    // until a step stops winning. Bounded by the logical CPU count (inside
+    // `walk_next`) and by a step budget; every step is reported. Only integer
+    // knobs walk.
+    let logical_cap = crate::cpu_topology::detect().logical_count().max(1);
+    let mut steps = 0usize;
+    while kept != default && steps < 8 {
+        let Some((next, _direction)) = walk_next(&kept, &default, logical_cap) else { break };
+        steps += 1;
+        let next_args = args_for(base_args, knob, &next);
+        let kept_args = args_for(base_args, knob, &kept);
+        let (step_rounds, step_tokens) = interleave_pair(farm, knob, &next_args, &kept_args, &next, &kept, profile.confirm_rounds(), knob.kind, profile, signal, say)?;
+        tokens_measured += step_tokens;
+        measurements += step_rounds.values().map(|v| v.len() as u64).sum::<u64>();
+        if let Some(rates) = step_rounds.get(&next) {
+            confirm.insert(next.clone(), rates.clone());
+        }
+        let (step_kept, step_gain) = decide_confirmed(&step_rounds, &kept, &next);
+        if step_kept != next {
+            break;
+        }
+        say(&format!("  {}: walk {} -> {} ({:+.1}% fresh)", knob.key, kept, next, step_gain * 100.0));
+        kept = next;
+        gain = step_gain;
+    }
     Ok(KnobResult {
         key: knob.key.to_string(),
         rounds,
@@ -978,7 +1026,32 @@ pub fn sweep_knob(
         gain,
         confirm,
         tokens_measured,
+        measurements,
     })
+}
+
+/// The next integer step away from `default` past `kept` (+1 for thread-like
+/// counts, +256/+1024 for piece sizes), for the winner-walk. `None` when the
+/// knob is not numeric, the step would not move, the result would go below 1,
+/// or it passes the cap (the machine's logical CPUs for thread knobs, bounded
+/// by the piece ceiling 8192 for counts at that scale).
+fn walk_next(kept: &str, default: &str, cap: usize) -> Option<(String, i64)> {
+    let kept_n: i64 = kept.parse().ok()?;
+    let default_n: i64 = default.parse().ok()?;
+    if kept_n == default_n {
+        return None;
+    }
+    let direction: i64 = if kept_n > default_n { 1 } else { -1 };
+    let step: i64 = if kept_n.abs() >= 1024 { 1024 } else if kept_n.abs() >= 256 { 256 } else { 1 };
+    let next = kept_n + direction * step;
+    if next < 1 {
+        return None;
+    }
+    let ceiling = (cap as i64).clamp(64, 8192);
+    if next > ceiling {
+        return None;
+    }
+    Some((next.to_string(), direction))
 }
 
 /// Measure two candidates (`a` = nominee/set args, `b` = default args) in truly
@@ -2005,6 +2078,53 @@ mod tests {
         }
     }
 
+    /// Point 3: starting at 1 with a curve peaking at 8, the walk steps on from
+    /// each confirmed winner and ends at 8 (never stopping at the first
+    /// confirmed step). The sweep's nominee is 2 (the initial candidates are
+    /// 1 and 2 around the start); the walk climbs 3, 4, …, 8 and stops at 9.
+    #[test]
+    fn walk_from_one_reaches_the_peak_at_eight() {
+        struct CurveFarm;
+        impl EngineFarm for CurveFarm {
+            fn measure_one(&mut self, args: &[String], _kind: KnobKind, _profile: Profile, _signal: &AtomicBool) -> Result<Measurement, String> {
+                let threads: usize = args.windows(2).find(|w| w[0] == "--threads").and_then(|w| w[1].parse().ok()).unwrap_or(1);
+                // Curve peaking at 8: 1->38, 2->72, 3->95, 4->120, 5->150, 6->175, 7->195, 8->210, 9->185, 12->150, 16->120.
+                let rate = match threads {
+                    1 => 38.0, 2 => 72.0, 3 => 95.0, 4 => 120.0, 5 => 150.0, 6 => 175.0, 7 => 195.0, 8 => 210.0, 9 => 185.0, 12 => 150.0, _ => 120.0,
+                };
+                Ok(Measurement { tokens: 100, seconds: 100.0 / rate })
+            }
+        }
+        // Machine default 8 is deliberately NOT passed as serve_threads here:
+        // the walk must reach the peak from the start candidates alone.
+        let mut live = live_cpu();
+        live.threads = Some(1);
+        let candidates = candidates_for("threads", Profile::Quick, 1, 1, false, false, &live, 2048);
+        let mut farm = CurveFarm;
+        let signal = AtomicBool::new(false);
+        let mut lines: Vec<String> = Vec::new();
+        let mut say = |s: &str| lines.push(s.to_string());
+        let result = sweep_knob(&mut farm, knob("threads"), &candidates, &[], Profile::Quick, None, &signal, &mut say).unwrap();
+        assert_eq!(result.kept, "8", "the walk ends at the peak: {result:?}\n{}", lines.join("\n"));
+        assert!(result.measurements > 0, "the cost is reported: {result:?}");
+    }
+
+    /// Point 3: the machine's own default is always a candidate when the start
+    /// differs, and prefill candidates include the physical and logical counts.
+    #[test]
+    fn machine_defaults_are_always_candidates() {
+        let mut live = live_cpu();
+        live.threads = Some(1);
+        live.prefill_threads = Some(1);
+        let topology = crate::cpu_topology::detect();
+        let threads = candidates_for("threads", Profile::Quick, 8, 8, false, false, &live, 2048);
+        assert!(threads.iter().any(|c| c.text == "8"), "decode machine default: {:?}", threads.iter().map(|c| &c.text).collect::<Vec<_>>());
+        let prefill = candidates_for("prefill-threads", Profile::Quick, 8, 8, false, false, &live, 2048);
+        let texts: Vec<String> = prefill.iter().map(|c| c.text.clone()).collect();
+        assert!(texts.contains(&topology.physical_cores().to_string()), "physical count: {texts:?}");
+        assert!(texts.contains(&topology.logical_count().to_string()), "logical count: {texts:?}");
+    }
+
     #[test]
     fn two_percent_better_is_discarded() {
         // Default 100 tok/s, candidate 102: +2% is inside the margin.
@@ -2334,6 +2454,7 @@ mod tests {
                 gain: 0.05,
                 confirm: BTreeMap::from([("2".into(), vec![105.0]), ("4".into(), vec![100.0])]),
                 tokens_measured: 480,
+                measurements: 12,
             }],
             set: None,
             measured_unix: 123,
