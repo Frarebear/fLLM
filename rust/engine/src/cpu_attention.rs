@@ -75,6 +75,23 @@ pub struct Cache<'a> {
     pub q8: bool,
 }
 impl<'a> Cache<'a> {
+    /// The words of a cache that holds only `slots`, in that order.
+    pub(crate) fn gather(&self, slots: &[usize]) -> Vec<u16> {
+        let row = self.kv_heads * self.dim;
+        if !self.q8 {
+            let mut words = Vec::with_capacity(slots.len() * row);
+            slots.iter().for_each(|&s| words.extend_from_slice(&self.data[s * row..(s + 1) * row]));
+            return words;
+        }
+        assert!(row.is_multiple_of(32), "q8_0 rows are whole groups");
+        // the bytes of all slots, then a scale per 32 values
+        let (bytes, scales) = (row / 2, row / 32);
+        let start = (self.slots * row).div_ceil(2);
+        let mut words = Vec::with_capacity(slots.len() * (bytes + scales));
+        slots.iter().for_each(|&s| words.extend_from_slice(&self.data[s * bytes..(s + 1) * bytes]));
+        slots.iter().for_each(|&s| words.extend_from_slice(&self.data[start + s * scales..start + (s + 1) * scales]));
+        words
+    }
     fn half_row(&self, slot: usize, h: usize) -> &'a [u16] {
         let start = (slot * self.kv_heads + h) * self.dim;
         &self.data[start..start + self.dim]
@@ -135,11 +152,15 @@ pub fn attention_with(
 ) -> Option<Vec<f32>> {
     let batch = lengths.len();
     let dim = key.dim;
+    let vdim = value.dim;
     let kv_heads = key.kv_heads;
     if cfg!(target_endian = "big")
         || dim == 0
         || !dim.is_multiple_of(32)
         || dim > 256
+        || vdim == 0
+        || !vdim.is_multiple_of(32)
+        || vdim > 256
         || kv_heads == 0
         || !heads.is_multiple_of(kv_heads)
         || heads / kv_heads > 16
@@ -161,18 +182,19 @@ pub fn attention_with(
     assert_eq!(tables.len(), batch * stride);
     assert!(block_size > 0 && stride > 0);
     assert!(
-        value.dim == dim
-            && value.kv_heads == kv_heads
+        value.kv_heads == kv_heads
             && value.slots == key.slots
             && value.q8 == key.q8
     );
-    let words = key.slots * kv_heads * dim;
-    let words = if key.q8 {
-        words.div_ceil(2) + key.slots * kv_heads * (dim / 32)
-    } else {
-        words
+    let words_of = |c: &Cache<'_>| {
+        let words = c.slots * c.kv_heads * c.dim;
+        if c.q8 {
+            words.div_ceil(2) + c.slots * c.kv_heads * (c.dim / 32)
+        } else {
+            words
+        }
     };
-    assert!(key.data.len() >= words && value.data.len() >= words);
+    assert!(key.data.len() >= words_of(&key) && value.data.len() >= words_of(&value));
     for (r, &length) in lengths.iter().enumerate() {
         assert!(length > 0 && length as usize <= stride * block_size);
         assert!(visible_of(r) <= stride * block_size);
@@ -279,7 +301,7 @@ pub fn attention_with(
         let mut p = Partial {
             max: vec![f32::NEG_INFINITY; nr],
             sum: vec![0.0; nr],
-            acc: vec![0.0; nr * dim],
+            acc: vec![0.0; nr * vdim],
         };
         let mut q8_scratch = key.q8.then(Q8AttentionScratch::take);
         let mut scores_local = if key.q8 {
@@ -290,11 +312,11 @@ pub fn attention_with(
         let mut values_local = if key.q8 {
             Vec::new()
         } else {
-            vec![0.0; 64 * dim]
+            vec![0.0; 64 * vdim]
         };
         let (scores, values) = if let Some(scratch) = q8_scratch.as_mut() {
             scratch.0.scores.resize(nr * 64, 0.0);
-            scratch.0.values.resize(64 * dim, 0.0);
+            scratch.0.values.resize(64 * vdim, 0.0);
             (&mut scratch.0.scores, &mut scratch.0.values)
         } else {
             (&mut scores_local, &mut values_local)
@@ -357,7 +379,7 @@ pub fn attention_with(
                         scores[r * 64 + j] = f32::NEG_INFINITY;
                     }
                 }
-                let dst = &mut values[j * dim..(j + 1) * dim];
+                let dst = &mut values[j * vdim..(j + 1) * vdim];
                 if value.q8 {
                     let (v, s) = value.quant_row(slot, kh);
                     decode_q8(v, s, dst, path);
@@ -383,17 +405,17 @@ pub fn attention_with(
                 row[valid..].fill(0.0);
                 p.sum[r] = p.sum[r] * correction + denominator;
                 p.max[r] = m;
-                let dst = &mut p.acc[r * dim..(r + 1) * dim];
+                let dst = &mut p.acc[r * vdim..(r + 1) * vdim];
                 for a in dst.iter_mut() {
                     *a *= correction;
                 }
-                accumulate(dst, row, &values[..nk * dim], path);
+                accumulate(dst, row, &values[..nk * vdim], path);
             }
         }
         p
     });
-    let mut output = vec![0.0; q.len()];
-    crate::cpu_spin::chunks_mut(&mut output, dim, |bh, out| {
+    let mut output = vec![0.0; batch * heads * vdim];
+    crate::cpu_spin::chunks_mut(&mut output, vdim, |bh, out| {
         let b = bh / heads;
         let h = bh % heads;
         let ti = row_tiles[b];
@@ -411,7 +433,7 @@ pub fn attention_with(
             }
             let w = (p.max[r] - max).exp();
             total += w * p.sum[r];
-            for (o, &a) in out.iter_mut().zip(&p.acc[r * dim..(r + 1) * dim]) {
+            for (o, &a) in out.iter_mut().zip(&p.acc[r * vdim..(r + 1) * vdim]) {
                 *o += a * w;
             }
         }
@@ -1305,6 +1327,54 @@ mod window_tests {
         out
     }
 
+    /// Different key and value widths (MLA layers: the query is widened by the rotary part, the values are not): scores run
+    /// over the key width, the output carries the value width.
+    #[test]
+    fn wider_keys_than_values() {
+        let (heads, kv_heads, dim, vdim, block_size) = (4usize, 2usize, 64usize, 32usize, 16usize);
+        let slots = 256;
+        let mut state = 29u32;
+        let mut rnd = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((state >> 9) as f32 / (1u32 << 23) as f32) - 1.0
+        };
+        let key_words: Vec<u16> = (0..slots * kv_heads * dim).map(|_| f16::from_f32(rnd()).to_bits()).collect();
+        let value_words: Vec<u16> = (0..slots * kv_heads * vdim).map(|_| f16::from_f32(rnd()).to_bits()).collect();
+        let stride = slots / block_size;
+        let table: Vec<i64> = (0..stride as i64).collect();
+        let key = Cache { data: &key_words, slots, kv_heads, dim, q8: false };
+        let value = Cache { data: &value_words, slots, kv_heads, dim: vdim, q8: false };
+        for length in [1usize, 3, 64, 65, 130] {
+            let q: Vec<f32> = (0..heads * dim).map(|_| rnd()).collect();
+            let got = attention_with(&q, key, value, &table, &[length as i64], heads, block_size, stride, &Options::default()).unwrap();
+            assert_eq!(got.len(), heads * vdim);
+            let g = heads / kv_heads;
+            for h in 0..heads {
+                let kh = h / g;
+                let scale = (dim as f32).sqrt().recip();
+                let scores: Vec<f32> = (0..length)
+                    .map(|t| {
+                        let slot = table[t / block_size] as usize * block_size + t % block_size;
+                        (0..dim).map(|d| q[h * dim + d] * f16::from_bits(key.half_row(slot, kh)[d]).to_f32()).sum::<f32>() * scale
+                    })
+                    .collect();
+                let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let weights: Vec<f32> = scores.iter().map(|s| (s - max).exp()).collect();
+                let total: f32 = weights.iter().sum();
+                for d in 0..vdim {
+                    let want: f32 = (0..length)
+                        .map(|t| {
+                            let slot = table[t / block_size] as usize * block_size + t % block_size;
+                            weights[t] / total * f16::from_bits(value.half_row(slot, kh)[d]).to_f32()
+                        })
+                        .sum();
+                    let have = got[h * vdim + d];
+                    assert!((have - want).abs() < 1e-4 * (1.0 + want.abs()), "length {length}, head {h}, value {d}: {have} against {want}");
+                }
+            }
+        }
+    }
+
     /// A row must get the same bits whatever else is in the call: alone (plain decoding), next to the rows of a verification pass or
     /// next to other sequences. The split of the key range into segments used to depend on the number of tiles of the call.
     /// The whole attention against a plain reference, for lengths with an even and an odd number of keys in the last block of 64: no key
@@ -1741,4 +1811,52 @@ mod cost_tests {
         println!("COST attention: {rows} rows at 1500..2011 keys, {heads} heads: {:.1} ms = {:.1} GFLOP/s", best * 1000.0, flops / best / 1e9);
     }
 
+
+    /// Attention over chosen slots copied out of the pool gives the bits of attention over the same slots in place.
+    #[test]
+    fn gathered_slots_give_the_same_bits() {
+        let (heads, dim, slots) = (4usize, 64usize, 40usize);
+        let mut seed = 5u32;
+        let mut random = |len: usize| -> Vec<f32> {
+            (0..len)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (seed >> 8) as f32 / (1 << 23) as f32 - 1.0
+                })
+                .collect()
+        };
+        for q8 in [false, true] {
+            let mut pool = || {
+                let words = if q8 { (slots * dim).div_ceil(2) + slots * (dim / 32) } else { slots * dim };
+                let mut data = vec![0u16; words];
+                for slot in 0..slots {
+                    let row = random(dim);
+                    if q8 {
+                        let (bytes, scales) = data.split_at_mut((slots * dim).div_ceil(2));
+                        for (g, part) in row.as_chunks::<32>().0.iter().enumerate() {
+                            scales[slot * (dim / 32) + g] = half::f16::from_f32(1.0 / 127.0).to_bits();
+                            for (i, pair) in part.as_chunks::<2>().0.iter().enumerate() {
+                                let byte = |x: f32| (x * 127.0).round() as i8 as u8;
+                                bytes[(slot * dim + g * 32) / 2 + i] = u16::from_le_bytes([byte(pair[0]), byte(pair[1])]);
+                            }
+                        }
+                    } else {
+                        data[slot * dim..(slot + 1) * dim].iter_mut().zip(&row).for_each(|(d, x)| *d = half::f16::from_f32(*x).to_bits());
+                    }
+                }
+                data
+            };
+            let (keys, values) = (pool(), pool());
+            let q = random(heads * dim);
+            let cache = |data| super::Cache { data, slots, kv_heads: 1, dim, q8 };
+            // blocks of one slot: the table names the slots
+            let chosen: Vec<usize> = (0..slots).filter(|s| s % 3 != 1).rev().collect();
+            let table: Vec<i64> = chosen.iter().map(|&s| s as i64).collect();
+            let want = super::attention(&q, cache(&keys), cache(&values), &table, &[chosen.len() as i64], heads, 1, chosen.len()).unwrap();
+            let (k, v) = (cache(&keys).gather(&chosen), cache(&values).gather(&chosen));
+            let small = |data| super::Cache { data, slots: chosen.len(), kv_heads: 1, dim, q8 };
+            let have = super::attention(&q, small(&k), small(&v), &[0], &[chosen.len() as i64], heads, chosen.len(), 1).unwrap();
+            assert!(want.iter().zip(&have).all(|(a, b)| a.to_bits() == b.to_bits()), "q8 {q8}");
+        }
+    }
 }

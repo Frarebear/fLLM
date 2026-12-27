@@ -1095,7 +1095,7 @@ mod nvml {
 
     /// All NVIDIA cards from a freshly loaded library (tests; the sampler keeps its own
     /// loaded handle instead of opening one per pass).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn samples(path_override: Option<&str>) -> Result<Vec<GpuSample>, String> {
         let nv = Nvml::load(path_override)?;
         let n = nv.device_count()?;

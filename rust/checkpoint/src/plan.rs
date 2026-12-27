@@ -19,6 +19,7 @@ pub(crate) enum Family {
     Qwen3Next,
     Mamba,
     Nemotron,
+    NemoChonk,
     Classic,
 }
 
@@ -1008,9 +1009,15 @@ impl Plan {
         if matches!(raw.as_str(), "inkling" | "inkling_text") {
             return crate::inkling::plan(cfg);
         }
+        if raw == "bailing_hybrid" {
+            return crate::kimi_linear::plan(cfg);
+        }
+        if matches!(raw.as_str(), "nemochonk" | "nemochonk_text") {
+            return crate::nemochonk::plan(cfg);
+        }
         let glm5next = matches!(raw.as_str(), "glm5_next" | "glm5_next_text");
         let ling_hybrid = glm5next || raw == "bailing_hybrid" && cfg.get("layer_types").and_then(Value::as_array).is_some_and(|t| t.iter().any(|v| v.as_str() == Some("linear_attention")));
-        if ling_hybrid || matches!(raw.as_str(), "kimi_linear" | "kimi_k3" | "bailing_moe_v3" | "bailingmoev3" | "bailing_moe_v3_vl" | "ling3" | "ling" | "glm5_flash" | "glm_5_3_flash" | "glm5_next") {
+        if ling_hybrid || matches!(raw.as_str(), "kimi_linear" | "kimi_k3" | "bailing_moe_v3" | "bailingmoev3" | "bailing_moe_v3_vl" | "ling3" | "ling" | "ling32" | "glm5_flash" | "glm_5_3_flash" | "glm5_next") {
             return crate::kimi_linear::plan(cfg);
         }
         if matches!(raw.as_str(), "step3p5" | "step3p7_text") {
@@ -1776,9 +1783,6 @@ impl Plan {
                     None => 1,
                 };
                 u!("expert_gating_func", gating);
-                if raw == "mistral4" {
-                    meta.push((format!("{arch}.expert_group_top2"), Meta::Bool(true)));
-                }
                 if let Some(g) = num(cfg, "n_group").filter(|&g| g > 1) {
                     u!("expert_group_count", g);
                     u!(
@@ -2899,13 +2903,16 @@ impl Plan {
         if self.arch == "minimax3" {
             return crate::minimax3::map(self, n);
         }
+        if self.arch == "nemochonk" {
+            return crate::nemochonk::map(self, n);
+        }
         if self.arch == "qwen3next" && crate::qwen4_exp::is_plan(self) {
             if let Some(m) = crate::qwen4_exp::map(n) {
                 return Ok(m);
             }
         }
         let ling_renamed;
-        let n = if self.arch == "kimi-linear" {
+        let n = if matches!(self.arch.as_str(), "kimi-linear" | "bailingmoe3") {
             if let Some(m) = crate::kimi_linear::map_global(n) {
                 return Ok(m);
             }
@@ -3176,8 +3183,8 @@ impl Plan {
                     return Ok(m);
                 }
             }
-            if self.arch == "kimi-linear" {
-                if let Some(m) = crate::kimi_linear::map(i, suf, self.kinds.get(idx as usize) == Some(&b'K')) {
+            if matches!(self.arch.as_str(), "kimi-linear" | "bailingmoe3") {
+                if let Some(m) = crate::kimi_linear::map(i, suf, self.kinds.get(idx as usize) == Some(&b'K'), self.arch == "bailingmoe3") {
                     return Ok(m);
                 }
             }

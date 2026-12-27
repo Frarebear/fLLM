@@ -66,6 +66,57 @@ pub(crate) fn sigmoid(values: &mut [f32]) {
     }
 }
 
+/// One value of [`relu_sqr_tanh`].
+pub(crate) fn relu_sqr_tanh_value(x: f32, limit: f32) -> f32 {
+    let y = if limit > 0.0 { limit * (x / limit).tanh() } else { x };
+    let r = y.max(0.0);
+    r * r
+}
+
+/// `x = max(limit * tanh(x / limit), 0)^2` for every value (`limit <= 0`: no clamp), on the calling thread. A value gets the same bits
+/// at every place of the slice.
+pub(crate) fn relu_sqr_tanh(values: &mut [f32], limit: f32) {
+    #[cfg(target_arch = "x86_64")]
+    if crate::cpu_kernels::isa() != "scalar" {
+        let (whole, tail) = values.as_chunks_mut::<8>();
+        // SAFETY: `isa()` confirmed AVX2/FMA.
+        unsafe {
+            whole.iter_mut().for_each(|v| x86::relu_sqr_tanh(v, limit));
+            if !tail.is_empty() {
+                let mut last = [0.0f32; 8];
+                last[..tail.len()].copy_from_slice(tail);
+                x86::relu_sqr_tanh(&mut last, limit);
+                tail.copy_from_slice(&last[..tail.len()]);
+            }
+        }
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    if crate::cpu_kernels::neon() {
+        let (whole, tail) = values.as_chunks_mut::<4>();
+        // SAFETY: NEON was detected.
+        unsafe {
+            whole.iter_mut().for_each(|v| neon::relu_sqr_tanh(v, limit));
+            if !tail.is_empty() {
+                let mut last = [0.0f32; 4];
+                last[..tail.len()].copy_from_slice(tail);
+                neon::relu_sqr_tanh(&mut last, limit);
+                tail.copy_from_slice(&last[..tail.len()]);
+            }
+        }
+        return;
+    }
+    for v in values {
+        *v = relu_sqr_tanh_value(*v, limit);
+    }
+}
+
+/// Coefficients of `tanh(z) = z + z^3 P(z^2)` below [`TANH_SMALL`] (Cephes `tanhf`); above it `1 - 2 / (1 + exp(2z))` loses nothing.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const TANH: [f32; 5] = [-5.704_989e-3, 2.063_909e-2, -5.373_971_6e-2, 1.333_144_2e-1, -3.333_328e-1];
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const TANH_SMALL: f32 = 0.625;
+
 /// Tanh-form GELU over a whole buffer: the argument `0.7978846 * (x + 0.044715 x^3)` goes
 /// through the vector exponential (`exp_shifted` at 0, clamped at -80 like its scalar
 /// tail) as `tanh(z) = 1 - 2 / (1 + exp(2z))` for z >= 0 and the odd mirror below, so the
@@ -184,6 +235,30 @@ pub(crate) mod x86 {
             _mm256_cmp_ps(v, _mm256_set1_ps(88.0), _CMP_GT_OQ),
         );
         _mm256_blendv_ps(y, v, _mm256_cmp_ps(v, v, _CMP_UNORD_Q))
+    }
+    #[inline]
+    #[target_feature(enable = "avx2,fma")]
+    pub(super) unsafe fn relu_sqr_tanh(values: &mut [f32; 8], limit: f32) {
+        let zero = _mm256_setzero_ps();
+        // negative values end at zero either way
+        let x = _mm256_max_ps(_mm256_loadu_ps(values.as_ptr()), zero);
+        let y = if limit > 0.0 {
+            let one = _mm256_set1_ps(1.0);
+            let limit = _mm256_set1_ps(limit);
+            let z = _mm256_div_ps(x, limit);
+            let s = _mm256_mul_ps(z, z);
+            let mut p = _mm256_set1_ps(super::TANH[0]);
+            for c in &super::TANH[1..] {
+                p = _mm256_fmadd_ps(p, s, _mm256_set1_ps(*c));
+            }
+            let small = _mm256_fmadd_ps(_mm256_mul_ps(z, s), p, z);
+            let large = _mm256_sub_ps(one, _mm256_div_ps(_mm256_set1_ps(2.0), _mm256_add_ps(one, exp(_mm256_add_ps(z, z)))));
+            let t = _mm256_blendv_ps(large, small, _mm256_cmp_ps(z, _mm256_set1_ps(super::TANH_SMALL), _CMP_LT_OQ));
+            _mm256_mul_ps(limit, t)
+        } else {
+            x
+        };
+        _mm256_storeu_ps(values.as_mut_ptr(), _mm256_mul_ps(y, y));
     }
     #[target_feature(enable = "avx2,fma")]
     pub(super) unsafe fn swiglu(gate: &mut [f32], up: &[f32]) {
@@ -387,6 +462,28 @@ mod neon {
         // NaN lanes return the input.
         vbslq_f32(vceqq_f32(v, v), y, v)
     }
+    #[inline]
+    #[target_feature(enable = "neon")]
+    pub(super) unsafe fn relu_sqr_tanh(values: &mut [f32; 4], limit: f32) {
+        // negative values end at zero either way
+        let x = vmaxq_f32(vld1q_f32(values.as_ptr()), vdupq_n_f32(0.0));
+        let y = if limit > 0.0 {
+            let one = vdupq_n_f32(1.0);
+            let limit = vdupq_n_f32(limit);
+            let z = vdivq_f32(x, limit);
+            let s = vmulq_f32(z, z);
+            let mut p = vdupq_n_f32(super::TANH[0]);
+            for c in &super::TANH[1..] {
+                p = vfmaq_f32(vdupq_n_f32(*c), p, s);
+            }
+            let small = vfmaq_f32(z, vmulq_f32(z, s), p);
+            let large = vsubq_f32(one, vdivq_f32(vdupq_n_f32(2.0), vaddq_f32(one, exp(vaddq_f32(z, z)))));
+            vmulq_f32(limit, vbslq_f32(vcltq_f32(z, vdupq_n_f32(super::TANH_SMALL)), small, large))
+        } else {
+            x
+        };
+        vst1q_f32(values.as_mut_ptr(), vmulq_f32(y, y));
+    }
     #[target_feature(enable = "neon")]
     pub(super) unsafe fn swiglu(gate: &mut [f32], up: &[f32]) {
         let end = gate.len() / 4 * 4;
@@ -465,6 +562,27 @@ mod neon {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn relu_sqr_tanh_matches_the_formula_at_every_place() {
+        for limit in [16.0f32, 1.5, 0.0] {
+            let x: Vec<f32> = (0..4001).map(|i| (i as f32 - 1000.0) * 0.037 * if i % 3 == 0 { 0.001 } else { 1.0 }).collect();
+            let mut whole = x.clone();
+            super::relu_sqr_tanh(&mut whole, limit);
+            for (&x, &have) in x.iter().zip(&whole) {
+                let clamped = if limit > 0.0 { f64::from(limit) * (f64::from(x) / f64::from(limit)).tanh() } else { f64::from(x) };
+                let want = clamped.max(0.0).powi(2);
+                assert!((f64::from(have) - want).abs() <= 6e-7 * want, "limit {limit} x {x}: {have} against {want}");
+            }
+            for from in [1usize, 5, 1999] {
+                for len in 0..19 {
+                    let mut part = x[from..from + len].to_vec();
+                    super::relu_sqr_tanh(&mut part, limit);
+                    assert_eq!(part, whole[from..from + len], "limit {limit}, {len} values from {from}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn sigmoid_matches_the_scalar_formula_for_every_tail_length() {
         for len in 0..40 {

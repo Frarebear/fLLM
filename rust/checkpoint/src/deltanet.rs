@@ -47,6 +47,7 @@ pub(crate) fn split_linear(
     parts: Vec<(String, Tensor)>,
     dims: LinearDims,
     outtype: OutputDType,
+    positive_decay: bool,
 ) -> Result<Vec<OutTensor>, CheckpointError> {
     let name = |what: &str| format!("blk.{layer}.{what}");
     let ratio = dims.v_heads / dims.k_heads.max(1);
@@ -196,11 +197,13 @@ pub(crate) fn split_linear(
                 for i in 0..count {
                     let log = to_f32(&t.dtype, &t.payload.as_slice()[i * w..(i + 1) * w])
                         .map_err(|e| e.to_string())?;
-                    bytes.extend_from_slice(&(-log.exp()).to_le_bytes());
+                    // Ling files hold exp(A_log), the other families -exp(A_log); the readers take the magnitude
+                bytes.extend_from_slice(&(if positive_decay { log.exp() } else { -log.exp() }).to_le_bytes());
                 }
                 result.push(out(
                     name("ssm_a"),
-                    t.shape.iter().rev().copied().collect(),
+                    // Ling readers expect the [1, heads] shape of llama.cpp conversions
+                    if positive_decay { vec![1, count as u64] } else { t.shape.iter().rev().copied().collect() },
                     "F32",
                     bytes,
                 ));

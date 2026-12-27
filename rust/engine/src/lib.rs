@@ -50,6 +50,7 @@ mod cpu_bnb;
 pub mod cpu_avx512;
 pub mod cpu_elementwise;
 pub(crate) mod cpu_delta;
+pub(crate) mod cpu_gdp;
 pub(crate) mod cpu_kda;
 pub(crate) mod cpu_rwkv;
 #[cfg(test)]

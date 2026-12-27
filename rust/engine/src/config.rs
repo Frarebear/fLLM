@@ -135,8 +135,6 @@ pub struct MoeConfig {
     /// `groups_used` groups may be chosen from. `groups <= 1` disables it.
     pub groups: usize,
     pub groups_used: usize,
-    /// Rank groups by the sum of their two best scores instead of the best one.
-    pub group_top2: bool,
     /// The router score scales the expert's input instead of its output (Llama 4).
     pub input_scaled: bool,
     /// GPT-OSS clamped SwiGLU: `(alpha, limit)`.
@@ -427,7 +425,6 @@ impl Minimax3Config {
             dense_layers: self.sparse_mlp.iter().take_while(|&&sparse| !sparse).count(),
             groups: 1,
             groups_used: 1,
-            group_top2: false,
             input_scaled: false,
             swiglu_oai: Some((self.alpha, self.limit)),
             swiglu_clamp: None,
@@ -503,6 +500,31 @@ pub struct V4Config {
     pub ratios: Vec<usize>,
     /// Per layer: the experts come from a token-id table instead of the router scores.
     pub hash: Vec<bool>,
+}
+
+/// NemoChonk-Nano: GDP (gated delta product) and sparse multi-query mixers, static-wide hyper-connections,
+/// dense or shortcut latent MoE. Host path only; the device gate in `init_backend` keeps it on the host.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NemoChonkConfig {
+    pub gdp_heads: usize,
+    pub gdp_kdim: usize,
+    pub gdp_vdim: usize,
+    pub gdp_steps: usize,
+    pub conv_kernel: usize,
+    pub indexer_heads: usize,
+    pub indexer_dim: usize,
+    pub indexer_topk: usize,
+    pub indexer_norm_eps: f32,
+    /// Lower bound of the GDP decay (llama.cpp writes it only when the model has one).
+    pub decay_min: Option<f32>,
+    /// Whether the router bias is added to the logits or to the sigmoid scores
+    /// (`nemochonk.router_bias_space`; llama.cpp refuses any other value).
+    pub router_bias_on_logits: bool,
+    /// Squared-ReLU tanh clamp scale (`squared_relu_tanh_clamp_scale`, 16 in the real model);
+    /// llama.cpp hardcodes `relu_clamp = 16` for this architecture.
+    pub relu_clamp: f32,
+    pub gdp_layers: Vec<bool>,
+    pub streams: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -620,6 +642,7 @@ pub struct ModelConfig {
     /// A.X-K2: rank of the gates behind the input and post-attention norms (0: plain norms).
     pub gated_norm_rank: usize,
     pub v4: Option<V4Config>,
+    pub nemochonk: Option<NemoChonkConfig>,
     pub inkling: Option<InklingConfig>,
     pub inkling2: Option<Inkling2Config>,
     pub minimax3: Option<Minimax3Config>,
@@ -627,6 +650,11 @@ pub struct ModelConfig {
     /// SiTU gated activation (Kimi K3): `beta * tanh(gate / beta) * sigmoid(gate) * (linear_beta * tanh(up / linear_beta))`;
     /// the second value is 0 when the up projection is left alone.
     pub situ: Option<(f32, f32)>,
+    /// Clamped SwiGLU clamps the sigmoid output (`min(silu(gate), limit) * clamp(up)`, the form
+    /// llama.cpp's graph builds for `bailingmoe3` and `step35`) instead of the gate before it
+    /// (`silu(min(gate, limit)) * clamp(up)`, the `ggml_swiglu_clamp` kernel form the other
+    /// clamped architectures use).
+    pub clamp_after_silu: bool,
     /// Block attention residuals (Kimi K3): the input of every block is a learned softmax mixture of the sums of earlier blocks of this many
     /// layers and the running sum.
     pub attn_res: Option<usize>,
@@ -811,6 +839,9 @@ impl ModelConfig {
             });
         let value_dim = uint(meta, a, "attention.value_length").unwrap_or(head_dim);
         let ff = uniform(meta, a, "feed_forward_length").unwrap_or(hidden * 4);
+        // NemoChonk GDP layers carry head_count_kv 0 (no KV cache); llama.cpp files start
+        // with such a layer, so the uniform kv count is 0 there by design.
+        let kv_heads = if a == "nemochonk" && kv_heads == 0 { 1 } else { kv_heads };
         if hidden == 0 || phys_layers == 0 || heads == 0 || kv_heads == 0 || head_dim == 0 {
             return Err(format!("GGUF has invalid {arch} dimensions"));
         }
@@ -916,7 +947,7 @@ impl ModelConfig {
             // llama.cpp's Qwen3.5 files count the multi-token-prediction block (`blk.N.nextn.*`, after the trunk) in block_count;
             // the trunk stops before it, the block is the MTP draft (`--speculative mtp`). The qwen4exp view already
             // reports only trunk layers in block_count (and no nextn_predict_layers), so its count stands as-is.
-            _ if matches!(a, "qwen35" | "qwen35moe") => {
+            _ if matches!(a, "qwen35" | "qwen35moe" | "bailingmoe3") => {
                 let nextn = uint(meta, a, "nextn_predict_layers").unwrap_or(0);
                 if nextn > 0 && nextn < phys_layers && has(mapping, &format!("blk.{}.nextn.eh_proj.weight", phys_layers - nextn)) {
                     phys_layers - nextn
@@ -1210,6 +1241,47 @@ impl ModelConfig {
         } else {
             None
         };
+        // NemoChonk: GDP layers are those with ssm tensors (llama.cpp writes head_count_kv 0 there);
+        // the MQA layers keep one KV head. GDP state is recurrent, MQA keys/values go through the pools.
+        let nemochonk = if a == "nemochonk" {
+            let kv_flags = per_layer(meta, a, "attention.head_count_kv", layers)
+                .ok_or("NemoChonk needs attention.head_count_kv with one entry per layer")?;
+            let gdp_layers: Vec<bool> = kv_flags.iter().map(|&n| n == 0).collect();
+            let need = |name: &str| uint(meta, a, name).ok_or_else(|| format!("NemoChonk needs {a}.{name}"));
+            let streams = uint(meta, a, "hyper_connection.count").unwrap_or(3);
+            if streams != 3 {
+                return Err(format!("NemoChonk needs hyper_connection.count 3, got {streams}"));
+            }
+            let router_bias_on_logits = match key(meta, a, "router_bias_space").and_then(Value::as_str) {
+                Some("score") => false,
+                Some("logit") => true,
+                other => {
+                    return Err(format!(
+                        "NemoChonk needs {a}.router_bias_space with a score or logit value, got {other:?}"
+                    ))
+                }
+            };
+            Some(NemoChonkConfig {
+                gdp_heads: need("ssm.group_count")?,
+                gdp_kdim: need("ssm.state_size")?,
+                gdp_vdim: need("ssm.inner_size")? / need("ssm.group_count")?,
+                gdp_steps: 3,
+                conv_kernel: need("ssm.conv_kernel")?,
+                indexer_heads: need("attention.indexer.head_count")?,
+                indexer_dim: need("attention.indexer.key_length")?,
+                indexer_topk: need("attention.indexer.top_k")?,
+                indexer_norm_eps: float(meta, a, "attention.layer_norm_epsilon").unwrap_or(1e-6),
+                decay_min: float(meta, a, "ssm.decay_min"),
+                router_bias_on_logits,
+                relu_clamp: float(meta, a, "squared_relu_tanh_clamp_scale")
+                    .filter(|v| *v > 0.0)
+                    .unwrap_or(16.0),
+                gdp_layers,
+                streams,
+            })
+        } else {
+            None
+        };
         // MiniMax-M3 and Inkling keep keys and values in the KV pools on a device (the host path keeps them per sequence and ignores the pools); Inkling's
         // sliding layers have their own geometry (`layer_geoms` below)
         let (kv_heads, head_dim, value_dim) = match (&mla, &v4) {
@@ -1225,7 +1297,7 @@ impl ModelConfig {
                     None => window_pattern <= 1 || l % window_pattern < window_pattern - 1,
                 }
         };
-        let layer_geoms = if mla.is_none() && inkling.is_none() {
+        let layer_geoms = if mla.is_none() && inkling.is_none() && nemochonk.is_none() {
             parse_geometry(meta, a, layers, (heads, kv_heads, head_dim, value_dim, ff), swa_flag)?
         } else {
             None
@@ -1366,6 +1438,7 @@ impl ModelConfig {
                 _ => None,
             },
             v4,
+            nemochonk,
             inkling,
             inkling2,
             minimax3,
@@ -1373,6 +1446,7 @@ impl ModelConfig {
             situ: float(meta, a, "situ_beta")
                 .or_else(|| float(meta, a, "activation.situ_beta"))
                 .map(|b| (b, float(meta, a, "situ_linear_beta").or_else(|| float(meta, a, "activation.situ_linear_beta")).unwrap_or(0.0))),
+            clamp_after_silu: matches!(a, "bailingmoe3" | "step35"),
             attn_res: uint(meta, a, "attention_residual_block_size").filter(|&n| n > 0),
             longcat_ngram: match (uint(meta, a, "ngram.neighbor"), uint(meta, a, "ngram.split"), uint(meta, a, "ngram.vocab_ratio")) {
                 (Some(neighbor), Some(split), Some(ratio)) if neighbor >= 2 && split > 0 => {
@@ -1858,7 +1932,16 @@ fn parse_moe(mapping: &MappedGguf, arch: &str, ff: usize, layers: usize) -> Resu
             "{arch}: invalid expert_used_count {used} of {experts}"
         ));
     }
-    let expert_ff = uint(meta, arch, "expert_feed_forward_length").unwrap_or(ff);
+    // Per-layer arrays (NemoChonk): the first non-zero entry is the expert width.
+    let expert_ff = match key(meta, arch, "expert_feed_forward_length") {
+        Some(Value::Array(values)) => values
+            .iter()
+            .filter_map(Value::as_u64)
+            .find(|&v| v > 0)
+            .map(|v| v as usize)
+            .unwrap_or(ff),
+        _ => uint(meta, arch, "expert_feed_forward_length").unwrap_or(ff),
+    };
     let shared_rows = mapping
         .index()
         .tensors
@@ -1948,9 +2031,6 @@ fn parse_moe(mapping: &MappedGguf, arch: &str, ff: usize, layers: usize) -> Resu
         groups: uint(meta, arch, "expert_group_count").unwrap_or(1),
         groups_used: uint(meta, arch, "expert_group_used_count").unwrap_or(1),
         input_scaled: key(meta, arch, "expert_weights_apply_to_input")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        group_top2: key(meta, arch, "expert_group_top2")
             .and_then(Value::as_bool)
             .unwrap_or(false),
         latent: uint(meta, arch, "moe_latent_size").filter(|&n| n > 0),
@@ -2075,11 +2155,13 @@ pub(crate) mod tests_support {
             mla_q_gate: false,
             gated_norm_rank: 0,
             v4: None,
+            nemochonk: None,
             inkling: None,
             inkling2: None,
             minimax3: None,
             qwen4: None,
             situ: None,
+            clamp_after_silu: false,
             attn_res: None,
             longcat_ngram: None,
             hc: None,
@@ -2255,6 +2337,20 @@ mod tests {
         assert_eq!(moe.routed_clamp(1), Some(7.0));
         assert_eq!(moe.shared_clamp(0), None);
         assert_eq!(moe.shared_clamp(1), Some(5.0));
+        // step35 (like bailingmoe3) uses llama.cpp's graph clamp form, not the ggml_swiglu_clamp kernel form
+        assert!(cfg.clamp_after_silu);
+
+        let mut bailing_meta = base_meta("bailingmoe3");
+        bailing_meta.extend([
+            ("bailingmoe3.expert_count".into(), Meta::U32(4)),
+            ("bailingmoe3.expert_used_count".into(), Meta::U32(2)),
+            ("bailingmoe3.swiglu_clamp_exp".into(), Meta::F32s(vec![0.0, 4.0])),
+            ("bailingmoe3.swiglu_clamp_shexp".into(), Meta::F32s(vec![0.0, 5.0])),
+        ]);
+        let bailing = write_test_gguf(bailing_meta, vec![f32_tensor("token_embd.weight", vec![32, 16], &emb)]);
+        let cfg = ModelConfig::from_gguf(&bailing).unwrap();
+        assert!(cfg.clamp_after_silu);
+        assert_eq!(cfg.moe.as_ref().unwrap().routed_clamp(1), Some(4.0));
 
         let mut scalar_meta = base_meta("laguna");
         scalar_meta.extend([
@@ -2271,6 +2367,7 @@ mod tests {
         assert!(!moe.swiglu_clamp_shared);
         assert_eq!(moe.routed_clamp(0), Some(10.0));
         assert_eq!(moe.shared_clamp(0), None);
+        assert!(!cfg.clamp_after_silu);
     }
 
     #[test]

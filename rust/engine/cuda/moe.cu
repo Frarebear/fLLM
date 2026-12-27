@@ -35,12 +35,11 @@ __host__ __device__ constexpr size_t moe_route_warp_bytes(int experts) {
 }
 
 // One warp per token. Scores = softmax or sigmoid of the logits; the selection value adds the bias; with groups the best
-// `groups_used` groups (by their top score, or the sum of their two best when `top2`) stay eligible; the k best selection values win
+// `groups_used` groups (by the sum of their two best selection values, as in llama.cpp's `build_moe_ffn`) stay eligible; the k best selection values win
 // (ties to the lower expert index); the weights are the scores without bias, optionally divided by their sum (+ eps), times `scale`.
 __global__ void __launch_bounds__(MOE_ROUTE_WARPS * 32)
 moe_route2_kernel(const float *__restrict__ logits, const float *__restrict__ bias, int32_t *__restrict__ ids, float *__restrict__ w,
-                  int rows, int experts, int k, int sigmoid, int normalize, float scale, float eps, int groups, int groups_used,
-                  int top2) {
+                  int rows, int experts, int k, int sigmoid, int normalize, float scale, float eps, int groups, int groups_used) {
     extern __shared__ __align__(16) unsigned char moe_route_smem[];
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int row = blockIdx.x * MOE_ROUTE_WARPS + warp;
@@ -87,7 +86,7 @@ moe_route2_kernel(const float *__restrict__ logits, const float *__restrict__ bi
                     t2 = v;
                 }
             }
-            gval[g] = (top2 && per >= 2) ? t1 + t2 : t1;
+            gval[g] = per >= 2 ? t1 + t2 : t1;
         }
         __syncwarp();
         const int keep = groups_used < groups ? groups_used : groups;
@@ -140,7 +139,7 @@ moe_route2_kernel(const float *__restrict__ logits, const float *__restrict__ bi
 }
 
 int fllm_moe_route2_launch(cudaStream_t s, const float *logits, const float *bias, int32_t *ids, float *w, int rows, int experts, int k,
-                           int sigmoid, int normalize, float scale, float eps, int groups, int groups_used, int top2) {
+                           int sigmoid, int normalize, float scale, float eps, int groups, int groups_used) {
     if (rows <= 0) return 0;
     if (k < 1 || k > MOE_MAX_K || experts < k || experts > MOE_MAX_EXPERTS) return fllm_set_error("moe_route: unsupported expert counts (%d experts, k %d)", experts, k);
     if (groups > 1 && (groups > MOE_MAX_GROUPS || experts % groups != 0 || groups_used < 1))
@@ -148,7 +147,7 @@ int fllm_moe_route2_launch(cudaStream_t s, const float *logits, const float *bia
     const size_t smem = moe_route_warp_bytes(experts) * MOE_ROUTE_WARPS;
     if (smem > 48 * 1024) return fllm_set_error("moe_route: too many experts");
     moe_route2_kernel<<<(rows + MOE_ROUTE_WARPS - 1) / MOE_ROUTE_WARPS, MOE_ROUTE_WARPS * 32, smem, s>>>(
-        logits, bias, ids, w, rows, experts, k, sigmoid, normalize, scale, eps, groups, groups_used, top2);
+        logits, bias, ids, w, rows, experts, k, sigmoid, normalize, scale, eps, groups, groups_used);
     return fllm_check_launch("moe_route2");
 }
 

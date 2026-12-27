@@ -233,7 +233,7 @@ fn tokenizer_pads_only_after_real_vocabulary_and_uses_config_special_ids() {
         .iter()
         .find_map(|(k, v)| {
             if k == "tokenizer.ggml.token_type" {
-                if let gguf::Meta::U32s(xs) = v {
+                if let gguf::Meta::I32s(xs) = v {
                     Some(xs)
                 } else {
                     None

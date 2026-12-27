@@ -216,7 +216,7 @@ fn device_layer(dec: &RustDecoder, backend: &CpuBackend, shared: bool, shared_ga
         ff: experts[0].up.rows,
         dp4a: false,
         device: Some(DeviceMoeDevice {
-            route: MoeRoute { sigmoid: false, normalize: cfg.normalize, scale: cfg.weight_scale, eps: 0.0, groups: 0, groups_used: 0, group_top2: false },
+            route: MoeRoute { sigmoid: false, normalize: cfg.normalize, scale: cfg.weight_scale, eps: 0.0, groups: 0, groups_used: 0 },
             bias: None,
             shared_gate,
             grouped: true,

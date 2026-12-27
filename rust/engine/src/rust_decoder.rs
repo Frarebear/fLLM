@@ -34,6 +34,7 @@ mod inkling2;
 mod inkling2_device;
 mod inkling_device;
 mod minimax3;
+mod nemochonk;
 mod qwen4;
 mod state_api;
 mod zamba;
@@ -2221,6 +2222,7 @@ pub struct RustDecoder {
     row_visible_lengths: std::sync::Mutex<Option<Vec<usize>>>,
     /// DeepSeek-V4 attention and hyper-connection weights.
     v4: Option<Box<deepseek4::V4Model>>,
+    nemo: Option<Box<nemochonk::NemoModel>>,
     /// MiniMax-M3 weights.
     minimax3: Option<Box<minimax3::Minimax3Model>>,
     qwen4: Option<Box<qwen4::Qwen4Model>>,
@@ -2365,9 +2367,7 @@ fn add_scaled(x: &mut [f32], b: &[f32], scale: f32) {
         }
     };
     if x.len() >= 1 << 16 {
-        x.par_chunks_mut(8192)
-            .zip(b.par_chunks(8192))
-            .for_each(|(x, b)| add(x, b));
+        crate::cpu_spin::chunks_mut(x, 8192, |part, x| add(x, &b[part * 8192..][..x.len()]));
     } else {
         add(x, b);
     }
@@ -2385,7 +2385,8 @@ fn grouped_rms(x: &mut [f32], weight: &[f32], eps: f32, groups: usize) {
         }
     };
     if x.len() >= PARALLEL_NORM_ROWS * weight.len() {
-        x.par_chunks_exact_mut(weight.len()).for_each(one);
+        let whole = x.len() / weight.len() * weight.len();
+        crate::cpu_spin::chunks_mut(&mut x[..whole], weight.len(), |_, row| one(row));
     } else {
         x.chunks_exact_mut(weight.len()).for_each(one);
     }
@@ -2400,7 +2401,8 @@ pub(crate) fn layer_norm(x: &mut [f32], weight: &[f32], bias: Option<&[f32]>, ep
         }
     };
     if x.len() >= PARALLEL_NORM_ROWS * weight.len() {
-        x.par_chunks_exact_mut(weight.len()).for_each(one);
+        let whole = x.len() / weight.len() * weight.len();
+        crate::cpu_spin::chunks_mut(&mut x[..whole], weight.len(), |_, row| one(row));
     } else {
         x.chunks_exact_mut(weight.len()).for_each(one);
     }
@@ -2898,6 +2900,7 @@ impl RustDecoder {
             // geometry of the trunk says about its layer 0 (a DeltaNet layer without KV heads in Qwen3.5)
             cfg.layer_geoms = None;
             cfg.qwen4 = None;
+            cfg.hybrid.kda = None;
         }
         let meta = &mapping.index().metadata;
         let hidden = cfg.hidden;
@@ -2967,7 +2970,11 @@ impl RustDecoder {
             let output_gate = q_rows == Some(2 * qr) && cfg.mla.is_none();
             // Step-3: the width of the first query projection (the columns of the second one)
             let q_low_cols = mapping.index().tensors.iter().find(|t| t.name == format!("{p}.attn_q_low.weight")).and_then(|t| t.dimensions.first().map(|&c| c as usize));
-            let attn = if has_tensor(mapping, &format!("{p}.xlstm_q.weight")) {
+            let attn = if cfg.nemochonk.is_some() && mtp_prefix.is_none() {
+                // NemoChonk layers are loaded by nemochonk::NemoModel; the generic
+                // attention shapes (heads x head_dim) do not apply to GDP/MQA.
+                Attn::None
+            } else if has_tensor(mapping, &format!("{p}.xlstm_q.weight")) {
                 let heads = cfg.layer_heads(i);
                 let dqk = tensor_rows(mapping, &format!("{p}.xlstm_q.weight")).ok_or("xLSTM layer without query projection")? / heads;
                 Attn::Xlstm(Box::new(Xlstm {
@@ -3196,7 +3203,10 @@ impl RustDecoder {
                 }
                 }
             };
-            let ffn = if !has_tensor(mapping, &format!("{p}.ffn_up.weight"))
+            let ffn = if cfg.nemochonk.is_some() && mtp_prefix.is_none() {
+                // loaded by nemochonk::NemoModel
+                Ffn::None
+            } else if !has_tensor(mapping, &format!("{p}.ffn_up.weight"))
                 && !has_tensor(mapping, &format!("{p}.ffn_gate_inp.weight"))
             {
                 Ffn::None
@@ -3765,6 +3775,7 @@ impl RustDecoder {
             })
             .transpose()?;
         let v4 = if cfg.v4.is_some() { Some(Box::new(deepseek4::V4Model::load(model, &cfg)?)) } else { None };
+        let nemo = if cfg.nemochonk.is_some() && mtp_prefix.is_none() { Some(Box::new(nemochonk::NemoModel::load_with_cache(model, &cfg, expert_cache.as_ref())?)) } else { None };
         let hc = if cfg.hc.is_some() { Some(Box::new(hc::HcModel::load(mapping, &cfg)?)) } else { None };
         let inkling = if cfg.inkling.is_some() { Some(Box::new(inkling::InklingModel::load(model, &cfg)?)) } else { None };
         let inkling2 = if cfg.inkling2.is_some() { Some(Box::new(inkling2::Ink2Model::load(model, &cfg)?)) } else { None };
@@ -3895,6 +3906,7 @@ impl RustDecoder {
             row_deepstack: std::sync::Mutex::new(None),
             row_visible_lengths: std::sync::Mutex::new(None),
             v4,
+            nemo,
             inkling,
             inkling2,
             output_res,
@@ -5160,10 +5172,8 @@ impl RustDecoder {
             }
         }
         if batched {
-            out.par_chunks_mut(hidden)
-                .zip(pending.par_iter())
-                .for_each(|(dst, parts)| {
-                    for &(e, i, w) in parts {
+            crate::cpu_spin::chunks_mut(&mut out, hidden, |t, dst| {
+                    for &(e, i, w) in &pending[t] {
                         for (d, r) in dst.iter_mut().zip(&results[e][i * hidden..(i + 1) * hidden]) {
                             *d += w * r;
                         }
@@ -6011,6 +6021,14 @@ impl RustDecoder {
         {
             return Some("a clamped SwiGLU or SiTU activation (the backend has no kernel for it)");
         }
+        // clamp-after-silu (bailingmoe3, step35): the backend clamp kernel computes the other
+        // form, so clamped layers of these architectures stay on the host reference code
+        if cfg.clamp_after_silu
+            && cfg.moe.as_ref().is_some_and(|m| m.routed_clamp(layer_idx).is_some() || m.shared_clamp(layer_idx).is_some())
+            && matches!(layer.ffn, Ffn::Moe(_) | Ffn::Gated { .. })
+        {
+            return Some("a clamp-after-silu SwiGLU (the backend clamp kernel computes the other form)");
+        }
         match &layer.ffn {
             // the all-to-all combine of expert parallelism exchanges tokens between the ranks on the host (the other combines run the
             // experts on the device and add the partial results of the group)
@@ -6316,6 +6334,15 @@ impl RustDecoder {
         &mut self,
         backend: Arc<dyn crate::backend::Backend>,
     ) -> Result<(), String> {
+        if self.cfg.nemochonk.is_some() {
+            // The message carries "cannot run on the" so `set_device` keeps the model on
+            // the CPU (unless --strict-device): --device cuda and auto both land here.
+            return Err(format!(
+                "{} cannot run on the {} backend yet (GDP, static hyper-connections and the MQA indexer have no device kernels); this model runs on the processor for now",
+                self.cfg.arch,
+                backend.name()
+            ));
+        }
         if self.par.is_some() && (self.ple.is_some() || self.altup.is_some() || self.mtp.is_some() || self.mla_latent) {
             return Err(format!(
                 "{} cannot run on the {} backend as a pipeline stage: its per-layer inputs depend on the embeddings of the first stage",
@@ -7649,7 +7676,6 @@ impl RustDecoder {
                         eps: 0.0,
                         groups: 0,
                         groups_used: 0,
-                        group_top2: false,
                     };
                     let router = upload_linear(&format!("blk.{i}.attn_v_gate"), &vm.router)?;
                     let bias = vm.bias.as_ref().map(upload_vec).transpose()?;
@@ -7738,7 +7764,7 @@ impl RustDecoder {
                                 _experts: qw,
                                 bias: upload_vec(&moa.bias)?,
                                 ones: upload_vec(&vec![1.0f32; self.cfg.hidden])?,
-                                route: crate::backend::MoeRoute { sigmoid: false, normalize: true, scale: 1.0, eps: 0.0, groups: 0, groups_used: 0, group_top2: false },
+                                route: crate::backend::MoeRoute { sigmoid: false, normalize: true, scale: 1.0, eps: 0.0, groups: 0, groups_used: 0 },
                                 experts,
                                 top_k: moa.top_k,
                                 attn_hidden,
@@ -11253,14 +11279,38 @@ impl RustDecoder {
 
     /// Bytes one cache block adds to an exported block for the indexer keys (0 without sparse attention).
     pub(crate) fn dsa_block_bytes(&self) -> usize {
-        match (&self.cfg.indexer, self.dsa_dense) {
-            (Some(ic), false) => self.layers.iter().filter(|l| l.indexer.is_some()).count() * self.block_size * ic.store_width() * 4,
-            _ => 0,
+        if let Some(ic) = &self.cfg.indexer {
+            if !self.dsa_dense {
+                return self.layers.iter().filter(|l| l.indexer.is_some()).count() * self.block_size * ic.store_width() * 4;
+            }
         }
+        // NemoChonk MQA layers keep their indexer keys in the same side store.
+        if let Some(nc) = &self.cfg.nemochonk {
+            let mqa = nc.gdp_layers.iter().filter(|&&g| !g).count();
+            return mqa * self.block_size * nc.indexer_dim * 4;
+        }
+        0
     }
 
     /// Calls `f(layer keys, first value of the block, values per block)` for every layer with an indexer.
     fn dsa_for_blocks(&self, block: usize, mut f: impl FnMut(&mut Vec<f32>, usize, usize)) {
+        if let Some(nc) = &self.cfg.nemochonk {
+            let mut store = self.dsa.keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if store.len() < self.cfg.layers {
+                store.resize_with(self.cfg.layers, Vec::new);
+            }
+            let per_block = self.block_size * nc.indexer_dim;
+            for (i, &is_gdp) in nc.gdp_layers.iter().enumerate() {
+                if is_gdp {
+                    continue;
+                }
+                if store[i].is_empty() {
+                    store[i] = vec![0.0; self.pool_blocks * per_block];
+                }
+                f(&mut store[i], block * per_block, per_block);
+            }
+            return;
+        }
         let Some(ic) = &self.cfg.indexer else { return };
         if self.dsa_device {
             // the keys live in the device stores: the block's rows go down, `f` works on them, and they go back up
@@ -12860,6 +12910,10 @@ impl RustDecoder {
             return Some(GluMode::Clamped(crate::backend::ClampedGlu::Situ(beta, linear_beta)));
         }
         if let Some(limit) = self.cfg.moe.as_ref().and_then(|m| m.routed_clamp(layer)) {
+            // clamp-after-silu architectures: the backend clamp kernel computes the other form
+            if self.cfg.clamp_after_silu {
+                return None;
+            }
             return Some(GluMode::Clamped(crate::backend::ClampedGlu::Clamp(limit)));
         }
         self.plain_glu_mode()
@@ -12871,6 +12925,9 @@ impl RustDecoder {
             return Some(GluMode::Clamped(crate::backend::ClampedGlu::Situ(beta, linear_beta)));
         }
         if let Some(limit) = self.cfg.moe.as_ref().and_then(|m| m.shared_clamp(layer)) {
+            if self.cfg.clamp_after_silu {
+                return None;
+            }
             return Some(GluMode::Clamped(crate::backend::ClampedGlu::Clamp(limit)));
         }
         self.plain_glu_mode()
@@ -13671,17 +13728,24 @@ impl RustDecoder {
                 *g = beta * (gate / beta).tanh() / (1.0 + (-gate).exp()) * up;
             };
             if parallel {
-                g.par_iter_mut().zip(u.par_iter()).for_each(|(g, u)| apply(g, u));
+                crate::cpu_spin::chunks_mut(g, 1024, |part, g| g.iter_mut().zip(&u[part * 1024..]).for_each(|(g, u)| apply(g, u)));
             } else {
                 g.iter_mut().zip(u).for_each(|(g, u)| apply(g, u));
             }
         } else if let Some(limit) = clamp_limit {
+            let after_silu = self.cfg.clamp_after_silu;
             let apply = |g: &mut f32, u: &f32| {
-                let gate = g.min(limit);
-                *g = gate / (1.0 + (-gate).exp()) * u.clamp(-limit, limit);
+                if after_silu {
+                    // llama.cpp graph form: clamp(up), silu(gate), then clamp the silu output
+                    let gate = *g / (1.0 + (-*g).exp());
+                    *g = gate.min(limit) * u.clamp(-limit, limit);
+                } else {
+                    let gate = g.min(limit);
+                    *g = gate / (1.0 + (-gate).exp()) * u.clamp(-limit, limit);
+                }
             };
             if parallel {
-                g.par_iter_mut().zip(u.par_iter()).for_each(|(g, u)| apply(g, u));
+                crate::cpu_spin::chunks_mut(g, 1024, |part, g| g.iter_mut().zip(&u[part * 1024..]).for_each(|(g, u)| apply(g, u)));
             } else {
                 g.iter_mut().zip(u).for_each(|(g, u)| apply(g, u));
             }
@@ -13692,9 +13756,7 @@ impl RustDecoder {
                 *g = (up + 1.0) * gate / (1.0 + (-alpha * gate).exp());
             };
             if parallel {
-                g.par_iter_mut()
-                    .zip(u.par_iter())
-                    .for_each(|(g, u)| apply(g, u));
+                crate::cpu_spin::chunks_mut(g, 1024, |part, g| g.iter_mut().zip(&u[part * 1024..]).for_each(|(g, u)| apply(g, u)));
             } else {
                 g.iter_mut().zip(u).for_each(|(g, u)| apply(g, u));
             }
@@ -13705,9 +13767,9 @@ impl RustDecoder {
                 crate::cpu_elementwise::swiglu_serial(g, u);
             }
         } else if parallel {
-            g.par_iter_mut()
-                .zip(u.par_iter())
-                .for_each(|(g, u)| *g = activate(activation, *g) * u);
+            crate::cpu_spin::chunks_mut(g, 1024, |part, g| {
+                g.iter_mut().zip(&u[part * 1024..]).for_each(|(g, u)| *g = activate(activation, *g) * u);
+            });
         } else {
             g.iter_mut()
                 .zip(u)
@@ -13840,10 +13902,8 @@ impl RustDecoder {
             logits.iter_mut().for_each(|l| *l = cap * (*l / cap).tanh());
         }
         let experts = cfg.experts;
-        // (token, weight) per expert
-        let mut routed: Vec<Vec<(usize, f32)>> = vec![Vec::new(); experts];
-        let mut order: Vec<usize> = Vec::with_capacity(experts);
-        for t in 0..tokens {
+        // The experts of a token in the order of their rank, with their weights.
+        let route = |t: usize| -> Vec<(usize, f32)> {
             let row = &logits[t * experts..(t + 1) * experts];
             if let Gating::SparseMixer { jitter_eps } = cfg.gating {
                 let mut selected = vec![false; experts];
@@ -13892,10 +13952,7 @@ impl RustDecoder {
                     };
                     chosen.push((best_i, weight));
                 }
-                for (i, w) in chosen {
-                    routed[i].push((t, w * cfg.weight_scale));
-                }
-                continue;
+                return chosen.into_iter().map(|(i, w)| (i, w * cfg.weight_scale)).collect();
             }
             let scores: Vec<f32> = match cfg.gating {
                 Gating::Softmax => {
@@ -13908,8 +13965,7 @@ impl RustDecoder {
                 Gating::SqrtSoftplus => row.iter().map(|&x| (if x > 20.0 { x } else { x.exp().ln_1p() }).sqrt()).collect(),
                 Gating::SparseMixer { .. } => unreachable!(),
             };
-            order.clear();
-            order.extend(0..experts);
+            let mut order: Vec<usize> = (0..experts).collect();
             let mut selection = match &moe.bias {
                 Some(bias) => scores.iter().zip(bias).map(|(s, b)| s + b).collect(),
                 None => scores.clone(),
@@ -13920,11 +13976,9 @@ impl RustDecoder {
                     .map(|g| {
                         let mut group = selection[g * per..(g + 1) * per].to_vec();
                         group.sort_by(|a, b| b.total_cmp(a));
-                        let value = if moe.bias.is_some() || cfg.group_top2 {
-                            group.iter().take(2).sum()
-                        } else {
-                            group[0]
-                        };
+                        // llama.cpp's build_moe_ffn ranks groups by the sum of their two best
+                        // selection scores (DeepSeek-V3 style), with or without a router bias
+                        let value = group.iter().take(2).sum();
                         (g, value)
                     })
                     .collect();
@@ -13962,13 +14016,17 @@ impl RustDecoder {
             } else {
                 total
             };
-            for &i in chosen {
-                let w = if cfg.normalize || cfg.weight_norm_p.is_some() {
-                    scores[i] / total
-                } else {
-                    scores[i]
-                };
-                routed[i].push((t, w * cfg.weight_scale));
+            let weigh = |&i: &usize| {
+                let w = if cfg.normalize || cfg.weight_norm_p.is_some() { scores[i] / total } else { scores[i] };
+                (i, w * cfg.weight_scale)
+            };
+            chosen.iter().map(weigh).collect()
+        };
+        // (token, weight) per expert
+        let mut routed: Vec<Vec<(usize, f32)>> = vec![Vec::new(); experts];
+        for (t, chosen) in crate::cpu_spin::collect(tokens, route).into_iter().enumerate() {
+            for (i, w) in chosen {
+                routed[i].push((t, w));
             }
         }
         if let Some(cache) = &moe.cache {
@@ -13995,29 +14053,19 @@ impl RustDecoder {
     ) -> Option<Vec<Vec<f32>>> {
         let cfg = self.cfg.moe.as_ref()?;
         let hidden = self.cfg.hidden;
-        let gathered = active
-            .iter()
-            .map(|&e| {
-                let assigned = &routed[e];
-                let mut rows = vec![0.0f32; assigned.len() * hidden];
-                let fill = |(row, &(t, w)): (&mut [f32], &(usize, f32))| {
-                    let source = &input[t * hidden..(t + 1) * hidden];
-                    if cfg.input_scaled {
-                        for (d, x) in row.iter_mut().zip(source) {
-                            *d = x * w;
-                        }
-                    } else {
-                        row.copy_from_slice(source);
-                    }
-                };
-                if assigned.len() >= 16 {
-                    rows.par_chunks_mut(hidden).zip(assigned.par_iter()).for_each(fill);
+        let gathered = crate::cpu_spin::collect(active.len(), |i| {
+            let assigned = &routed[active[i]];
+            let mut rows = Vec::with_capacity(assigned.len() * hidden);
+            for &(t, w) in assigned {
+                let source = &input[t * hidden..(t + 1) * hidden];
+                if cfg.input_scaled {
+                    rows.extend(source.iter().map(|x| x * w));
                 } else {
-                    rows.chunks_mut(hidden).zip(assigned.iter()).for_each(fill);
+                    rows.extend_from_slice(source);
                 }
-                rows
-            })
-            .collect::<Vec<_>>();
+            }
+            rows
+        });
         let mut members = Vec::with_capacity(active.len());
         for (&e, rows) in active.iter().zip(&gathered) {
             let expert = &moe.experts[e];
@@ -14154,10 +14202,8 @@ impl RustDecoder {
             }
         }
         if batched {
-            out.par_chunks_mut(width)
-                .zip(pending.par_iter())
-                .for_each(|(dst, parts)| {
-                    for &(e, i, w) in parts {
+            crate::cpu_spin::chunks_mut(&mut out, width, |t, dst| {
+                    for &(e, i, w) in &pending[t] {
                         for (d, r) in dst.iter_mut().zip(&results[e][i * width..(i + 1) * width]) {
                             *d += w * r;
                         }
@@ -14898,6 +14944,8 @@ impl RustDecoder {
                 x = self.minimax3_layers(&x, &positions, tables, lengths, 0..cfg.layers)?;
             } else if cfg.qwen4.is_some() {
                 x = self.qwen4_layers(&x, ids, &positions, tables, lengths, key, value)?;
+            } else if cfg.nemochonk.is_some() {
+                x = self.nemo_layers(&x, &positions, tables, lengths, key, value)?;
             } else if cfg.hc.is_some() {
                 x = self.hc_layers(&x, &positions, tables, lengths, key, value)?;
             } else {
@@ -14915,8 +14963,8 @@ impl RustDecoder {
             if self.altup.is_some() {
                 x = self.altup_merge(&streams)?;
             }
-            // Qwen3.8-Flash-Next and Inkling 2 already apply their output norm (with final mix for Inkling 2)
-            if cfg.qwen4.is_none() && cfg.inkling2.is_none() {
+            // Qwen3.8-Flash-Next, Inkling 2 and NemoChonk already apply their output norm (with final mix for Inkling 2)
+            if cfg.qwen4.is_none() && cfg.inkling2.is_none() && cfg.nemochonk.is_none() {
                 self.norm(&mut x, &self.final_norm);
             }
             if let Some(capture) = &mut capture {
@@ -15038,6 +15086,8 @@ impl RustDecoder {
                     self.record_layer_tap_host(i, &x, rows);
                     continue;
                 }
+                let _attn_span = matches!(layer.attn, Attn::Std { .. } | Attn::Mla(_))
+                    .then(|| crate::cpu_profile::ops::span(crate::cpu_profile::ops::ATTENTION));
                 let mut branch = if let Attn::Xlstm(xl) = &layer.attn {
                     self.xlstm_forward(xl, &layer.out, i, &normed, tables, lengths)?
                 } else if let Attn::Rglru(rg) = &layer.attn {
@@ -15308,7 +15358,6 @@ impl RustDecoder {
                         && layer.chunk.is_none()
                         && layer.sinks.is_none()
                         && cfg.attention_softcap.is_none()
-                        && dk == dv
                         && dsa_rows.is_none()
                         && matches!(self.kv_kind, 1 | 2);
                     let attn = if tiled {
@@ -15321,6 +15370,7 @@ impl RustDecoder {
                         };
                         let value_cache = crate::cpu_attention::Cache {
                             data: &value[value_region.0..value_region.0 + self.kvl.value_words[crate::kv_geometry::KvPoolLayout::owner(cfg, kv_layer)]],
+                            dim: dv,
                             ..key_cache
                         };
                         let vis_owned = self.row_visible_lengths();
@@ -15406,6 +15456,7 @@ impl RustDecoder {
                         layer.out.forward(&attn)?
                     }
                 };
+                drop(_attn_span);
                 if let Some(parallel) = &layer.parallel {
                     for (b, m) in branch.iter_mut().zip(self.parallel_branch(parallel, i, &normed, tables, lengths)?) {
                         *b += m;

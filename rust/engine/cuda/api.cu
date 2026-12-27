@@ -2026,9 +2026,9 @@ int fllm_cuda_moe_marlin_linear_glu(FllmStream *st, const void *const *wtab_gate
                                            glu_mode, alpha, limit, act_dt);
 }
 int fllm_cuda_moe_route2(FllmStream *st, const float *logits, const float *bias, int32_t *ids, float *w, int rows, int experts, int k,
-                         int sigmoid, int normalize, float scale, float eps, int groups, int groups_used, int top2) {
+                         int sigmoid, int normalize, float scale, float eps, int groups, int groups_used) {
     PREP(st);
-    return fllm_moe_route2_launch(st->s, logits, bias, ids, w, rows, experts, k, sigmoid, normalize, scale, eps, groups, groups_used, top2);
+    return fllm_moe_route2_launch(st->s, logits, bias, ids, w, rows, experts, k, sigmoid, normalize, scale, eps, groups, groups_used);
 }
 int fllm_cuda_moe_align(FllmStream *st, const int32_t *ids, int32_t *sorted, int32_t *block_expert, int32_t *num_post, int pairs,
                         int expert_offset, int num_local, int block) {

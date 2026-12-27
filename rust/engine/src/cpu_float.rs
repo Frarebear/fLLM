@@ -1,7 +1,6 @@
 //! Four-row/two-token AVX2 FMA for F32, F16 and BF16 projections.
 //! Half weights stay packed; input rounding matches native vec_dot types.
 use half::{bf16, f16};
-use rayon::prelude::*;
 #[cfg(target_arch = "x86_64")]
 use std::borrow::Cow;
 
@@ -50,10 +49,7 @@ fn rounded_input(input: &[f32], kind: u32) -> Vec<f32> {
     if input.len() <= 16384 {
         round(&mut output, input);
     } else {
-        output
-            .par_chunks_mut(512)
-            .zip(input.par_chunks(512))
-            .for_each(|(out, src)| round(out, src));
+        crate::cpu_spin::chunks_mut(&mut output, 4096, |part, out| round(out, &input[part * 4096..][..out.len()]));
     }
     output
 }

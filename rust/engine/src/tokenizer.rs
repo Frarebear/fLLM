@@ -613,6 +613,11 @@ fn pre_patterns(pre_type: &str) -> Option<&'static [&'static str]> {
     const TEKKEN: [&str; 1] = [
         r"[^\r\n\p{L}\p{N}]?((?=[\p{L}])([^a-z]))*((?=[\p{L}])([^A-Z]))+|[^\r\n\p{L}\p{N}]?((?=[\p{L}])([^a-z]))+((?=[\p{L}])([^A-Z]))*|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+",
     ];
+    // llama.cpp LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3 (llama-vocab.cpp:644): tekken words, numbers
+    // split into right-aligned groups of three digits, the same trailing alternatives.
+    const TEKKEN_NUM3: [&str; 1] = [
+        r"[^\r\n\p{L}\p{N}]?((?=[\p{L}])([^a-z]))*((?=[\p{L}])([^A-Z]))+|[^\r\n\p{L}\p{N}]?((?=[\p{L}])([^a-z]))+((?=[\p{L}])([^A-Z]))*|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,2}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+    ];
     const EXAONE_MOE: [&str; 1] = [
         r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?(?:\p{L}\p{M}*(?: \p{L}\p{M}*)*)+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]?|\s*[\r\n]|\s+(?!\S)|\s+",
     ];
@@ -663,11 +668,12 @@ fn pre_patterns(pre_type: &str) -> Option<&'static [&'static str]> {
         "poro-chat" | "bloom" | "gpt3-finnish" => Some(&PORO),
         "viking" => Some(&VIKING),
         "tekken" => Some(&TEKKEN),
+        "tekken-num3" => Some(&TEKKEN_NUM3),
         "exaone-moe" => Some(&EXAONE_MOE),
         "chameleon" => Some(&CHAMELEON),
         "granite-embed-multi-97m" => Some(&GRANITE_EMB_MULTI),
         "tiny_aya" | "cohere2moe" => Some(&TINY_AYA),
-        "bailingmoe" | "bailingmoe2" | "llada-moe" => Some(&BAILINGMOE),
+        "bailingmoe" | "bailingmoe2" | "bailingmoe3" | "llada-moe" => Some(&BAILINGMOE),
         "seed-coder" => Some(&SEED_CODER),
         "ufakzeka" => Some(&UFAKZEKA),
         "laguna" => Some(&LAGUNA),
@@ -1318,7 +1324,7 @@ fn default_add_bos(model: Option<&str>, pre: Option<&str>, has_bos: bool) -> boo
             pre,
             Some(
                 "llama3" | "llama-v3" | "llama-bpe" | "falcon3" | "falcon-h1" | "pixtral" | "midm-2.0" | "lfm2" | "lfm3"
-                    | "jina-v5-nano" | "tekken" | "chameleon"
+                    | "jina-v5-nano" | "tekken" | "tekken-num3" | "chameleon"
             )
         );
     spm && has_bos

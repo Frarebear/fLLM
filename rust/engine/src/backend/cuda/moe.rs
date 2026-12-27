@@ -22,7 +22,6 @@ extern "C" {
         eps: f32,
         groups: c_int,
         groups_used: c_int,
-        top2: c_int,
     ) -> c_int;
     fn fllm_cuda_moe_align(
         st: *mut RawStream,
@@ -163,7 +162,6 @@ pub(super) fn route_ex(
             route.eps,
             to_c(route.groups, "groups")?,
             to_c(route.groups_used, "groups used")?,
-            c_int::from(route.group_top2),
         )
     })
 }

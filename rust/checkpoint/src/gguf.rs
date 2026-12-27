@@ -5,6 +5,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub enum Meta {
     U32(u32),
+    I32s(Vec<i32>),
     F32(f32),
     Bool(bool),
     Str(String),
@@ -63,6 +64,14 @@ fn write_meta(w: &mut impl Write, key: &str, v: &Meta) -> io::Result<()> {
         Meta::U32s(xs) => {
             w.write_all(&9u32.to_le_bytes())?;
             w.write_all(&4u32.to_le_bytes())?;
+            w.write_all(&(xs.len() as u64).to_le_bytes())?;
+            for x in xs {
+                w.write_all(&x.to_le_bytes())?;
+            }
+        }
+        Meta::I32s(xs) => {
+            w.write_all(&9u32.to_le_bytes())?;
+            w.write_all(&5u32.to_le_bytes())?;
             w.write_all(&(xs.len() as u64).to_le_bytes())?;
             for x in xs {
                 w.write_all(&x.to_le_bytes())?;

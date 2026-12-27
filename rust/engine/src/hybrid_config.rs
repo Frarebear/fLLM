@@ -75,6 +75,31 @@ fn bools(meta: &Map<String, Value>, arch: &str, name: &str, layers: usize) -> Re
 
 pub fn parse(meta: &Map<String, Value>, arch: &str, layers: usize) -> Result<HybridConfig, String> {
     let mut out = HybridConfig::default();
+    // Ling-3.2 GGUFs (`bailingmoe3`): the KDA layers are those whose head_count_kv entry is 0 (the latent
+    // attention layers have one KV head); there is no kda.layer_flags array.
+    if arch == "bailingmoe3" && out.kda.is_none() {
+        let kv_heads = value(meta, arch, "attention.head_count_kv").and_then(Value::as_array);
+        if let Some(kv_heads) = kv_heads {
+            if kv_heads.len() != layers {
+                return Err("bailingmoe3.attention.head_count_kv must have one entry per layer".into());
+            }
+            let flags: Vec<bool> = kv_heads.iter().map(|v| v.as_u64() == Some(0)).collect();
+            if flags.iter().any(|&f| f) {
+                let need = |name: &str| uint(meta, arch, name).filter(|&n| n > 0).ok_or_else(|| format!("missing {arch}.{name}"));
+                let kernel = need("ssm.conv_kernel")?;
+                if kernel < 2 {
+                    return Err("the KDA short convolution needs at least two taps".into());
+                }
+                out.kda = Some(KdaConfig {
+                    layers: flags,
+                    conv_kernel: kernel,
+                    heads: need("attention.head_count")?,
+                    head_dim: need("kda.head_dim")?,
+                    lower_bound: value(meta, arch, "kda.gate_lower_bound").and_then(Value::as_f64).map(|v| v as f32),
+                });
+            }
+        }
+    }
     if let Some(flags) = bools(meta, arch, "kda.layer_flags", layers)? {
         let need = |name: &str| uint(meta, arch, name).filter(|&n| n > 0).ok_or_else(|| format!("missing {arch}.{name}"));
         let kernel = need("ssm.conv_kernel")?;

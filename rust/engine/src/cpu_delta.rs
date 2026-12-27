@@ -249,7 +249,7 @@ type Vectors<'a> = (&'a [f32], &'a [f32], &'a [f32]);
 /// # Safety
 /// `s` points at the block's `hk x width` state, `o` at its first output column; no other thread
 /// touches these. `v` holds at least `width` values.
-unsafe fn step(
+pub(crate) unsafe fn step(
     s: *mut f32,
     dims: Dims,
     vectors: Vectors<'_>,

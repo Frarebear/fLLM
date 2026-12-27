@@ -10,7 +10,6 @@
 //! Q2_K, Q3_K and IQ4_XS (also Q8_K activations) follow the same panel structure.
 use crate::cpu_quantized::X;
 use crate::cpu_schedule::Rows;
-use rayon::prelude::*;
 use std::arch::x86_64::*;
 
 const Q2K: u32 = 10;
@@ -413,10 +412,34 @@ unsafe fn half_selector(pair: usize) -> __m256i {
     )
 }
 
-/// Batch-one Q4_K / Q6_K rows on plain AVX2, in the reference organisation: the sub-block scale
+/// What the rows of [`gemv_avx2`] need from one activation block besides its bytes. Q4_K, Q5_K: the group sums for the minimums.
+/// Q6_K: -32 times the sum of every 16 values (the offset the weights carry) as two vectors of eight 32-bit words.
+#[derive(Clone, Copy)]
+struct Side {
+    sums: __m128i,
+    bias: [__m256i; 2],
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn side<const KIND: u32>(xs: &[X]) -> Side {
+    if KIND != Q6K {
+        return Side { sums: group_sums16(xs), bias: [_mm256_setzero_si256(); 2] };
+    }
+    let pair = |g: usize| _mm_loadl_epi64(xs[g].init.as_ptr().cast());
+    let four = |g: usize| {
+        _mm256_set_m128i(_mm_unpacklo_epi64(pair(g + 2), pair(g + 3)), _mm_unpacklo_epi64(pair(g), pair(g + 1)))
+    };
+    Side { sums: _mm_setzero_si128(), bias: [four(0), four(4)] }
+}
+
+/// Batch-one Q4_K / Q5_K / Q6_K rows on plain AVX2, in the reference organisation: the sub-block scale
 /// multiplies each `maddubs` result directly (one `madd` per 32 values) and the per-block sum is
 /// converted to float once. That is fewer integer operations per weight byte than the panel
 /// kernels, which serve several tokens at once; with one token the latter are compute bound.
+///
+/// One row after the other: the weights are then one stream through memory, which the hardware prefetcher follows by itself. Four rows at
+/// a time were four short streams that needed their own prefetches and still waited.
 ///
 /// # Safety
 /// The CPU must support AVX2, FMA and F16C; `w` must hold `first + rows` complete rows of
@@ -431,209 +454,144 @@ pub(crate) unsafe fn gemv_avx2(
     nb: usize,
     out: &mut Rows<'_>,
 ) {
-    macro_rules! by_rows {
-        ($kind:literal) => {
-            match rows {
-                1 => gemv_body_avx2::<$kind, 1>(w, first, x, nb, out),
-                2 => gemv_body_avx2::<$kind, 2>(w, first, x, nb, out),
-                3 => gemv_body_avx2::<$kind, 3>(w, first, x, nb, out),
-                4 => gemv_body_avx2::<$kind, 4>(w, first, x, nb, out),
-                _ => unreachable!("panel has 1 to 4 rows"),
-            }
-        };
-    }
     match kind {
-        Q4K => by_rows!(12),
-        Q5K => by_rows!(13),
-        Q6K => by_rows!(14),
+        Q4K => gemv_rows_avx2::<12>(w, first, rows, x, nb, out),
+        Q5K => gemv_rows_avx2::<13>(w, first, rows, x, nb, out),
+        Q6K => gemv_rows_avx2::<14>(w, first, rows, x, nb, out),
         _ => unreachable!("only Q4_K, Q5_K and Q6_K have a batch-one AVX2 kernel"),
     }
 }
 
 #[inline]
 #[target_feature(enable = "avx2,fma,f16c")]
-unsafe fn gemv_body_avx2<const KIND: u32, const R: usize>(
+unsafe fn gemv_rows_avx2<const KIND: u32>(
     w: &[u8],
     first: usize,
+    rows: usize,
     x: &[X],
     nb: usize,
     out: &mut Rows<'_>,
 ) {
+    /// Blocks whose [`Side`] fits on the stack (16384 columns).
+    const NEAR: usize = 64;
     let blocks = nb / 8;
-    let width = block_bytes(KIND);
-    let stride = blocks * width;
-    let low4 = _mm256_set1_epi8(15);
-    let three = _mm256_set1_epi8(3);
-    let word_selectors: [__m256i; 8] = std::array::from_fn(|j| word_selector(j));
-    let half_selectors: [__m256i; 4] = std::array::from_fn(|j| half_selector(j));
-    let mut acc = [_mm256_setzero_ps(); R];
-    let mut acc_min = [_mm_setzero_ps(); R];
-    // The panels of a claim follow each other in memory and a row is only a few blocks long, so
-    // the hardware prefetcher never ramps up: request the following panels while this one runs.
-    let ahead = (first + R) * stride;
-    let ahead_end = ((first + R + PREFETCH_PANELS * R) * stride).min(w.len());
-    for at in (ahead..ahead_end).step_by(64) {
-        _mm_prefetch::<_MM_HINT_T0>(w.as_ptr().add(at).cast());
-    }
-    for blk in 0..blocks {
-        if blk + PREFETCH_BLOCKS < blocks {
-            for r in 0..R {
-                let at = (first + r) * stride + (blk + PREFETCH_BLOCKS) * width;
-                for line in (0..width).step_by(64) {
-                    _mm_prefetch::<_MM_HINT_T0>(w.as_ptr().add(at + line).cast());
-                }
-            }
+    let stride = blocks * block_bytes(KIND);
+    assert!(w.len() >= (first + rows) * stride && x.len() >= blocks * 8);
+    let mut near = [std::mem::MaybeUninit::<Side>::uninit(); NEAR];
+    let mut far = Vec::new();
+    let sides: &[Side] = if blocks <= NEAR {
+        for (slot, xs) in near.iter_mut().zip(x.as_chunks::<8>().0).take(blocks) {
+            slot.write(side::<KIND>(xs));
         }
-        let xs = &x[blk * 8..blk * 8 + 8];
-        let xd = xs[0].d;
-        // Q4_K: the group sums for the minimums. Q6_K: -32 times the sum of every 16 values (the
-        // offset the weights carry) as two vectors of eight 32-bit words.
-        let group_sums = if KIND == Q6K {
-            _mm_setzero_si128()
+        // SAFETY: the first `blocks` entries were written just now.
+        std::slice::from_raw_parts(near.as_ptr().cast(), blocks)
+    } else {
+        far.extend(x.as_chunks::<8>().0.iter().take(blocks).map(|xs| side::<KIND>(xs)));
+        &far
+    };
+    for (r, y) in out.row(0).iter_mut().take(rows).enumerate() {
+        *y = row_avx2::<KIND>(w.as_ptr().add((first + r) * stride), x, sides);
+    }
+}
+
+/// One row (`sides.len()` blocks from `row`) against one token.
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn row_avx2<const KIND: u32>(row: *const u8, x: &[X], sides: &[Side]) -> f32 {
+    let width = block_bytes(KIND);
+    let low4 = _mm256_set1_epi8(15);
+    let mut acc = _mm256_setzero_ps();
+    let mut acc_min = _mm_setzero_ps();
+    for (blk, side) in sides.iter().enumerate() {
+        let raw = row.add(blk * width);
+        let xs = x.as_ptr().add(blk * 8);
+        let xv = |g: usize| _mm256_load_si256((*xs.add(g)).q.as_ptr().cast());
+        let xd = _mm_set_ss((*xs).d);
+        let load = |at: usize| _mm256_loadu_si256(raw.add(at).cast());
+        let halves = |at: usize| _mm_cvtph_ps(_mm_loadl_epi64(raw.add(at).cast()));
+        // A pair of products is at most 2 * 63 * 127: no saturation. Every step is written out: the shift counts and selectors are
+        // constants then, and the sums stay in registers.
+        let sum;
+        let scale;
+        if KIND == Q6K {
+            // d stands in the last two bytes of the block: the fourth half of the eight bytes that end there
+            let tail = halves(202);
+            scale = _mm_mul_ss(_mm_shuffle_ps::<0xff>(tail, tail), xd);
+            let bits = _mm256_set1_epi8(0x30);
+            let scales = _mm_loadu_si128(raw.add(192).cast());
+            let offset = _mm256_add_epi32(
+                _mm256_mullo_epi32(_mm256_cvtepi8_epi32(scales), side.bias[0]),
+                _mm256_mullo_epi32(_mm256_cvtepi8_epi32(_mm_unpackhi_epi64(scales, scales)), side.bias[1]),
+            );
+            let wide = _mm256_cvtepi8_epi16(scales);
+            let half_block = |n: usize, scales: __m256i| {
+                let (ql0, ql1, qh) = (load(n * 64), load(n * 64 + 32), load(128 + n * 32));
+                let part = |g: usize, q: __m256i, h: __m256i| {
+                    let q = _mm256_or_si256(_mm256_and_si256(q, low4), _mm256_and_si256(h, bits));
+                    _mm256_madd_epi16(_mm256_shuffle_epi8(scales, half_selector(g)), _mm256_maddubs_epi16(q, xv(4 * n + g)))
+                };
+                _mm256_add_epi32(
+                    _mm256_add_epi32(part(0, ql0, _mm256_slli_epi16::<4>(qh)), part(1, ql1, _mm256_slli_epi16::<2>(qh))),
+                    _mm256_add_epi32(
+                        part(2, _mm256_srli_epi16::<4>(ql0), qh),
+                        part(3, _mm256_srli_epi16::<4>(ql1), _mm256_srli_epi16::<2>(qh)),
+                    ),
+                )
+            };
+            let low = half_block(0, _mm256_permute4x64_epi64::<0x44>(wide));
+            let high = half_block(1, _mm256_permute4x64_epi64::<0xee>(wide));
+            sum = _mm256_add_epi32(offset, _mm256_add_epi32(low, high));
         } else {
-            group_sums16(xs)
-        };
-        let (bias_lo, bias_hi) = if KIND == Q6K {
-            (
-                _mm256_setr_epi32(
-                    xs[0].init[0],
-                    xs[0].init[1],
-                    xs[1].init[0],
-                    xs[1].init[1],
-                    xs[2].init[0],
-                    xs[2].init[1],
-                    xs[3].init[0],
-                    xs[3].init[1],
-                ),
-                _mm256_setr_epi32(
-                    xs[4].init[0],
-                    xs[4].init[1],
-                    xs[5].init[0],
-                    xs[5].init[1],
-                    xs[6].init[0],
-                    xs[6].init[1],
-                    xs[7].init[0],
-                    xs[7].init[1],
-                ),
-            )
-        } else {
-            (_mm256_setzero_si256(), _mm256_setzero_si256())
-        };
-        for r in 0..R {
-            let start = (first + r) * stride + blk * width;
-            let raw = &w[start..start + width];
-            let mut sumi = _mm256_setzero_si256();
-            if KIND == Q6K {
-                let d = half(raw, 208);
-                let scales_lo = _mm256_cvtepi8_epi32(_mm_loadl_epi64(raw.as_ptr().add(192).cast()));
-                let scales_hi = _mm256_cvtepi8_epi32(_mm_loadl_epi64(raw.as_ptr().add(200).cast()));
-                sumi = _mm256_add_epi32(
-                    _mm256_mullo_epi32(scales_lo, bias_lo),
-                    _mm256_mullo_epi32(scales_hi, bias_hi),
+            let scales_and_mins = unpack_scales(std::slice::from_raw_parts(raw, 16));
+            let scales = _mm256_broadcastsi128_si256(_mm_cvtepu8_epi16(_mm_cvtsi64_si128(scales_and_mins.0 as i64)));
+            let part = |g: usize, q: __m256i| {
+                _mm256_madd_epi16(_mm256_shuffle_epi8(scales, word_selector(g)), _mm256_maddubs_epi16(q, xv(g)))
+            };
+            let low = |packed: __m256i| _mm256_and_si256(packed, low4);
+            let high = |packed: __m256i| _mm256_and_si256(_mm256_srli_epi16::<4>(packed), low4);
+            let (a, b, c, d);
+            if KIND == Q5K {
+                // the fifth bits of the values of group g sit in bit g of the 32 bytes at 16
+                let fifth = load(16);
+                let bit = _mm256_set1_epi8(0x10);
+                let with = |q: __m256i, moved: __m256i| _mm256_or_si256(q, _mm256_and_si256(moved, bit));
+                let packed = [load(48), load(80), load(112), load(144)];
+                a = _mm256_add_epi32(
+                    part(0, with(low(packed[0]), _mm256_slli_epi16::<4>(fifth))),
+                    part(1, with(high(packed[0]), _mm256_slli_epi16::<3>(fifth))),
                 );
-                for n in 0..2usize {
-                    let ql0 = _mm256_loadu_si256(raw.as_ptr().add(n * 64).cast());
-                    let ql1 = _mm256_loadu_si256(raw.as_ptr().add(n * 64 + 32).cast());
-                    let qh = _mm256_loadu_si256(raw.as_ptr().add(128 + n * 32).cast());
-                    let high = |shifted: __m256i| {
-                        _mm256_slli_epi16::<4>(_mm256_and_si256(shifted, three))
-                    };
-                    let q = [
-                        _mm256_or_si256(_mm256_and_si256(ql0, low4), high(qh)),
-                        _mm256_or_si256(
-                            _mm256_and_si256(ql1, low4),
-                            high(_mm256_srli_epi16::<2>(qh)),
-                        ),
-                        _mm256_or_si256(
-                            _mm256_and_si256(_mm256_srli_epi16::<4>(ql0), low4),
-                            high(_mm256_srli_epi16::<4>(qh)),
-                        ),
-                        _mm256_or_si256(
-                            _mm256_and_si256(_mm256_srli_epi16::<4>(ql1), low4),
-                            high(_mm256_srli_epi16::<6>(qh)),
-                        ),
-                    ];
-                    let scales = _mm256_broadcastsi128_si256(_mm_cvtepi8_epi16(_mm_loadl_epi64(
-                        raw.as_ptr().add(192 + n * 8).cast(),
-                    )));
-                    let mut part = [_mm256_setzero_si256(); 4];
-                    for g in 0..4 {
-                        let xv = _mm256_load_si256(xs[4 * n + g].q.as_ptr().cast());
-                        part[g] = _mm256_madd_epi16(
-                            _mm256_shuffle_epi8(scales, half_selectors[g]),
-                            _mm256_maddubs_epi16(q[g], xv),
-                        );
-                    }
-                    sumi = _mm256_add_epi32(
-                        sumi,
-                        _mm256_add_epi32(
-                            _mm256_add_epi32(part[0], part[1]),
-                            _mm256_add_epi32(part[2], part[3]),
-                        ),
-                    );
-                }
-                acc[r] = _mm256_fmadd_ps(
-                    _mm256_cvtepi32_ps(sumi),
-                    _mm256_set1_ps(d * xd),
-                    acc[r],
+                b = _mm256_add_epi32(
+                    part(2, with(low(packed[1]), _mm256_slli_epi16::<2>(fifth))),
+                    part(3, with(high(packed[1]), _mm256_slli_epi16::<1>(fifth))),
+                );
+                c = _mm256_add_epi32(
+                    part(4, with(low(packed[2]), fifth)),
+                    part(5, with(high(packed[2]), _mm256_srli_epi16::<1>(fifth))),
+                );
+                d = _mm256_add_epi32(
+                    part(6, with(low(packed[3]), _mm256_srli_epi16::<2>(fifth))),
+                    part(7, with(high(packed[3]), _mm256_srli_epi16::<3>(fifth))),
                 );
             } else {
-                let d = half(raw, 0);
-                let dmin = half(raw, 2);
-                let (scales, mins_word) = unpack_scales(raw);
-                let scales = _mm256_broadcastsi128_si256(_mm_cvtepu8_epi16(_mm_cvtsi64_si128(
-                    scales as i64,
-                )));
-                // Q5_K: the fifth bits of value l of pair p sit in bit 2p (first 32 values) and 2p + 1 (next 32) of qh[l]
-                let qh = if KIND == Q5K { _mm256_loadu_si256(raw.as_ptr().add(16).cast()) } else { _mm256_setzero_si256() };
-                let one = _mm256_set1_epi8(1);
-                let qs_at = if KIND == Q5K { 48 } else { 16 };
-                for pair in 0..4usize {
-                    let packed = _mm256_loadu_si256(raw.as_ptr().add(qs_at + pair * 32).cast());
-                    let mut lo = _mm256_and_si256(packed, low4);
-                    let mut hi = _mm256_and_si256(_mm256_srli_epi16::<4>(packed), low4);
-                    if KIND == Q5K {
-                        // the shift count is a run-time value here: _mm256_srl_epi16 with a count register (bits of the
-                        // neighbouring byte that move in are masked off)
-                        let count_lo = _mm_cvtsi32_si128(2 * pair as i32);
-                        let count_hi = _mm_cvtsi32_si128(2 * pair as i32 + 1);
-                        let bit_lo = _mm256_and_si256(_mm256_srl_epi16(qh, count_lo), one);
-                        let bit_hi = _mm256_and_si256(_mm256_srl_epi16(qh, count_hi), one);
-                        lo = _mm256_or_si256(lo, _mm256_slli_epi16::<4>(bit_lo));
-                        hi = _mm256_or_si256(hi, _mm256_slli_epi16::<4>(bit_hi));
-                    }
-                    let x_lo = _mm256_load_si256(xs[2 * pair].q.as_ptr().cast());
-                    let x_hi = _mm256_load_si256(xs[2 * pair + 1].q.as_ptr().cast());
-                    // 4- or 5-bit weights: a pair of products is at most 2 * 31 * 127, no saturation.
-                    let p_lo = _mm256_madd_epi16(
-                        _mm256_shuffle_epi8(scales, word_selectors[2 * pair]),
-                        _mm256_maddubs_epi16(lo, x_lo),
-                    );
-                    let p_hi = _mm256_madd_epi16(
-                        _mm256_shuffle_epi8(scales, word_selectors[2 * pair + 1]),
-                        _mm256_maddubs_epi16(hi, x_hi),
-                    );
-                    sumi = _mm256_add_epi32(sumi, _mm256_add_epi32(p_lo, p_hi));
-                }
-                acc[r] = _mm256_fmadd_ps(
-                    _mm256_cvtepi32_ps(sumi),
-                    _mm256_set1_ps(d * xd),
-                    acc[r],
-                );
-                let mins = _mm_cvtepu8_epi16(_mm_cvtsi64_si128(mins_word as i64));
-                acc_min[r] = _mm_fmadd_ps(
-                    _mm_cvtepi32_ps(_mm_madd_epi16(mins, group_sums)),
-                    _mm_set1_ps(dmin * xd),
-                    acc_min[r],
-                );
+                let packed = [load(16), load(48), load(80), load(112)];
+                a = _mm256_add_epi32(part(0, low(packed[0])), part(1, high(packed[0])));
+                b = _mm256_add_epi32(part(2, low(packed[1])), part(3, high(packed[1])));
+                c = _mm256_add_epi32(part(4, low(packed[2])), part(5, high(packed[2])));
+                d = _mm256_add_epi32(part(6, low(packed[3])), part(7, high(packed[3])));
             }
+            sum = _mm256_add_epi32(_mm256_add_epi32(a, b), _mm256_add_epi32(c, d));
+            // d and dmin are the first two halves of the block
+            let both = halves(0);
+            scale = _mm_mul_ss(both, xd);
+            let mins = _mm_cvtepu8_epi16(_mm_cvtsi64_si128(scales_and_mins.1 as i64));
+            let scale_min = _mm_mul_ss(_mm_movehdup_ps(both), xd);
+            acc_min = _mm_fmadd_ps(_mm_cvtepi32_ps(_mm_madd_epi16(mins, side.sums)), _mm_broadcastss_ps(scale_min), acc_min);
         }
+        acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(sum), _mm256_broadcastss_ps(scale), acc);
     }
-    for (r, y) in out.row(0).iter_mut().take(R).enumerate() {
-        let min = _mm_add_ps(acc_min[r], _mm_movehl_ps(acc_min[r], acc_min[r]));
-        let min = _mm_cvtss_f32(_mm_add_ss(min, _mm_shuffle_ps(min, min, 0x55)));
-        *y = hsum(acc[r]) - min;
-    }
+    let min = _mm_add_ps(acc_min, _mm_movehl_ps(acc_min, acc_min));
+    let min = _mm_cvtss_f32(_mm_add_ss(min, _mm_shuffle_ps(min, min, 0x55)));
+    hsum(acc) - min
 }
 
 /// Unsigned-by-signed 8-bit dot on 512-bit vectors (AVX-512 VNNI).
@@ -1596,7 +1554,7 @@ pub(crate) fn token_sums(kind: u32, x: &[X]) -> Vec<KSums> {
         }
     };
     if sums.len() >= 512 {
-        sums.par_iter_mut().enumerate().for_each(fill);
+        crate::cpu_spin::chunks_mut(&mut sums, 64, |part, out| out.iter_mut().enumerate().for_each(|(i, o)| fill((part * 64 + i, o))));
     } else {
         sums.iter_mut().enumerate().for_each(fill);
     }
@@ -2631,10 +2589,6 @@ exact_stream_kernel!(
 /// Blocks ahead of the one being computed that the streaming kernels request from memory.
 const PREFETCH_BLOCKS: usize = 4;
 
-
-/// Panels ahead of the current one that the batch-one AVX2 kernel requests from memory.
-const PREFETCH_PANELS: usize = 2;
-
 /// Blocks decoded at a time by the eight-row kernel (a row of eight rows x four blocks, 12 KB).
 pub(crate) const R8_BLOCKS: usize = 4;
 
@@ -2875,7 +2829,7 @@ fn copy_quants(x: &[X]) -> Vec<u8> {
         }
     };
     if x.len() >= 512 {
-        q.par_chunks_mut(32).zip(x.par_iter()).for_each(copy);
+        crate::cpu_spin::chunks_mut(&mut q, 64 * 32, |part, out| out.chunks_mut(32).zip(&x[part * 64..]).for_each(copy));
     } else {
         q.chunks_mut(32).zip(x.iter()).for_each(copy);
     }
@@ -2895,7 +2849,7 @@ pub(crate) fn pack_acts(x: &[X], sums: &[KSums], nb: usize) -> Acts {
         }
     };
     if sums.len() >= 512 {
-        flat.par_chunks_mut(16).zip(sums.par_iter()).for_each(convert);
+        crate::cpu_spin::chunks_mut(&mut flat, 64 * 16, |part, out| out.chunks_mut(16).zip(&sums[part * 64..]).for_each(convert));
     } else {
         flat.chunks_mut(16).zip(sums.iter()).for_each(convert);
     }

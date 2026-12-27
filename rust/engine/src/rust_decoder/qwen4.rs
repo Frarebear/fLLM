@@ -924,6 +924,7 @@ impl RustDecoder {
             row_deepstack: std::sync::Mutex::new(None),
             row_visible_lengths: std::sync::Mutex::new(None),
             v4: None,
+            nemo: None,
             inkling: None,
             inkling2: None,
             output_res: None,

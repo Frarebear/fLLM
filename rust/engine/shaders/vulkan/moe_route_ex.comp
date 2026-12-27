@@ -1,9 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : enable
-// FLLM-SHADER: moe_route_ex | bindings: logits,bias,ids,weights | push: rows,experts,k,sigmoid,normalize_w,scale,eps,groups,groups_used,group_top2,has_bias | grid: [rows, 1, 1]
+// FLLM-SHADER: moe_route_ex | bindings: logits,bias,ids,weights | push: rows,experts,k,sigmoid,normalize_w,scale,eps,groups,groups_used,has_bias | grid: [rows, 1, 1]
 // Stream::moe_route_ex: general mixture-of-experts routing, one workgroup (64 lanes) per row, experts <= 1024, k <= 32. Scores = softmax or sigmoid of the logits;
 // selection values = score + bias (DeepSeek-V3 correction bias); with groups > 1 the experts of the groups outside the best `groups_used` groups (ranked by
-// their best, or with `group_top2` the sum of their two best selection values; ties to the lower group) are masked; the k experts of the largest selection
+// their two best selection values summed, as in llama.cpp's `build_moe_ffn`; ties to the lower group) are masked; the k experts of the largest selection
 // value (ties to the lower index) are taken in order; their weights are the scores, divided by their sum + eps when `normalize`, times `scale`. The rules
 // of `route_reference` (backend/moe.rs); the scores are f32 here.
 #define WG 64
@@ -24,7 +24,6 @@ layout(push_constant) uniform P {
     float eps;
     uint groups;
     uint groups_used;
-    uint group_top2;
     uint has_bias;
 } p;
 
@@ -92,7 +91,7 @@ void main() {
                     b2 = v;
                 }
             }
-            gval[lane] = (p.group_top2 != 0u && per >= 2u) ? b1 + b2 : b1;
+            gval[lane] = per >= 2u ? b1 + b2 : b1;
         }
         barrier();
         bool drop = false;

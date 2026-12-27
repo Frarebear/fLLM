@@ -18,9 +18,8 @@
 //!
 //! The recurrence is evaluated token by token. The chunked form of the kernels is an exact reformulation of it (the reference
 //! generator checks the two against each other), and on the CPU the sequential form costs about `4 * k_dim * v_dim` flops per
-//! head and token, small next to the projections of the layer.
+//! head and token, small next to the projections of the layer as long as the heads run in parallel.
 #![allow(clippy::needless_range_loop)]
-use rayon::prelude::*;
 
 /// Static shape and weights of a KDA layer.
 pub(crate) struct Layer<'a> {
@@ -48,115 +47,229 @@ impl Layer<'_> {
     }
 }
 
-fn silu(x: f32) -> f32 {
-    x / (1.0 + (-x).exp())
+/// Output pointer the head tasks write to at disjoint offsets.
+#[derive(Clone, Copy)]
+pub(crate) struct Shared(pub(crate) *mut f32);
+// SAFETY: every task writes only the state, history and output lanes of its own head.
+unsafe impl Send for Shared {}
+unsafe impl Sync for Shared {}
+impl Shared {
+    /// # Safety
+    /// `at + len` is in range and no other task uses these values.
+    #[allow(clippy::mut_from_ref)]
+    pub(crate) unsafe fn slice(&self, at: usize, len: usize) -> &mut [f32] {
+        std::slice::from_raw_parts_mut(self.0.add(at), len)
+    }
 }
 
-fn sigmoid(x: f32) -> f32 {
-    1.0 / (1.0 + (-x).exp())
+/// One projection of the q, k, v group: value `c` of token `t` is `data[t * stride + offset + c]`.
+#[derive(Clone, Copy)]
+pub(crate) struct Part<'a> {
+    pub data: &'a [f32],
+    pub stride: usize,
+    pub offset: usize,
 }
 
-/// Causal depthwise convolution with SiLU over `n` tokens; `history` (`conv_dim x (kernel - 1)`, oldest first) is updated.
-fn convolve(l: &Layer<'_>, history: &mut [f32], qkv: &[f32], n: usize) -> Vec<f32> {
-    let (dim, ksz) = (l.conv_dim(), l.conv_kernel);
-    assert!(ksz >= 2, "the KDA convolution needs a kernel of at least two taps");
+/// Tokens a head takes through all of its steps before it goes on: the intermediate rows stay in the second-level cache.
+pub(crate) const TOKENS: usize = 64;
+
+/// Causal depthwise convolution with SiLU over `n` tokens for some channels, which are the columns `column..` of `input`. `weights` is
+/// `width x kernel`. `history` holds the last `kernel - 1` inputs per channel, oldest first, and is updated. `out` is
+/// `n x width`, `taps` scratch.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn convolve(weights: &[f32], ksz: usize, history: &mut [f32], input: Part<'_>, column: usize, n: usize, out: &mut [f32], taps: &mut Vec<f32>) {
     let hist = ksz - 1;
-    let mut mixed = vec![0.0f32; n * dim];
-    let channel = |c: usize, column: &mut [f32], past: &mut [f32]| {
-        let w = &l.conv[c * ksz..(c + 1) * ksz];
-        // inputs of the channel: history followed by the new tokens
-        let input = |i: usize| if i < hist { past[i] } else { qkv[(i - hist) * dim + c] };
-        for t in 0..n {
-            let mut acc = 0.0f32;
-            for (k, wk) in w.iter().enumerate() {
-                acc += wk * input(t + k);
-            }
-            column[t] = silu(acc);
-        }
-        let fresh: Vec<f32> = (0..hist).map(|k| input(n + k)).collect();
-        past.copy_from_slice(&fresh);
-    };
-    // channels are independent: compute columns in parallel, then transpose into rows
-    let mut columns = vec![0.0f32; dim * n];
-    columns
-        .par_chunks_mut(n.max(1))
-        .zip(history.par_chunks_mut(hist))
-        .enumerate()
-        .for_each(|(c, (column, past))| channel(c, column, past));
-    for c in 0..dim {
-        for t in 0..n {
-            mixed[t * dim + c] = columns[c * n + t];
+    let width = history.len() / hist;
+    assert_eq!(weights.len(), width * ksz);
+    // weights and the past, turned to `[tap][channel]` so that a tap is one pass over a row
+    taps.resize((ksz + hist) * width, 0.0);
+    let (turned, past) = taps.split_at_mut(ksz * width);
+    for (c, w) in weights.chunks_exact(ksz).enumerate() {
+        for (k, &w) in w.iter().enumerate() {
+            turned[k * width + c] = w;
         }
     }
-    mixed
+    for (c, h) in history.chunks_exact(hist).enumerate() {
+        for (k, &h) in h.iter().enumerate() {
+            past[k * width + c] = h;
+        }
+    }
+    let row_of = |t: usize| &input.data[t * input.stride + input.offset + column..][..width];
+    // input `i` of the channels: the past followed by the new tokens
+    let at = |i: usize| if i < hist { &past[i * width..(i + 1) * width] } else { row_of(i - hist) };
+    for (t, row) in out.chunks_exact_mut(width).enumerate().take(n) {
+        row.fill(0.0);
+        for (k, w) in turned.chunks_exact(width).enumerate() {
+            for ((y, &w), &x) in row.iter_mut().zip(w).zip(at(t + k)) {
+                *y += w * x;
+            }
+        }
+        silu(row);
+    }
+    for (c, h) in history.chunks_exact_mut(hist).enumerate() {
+        for (k, h) in h.iter_mut().enumerate() {
+            *h = at(n + k)[c];
+        }
+    }
 }
 
-/// `q`, `k`, `v`, log decay and write strength of a run.
-type Recurrent<'a> = (&'a [f32], &'a [f32], &'a [f32], &'a [f32], &'a [f32]);
+/// `x * sigmoid(x)` for every value.
+pub(crate) fn silu(row: &mut [f32]) {
+    let mut gate = [0.0f32; 64];
+    for part in row.chunks_mut(64) {
+        let gate = &mut gate[..part.len()];
+        gate.copy_from_slice(part);
+        crate::cpu_elementwise::sigmoid(gate);
+        for (x, g) in part.iter_mut().zip(gate) {
+            *x *= *g;
+        }
+    }
+}
 
-/// The recurrence on already convolved inputs. `q`, `k` are `n x (heads * k_dim)` and `v` is `n x (heads * v_dim)` (all before the
-/// L2 normalisation, taken from the same rows as the convolution output), `g` the log decay `n x (heads * k_dim)`, `beta` the write
-/// strength `n x heads`. `state` (`heads x k_dim x v_dim`) is updated in place; the pre-norm head outputs go to `out`.
-pub(crate) fn recurrence(
-    (heads, k_dim, v_dim): (usize, usize, usize),
-    (q, k, v, g, beta): Recurrent<'_>,
-    state: &mut [f32],
+/// One token of one head: the state `s` (`k_dim x v_dim`) decays per key channel, takes the delta-rule update and is read out.
+/// `k` and `q` are the normalised key and query, `decay` the factors `exp(g)`.
+fn token(s: &mut [f32], (k, q, decay): (&[f32], &[f32], &[f32]), v: &[f32], strength: f32, out: &mut [f32]) {
+    let (k_dim, v_dim) = (k.len(), v.len());
+    assert!(s.len() == k_dim * v_dim && q.len() == k_dim && decay.len() == k_dim && out.len() == v_dim);
+    #[cfg(target_arch = "x86_64")]
+    if v_dim.is_multiple_of(32) && crate::cpu_kernels::isa() != "scalar" {
+        // SAFETY: `isa()` confirmed AVX2 and FMA, the lengths were checked above.
+        unsafe { token_avx2(s, (k, q, decay), v, strength, out) };
+        return;
+    }
+    out.fill(0.0);
+    for ((row, &k), &decay) in s.chunks_exact_mut(v_dim).zip(k).zip(decay) {
+        for (m, x) in out.iter_mut().zip(row) {
+            *x *= decay;
+            *m += *x * k;
+        }
+    }
+    let delta: Vec<f32> = v.iter().zip(out.iter()).map(|(v, m)| (v - m) * strength).collect();
+    out.fill(0.0);
+    for ((row, &k), &q) in s.chunks_exact_mut(v_dim).zip(k).zip(q) {
+        for ((x, d), r) in row.iter_mut().zip(&delta).zip(out.iter_mut()) {
+            *x += k * d;
+            *r += *x * q;
+        }
+    }
+}
+
+/// [`token`] for 32 columns at a time: the sums stay in registers and the second pass finds the block in the first-level cache.
+///
+/// # Safety
+/// AVX2 and FMA; the lengths fit together as [`token`] checks and `v.len()` is a multiple of 32.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn token_avx2(s: &mut [f32], (k, q, decay): (&[f32], &[f32], &[f32]), v: &[f32], strength: f32, out: &mut [f32]) {
+    use std::arch::x86_64::*;
+    let v_dim = v.len();
+    let strength = _mm256_set1_ps(strength);
+    for c in (0..v_dim).step_by(32) {
+        let base = s.as_mut_ptr().add(c);
+        let mut sum = [_mm256_setzero_ps(); 4];
+        for (i, (&k, &decay)) in k.iter().zip(decay).enumerate() {
+            let (k, decay, row) = (_mm256_set1_ps(k), _mm256_set1_ps(decay), base.add(i * v_dim));
+            for (j, m) in sum.iter_mut().enumerate() {
+                let x = _mm256_mul_ps(_mm256_loadu_ps(row.add(8 * j)), decay);
+                _mm256_storeu_ps(row.add(8 * j), x);
+                *m = _mm256_fmadd_ps(x, k, *m);
+            }
+        }
+        let delta: [__m256; 4] = std::array::from_fn(|j| _mm256_mul_ps(_mm256_sub_ps(_mm256_loadu_ps(v.as_ptr().add(c + 8 * j)), sum[j]), strength));
+        let mut sum = [_mm256_setzero_ps(); 4];
+        for (i, (&k, &q)) in k.iter().zip(q).enumerate() {
+            let (k, q, row) = (_mm256_set1_ps(k), _mm256_set1_ps(q), base.add(i * v_dim));
+            for (j, r) in sum.iter_mut().enumerate() {
+                let x = _mm256_fmadd_ps(k, delta[j], _mm256_loadu_ps(row.add(8 * j)));
+                _mm256_storeu_ps(row.add(8 * j), x);
+                *r = _mm256_fmadd_ps(x, q, *r);
+            }
+        }
+        for (j, r) in sum.into_iter().enumerate() {
+            _mm256_storeu_ps(out.as_mut_ptr().add(c + 8 * j), r);
+        }
+    }
+}
+
+/// `x * scale / sqrt(sum x^2 + 1e-6)`
+pub(crate) fn normalise(x: &mut [f32], scale: f32) {
+    let factor = (x.iter().map(|a| a * a).sum::<f32>() + 1e-6).sqrt().recip() * scale;
+    x.iter_mut().for_each(|x| *x *= factor);
+}
+
+/// Runs `n` consecutive tokens. `qkv` are the q, k and v projections, `forget` is `n x (heads * k_dim)`
+/// (the forget-gate projection before `dt_bias`), `beta` `n x heads` (before the sigmoid), `out_gate` `n x (heads * v_dim)`
+/// (the output-gate projection). `out` (`n x (heads * v_dim)`) receives the normalised, gated head outputs. `history` is
+/// `conv_dim x (kernel - 1)`, oldest first, `rec` the state `heads x k_dim x v_dim`; both are updated.
+///
+/// One task per head does everything from the convolution to the gated output, so a token costs one dispatch per layer. A token gets the
+/// same bits however the tokens are split into runs.
+pub(crate) fn run_parts(
+    l: &Layer<'_>,
+    history: &mut [f32],
+    rec: &mut [f32],
+    (qkv, forget, beta, out_gate): ([Part<'_>; 3], &[f32], &[f32], &[f32]),
     out: &mut [f32],
     n: usize,
 ) {
-    let scale = (k_dim as f32).powf(-0.5);
-    let unit = |x: &[f32]| (x.iter().map(|a| a * a).sum::<f32>() + 1e-6).sqrt().recip();
-    let heads_out: Vec<Vec<f32>> = state
-        .par_chunks_mut(k_dim * v_dim)
-        .enumerate()
-        .map(|(h, s)| {
-            let mut o = vec![0.0f32; n * v_dim];
-            let mut qn = vec![0.0f32; k_dim];
-            let mut kn = vec![0.0f32; k_dim];
-            let mut memory = vec![0.0f32; v_dim];
-            for t in 0..n {
-                let qrow = &q[t * heads * k_dim + h * k_dim..][..k_dim];
-                let krow = &k[t * heads * k_dim + h * k_dim..][..k_dim];
-                let (nq, nk) = (unit(qrow) * scale, unit(krow));
-                for i in 0..k_dim {
-                    qn[i] = qrow[i] * nq;
-                    kn[i] = krow[i] * nk;
-                }
-                let gate = &g[t * heads * k_dim + h * k_dim..][..k_dim];
-                let value = &v[t * heads * v_dim + h * v_dim..][..v_dim];
-                let strength = beta[t * heads + h];
-                memory.fill(0.0);
-                for i in 0..k_dim {
-                    let decay = gate[i].exp();
-                    let row = &mut s[i * v_dim..(i + 1) * v_dim];
-                    for (m, x) in memory.iter_mut().zip(row.iter_mut()) {
-                        *x *= decay;
-                        *m += *x * kn[i];
+    let (heads, hk, hv) = (l.heads, l.k_dim, l.v_dim);
+    let (key_dim, value_dim) = (heads * hk, heads * hv);
+    assert!(l.conv_kernel >= 2, "the KDA convolution needs a kernel of at least two taps");
+    let hist = l.conv_kernel - 1;
+    assert_eq!(history.len(), l.conv_dim() * hist);
+    assert_eq!(rec.len(), key_dim * hv);
+    assert!(out.len() >= n * value_dim && forget.len() >= n * key_dim && beta.len() >= n * heads && out_gate.len() >= n * value_dim);
+    let (past, state, sink) = (Shared(history.as_mut_ptr()), Shared(rec.as_mut_ptr()), Shared(out.as_mut_ptr()));
+    let query_scale = (hk as f32).powf(-0.5);
+    crate::cpu_spin::for_each(heads, |h| {
+        let mut taps = Vec::new();
+        let block = n.min(TOKENS);
+        let (mut q, mut k, mut v) = (vec![0.0f32; block * hk], vec![0.0f32; block * hk], vec![0.0f32; block * hv]);
+        let (mut decay, mut gate) = (vec![0.0f32; hk], vec![0.0f32; hv]);
+        // SAFETY: the state of head `h` belongs to this task.
+        let s = unsafe { state.slice(h * hk * hv, hk * hv) };
+        for from in (0..n).step_by(TOKENS) {
+            let count = (n - from).min(TOKENS);
+            for (part, (rows, width, first)) in qkv.iter().zip([(&mut q, hk, 0), (&mut k, hk, key_dim), (&mut v, hv, 2 * key_dim)]) {
+                let part = Part { offset: part.offset + from * part.stride, ..*part };
+                // SAFETY: the history of the channels of head `h` belongs to this task.
+                let past = unsafe { past.slice((first + h * width) * hist, width * hist) };
+                let weights = &l.conv[(first + h * width) * l.conv_kernel..][..width * l.conv_kernel];
+                convolve(weights, l.conv_kernel, past, part, h * width, count, rows, &mut taps);
+            }
+            for t in 0..count {
+                let at = from + t;
+                let (q, k) = (&mut q[t * hk..(t + 1) * hk], &mut k[t * hk..(t + 1) * hk]);
+                normalise(q, query_scale);
+                normalise(k, 1.0);
+                // log decay g <= 0, then exp(g)
+                let raw = forget[at * key_dim + h * hk..][..hk].iter().zip(&l.dt_bias[h * hk..]).map(|(f, b)| f + b);
+                match l.lower_bound {
+                    Some(bound) => {
+                        decay.iter_mut().zip(raw).for_each(|(d, raw)| *d = l.rate[h] * raw);
+                        crate::cpu_elementwise::sigmoid(&mut decay);
+                        decay.iter_mut().for_each(|d| *d *= bound);
                     }
+                    None => decay.iter_mut().zip(raw).for_each(|(d, raw)| *d = -l.rate[h] * if raw > 20.0 { raw } else { raw.exp().ln_1p() }),
                 }
-                let delta: Vec<f32> = value.iter().zip(&memory).map(|(v, m)| (v - m) * strength).collect();
-                let result = &mut o[t * v_dim..(t + 1) * v_dim];
-                for i in 0..k_dim {
-                    let row = &mut s[i * v_dim..(i + 1) * v_dim];
-                    for ((x, d), r) in row.iter_mut().zip(&delta).zip(result.iter_mut()) {
-                        *x += kn[i] * d;
-                        *r += *x * qn[i];
-                    }
+                crate::cpu_elementwise::exp_shifted(&mut decay, 0.0);
+                let strength = 1.0 / (1.0 + (-beta[at * heads + h]).exp());
+                // SAFETY: these output lanes belong to head `h`.
+                let o = unsafe { sink.slice(at * value_dim + h * hv, hv) };
+                token(s, (k, q, &decay), &v[t * hv..(t + 1) * hv], strength, o);
+                // rms_norm(o) * weight * sigmoid(gate)
+                let inv = (o.iter().map(|x| x * x).sum::<f32>() / hv as f32 + l.eps).sqrt().recip();
+                gate.copy_from_slice(&out_gate[at * value_dim + h * hv..][..hv]);
+                crate::cpu_elementwise::sigmoid(&mut gate);
+                for ((x, w), g) in o.iter_mut().zip(l.norm).zip(&gate) {
+                    *x *= inv * w * g;
                 }
             }
-            o
-        })
-        .collect();
-    for (h, o) in heads_out.iter().enumerate() {
-        for t in 0..n {
-            out[t * heads * v_dim + h * v_dim..][..v_dim].copy_from_slice(&o[t * v_dim..(t + 1) * v_dim]);
         }
-    }
+    });
 }
 
-/// Runs `n` consecutive tokens. `qkv` is `n x conv_dim` (the q, k and v projections side by side), `forget` `n x (heads * k_dim)`
-/// (the forget-gate projection before `dt_bias`), `beta` `n x heads` (before the sigmoid), `out_gate` `n x (heads * v_dim)`
-/// (the output-gate projection). `out` (`n x (heads * v_dim)`) receives the normalised, gated head outputs.
+/// [`run_parts`] with the three projections side by side (`n x conv_dim`).
 pub(crate) fn run(
     l: &Layer<'_>,
     history: &mut [f32],
@@ -165,49 +278,32 @@ pub(crate) fn run(
     out: &mut [f32],
     n: usize,
 ) {
-    let (heads, hk, hv) = (l.heads, l.k_dim, l.v_dim);
-    let key_dim = heads * hk;
-    let dim = l.conv_dim();
-    let mixed = convolve(l, history, qkv, n);
-    let split = |width: usize, offset: usize| -> Vec<f32> {
-        let mut v = Vec::with_capacity(n * width);
-        for t in 0..n {
-            v.extend_from_slice(&mixed[t * dim + offset..t * dim + offset + width]);
-        }
-        v
-    };
-    let (q, k, v) = (split(key_dim, 0), split(key_dim, key_dim), split(heads * hv, 2 * key_dim));
-    let mut g = vec![0.0f32; n * key_dim];
-    for t in 0..n {
-        for h in 0..heads {
-            for i in 0..hk {
-                let at = t * key_dim + h * hk + i;
-                let raw = forget[at] + l.dt_bias[h * hk + i];
-                g[at] = match l.lower_bound {
-                    Some(bound) => bound * sigmoid(l.rate[h] * raw),
-                    None => -l.rate[h] * if raw > 20.0 { raw } else { raw.exp().ln_1p() },
-                };
-            }
-        }
-    }
-    let strength: Vec<f32> = beta.iter().map(|b| sigmoid(*b)).collect();
-    recurrence((heads, hk, hv), (&q, &k, &v, &g, &strength), rec, out, n);
-    // rms_norm(o) * weight * sigmoid(gate), per head
-    out.par_chunks_mut(heads * hv).zip(out_gate.par_chunks(heads * hv)).for_each(|(row, gate)| {
-        for h in 0..heads {
-            let o = &mut row[h * hv..(h + 1) * hv];
-            let inv = (o.iter().map(|x| x * x).sum::<f32>() / hv as f32 + l.eps).sqrt().recip();
-            for (c, x) in o.iter_mut().enumerate() {
-                *x *= inv * l.norm[c] * sigmoid(gate[h * hv + c]);
-            }
-        }
-    });
+    let (stride, key_dim) = (l.conv_dim(), l.heads * l.k_dim);
+    let part = |offset: usize| Part { data: qkv, stride, offset };
+    run_parts(l, history, rec, ([part(0), part(key_dim), part(2 * key_dim)], forget, beta, out_gate), out, n);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    /// The recurrence on already convolved inputs in the layout of the reference vectors: `q`, `k`, `g` are `n x (heads * k_dim)`, `v` is
+    /// `n x (heads * v_dim)`, `beta` the write strength `n x heads`.
+    #[allow(clippy::type_complexity)]
+    fn recurrence((heads, hk, hv): (usize, usize, usize), (q, k, v, g, beta): (&[f32], &[f32], &[f32], &[f32], &[f32]), state: &mut [f32], out: &mut [f32], n: usize) {
+        for t in 0..n {
+            for h in 0..heads {
+                let key = |x: &[f32]| x[(t * heads + h) * hk..][..hk].to_vec();
+                let (mut q, mut k, mut decay) = (key(q), key(k), key(g));
+                normalise(&mut q, (hk as f32).powf(-0.5));
+                normalise(&mut k, 1.0);
+                decay.iter_mut().for_each(|g| *g = g.exp());
+                let at = (t * heads + h) * hv;
+                token(&mut state[h * hk * hv..(h + 1) * hk * hv], (&k, &q, &decay), &v[at..at + hv], beta[t * heads + h], &mut out[at..at + hv]);
+            }
+        }
+    }
 
     fn floats(doc: &Value, key: &str) -> Vec<f32> {
         doc[key].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect()
@@ -266,15 +362,97 @@ mod tests {
             (seed >> 8) as f32 / (1 << 24) as f32 - 0.5
         };
         let conv: Vec<f32> = (0..dim * ksz).map(|_| rnd()).collect();
-        let layer = Layer { heads, k_dim: hk, v_dim: hv, conv_kernel: ksz, eps: 1e-6, lower_bound: None, conv: &conv, dt_bias: &[], rate: &[], norm: &[] };
         let n = 7;
         let qkv: Vec<f32> = (0..n * dim).map(|_| rnd()).collect();
+        let run = |history: &mut [f32], tokens: &[f32]| {
+            let n = tokens.len() / dim;
+            let mut out = vec![0.0f32; n * dim];
+            convolve(&conv, ksz, history, Part { data: tokens, stride: dim, offset: 0 }, 0, n, &mut out, &mut Vec::new());
+            out
+        };
         let mut whole_history = vec![0.0f32; dim * (ksz - 1)];
-        let whole = convolve(&layer, &mut whole_history, &qkv, n);
+        let whole = run(&mut whole_history, &qkv);
         let mut history = vec![0.0f32; dim * (ksz - 1)];
-        let mut parts = convolve(&layer, &mut history, &qkv[..3 * dim], 3);
-        parts.extend(convolve(&layer, &mut history, &qkv[3 * dim..], n - 3));
+        let mut parts = run(&mut history, &qkv[..3 * dim]);
+        parts.extend(run(&mut history, &qkv[3 * dim..]));
         close(&parts, &whole, "split convolution");
         close(&history, &whole_history, "history");
+    }
+
+    /// The whole layer against the formulas of the module written out in f64, for widths with and without a vector kernel, and the same
+    /// bits for every split of the tokens and every thread count.
+    #[test]
+    fn the_layer_follows_its_formulas_and_does_not_depend_on_the_split() {
+        for (heads, hk, hv, bound) in [(3usize, 8usize, 8usize, None), (4, 32, 32, Some(-5.0f32)), (2, 64, 64, None), (5, 16, 48, Some(-3.0))] {
+            let (ksz, n, eps) = (4usize, 70usize, 1e-6f32);
+            let dim = 2 * heads * hk + heads * hv;
+            let mut seed = 7u32;
+            let mut random = |len: usize, scale: f32| -> Vec<f32> {
+                (0..len)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        ((seed >> 8) as f32 / (1 << 24) as f32 - 0.5) * scale
+                    })
+                    .collect()
+            };
+            let (conv, dt_bias, norm) = (random(dim * ksz, 2.0), random(heads * hk, 1.0), random(hv, 2.0));
+            let rate: Vec<f32> = random(heads, 1.0).iter().map(|r| r + 1.0).collect();
+            let l = Layer { heads, k_dim: hk, v_dim: hv, conv_kernel: ksz, eps, lower_bound: bound, conv: &conv, dt_bias: &dt_bias, rate: &rate, norm: &norm };
+            let (qkv, forget, beta, gate) = (random(n * dim, 3.0), random(n * heads * hk, 4.0), random(n * heads, 4.0), random(n * heads * hv, 4.0));
+            // the reference
+            let sigmoid = |x: f64| 1.0 / (1.0 + (-x).exp());
+            let mixed = |t: usize, c: usize| {
+                let sum: f64 = (0..ksz).filter(|k| t + k >= ksz - 1).map(|k| f64::from(conv[c * ksz + k]) * f64::from(qkv[(t + k + 1 - ksz) * dim + c])).sum();
+                sum * sigmoid(sum)
+            };
+            let mut want = vec![0.0f32; n * heads * hv];
+            for h in 0..heads {
+                let mut s = vec![0.0f64; hk * hv];
+                for t in 0..n {
+                    let unit = |x: Vec<f64>| {
+                        let norm = (x.iter().map(|a| a * a).sum::<f64>() + 1e-6).sqrt();
+                        x.into_iter().map(|a| a / norm).collect::<Vec<_>>()
+                    };
+                    let q = unit((0..hk).map(|i| mixed(t, h * hk + i)).collect());
+                    let k = unit((0..hk).map(|i| mixed(t, (heads + h) * hk + i)).collect());
+                    let strength = sigmoid(f64::from(beta[t * heads + h]));
+                    for i in 0..hk {
+                        let raw = f64::from(forget[(t * heads + h) * hk + i] + dt_bias[h * hk + i]);
+                        let rate = f64::from(rate[h]);
+                        let g = bound.map_or(-rate * raw.exp().ln_1p(), |b| f64::from(b) * sigmoid(rate * raw));
+                        (0..hv).for_each(|j| s[i * hv + j] *= g.exp());
+                    }
+                    let mut o = vec![0.0f64; hv];
+                    for j in 0..hv {
+                        let delta = (mixed(t, 2 * heads * hk + h * hv + j) - (0..hk).map(|i| s[i * hv + j] * k[i]).sum::<f64>()) * strength;
+                        for i in 0..hk {
+                            s[i * hv + j] += k[i] * delta;
+                            o[j] += s[i * hv + j] * q[i] / (hk as f64).sqrt();
+                        }
+                    }
+                    let rms = (o.iter().map(|x| x * x).sum::<f64>() / hv as f64 + f64::from(eps)).sqrt();
+                    for j in 0..hv {
+                        let at = (t * heads + h) * hv + j;
+                        want[at] = (o[j] / rms * f64::from(norm[j]) * sigmoid(f64::from(gate[at]))) as f32;
+                    }
+                }
+            }
+            let mut first: Option<Vec<f32>> = None;
+            for threads in [1usize, 4] {
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+                for step in [n, 1, 3, 64, 69] {
+                    let (mut history, mut rec, mut have) = (vec![0.0f32; dim * (ksz - 1)], vec![0.0f32; heads * hk * hv], vec![0.0f32; n * heads * hv]);
+                    for from in (0..n).step_by(step) {
+                        let to = (from + step).min(n);
+                        let rows = |x: &'_ [f32], width: usize| x[from * width..to * width].to_vec();
+                        let (a, b, c, d) = (rows(&qkv, dim), rows(&forget, heads * hk), rows(&beta, heads), rows(&gate, heads * hv));
+                        pool.install(|| run(&l, &mut history, &mut rec, (&a, &b, &c, &d), &mut have[from * heads * hv..to * heads * hv], to - from));
+                    }
+                    close(&have, &want, "layer against its formulas");
+                    let first = first.get_or_insert_with(|| have.clone());
+                    assert!(first.iter().zip(&have).all(|(a, b)| a.to_bits() == b.to_bits()), "{threads} threads, {step} tokens at a time");
+                }
+            }
+        }
     }
 }

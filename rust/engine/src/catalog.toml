@@ -738,6 +738,28 @@ released = "2026-12"
 checkpoint_gib = 7.8
 
 [[models]]
+name = "ling-3.2-air"
+repo = "inclusionai/Ling-3.2-air"
+default = "IQ2_XXS"
+tier = 2
+released = "2026-12"
+checkpoint_gib = 24.0
+
+[[models]]
+name = "ling-3.2-flash"
+repo = "inclusionai/Ling-3.2-flash"
+default = "IQ2_XXS"
+tier = 2
+released = "2026-12"
+checkpoint_gib = 62.0
+
+[[models]]
+name = "nemochonk-nano:95b-a7b"
+repo = "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+default = "MXFP4"
+tier = 2
+released = "2026-12"
+checkpoint_gib = 49.7
 name = "qwen3-asr:0.6b"
 repo = "Qwen/Qwen3-ASR-0.6B"
 default = "Q4_K_M"
