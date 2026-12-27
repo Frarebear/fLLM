@@ -961,6 +961,10 @@ pub fn live_default(key: &str, live: &LiveDefaults, serve_threads: usize, prefil
 /// count above it (a machine may report more processors than the slot this
 /// process runs in may use; the excess is not this process's to spend).
 pub fn thread_cap() -> usize {
+    #[cfg(test)]
+    if let Some(cap) = tests::PINNED_CAP.with(std::cell::Cell::get) {
+        return cap;
+    }
     let topology = crate::cpu_topology::detect();
     let available = std::thread::available_parallelism().map_or(1, usize::from);
     crate::cpu_topology::automatic_cap(topology, crate::cpu_topology::cgroup_cpu_quota(), available).max(1)
@@ -2303,6 +2307,25 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
+    thread_local! {
+        /// The CPU count a test runs with. Tests that name thread counts pin it: on a machine
+        /// with three CPUs the scripted winner "3" would be the machine's own default.
+        pub(super) static PINNED_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+
+    struct CapPin;
+
+    fn pin_cap(cap: usize) -> CapPin {
+        PINNED_CAP.with(|c| c.set(Some(cap)));
+        CapPin
+    }
+
+    impl Drop for CapPin {
+        fn drop(&mut self) {
+            PINNED_CAP.with(|c| c.set(None));
+        }
+    }
+
     /// A fake engine farm: scripted rates per candidate flag value, with optional
     /// per-candidate failures and a cancel after N measurements. One call measures
     /// one round of one candidate (the sweep alternates them).
@@ -2581,6 +2604,22 @@ mod tests {
         }
     }
 
+    /// With one CPU there is nothing to choose: one candidate, no step up, nothing stored.
+    #[test]
+    fn one_cpu_offers_one_thread_count_and_no_walk() {
+        let _cap = pin_cap(1);
+        for key in ["threads", "prefill-threads"] {
+            let values: Vec<String> = candidates_for(key, Profile::Thorough, 4, 4, false, false, &live_cpu(), 2048).into_iter().map(|c| c.text).collect();
+            assert_eq!(values, ["1"], "{key}");
+        }
+        assert_eq!(walk_next("1", knob("threads"), "1", 2048), None);
+        let mut farm = DriftFarm { tick: 0, gain: 1.15, seed: 0x1234_5678_9abc_def1 };
+        let signal = AtomicBool::new(false);
+        let mut sink = |_: &str| {};
+        let (calibration, _) = sweep(&mut farm, &[], Profile::Quick, None, 1, 1, false, false, &live_cpu(), &signal, &mut sink).unwrap();
+        assert!(!calibration.settings.contains_key("threads"), "{calibration:?}");
+    }
+
     /// thread candidates and the winner-walk never exceed what this
     /// process may use (`automatic_cap`: logical CPUs, affinity, container quota),
     /// whatever the live default or the machine default says. The walk's ceiling
@@ -2589,6 +2628,7 @@ mod tests {
     /// non-numeric knob (gpu-expert-cache shares) never walks.
     #[test]
     fn thread_candidates_and_walk_stay_within_this_process() {
+        let _cap = pin_cap(thread_cap().max(2)); // one CPU leaves no thread count to choose
         let cap = thread_cap();
         assert!(cap >= 1);
         let mut live = live_cpu();
@@ -2635,6 +2675,7 @@ mod tests {
     /// start); the walk climbs to the cap and stops at cap+1 in the curve.
     #[test]
     fn walk_from_one_reaches_the_peak_at_the_cap() {
+        let _cap = pin_cap(thread_cap().max(2)); // one CPU leaves no thread count to choose
         struct CurveFarm {
             peak: usize,
         }
@@ -2759,6 +2800,7 @@ mod tests {
 
     #[test]
     fn a_cancel_in_the_middle_leaves_nothing_stored_by_the_caller() {
+        let _cap = pin_cap(6);
         // sweep() errors with "cancelled" and returns no Calibration at all, so the
         // caller stores nothing (the previous file stays).
         let mut script = HashMap::new();
@@ -2820,6 +2862,7 @@ mod tests {
 
     #[test]
     fn winners_are_applied_to_the_next_knob() {
+        let _cap = pin_cap(6);
         // threads wins at 3; the prefill sweep must start with --threads 3 applied.
         // The prefill default is scripted at 2 (inside every cap) so the prefill
         // knob has real candidates whatever this process's quota is.
@@ -2850,6 +2893,7 @@ mod tests {
     /// holds at every quota: a value above the cap is never offered.
     #[test]
     fn prompt_only_gain_is_kept_by_the_set_check() {
+        let _cap = pin_cap(thread_cap().max(2)); // one CPU leaves no thread count to choose
         let cap = thread_cap();
         let hi = cap.max(2);
         let lo = (hi / 2).max(1);
@@ -2871,6 +2915,7 @@ mod tests {
     /// (which does not lose) is salvaged instead of throwing everything away.
     #[test]
     fn a_prompt_gain_that_costs_decode_drops_only_the_prefill_knob() {
+        let _cap = pin_cap(thread_cap().max(2)); // one CPU leaves no thread count to choose
         let cap = thread_cap();
         let hi = cap.max(2);
         let mid = hi.div_ceil(2).max(1);
@@ -2896,6 +2941,7 @@ mod tests {
 
     #[test]
     fn the_whole_set_must_win_against_the_untouched_default() {
+        let _cap = pin_cap(6);
         // threads alone beats its default, but the accumulated set (measured by
         // its own key) does not beat the untouched default fresh: nothing stored.
         let mut script = HashMap::new();
@@ -3002,6 +3048,7 @@ mod tests {
     /// cancel the drift; the confirmation decides).
     #[test]
     fn real_gain_under_drift_is_found() {
+        let _cap = pin_cap(6);
         let mut farm = DriftFarm { tick: 0, gain: 1.15, seed: 0x1234_5678_9abc_def1 };
         let signal = AtomicBool::new(false);
         let mut sink = |_: &str| {};
