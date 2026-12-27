@@ -765,6 +765,10 @@ pub(crate) struct Layer {
     xielu: Option<[f32; 4]>,
     /// Learned per-head logit that joins the softmax denominator (GPT-OSS).
     sinks: Option<Vec<f32>>,
+    /// Baichuan-M1: window-2 convolution kernels over the K and V projections
+    /// (`kv_heads x conv_window` each).
+    conv_k: Option<Vec<f32>>,
+    conv_v: Option<Vec<f32>>,
     /// RMS norm over the attention output in front of the output projection (BitNet).
     attn_sub_norm: Option<Vec<f32>>,
     /// RMS norm over `act(gate) * up` in front of the down projection (BitNet).
@@ -2277,6 +2281,10 @@ pub struct RustDecoder {
     nanochat: Option<Box<nanochat::NanoModel>>,
     /// Last embedding of a nanochat variant's previous pass (the smear source).
     nanochat_smear: std::sync::Mutex<Option<Vec<f32>>>,
+    /// Baichuan-M1: per (sequence, layer) the previous token's raw K and V projections,
+    /// carried across decode steps for the window-2 convolution.
+    #[allow(clippy::type_complexity)]
+    m1_last_kv: std::sync::Mutex<std::collections::HashMap<(i64, usize), (Vec<f32>, Vec<f32>)>>,
     /// Inkling 2 / Inkling2-Loop weights.
     inkling2: Option<Box<inkling2::Ink2Model>>,
     /// Hyper-connection weights of Hy4 and GLM-5-Next.
@@ -2762,6 +2770,68 @@ fn act_rows(stream: &dyn crate::backend::Stream, buf: &crate::backend::DeviceBuf
 #[allow(clippy::type_complexity)]
 type KvSparseAttn = dyn Fn(&mut dyn crate::backend::Stream, &mut crate::backend::DeviceBuffer, &crate::backend::DeviceBuffer, &crate::backend::DeviceKvCache, &[i64], usize, &crate::backend::DeviceBuffer, usize, &crate::backend::AttentionParams) -> Result<(), String>;
 impl RustDecoder {
+    /// Baichuan-M1's window-2 convolution over the K and V projections of one layer, in
+    /// place: out[t] = w0[h] * in[t-1] + w1[h] * in[t] per KV head h (the authors'
+    /// `custom_convolution` with zero padding, and their decode step which carries the
+    /// previous raw projection). Runs are grouped exactly like the recurrent state:
+    /// consecutive rows with the same first table entry and lengths rising by one.
+    #[allow(clippy::too_many_arguments)]
+    fn m1_conv(
+        &self,
+        layer_idx: usize,
+        layer: &Layer,
+        k: &mut [f32],
+        v: &mut [f32],
+        kv_heads: usize,
+        dk: usize,
+        positions: &[usize],
+        tables: &[i64],
+        lengths: &[i64],
+    ) -> Result<(), String> {
+        let (Some(ck), Some(cv)) = (&layer.conv_k, &layer.conv_v) else {
+            return Err("Baichuan-M1 layer without its convolution kernels".into());
+        };
+        let rows = positions.len();
+        let kv_dim = kv_heads * dk;
+        let mut store = self.m1_last_kv.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut start = 0usize;
+        while start < rows {
+            let first = tables[start * self.stride];
+            let mut end = start + 1;
+            while end < rows && tables[end * self.stride] == first && lengths[end] == lengths[end - 1] + 1 {
+                end += 1;
+            }
+            let key = (first, layer_idx);
+            let mut run_k = store
+                .get(&key)
+                .filter(|_| lengths[start] > 1)
+                .map(|(lk, _)| lk.clone())
+                .unwrap_or_else(|| vec![0.0; kv_dim]);
+            let mut run_v = store
+                .get(&key)
+                .filter(|_| lengths[start] > 1)
+                .map(|(_, lv)| lv.clone())
+                .unwrap_or_else(|| vec![0.0; kv_dim]);
+            for r in start..end {
+                for (proj, kernel, prev) in [(&mut *k, ck, &mut run_k), (&mut *v, cv, &mut run_v)] {
+                    let cur: Vec<f32> = proj[r * kv_dim..(r + 1) * kv_dim].to_vec();
+                    for head in 0..kv_heads {
+                        let w0 = kernel[head * 2];
+                        let w1 = kernel[head * 2 + 1];
+                        for d in 0..dk {
+                            let at = head * dk + d;
+                            proj[r * kv_dim + at] = w0 * prev[at] + w1 * cur[at];
+                        }
+                    }
+                    prev.copy_from_slice(&cur);
+                }
+            }
+            store.insert(key, (run_k, run_v));
+            start = end;
+        }
+        Ok(())
+    }
+
     /// The pool for a step of `rows` rows: single rows (decoding) use the decode pool.
     fn pool_for(&self, rows: usize) -> &rayon::ThreadPool {
         match &self.prefill_pool {
@@ -3440,6 +3510,21 @@ impl RustDecoder {
             } else {
                 None
             };
+            // Baichuan-M1's K/V convolution kernels (kv_heads x window each); a layer
+            // either carries both or the file is refused at load through vector()'s size
+            let conv_k = if has_tensor(mapping, &format!("{p}.attn_conv_k.weight")) {
+                Some(vector(mapping, &format!("{p}.attn_conv_k.weight"), kv_heads * cfg.kv_conv_window)?)
+            } else {
+                None
+            };
+            let conv_v = if has_tensor(mapping, &format!("{p}.attn_conv_v.weight")) {
+                Some(vector(mapping, &format!("{p}.attn_conv_v.weight"), kv_heads * cfg.kv_conv_window)?)
+            } else {
+                None
+            };
+            if cfg.kv_conv_window > 0 && conv_k.is_none() != conv_v.is_none() {
+                return Err(format!("Baichuan-M1 layer {i} carries only one of its K/V convolution kernels"));
+            }
             let diff = if has_tensor(mapping, &format!("{p}.attn_lambda_q1.weight")) {
                 let dot = |a: &str, b: &str| -> Result<f32, String> {
                     let (a, b) = (vector(mapping, &format!("{p}.{a}.weight"), dk)?, vector(mapping, &format!("{p}.{b}.weight"), dk)?);
@@ -3754,6 +3839,8 @@ impl RustDecoder {
                 value_moe,
                 xielu,
                 sinks,
+                conv_k,
+                conv_v,
                 attn_sub_norm: if has_tensor(mapping, &format!("{p}.attn_sub_norm.weight")) {
                     Some(vector(mapping, &format!("{p}.attn_sub_norm.weight"), cfg.layer_heads(i) * cfg.layer_value_dim(i))?)
                 } else {
@@ -4039,6 +4126,7 @@ impl RustDecoder {
             inkling,
             nanochat,
             nanochat_smear: std::sync::Mutex::new(None),
+            m1_last_kv: std::sync::Mutex::new(std::collections::HashMap::new()),
             inkling2,
             output_res,
             minimax3,
@@ -9018,6 +9106,9 @@ impl RustDecoder {
         // yet; refuse instead of answering without those tensors.
         if self.cfg.nanochat.is_some() {
             return Err("nanochat variant (value embeddings, smear, backout) runs on the host only".into());
+        }
+        if self.cfg.kv_conv_window > 0 {
+            return Err("Baichuan-M1 K/V convolution runs on the host only".into());
         }
         let rows = ids.len();
         // Visible lengths as i64, built once for this pass: the CUDA library caches host length
@@ -15598,6 +15689,12 @@ impl RustDecoder {
                             }
                             if cfg.value_norm && !layer.kv_shared {
                                 rms(v, &vec![1.0; dv], cfg.eps);
+                            }
+                            if cfg.kv_conv_window == 2 && layer.conv_k.is_some() && layer.conv_v.is_some() {
+                                // Baichuan-M1: convolve K and V with the learned window-2
+                                // kernel (causal, zero-padded at a sequence's first token;
+                                // the previous token's raw K/V carry across decode steps)
+                                self.m1_conv(i, layer, k, v, kv_heads, dk, positions, tables, lengths)?;
                             }
                             trace.mark(2);
                             if let Some(clip) = cfg.qkv_clip {

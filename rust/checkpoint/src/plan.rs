@@ -305,6 +305,7 @@ fn family_for(model_type: &str) -> Option<(Family, &'static str)> {
         "deepseek" => (Family::Llama, "deepseek"),
         "deepseek_moe" => (Family::Qwen, "deepseek_moe"),
         "baichuan" | "baichuan2" => (Family::Llama, "baichuan"),
+        "baichuan_m1" => (Family::Llama, "baichuan_m1"),
         "qwen" => (Family::Qwen, "qwen"),
         "exaone" | "exaone3" => (Family::Llama, "exaone"),
         "chatglm" => (Family::Glm, "chatglm"),
@@ -1408,7 +1409,10 @@ impl Plan {
         let use_window = cfg.get("use_sliding_window").and_then(Value::as_bool) != Some(false)
             // Solar-pro carries a `sliding_window` key for compatibility but attends
             // densely, so the window pattern must not be applied.
-            && raw != "solar";
+            && raw != "solar"
+            // Baichuan-M1 names its sliding layers in `sliding_window_layers`; the M1
+            // block below writes the pattern (it has no `layer_types` to derive from).
+            && raw != "baichuan_m1";
         let mut sliding_layers: Option<Vec<bool>> = None;
         if let (Some(window), true) = (window, use_window) {
             if matches!(raw.as_str(), "qwen2" | "qwen3") {
@@ -1506,6 +1510,44 @@ impl Plan {
                 format!("{arch}.attention.qk_norm_after_rope"),
                 Meta::Bool(true),
             ));
+        }
+        if arch == "baichuan_m1" {
+            // Baichuan-M1: sliding layers carry their own head counts (the released config
+            // names both geometries), positions are rotary, the head is a NormHead, and
+            // every layer convolves its K and V projections with a window-2 kernel.
+            let swa = cfg.get("sliding_window_layers").and_then(Value::as_array);
+            let flags: Vec<bool> = (0..layers)
+                .map(|i| swa.is_some_and(|l| l.iter().any(|v| v.as_u64() == Some(i))))
+                .collect();
+            let swa_heads = num(cfg, "num_swa_attention_heads").unwrap_or(heads);
+            let swa_kv = num(cfg, "num_swa_key_value_heads").unwrap_or(kv_heads);
+            set_meta(
+                &mut meta,
+                &format!("{arch}.attention.head_count"),
+                Meta::U32s(flags.iter().map(|&s| if s { swa_heads } else { heads } as u32).collect()),
+            );
+            set_meta(
+                &mut meta,
+                &format!("{arch}.attention.head_count_kv"),
+                Meta::U32s(flags.iter().map(|&s| if s { swa_kv } else { kv_heads } as u32).collect()),
+            );
+            meta.push((
+                format!("{arch}.attention.key_length_swa"),
+                Meta::U32((hidden / swa_heads.max(1)) as u32),
+            ));
+            set_meta(
+                &mut meta,
+                &format!("{arch}.attention.sliding_window_pattern"),
+                Meta::Bools(flags),
+            );
+            u!("attention.sliding_window", num(cfg, "sliding_window").unwrap_or(0));
+            if let Some(w) = num(cfg, "conv_window") {
+                if w != 2 {
+                    return Err(format!("baichuan_m1 conv_window {w} is unsupported (the reference asserts 2)"));
+                }
+                u!("attention.conv_window", w);
+            }
+            meta.push((format!("{arch}.output.norm_rows"), Meta::Bool(true)));
         }
         if arch == "baichuan" && baichuan_alibi(cfg) {
             // Baichuan 13B has no rotary embedding: its reference model adds an ALiBi mask with the
@@ -3405,6 +3447,8 @@ impl Plan {
                 "pre_feedforward_layernorm.weight" => Some(("ffn_norm.weight", true)),
                 "post_feedforward_layernorm.weight" => Some(("post_ffw_norm.weight", true)),
                 "self_attn.W_pack.weight" => Some(("attn_qkv.weight", false)),
+                "self_attn.conv_k" => Some(("attn_conv_k.weight", false)),
+                "self_attn.conv_v" => Some(("attn_conv_v.weight", false)),
                 "self_attn.W_pack.bias" => Some(("attn_qkv.bias", false)),
                 "attn.c_attn.weight" => Some(("attn_qkv.weight", false)),
                 "attn.c_attn.bias" => Some(("attn_qkv.bias", false)),
@@ -3995,6 +4039,45 @@ mod tests {
     /// rotary shape (`max_position_embeddings`) against the 13B ALiBi shape (`model_max_length`
     /// only). The tiny-random repositories carry the same keys at 2 layers, so the rule must not
     /// need the released layer count.
+    #[test]
+    fn baichuan_m1_plan_carries_geometry_window_and_conv() {
+        // baichuan-inc/Baichuan-M1-14B-Instruct (model_type baichuan_m1): sliding layers
+        // carry their own head counts, every layer convolves its K and V projections with
+        // a window-2 kernel, positions are rotary (theta 1e6), the head is a NormHead.
+        let cfg = json!({
+            "model_type": "baichuan_m1", "architectures": ["BaichuanM1ForCausalLM"],
+            "hidden_size": 5120, "num_attention_heads": 20, "num_key_value_heads": 2,
+            "num_swa_attention_heads": 40, "num_swa_key_value_heads": 8,
+            "num_hidden_layers": 4, "intermediate_size": 17408, "vocab_size": 133120,
+            "max_position_embeddings": 32768, "rms_norm_eps": 1e-6, "rope_theta": 1000000.0,
+            "sliding_window": 8192, "sliding_window_layers": [1, 3], "conv_window": 2,
+            "tie_word_embeddings": false, "hidden_act": "silu"
+        });
+        let plan = Plan::from_config(&cfg).expect("baichuan_m1 must load");
+        assert_eq!(plan.arch, "baichuan_m1");
+        let find = |name: &str| plan.meta.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        // per-layer head counts: global 20/2, swa 40/8, global, swa
+        assert!(matches!(find("baichuan_m1.attention.head_count"), Some(Meta::U32s(v)) if v == vec![20, 40, 20, 40]), "head counts");
+        assert!(matches!(find("baichuan_m1.attention.head_count_kv"), Some(Meta::U32s(v)) if v == vec![2, 8, 2, 8]), "kv head counts");
+        assert!(matches!(find("baichuan_m1.attention.key_length_swa"), Some(Meta::U32(128))), "swa key length 5120/40");
+        assert!(matches!(find("baichuan_m1.attention.sliding_window_pattern"), Some(Meta::Bools(v)) if v == vec![false, true, false, true]), "window pattern");
+        assert!(matches!(find("baichuan_m1.attention.conv_window"), Some(Meta::U32(2))), "conv window");
+        assert!(matches!(find("baichuan_m1.output.norm_rows"), Some(Meta::Bool(true))), "NormHead rides");
+        // tensor mappings: W_pack fused QKV and the conv kernels
+        assert_eq!(
+            plan.map("model.layers.0.self_attn.W_pack.weight").unwrap(),
+            Mapped::Tensor { name: "blk.0.attn_qkv.weight".into(), add: 0.0 }
+        );
+        assert_eq!(
+            plan.map("model.layers.1.self_attn.conv_k").unwrap(),
+            Mapped::Tensor { name: "blk.1.attn_conv_k.weight".into(), add: 0.0 }
+        );
+        assert_eq!(
+            plan.map("model.layers.0.self_attn.conv_v").unwrap(),
+            Mapped::Tensor { name: "blk.0.attn_conv_v.weight".into(), add: 0.0 }
+        );
+    }
+
     #[test]
     fn baichuan_variants_follow_the_released_configs() {
         // (config, positions, norm_head) with the real field values of each released repository.

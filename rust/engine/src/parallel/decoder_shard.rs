@@ -43,6 +43,8 @@ pub(super) fn placeholder_layer() -> Layer {
         value_moe: None,
         xielu: None,
         sinks: None,
+        conv_k: None,
+        conv_v: None,
         attn_sub_norm: None,
         ffn_sub_norm: None,
         out: dummy_linear(),

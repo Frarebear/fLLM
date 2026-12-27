@@ -340,7 +340,7 @@ pub fn prepare_checkpoint(
         let split = row_permutation(arch, "blk.0.attn_q.weight", 1, 1, 4)?.is_none();
         meta.push((format!("{arch}.rope.neox"), Meta::Bool(split)));
     }
-    if arch == "baichuan" && crate::plan::baichuan_norm_head(&cfg) {
+    if (arch == "baichuan" && crate::plan::baichuan_norm_head(&cfg)) || arch == "baichuan_m1" {
         // Baichuan2's NormHead rows are normalized by the engine at load (see ModelConfig); this
         // file carries the raw rows like the checkpoint does, and the marker says so. llama.cpp
         // files carry no marker and read with the raw rows, like its own graph runs them.
@@ -3030,6 +3030,7 @@ fn expected_shape(
                 // per-head or full-width depending on the architecture
                 "attn_q_norm.weight" | "attn_k_norm.weight" => return Ok(None),
                 "attn_q.weight" => vec![heads * hd, h],
+                "attn_conv_k.weight" | "attn_conv_v.weight" => return Ok(None),
                 "attn_k.weight" | "attn_v.weight" => vec![kv * hd, h],
                 "attn_output.weight" => vec![h, heads * hd],
                 "ffn_gate.weight" | "ffn_up.weight" => vec![inter, h],

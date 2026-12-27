@@ -718,6 +718,9 @@ pub struct ModelConfig {
     /// embeddings with their gates, the smear and backout scalars, and the sliding
     /// window pattern (`None` for the plain transformers-class nanochat).
     pub nanochat: Option<NanoChatConfig>,
+    /// Baichuan-M1: K and V projections are convolved with a window-`n` kernel per layer
+    /// (`blk.N.attn_conv_k.weight` / `attn_conv_v.weight`); 0 for every other model.
+    pub kv_conv_window: usize,
     /// `false` for the non-causal decision graphs (`<arch>.attention.causal = false`): llama.cpp reads
     /// the whole prompt in one pass with bidirectional attention (see `rust_decoder::decision_pass`).
     pub causal: bool,
@@ -1720,8 +1723,9 @@ impl ModelConfig {
             value_scale: mfloat(mapping, a, "attention.value_scale").unwrap_or(1.0),
             gemma: gemma_cfg,
             nanochat: nanochat_cfg,
+            kv_conv_window: muint(mapping, a, "attention.conv_window").unwrap_or(0),
             causal: key(meta, a, "attention.causal").and_then(Value::as_bool).unwrap_or(true),
-            head_norm_rows: a == "baichuan"
+            head_norm_rows: (a == "baichuan" || a == "baichuan_m1")
                 && !fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta)
                 && mkey(mapping, a, "output.norm_rows").and_then(Value::as_bool).unwrap_or(false),
         };
@@ -2539,6 +2543,7 @@ pub(crate) mod tests_support {
             value_scale: 1.0,
             gemma: None,
             nanochat: None,
+            kv_conv_window: 0,
             causal: true,
             head_norm_rows: false,
             hybrid: Default::default(),
