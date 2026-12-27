@@ -281,6 +281,11 @@ pub fn studio_admin_blocked_for(
     if path == "/admin" || path.starts_with("/admin/") {
         return !(admin_caller || local_browser_request(peer, headers));
     }
+    // /v1/vram (elastic VRAM resize): it shrinks the running model, so it takes the
+    // same rights as the /admin/* routes (this machine, or a key with the admin right).
+    if path == "/v1/vram" {
+        return !(admin_caller || local_browser_request(peer, headers));
+    }
     // with API keys in use, changing the server itself (keys, settings, models, updates) is for admin keys or this machine: otherwise any
     // user of the models could make themselves an admin, delete models or switch what everybody else is using
     if auth_required && is_server_change(path) && !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {

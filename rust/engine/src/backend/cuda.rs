@@ -3131,6 +3131,20 @@ impl Backend for CudaBackend {
         Ok(())
     }
 
+    fn synchronize_device(&self) -> Result<(), BackendError> {
+        // SAFETY: plain device synchronization of this backend's device.
+        check(unsafe { fllm_cuda_device_sync(self.device) })
+    }
+
+    fn free_device_bytes(&self) -> u64 {
+        let mut name = [0 as c_char; 256];
+        let (mut major, mut minor, mut sms) = (0, 0, 0);
+        let (mut free, mut total) = (0usize, 0usize);
+        // SAFETY: all pointers are valid for the sizes passed.
+        let code = unsafe { fllm_cuda_device_info(self.device, name.as_mut_ptr(), name.len(), &mut major, &mut minor, &mut free, &mut total, &mut sms) };
+        if code == 0 { free as u64 } else { 0 }
+    }
+
     fn release_conv_scratch(&self) {
         // SAFETY: mutex-guarded per-device cleanup synchronizing before freeing im2col scratch.
         unsafe {

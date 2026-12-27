@@ -8,6 +8,41 @@ behaviour between versions).
 
 ### Added
 - **Seven dense families proved by token id (baichuan, cwm, ministral, helium, hyperclovax, nanochat, vaultgemma):** every model runs natively — `fllm-rs serve --model owner/repo` or a safetensors folder directly, no conversion first; GGUF files of llama.cpp second, files of `fllm-rs convert` last. Direct and converted tiny checkpoints match transformers 5.27 at prompt lengths 1/2/4/12/40 (batch and token-by-token) to 7.5e-7..6.4e-6, and baichuan matches llama.cpp on its own converter's file to 6e-7 (permanent 389 KB fixture in the released 32-layer shape). Repairs with tests that were red before: baichuan's rotary base (10000) and 7B/13B variant split (rotary + NormHead vs ALiBi through the one `alibi_slopes` formula), llama.cpp's layer-count-gated rotary/ALiBi for baichuan files, nanochat's released GPT-2 tensor layout (`attn.c_q/c_k/c_v`), and a direct-load path that appended a synthesized tensor beside the checkpoint's own copy under one name. Per-family break tests (one deliberate formula break each, measured then restored): baichuan 1.8e-2, cwm 1.62, ministral 2.65, helium 0.20, hyperclovax 1.07, nanochat 2.1e-2, vaultgemma 5.15. Real checkpoints: the released HyperCLOVAX 0.5B and the vaultgemma-mic variant match transformers over 40 greedy tokens on direct load; nanochat's released files have no transformers reference (random-init load) and pin their layout by test instead; ministral 8B (8.0 GB), cwm (32.6 GB, gated) and baichuan 7B/13B (multi-shard, above the local budget) were not run — sizes read from the Hub API. See [docs/model-coverage.md](docs/model-coverage.md).
+- **Elastic VRAM (`--vram-elastic`, `POST /v1/vram`):** the running server gives device memory
+  back to other programs and takes it again, without a restart and without a changed answer.
+  The hot-expert pool lives in 512 MiB segments; a shrink releases the coldest segments above
+  a floor of 128 slots (their experts run on the processor between steps), a grow-back maps
+  them again and adaptation refills them. `{"reserve_mib": N}` keeps N MiB free; 0 takes
+  everything back; `GET /v1/vram` reports the state. Admin rights as the other `/admin/*`
+  routes; 409 while a resize runs; a model without a slot pool answers 400 with the reason.
+  A resize sizes itself from the model's own backend free-memory figure, asked on the
+  worker thread at the moment of the call (a backend that cannot report it, 0, refuses a
+  grow-back by name; a shrink needs no figure). The `device` field of the call is the
+  ordinal inside the model's backend (the number in `cuda:N`).
+  `--vision-idle-unload SECONDS` drops the vision tower after that idle time and reloads it
+  at the next picture. Off by default. See [docs/vram-elastic.md](docs/vram-elastic.md).
+- **Calibration (`fllm-rs calibrate`):** measures the machine-dependent settings of one model
+  (threads for decoding and for prompts, the prompt piece size, expert slots against KV,
+  speculation depth, KV residency) with real requests on a fixed natural-end prompt corpus
+  (every candidate answers the same prompts each round, always as new text: both caches are off and
+  no request may draft from an earlier answer; a reply without timings is an error), in truly
+  interleaved rounds (one round of one candidate at a time, `A B B A …`, both confirmation
+  servers alive when memory allows), from the server's own timings. A setting is kept only
+  when it beats the default again in fresh confirmation rounds by more than the default's own
+  measured spread (identical candidates store nothing, also under a drifting machine); the
+  machine's own default is always a candidate and a confirmed winner is walked further until
+  a step stops winning. The whole set is confirmed in both kinds (decode and prompt), so a
+  prompt-only gain is kept and a gain bought with a loss in the other kind is dropped.
+  `calibrate --aa N` reports the false-store rate on identical arguments. The result
+  is stored per model file and hardware fingerprint (CPU model, counts, memory size) and
+  applied at the next start (one log
+  line); `--no-calibration` ignores it, `calibrate --undo` removes it, typed options always
+  win, serve flags after `--` are the user's setup every candidate starts with, and a stored
+  `gpu-expert-cache` yields to a `--vram-elastic` start. `--prefill-threads`
+  is a serve flag of its own. `--quick` (3 sweep rounds, 7 confirmation rounds) takes about
+  eleven minutes for a small model; `launch` offers a quick
+  one before a first
+  start. See [docs/calibration.md](docs/calibration.md).
 - **CPU share, large pieces and grouped ternary experts for MoE prompts that do not fit:** while the card computes the resident experts of a prompt piece, the processor computes the missing experts few tokens route to from the mapped file (`--moe-cpu-share auto|off|0..1`), decided per layer from measured prices (a two-term processor price fitted per model, and a split that stops at the balance of the CPU and streamed parts); prompt pieces grow to 8192 rows when the free memory after weights and KV pays for the wider scratch (never at the cost of expert slots, and capped while another user streams by a prompt-rate average that only prompt steps move, never below the piece before the raise); TQ1_0/TQ2_0 experts can run through the grouped prompt kernels (`FLLM_MOE_GROUPED_TERNARY=1`, off until it is measured on a card). Counters on /metrics prove each part ran. See [docs/moe-prompt.md](docs/moe-prompt.md) (Strata, MIT, reimplemented).
 - **Speech recogniser beside a chat model (`--asr-model`) and realtime speech input:** `fllm-rs serve
   --model CHAT --asr-model ASR [--asr-mmproj FILE] [--asr-ctx N]` runs a Qwen3-ASR engine in the same
@@ -26,6 +61,7 @@ behaviour between versions).
   On 23 German and English sentences the engine produces the same sound codes as the reference implementation. It runs on the CPU;
   `--tts-quant q8_0` is the fast setting. Cloning a voice (Base checkpoints) needs `FLLM_TTS_ALLOW_CLONE=1` and `consent: true` in the
   request. See [docs/tts.md](docs/tts.md).
+
 - **Ling text files (`bailingmoe3` without dimension sections) now read with the right rotary pairs.** llama.cpp reads them with adjacent pairs (NORM) and VL files with section lanes (MROPE); the engine now decides the same way from the sections in the file (`gguf_layout::split_rotary_pairs`, merged from the rope-pairs fix), so text Ling-3.x files no longer diverge from the first token. The converter refuses `rope_interleave=false` without sections (split pairs cannot be expressed in a `bailingmoe3` file) and validates `mrope_section` against `qk_rope_head_dim`. On the F32 tiny fixture both engines now agree to 2e-4 at every prompt length, where they differed by 0.02–0.04 before.
 - **NemoChonk-Nano-95B-A7B and Ling-3.2:** conversion from the Mistral-native checkpoint (and llama.cpp-layout GGUFs), host decoder for the GDP/MQA mixers with static hyper-connections and the shortcut latent MoE, tekken-num3 tokenization. Against llama.cpp on the same files: our Ling converter writes files whose tensors match llama.cpp's converter byte for byte (124/124 on the tiny fixture, decay-rate sign included), and both engines run our file with the same greedy continuation and top-5 log-probabilities. On real weights, NemoChonk agrees token for token on an 8-block slice of the real MXFP4 file, and Ling-3.2 agrees on 12 of 12 greedy steps on a 12-block IQ2_XXS slice (worst top-5 log-probability difference 0.5). A renumbered slice with the late clamped layers (blocks 34–41) still diverges from llama.cpp on some prompts; measured with the late blocks isolated one at a time and dequantized to F16, both engines differ from llama.cpp by 0.001–0.006 on 23 of 24 prompts, and on the IQ2 file each engine is off from the F16 result of the same weights by the same amount (means 0.06–0.13), so both round equally much. The one remaining F16 case is a router tie: for the last slot the two candidate experts' scores differ by about 3e-4, less than the engines' logit rounding difference (2e-3), and with an F32 slice of the same weights the engines agree to 0.002. Both engines are deterministic per thread count. On the CPU both are at or above the speed of a natively built llama.cpp at 1, 4 and 8 threads (prompt 512, decode 64, AVX2 in both engines): NemoChonk 11 to 21 % faster on prompts and 7 to 17 % in decode, Ling-3.2 2 to 7 % and 1 to 5 %. See `docs/model-coverage.md`.
 - **Speech recognition with Qwen3-ASR** (`Qwen/Qwen3-ASR-0.6B` and the 1.7B size, 30 languages): `POST /v1/audio/transcriptions`
