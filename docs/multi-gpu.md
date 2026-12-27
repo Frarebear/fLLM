@@ -17,7 +17,94 @@ fllm-rs devices --split M.gguf --device cuda:0,vulkan:1,cpu    # dry run: which 
 | --- | --- | --- | --- |
 | **Layer split** (pipeline stages), `--device a,b,c` | any mix of CUDA, HIP, Vulkan, Metal, wgpu, SYCL and the CPU; every device once | each stage holds a contiguous range of layers and the KV cache of exactly those layers; the residual stream goes down to host memory at the end of a stage and up to the next device (no peer path needed); one decode step flows through the stages | **runs on real hardware** (below); equal to the single-device result on CPU stages (tests) |
 | **Tensor parallelism**, `--tensor-parallel N` (or `auto`) | N devices of the **same backend** per group | every layer is cut into N shards; the row-parallel projections give partial sums that are added with the group's all-reduce: for CUDA and HIP a device-pointer collective on the compute stream (NCCL / RCCL, or the one-shot kernel with `FLLM_CUSTOM_ALLREDUCE=1`), else host memory; the output head is cut by vocabulary rows. `auto` asks the planner (`parallel/cluster_plan.rs`) when the model and identical GPUs are known | **runs on real hardware** with two Vulkan devices (host all-reduce). On CUDA: NCCL 2.30.7 ran with **one** rank; a real model through the device path ran once with two ranks sharing one RTX 2000 Ada (`FLLM_ALLOW_SHARED_DEVICE=1`) and then deadlocked in repeated runs of that arrangement (see [datacenter-gap.md](datacenter-gap.md)); NCCL / peer-to-peer between several cards and RCCL **never run** |
+| **Expert helper**, `--moe-expert-helper` | any two devices (mixed backends allowed) | the primary device keeps attention, router, norms, KV cache and the hottest experts; a second, disjoint expert cache on the helper computes its experts at the same time as the processor computes the rest; rows go over, reduced partial sums come back, added in the fixed order primary, helper, processor | built and tested on CPU stand-ins (below); **not yet measured on real hardware** - `auto` stays off until a card run shows a gain |
 | **Expert parallelism**, `--expert-parallel` with tensor parallelism | N same-backend devices | experts are distributed over the group (or every expert is cut), routing is replicated on every rank, the partial results are added with the all-reduce; the all-to-all dispatch runs its experts through the host path | the device path of the experts is **unverified** (the CPU backend that stands in for a device in the tests has no expert kernels); only the host-computed experts are proven |
+
+## A second card as expert helper (`--moe-expert-helper`)
+
+`fllm-rs serve --model M.gguf --device cuda:0 --moe-expert-helper cuda:1` (or
+`FLLM_MOE_EXPERT_HELPER`): the primary device keeps everything except the routed
+experts - attention, router, norms, KV cache, the output head - and a hot-expert
+cache of its own. The helper holds a **second, disjoint** expert cache: an expert
+lives on exactly one device (primary, helper, or the host pool). Admission,
+promotion and eviction know both caches (`gpu_expert_cache::Policy` with the two
+slot tables), and which experts fill the helper first follows the same even,
+hottest-first order as the primary fill, minus what the primary already holds -
+so the two pools are disjoint from the first token.
+
+```
+[serve] GPU expert cache: 216 of 512 experts resident (streamed parts 90.4 MiB, slots 0.7 MiB each, pin 154.6 MiB), adaptation on
+[serve] expert helper cuda:1: 216 helper slots, disjoint from the primary cache
+```
+
+The split between the two caches is **not a fixed ratio**: the memory planner
+(`backend/memory.rs`) sizes each pool from the free memory of its device (the
+helper keeps a reserve for its own workspace, and never less than
+`--gpu-memory-utilization` allows), weighted by the measured read speed of the
+device; a helper whose known speed sits at or below the processor's expert-read
+rate gets no slots and the primary runs alone. `auto` as the switch value stays
+**off** until a card run has shown a gain (the measured gate below is the judge
+the card run will use). A numeric value sizes the helper in slots directly
+(`--moe-expert-helper 128`); `on` picks the next free device of the primary's
+backend. The helper cannot be combined with a `--device a,b` layer split: the
+mode keeps every layer on the primary and splits only the experts.
+
+**Execution.** In a slotted layer the primary part, the helper part and the
+processor part of one token step run at the same time: the helper thread uploads
+the routed rows for its experts to the helper device, computes them on its own
+stream, reduces each expert's rows there and downloads one partial sum per
+token. The three sums are added in the **fixed order primary, helper,
+processor** - the result never depends on which side finished first - and the
+shared expert is added exactly once, by the processor part. This holds in both
+slot branches (decode and prompt pieces), for several requests in one batch
+(the routed rows of the whole piece travel), and therefore in speculation and
+verification passes, which are ordinary forwards. Graphs stay off while a
+helper pool exists (the transfers happen mid-step).
+
+**Different devices convert for themselves.** A helper card may lack a kernel
+the primary has (a T4 has no BF16 path) or store a different activation or
+weight type. Each pool is uploaded through its own device's host conversion
+(placements and promotions alike: a helper promotion is staged through the
+helper backend and checked against the helper pool's kinds before its first
+byte), and a layer whose formats the helper cannot take is refused the helper
+at load (logged once) and runs primary-plus-processor. After every promotion the
+bytes in a slot are its own device's conversion of the file weights; copies are
+compared by content, never by assuming one layout fits the other.
+
+**The measured gate.** While the helper runs, the engine compares the measured
+helper time of a batch with what the same experts would cost on the processor
+(the policy's host-miss price). If the smoothed ratio crosses 1 - the helper
+stops paying - the policy switches it off by itself, one log line says so, and
+the experts continue on the processor. Nothing about the answers changes: the
+fixed-order sum is the same with the helper on, off, or gated off.
+
+**Failure.** If a helper batch fails (out of memory, device gone, a staged
+conversion that does not fit its slot), the batch falls back to the processor
+for exactly its experts from the same hidden states, the failure and fallback
+are counted (`fllm_expert_helper_*` metrics, the Studio's `expert_helper`
+status) and the request continues - never wrong text. A promotion that fails
+mid-upload empties its slot (the policy cancels it, both experts miss on that
+device, a later round may fill it again); slots and staged marks never leak.
+
+**Telemetry.** `/metrics` carries `fllm_expert_helper_enabled`, `_rows`,
+`_bytes_in`, `_bytes_out`, `_batches`, `_failures`, `_fallbacks`,
+`_switched_off`, `_slots_primary`, `_slots_helper` and `_device`; the Studio
+status (`expert_helper`) shows the same with the hit rates per device. `fllm-rs
+plan MODEL --moe-expert-helper DEVICE` prints the planned split; `fllm-rs launch
+--moe-expert-helper VALUE` forwards it to `serve`.
+
+**Proven on CPU stand-ins.** Two CPU backends with separate budgets stand in for
+the two cards in the tests (`expert_helper_logits_match_the_host_run`: splits
+25/25 fixed and adapting, 50/0, 0/50, all-helper - worst relative difference
+3e-5; `expert_helper_two_conversations_and_disjoint_ownership`: two sequences in
+one batch, no expert on both devices, helper counters move;
+`expert_helper_promotion_uses_the_helper_layout`: an F16 expert promoted to a
+BF16-storing helper matches a first helper upload byte for byte;
+`expert_helper_failure_falls_back_without_wrong_text`: a helper whose uploads
+start failing mid-run leaves the logits exact and counts fallbacks, with no
+leaked slots). What only two real cards can show - the rows transfer over the
+bus, the helper's own kernel speed, and whether the gate keeps it on - is the
+card plan in `docs/helper-card-plan.md`.
 
 What the layers get is decided by the memory planner (`backend/memory.rs::plan_pipeline`, `parallel/split.rs`): the weights are shared out
 in proportion to each device's **speed** (reported or measured memory bandwidth, else a rough figure for the class of device: 300 GB/s for a

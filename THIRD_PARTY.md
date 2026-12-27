@@ -31,6 +31,7 @@ Rust crate licences are checked by `cargo deny` (`deny.toml`, workflow `supply-c
 | MLX (Apple) | MIT | `MLX-MIT.txt` | design reference with notice kept in three `.metal` files |
 | ExLlamaV3 (turboderp) | MIT | `ExLlamaV3-MIT.txt` | layout facts / codebook constants |
 | Strata engine (Niko1221 and contributors) | MIT | not copied | design reference: the CPU pool placement and quota rules behind `docs/cpu-placement.md` were read and re-implemented in Rust; no source text was taken |
+| Strata engine (Niko1221 and contributors) | MIT | not copied | design reference: the disjoint helper expert caches (one owner per expert, helpers computing while the CPU pool works, pinned returns) behind `docs/multi-gpu.md`'s expert-helper section were read and re-implemented in Rust (`parallel/helper.rs`, `rust_decoder/helper_exec.rs`, `gpu_expert_cache/policy.rs`); no source text was taken |
 | rocWMMA (AMD) | MIT | `rocWMMA-MIT.txt` | header library from the ROCm install (not copied) |
 | OpenXLA PJRT / XLA | Apache-2.0 | `OpenXLA-Apache-2.0.txt` | layout facts / constants transcribed to Rust |
 | OpenVINO (Intel) | Apache-2.0 | `OpenVINO-Apache-2.0.txt` | C API signatures redeclared, library loaded at run time |
