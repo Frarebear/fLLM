@@ -3436,4 +3436,52 @@ mod tests {
         assert!(p1 + h1 <= 256);
     }
 
+
+    /// Elastic VRAM (`docs/vram-elastic.md`) resizes segments of the primary
+    /// pool; the helper pool has no segments and lives on a second device, so a
+    /// resize with a helper attached must be refused by name (serve refuses the
+    /// combination at start; this is the programmatic guard), and the refusal
+    /// must not have freed or mapped anything.
+    #[test]
+    fn expert_helper_refuses_an_elastic_resize() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        use crate::backend::cpu::CpuBackend;
+        use crate::backend::Backend;
+        crate::gpu_expert_cache::set_elastic_for_test(true);
+        let dir = scratch("moe-helper-elastic");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _b, _f, _u, _fu) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        crate::gpu_expert_cache::set_elastic_for_test(false);
+        assert!(dec.helper_attached(), "helper not attached");
+        let err = dec.resize_expert_slots(1 << 30, 1024).unwrap_err();
+        assert_eq!(err.status, 400, "refusal status: {err:?}");
+        assert!(err.message.contains("expert helper"), "message must name the helper: {}", err.message);
+        // Nothing was freed or mapped: the primary pool is whole and the helper
+        // still serves (a decode still matches the host run).
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &PROMPT, STEPS, None).unwrap();
+        let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
+        let mut worst = 0f32;
+        for (g, w) in got.logits.iter().zip(&reference.logits) {
+            worst = worst.max(relative_difference(g, w).0);
+        }
+        assert!(worst < 1e-4, "after the refused resize the logits differ by {worst:.3e}");
+        eprintln!("expert-helper elastic refusal: status {} message {:?}, worst after {worst:.3e}", err.status, err.message);
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }
