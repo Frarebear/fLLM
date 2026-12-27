@@ -1445,6 +1445,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if fllm_engine::parallel::helper::switch().is_on() && fllm_engine::devices::is_list(&device) {
         usage("--moe-expert-helper cannot be combined with a device list (--device a,b): the helper mode keeps every layer on the primary and splits only the experts; use one or the other");
     }
+    // Elastic VRAM resizes the primary slot pool's segments at runtime; the
+    // helper pool is a second pool on a second device with no segments, so a
+    // reserve would silently leave the helper's memory mapped. Refuse the
+    // combination at start (docs/vram-elastic.md, docs/multi-gpu.md).
+    if fllm_engine::parallel::helper::switch().is_on() && fllm_engine::gpu_expert_cache::elastic_enabled() {
+        usage("--vram-elastic cannot be combined with --moe-expert-helper: elastic VRAM releases segments of the primary expert pool only, and the helper pool on the second device would stay mapped behind a reserve; start with one or the other");
+    }
     let multi_devices: Option<Vec<(String, usize)>> = if fllm_engine::devices::is_list(&device) {
         let list = fllm_engine::devices::parse_device_list(&device).unwrap_or_else(|e| usage(&e));
         parallel.apply_device_list(&list).unwrap_or_else(|e| usage(&e));

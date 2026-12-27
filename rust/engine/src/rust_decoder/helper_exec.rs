@@ -225,6 +225,12 @@ impl RustDecoder {
                     gate_rows: shape.gate_bias_rows,
                     up_rows: shape.up_bias_rows,
                     down_rows: shape.down_bias_rows,
+                    gate_bytes: shape.gate,
+                    up_bytes: shape.up,
+                    down_bytes: shape.down,
+                    gate_extra_bytes: shape.gate_extra,
+                    up_extra_bytes: shape.up_extra,
+                    down_extra_bytes: shape.down_extra,
                 });
             }
             let bytes = (shape.gate.unwrap_or(0) + shape.up + shape.down) as u64;
@@ -233,6 +239,13 @@ impl RustDecoder {
         }
         let total_bytes: u64 = class_bytes.iter().zip(counts.iter()).map(|(b, &n)| b * n as u64).sum();
         Ok(ExpertPool {
+            // The helper pool never resizes: elastic VRAM covers the primary pool
+            // only, and serve refuses the combination (see serve.rs), so this pool
+            // carries no segments and is never elastic. The recorded byte sizes
+            // above still let a future helper-side resize reuse this builder.
+            segments: Vec::new(),
+            segment_live: Vec::new(),
+            elastic: false,
             slots: class_slots,
             slot_class,
             slot_index,
