@@ -3200,7 +3200,7 @@ mod tests {
         crate::rust_decoder::clear_gpu_expert_helper();
         crate::gpu_expert_cache::set_adapt_for_test(true);
         crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
-        assert!(after.batches > before.batches || after.rows_helper > before.rows_helper, "the helper never ran (batches {} -> {}, rows {} -> {})", before.batches, after.batches, before.rows_helper, after.rows_helper);
+        assert!(after.rows_helper > before.rows_helper, "the helper never ran a batch (rows {} -> {}, batches {} -> {})", before.rows_helper, after.rows_helper, before.batches, after.batches);
         eprintln!("expert-helper two-seq: same {d:.3e}, reversed {d2:.3e}; helper batches {} -> {}, rows_helper {} -> {}", before.batches, after.batches, before.rows_helper, after.rows_helper);
         std::env::remove_var("FLLM_CPU_MOE_GROUPED");
         let _ = fs::remove_dir_all(&dir);
