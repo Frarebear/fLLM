@@ -717,6 +717,10 @@ pub struct ModelConfig {
     /// `false` for the non-causal decision graphs (`<arch>.attention.causal = false`): llama.cpp reads
     /// the whole prompt in one pass with bidirectional attention (see `rust_decoder::decision_pass`).
     pub causal: bool,
+    /// The output head rows are unit-normalized at load (Baichuan2's NormHead). Files of this
+    /// converter and direct safetensors loads carry the raw rows and read with this set; llama.cpp
+    /// files carry the raw rows too but its graph never normalizes them, so they read with it clear.
+    pub head_norm_rows: bool,
 }
 
 /// Features of the Gemma 4 and Gemma 3n text models beyond the common decoder.
@@ -1664,6 +1668,9 @@ impl ModelConfig {
             value_scale: mfloat(mapping, a, "attention.value_scale").unwrap_or(1.0),
             gemma: gemma_cfg,
             causal: key(meta, a, "attention.causal").and_then(Value::as_bool).unwrap_or(true),
+            head_norm_rows: a == "baichuan"
+                && !fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta)
+                && mkey(mapping, a, "output.norm_rows").and_then(Value::as_bool).unwrap_or(false),
         };
         if cfg.num_loops > 1 {
             if !cfg.uniform_geometry() {
@@ -2351,6 +2358,7 @@ pub(crate) mod tests_support {
             value_scale: 1.0,
             gemma: None,
             causal: true,
+            head_norm_rows: false,
             hybrid: Default::default(),
         }
     }

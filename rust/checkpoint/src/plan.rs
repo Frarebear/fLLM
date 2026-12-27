@@ -141,6 +141,54 @@ fn set_meta(meta: &mut Vec<(String, Meta)>, key: &str, value: Meta) {
     }
 }
 
+/// Baichuan positions: the 7B models (32 layers) use rotary positions, the 13B models (40
+/// layers) use ALiBi with no rotary embedding. The released configs separate them by the length
+/// key they carry: `max_position_embeddings` (7B) versus `model_max_length` with no
+/// `max_position_embeddings` (13B). Baichuan2-7B-Chat carries both keys at the same value and is
+/// rotary in its reference code, so a config with `max_position_embeddings` is rotary unless it
+/// also lacks that key. The head is separate: every Baichuan2 checkpoint (7B and 13B) uses a
+/// NormHead whose rows are normalized in the reference forward pass, while the first-generation
+/// checkpoints (Baichuan-7B, Baichuan-13B-Chat) use a plain linear head. The generations are told
+/// apart by the layer count in the released configs (32 versus 40) together with the architecture
+/// name the checkpoint declares; a config that fits neither released shape is refused.
+pub(crate) fn baichuan_variant(cfg: &Value) -> Result<BaichuanVariant, String> {
+    let has_rope_len = cfg.get("max_position_embeddings").and_then(Value::as_u64).is_some();
+    let layers = num(cfg, "num_hidden_layers").or_else(|| num(cfg, "num_layers"));
+    let arch_name = cfg
+        .get("architectures")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    // NormHead only on the Baichuan2 generation (its reference code normalizes the head rows on
+    // the first evaluation forward pass and stores them normalized afterwards).
+    let norm_head = arch_name == "BaichuanForCausalLM";
+    match (has_rope_len, layers) {
+        (true, _) => Ok(BaichuanVariant::Rope { norm_head }),
+        (false, Some(40)) => Ok(BaichuanVariant::Alibi { norm_head }),
+        (false, _) => Err(
+            "baichuan config without max_position_embeddings is only supported for the released 13B shape (40 layers, model_max_length); the rotary/ALiBi variant cannot be told apart".into(),
+        ),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum BaichuanVariant {
+    Rope { norm_head: bool },
+    Alibi { norm_head: bool },
+}
+
+pub(crate) fn baichuan_norm_head(cfg: &Value) -> bool {
+    match baichuan_variant(cfg) {
+        Ok(BaichuanVariant::Rope { norm_head } | BaichuanVariant::Alibi { norm_head }) => norm_head,
+        Err(_) => false,
+    }
+}
+
+fn baichuan_alibi(cfg: &Value) -> bool {
+    matches!(baichuan_variant(cfg), Ok(BaichuanVariant::Alibi { .. }))
+}
+
 fn family_for(model_type: &str) -> Option<(Family, &'static str)> {
     Some(match model_type {
         "llama" => (Family::Llama, "llama"),
@@ -1049,6 +1097,9 @@ impl Plan {
                 }
             }
         }
+        if matches!(raw.as_str(), "baichuan" | "baichuan2") {
+            baichuan_variant(cfg)?;
+        }
         let (family, arch) = if matches!(raw.as_str(), "bailing_moe" | "bailing_hybrid" | "ling" | "ling_moe" | "bailing" | "bailing_v2") && num(cfg, "kv_lora_rank").is_none() {
             (Family::Qwen, "bailing_moe")
         } else if raw == "xverse" && num(cfg, "num_experts").unwrap_or(0) > 0 {
@@ -1445,13 +1496,26 @@ impl Plan {
                 Meta::Bool(true),
             ));
         }
+        if arch == "baichuan" && baichuan_alibi(&cfg) {
+            // Baichuan 13B has no rotary embedding: its reference model adds an ALiBi mask with the
+            // interleave slopes (classic::alibi_slopes, the one formula for a non-power-of-two head
+            // count). No rope.freq_base is written below for this variant.
+            meta.push((
+                format!("{arch}.attention.alibi_slopes"),
+                Meta::F32s(crate::classic::alibi_slopes(heads as usize, 8.0)),
+            ));
+            meta.push((
+                format!("{arch}.rope.layer_flags"),
+                Meta::Bools(vec![false; layers as usize]),
+            ));
+        }
 
         // rotary embeddings
         let global = rope_params(cfg, Some("full_attention"));
         let local = rope_params(cfg, Some("sliding_attention"));
         let default_theta = if matches!(
             raw.as_str(),
-            "llama" | "mistral" | "granite" | "phi3" | "gpt_neox" | "xverse" | "xverse_moe" | "minicpm" | "kolibri1"
+            "llama" | "mistral" | "granite" | "phi3" | "gpt_neox" | "xverse" | "xverse_moe" | "minicpm" | "kolibri1" | "baichuan" | "baichuan2"
         ) {
             10_000.0
         } else if raw == "chatglm" {
@@ -1468,7 +1532,9 @@ impl Plan {
             let dim = head_dim as f64;
             theta *= alpha.powf(dim / (dim - 2.0));
         }
-        f!("rope.freq_base", theta);
+        if !(arch == "baichuan" && baichuan_alibi(&cfg)) {
+            f!("rope.freq_base", theta);
+        }
         if arch == "olmo3" || raw == "mellum" {
             f!("rope.freq_base_swa", local.theta.unwrap_or(theta));
         }
@@ -3677,7 +3743,9 @@ mod tests {
 
     #[test]
     fn baichuan_qwen_chatglm_tensor_mappings() {
-        let baichuan = Plan::from_config(&base("baichuan2")).unwrap();
+        let mut baichuan_cfg = base("baichuan2");
+        baichuan_cfg["max_position_embeddings"] = json!(4096);
+        let baichuan = Plan::from_config(&baichuan_cfg).unwrap();
         assert_eq!(
             baichuan.map("model.layers.0.self_attn.W_pack.weight").unwrap(),
             Mapped::Tensor { name: "blk.0.attn_qkv.weight".into(), add: 0.0 }
@@ -3722,6 +3790,69 @@ mod tests {
             chatglm.map("transformer.rotary_pos_emb.inv_freq").unwrap(),
             Mapped::Skip
         );
+    }
+
+    #[test]
+    fn baichuan_variants_write_rope_or_alibi_metadata() {
+        // Released Baichuan2-7B shape: both length keys, rotary positions, NormHead.
+        let mut rope_cfg = base("baichuan2");
+        rope_cfg["architectures"] = json!(["BaichuanForCausalLM"]);
+        rope_cfg["max_position_embeddings"] = json!(4096);
+        rope_cfg["model_max_length"] = json!(4096);
+        let rope_plan = Plan::from_config(&rope_cfg).unwrap();
+        assert_eq!(
+            baichuan_variant(&rope_cfg).unwrap(),
+            BaichuanVariant::Rope { norm_head: true }
+        );
+        assert!(baichuan_norm_head(&rope_cfg));
+        assert!(rope_plan.meta.iter().any(|(k, _)| k == "baichuan.rope.freq_base"));
+        assert!(!rope_plan.meta.iter().any(|(k, _)| k == "baichuan.attention.alibi_slopes"));
+        assert!(!rope_plan.meta.iter().any(|(k, _)| k == "baichuan.rope.layer_flags"));
+
+        // First-generation Baichuan-7B shape: rotary positions, plain linear head.
+        let mut plain_cfg = base("baichuan2");
+        plain_cfg["architectures"] = json!(["BaiChuanForCausalLM"]);
+        plain_cfg["max_position_embeddings"] = json!(4096);
+        assert_eq!(
+            baichuan_variant(&plain_cfg).unwrap(),
+            BaichuanVariant::Rope { norm_head: false }
+        );
+        assert!(!baichuan_norm_head(&plain_cfg));
+
+        // Released 13B shape: model_max_length only, 40 layers, ALiBi with the interleave slopes
+        // for a head count that is no power of two (40 heads in the release; 6 here keep the
+        // fixture tiny, with the released layer count so the variant rule applies).
+        let mut alibi_cfg = base("baichuan2");
+        alibi_cfg["architectures"] = json!(["BaichuanForCausalLM"]);
+        alibi_cfg["model_max_length"] = json!(4096);
+        alibi_cfg["num_hidden_layers"] = json!(40);
+        alibi_cfg["num_attention_heads"] = json!(6);
+        alibi_cfg["hidden_size"] = json!(48);
+        let alibi_plan = Plan::from_config(&alibi_cfg).unwrap();
+        assert_eq!(
+            baichuan_variant(&alibi_cfg).unwrap(),
+            BaichuanVariant::Alibi { norm_head: true }
+        );
+        assert!(baichuan_norm_head(&alibi_cfg));
+        assert!(!alibi_plan.meta.iter().any(|(k, _)| k == "baichuan.rope.freq_base"));
+        let slopes = alibi_plan
+            .meta
+            .iter()
+            .find(|(k, _)| k == "baichuan.attention.alibi_slopes")
+            .map(|(_, v)| v.clone());
+        assert!(matches!(slopes, Some(Meta::F32s(ref s)) if *s == crate::classic::alibi_slopes(6, 8.0)));
+        let flags = alibi_plan
+            .meta
+            .iter()
+            .find(|(k, _)| k == "baichuan.rope.layer_flags")
+            .map(|(_, v)| v.clone());
+        assert!(matches!(flags, Some(Meta::Bools(ref s)) if *s == vec![false; 40]));
+
+        // No max_position_embeddings and not the released 13B layer count: refused.
+        let mut unknown_cfg = base("baichuan2");
+        unknown_cfg["model_max_length"] = json!(4096);
+        assert!(baichuan_variant(&unknown_cfg).is_err());
+        assert!(Plan::from_config(&unknown_cfg).is_err());
     }
 
     #[test]

@@ -3775,13 +3775,49 @@ impl RustDecoder {
             par_shard::shard_embedding(ctx, &mut embedding)?;
         }
         let load_head = || -> Result<Linear, String> {
-            if cfg.inkling2.as_ref().is_some_and(|i2| i2.vocab_padded > cfg.vocab) {
+            let mut head = if cfg.inkling2.as_ref().is_some_and(|i2| i2.vocab_padded > cfg.vocab) {
                 let mut l = Linear::load_rows(mapping, &format!("{head_name}.weight"), None, 0, cfg.vocab, hidden)?;
                 l.enable_fast_cpu();
-                Ok(l)
+                l
             } else {
-                linear(&head_name, cfg.vocab, hidden)
+                linear(&head_name, cfg.vocab, hidden)?
+            };
+            if cfg.head_norm_rows {
+                // Baichuan2's NormHead: the reference model replaces the head rows by their unit
+                // normalisation on its first evaluation forward pass. Files of this converter and
+                // direct loads carry the raw rows, so they are normalized once here; llama.cpp
+                // files read with head_norm_rows clear (its graph uses the raw rows).
+                if head.packed_weights().is_some() {
+                    // A packed head cannot be renormalized in place without unpacking the whole
+                    // tensor; unpack it to float rows (the packed copy is dropped).
+                    let rows = head.rows;
+                    let cols = head.cols;
+                    if head.weight.data.is_empty() {
+                        let (kind, bytes) = head.packed_weights().unwrap();
+                        let flat = crate::compute::dequantize(bytes, kind, rows * cols)?;
+                        head.weight.data = flat;
+                    }
+                    head.clear_packed();
+                }
+                let cols = head.cols;
+                for row in head.weight.data.chunks_exact_mut(cols) {
+                    let norm: f64 = row.iter().map(|&v| {
+                        let v = v as f64;
+                        v * v
+                    }).sum();
+                    let inv = 1.0 / norm.sqrt();
+                    if !inv.is_finite() || inv == 0.0 {
+                        return Err(format!("{head_name}.weight has a zero or non-finite row for the NormHead"));
+                    }
+                    for v in row.iter_mut() {
+                        *v = (*v as f64 * inv) as f32;
+                        if !v.is_finite() {
+                            return Err(format!("{head_name}.weight has a non-finite value for the NormHead"));
+                        }
+                    }
+                }
             }
+            Ok(head)
         };
         let head = match &par {
             // the output head lives on the last pipeline stage, cut by vocabulary rows over the tensor-parallel group

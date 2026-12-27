@@ -287,8 +287,10 @@ def _g9_config(vocab):
 
 
 def _baichuan_config(vocab: int):
+    # Baichuan2-7B-Chat: its reference code is the one with the NormHead, and its saved
+    # rotary caches stay finite on reload (the first-generation Baichuan-7B caches do not).
     from transformers import AutoConfig
-    cfg = AutoConfig.from_pretrained("baichuan-inc/baichuan-7B", trust_remote_code=True)
+    cfg = AutoConfig.from_pretrained("baichuan-inc/Baichuan2-7B-Chat", trust_remote_code=True)
     cfg.vocab_size = vocab
     cfg.hidden_size = 64
     cfg.num_hidden_layers = 2
