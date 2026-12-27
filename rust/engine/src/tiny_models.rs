@@ -3447,7 +3447,6 @@ mod tests {
         let _one = crate::gpu_expert_cache::test_lock();
         std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
         use crate::backend::cpu::CpuBackend;
-        use crate::backend::Backend;
         crate::gpu_expert_cache::set_elastic_for_test(true);
         let dir = scratch("moe-helper-elastic");
         let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
