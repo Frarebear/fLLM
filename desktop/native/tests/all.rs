@@ -67,14 +67,6 @@ mod inbox_window;
 mod jobs_fixtures;
 #[path = "jobs_window.rs"]
 mod jobs_window;
-#[path = "learn_fixtures.rs"]
-mod learn_fixtures;
-#[path = "learn_server.rs"]
-mod learn_server;
-#[path = "learn_window.rs"]
-mod learn_window;
-#[path = "learncards_window.rs"]
-mod learncards_window;
 #[path = "diagnostics_window.rs"]
 mod diagnostics_window;
 #[path = "logs_window.rs"]

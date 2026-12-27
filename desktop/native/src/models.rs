@@ -1191,49 +1191,6 @@ pub async fn check_schedule(base: String, when: String) -> Result<crate::skills:
     }
 }
 
-/// `GET /api/studio/learn?workspace=` — what waits for a decision and when it last ran.
-pub async fn learn_overview(base: String, workspace: String) -> Result<crate::skills::LearnOverview, String> {
-    let path = format!("/api/studio/learn?{}", sk_query(&[("workspace", &workspace)]));
-    mcp_request(&base, reqwest::Method::GET, &path, None)
-        .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
-}
-
-/// `GET /api/studio/learn/log?limit=` — every automatic change with its time and its diff.
-pub async fn learn_log(base: String) -> Result<crate::skills::LearnLog, String> {
-    mcp_request(&base, reqwest::Method::GET, "/api/studio/learn/log?limit=40", None)
-        .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
-}
-
-/// `GET /api/studio/learn/skills?workspace=` — the skills as the learning loop saw them.
-pub async fn learn_skills(base: String, workspace: String) -> Result<crate::skills::LearnSkills, String> {
-    let path = format!("/api/studio/learn/skills?{}", sk_query(&[("workspace", &workspace)]));
-    mcp_request(&base, reqwest::Method::GET, &path, None)
-        .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
-}
-
-/// `POST /api/studio/learn/skills` — Improve now, Approve, Reject and Roll back.
-pub async fn learn_skill_action(base: String, body: serde_json::Value) -> Result<serde_json::Value, String> {
-    mcp_request(&base, reqwest::Method::POST, "/api/studio/learn/skills", Some(body)).await
-}
-
-/// `POST /api/studio/learn/undo {id}` — taking back an automatic change.
-pub async fn learn_undo(base: String, id: String) -> Result<serde_json::Value, String> {
-    mcp_request(&base, reqwest::Method::POST, "/api/studio/learn/undo", Some(serde_json::json!({ "id": id }))).await
-}
-
-/// `POST /api/studio/learn/consolidate {workspace}` — *Consolidate now*.
-pub async fn learn_consolidate(base: String, workspace: String) -> Result<serde_json::Value, String> {
-    mcp_request(
-        &base,
-        reqwest::Method::POST,
-        "/api/studio/learn/consolidate",
-        Some(serde_json::json!({ "workspace": workspace })),
-    )
-    .await
-}
 
 /// `GET /api/studio/embeddings`: the address of the embeddings server and whether the document
 /// search reaches it with it (`route_status`).

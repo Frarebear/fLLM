@@ -1,4 +1,4 @@
-//! Settings > Skills in the window: the list, what the agent learned, the form, the tasks, the
+//! Settings > Skills in the window: the list, the form, the tasks, the
 //! task form and the two cards `skilllibrary.js` appends (`spane-skills`).
 
 use fllm_app::app::{App, Message, View};
@@ -31,7 +31,7 @@ fn sim(app: &App) -> Simulator<'_, Message> {
 /// All seven cards start the way the page builds them: their titles, their buttons and the empty
 /// sentences of the lists that hold nothing yet.
 #[test]
-fn the_seven_cards_start_the_way_the_page_builds_them() {
+fn the_six_cards_start_the_way_the_page_builds_them() {
     let (mut app, _dir) = app("dark");
     let _ = app.update(Message::Go(View::Settings));
     // the line over the tasks comes with the list, which the page reads on every click of its
@@ -44,7 +44,6 @@ fn the_seven_cards_start_the_way_the_page_builds_them() {
     let mut ui = sim(&app);
     for title in [
         "Skills",
-        "Skill improvements",
         "Write a skill",
         "Scheduled tasks",
         "New task",
@@ -54,26 +53,18 @@ fn the_seven_cards_start_the_way_the_page_builds_them() {
         ui.find(title).expect("the title of a card of the pane");
     }
     ui.find(
-        "A skill is a saved procedure (a Markdown file) that the model can read when a task matches it, and write itself after a task that is worth repeating. Skills of the user apply everywhere; skills of a workspace folder are kept in that folder.",
+        "A skill is a saved procedure (a Markdown file) that the model can read when a task matches it, and be read by the model with the skill tool when a task matches. Skills of the user apply everywhere; skills of a workspace folder are kept in that folder.",
     )
     .expect("the description of the first card as one sentence");
-    ui.find(
-        "The coding agent learns from your Code sessions on its own (switch it off in Settings > Personalization). When it reads a skill, how it went is noted: finished or failed, whether the checks passed, retries, and your thumbs. After a failure, a thumb down, many retries or five uses it revises the skill itself: the previous text is kept, and if one of the next two uses of the revised skill goes badly the previous text is put back. After a complex task that went well it writes a new skill. A skill you wrote or edited is never overwritten: the agent writes a copy named NAME-agent next to it. Every change is listed below and under What I learned with an Undo button. The model that is loaded writes the drafts, so a small model makes small changes.",
-    )
-    .expect("the long description of the second card as one sentence");
     ui.find("One click writes them into your skills folder — as a normal file you can change afterwards.")
         .expect("the description of the library card");
     ui.find("No skills yet. Write one below, or let the model propose one after a long task.")
         .expect("the empty list of skills");
-    ui.find("Nothing was learned automatically yet.").expect("the empty feed");
-    ui.find("Nothing to show yet. Switch on \"Learn from this session\" in the Code page: when the agent reads a skill, how it went is noted here, and after a failure or a few uses it can draft a better version.")
-        .expect("the empty list of revisions");
     ui.find("No scheduled tasks yet.").expect("the empty list of tasks");
     ui.find("The library is empty.").expect("the empty library");
     ui.find("Save skill").expect("the button of the form");
     ui.find("New from template").expect("the button beside it");
     ui.find("Save task").expect("the button of the task form");
-    ui.find("Consolidate now").expect("the button under the lists");
     ui.find("Import from URL").expect("the button of the library");
     ui.find("Show skills").expect("the button of the finder");
     ui.find("Save token").expect("the button of the directory");
@@ -263,80 +254,11 @@ fn the_tasks_and_their_answers_are_drawn_the_way_the_page_draws_them() {
     drop(ui);
 }
 
-/// What the learning loop wants to change, its dialog, and the two cards of `skilllibrary.js`.
+/// The two cards of `skilllibrary.js`: the library of the app and the finder.
 #[test]
-fn the_revisions_and_the_library_work_the_way_the_page_works() {
+fn the_library_and_the_finder_work_the_way_the_page_works() {
     let (mut app, _dir) = app("light");
     let _ = app.update(Message::Go(View::Settings));
-
-    let _ = app.update(Message::LnStatusLoaded(Ok(serde_json::from_value(json!({
-        "skills": [{"name": "a"}], "memory": [], "profile": [], "running": false
-    }))
-    .expect("an answer of the learn overview"))));
-    assert_eq!(app.ln_pending, "Waiting for a decision: 1 skill revision.");
-
-    let _ = app.update(Message::LnLogLoaded(Ok(serde_json::from_value(json!({
-        "log": [
-            {"id": "c1", "kind": "skill_revise", "name": "my-skill", "t": 1699990000,
-             "session": "s1", "reason": "a failure", "diff": "+ new line\n- old line", "undone": false},
-            {"id": "c2", "kind": "memory_add", "text": "not about a skill", "t": 1699990001, "undone": false}
-        ]
-    }))
-    .expect("an answer of the log"))));
-    assert_eq!(app.ln_feed.len(), 1, "only the changes about a skill are in this card");
-
-    let _ = app.update(Message::LnRevisionsLoaded(Ok(serde_json::from_value(json!({
-        "skills": [{
-            "name": "my-skill", "scope": "user", "workspace": "", "uses": 5, "failed": 1,
-            "up": 2, "down": 0, "retries": 0, "pending": false, "due": null,
-            "versions": [{"version": 3, "action": "revised", "t": 1699990000}],
-            "revision": {"trigger": "a failure", "reason": "the second step was wrong",
-                         "diff": "+ fixed"},
-            "recent": [{"t": 1699990000, "outcome": "failed", "feedback": null,
-                        "verify": false, "note": "timeouts"}]
-        }]
-    }))
-    .expect("an answer of the revisions"))));
-
-    let mut ui = sim(&app);
-    ui.find("Revised the skill \"my-skill\"").expect("the title of the change");
-    ui.find("Undo").expect("the button beside it");
-    ui.find("+ new line").expect("the added line of the diff in green");
-    ui.find("- old line").expect("the line that went in red");
-    ui.find("my-skill").expect("the name of the row");
-    ui.find("5 uses, 1 failed, thumbs 2 up / 0 down").expect("what the row counts");
-    ui.find("Improve now").expect("the button of the row");
-    ui.find("Roll back").expect("the button beside it");
-    ui.find("Draft revision (a failure): the second step was wrong")
-        .expect("what the model wants to change");
-    ui.find("Approve").expect("the button that applies it");
-    ui.find("Reject").expect("the button beside it");
-    ui.find("The skill stays as it is until you approve.").expect("the sentence under them");
-    ui.find("Recent uses").expect("the uses of the skill");
-    ui.find(
-        format!("{} · failed · checks failed · timeouts", fllm_app::skills::when(1699990000)).as_str(),
-    )
-    .expect("one of the uses, with its time in front");
-    // the label of a version is what `versions_label` writes, which the unit test of the module
-    // holds to the page — a `pick_list` is drawn by the renderer, so its label is not a text of
-    // the tree the window can look at
-    drop(ui);
-
-    // Roll back asks first, with the words of the page
-    let _ = app.update(Message::LnAction(
-        "rollback".into(),
-        "my-skill".into(),
-        "user".into(),
-        String::new(),
-        Some(3),
-    ));
-    let mut ui = sim(&app);
-    ui.find("Roll back \"my-skill\"?").expect("the question of `askDialog`");
-    ui.find("The text of version 3 is put back. The current text is kept as a new version, so this can be undone.")
-        .expect("the sentence under it");
-    drop(ui);
-    let _ = app.update(Message::LnConfirmOk);
-    assert!(app.ln_confirm.is_none(), "the dialog is away again");
 
     // the two cards of the library
     let _ = app.update(Message::LibLoaded(Ok(serde_json::from_value(json!({

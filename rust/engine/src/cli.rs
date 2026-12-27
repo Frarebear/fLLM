@@ -1528,6 +1528,14 @@ mod tests {
     }
 
     #[test]
+    fn the_removed_learn_command_says_where_the_files_went() {
+        let text = help("learn");
+        assert!(text.contains("was removed with learning from sessions"), "{text}");
+        assert!(text.contains("fllm-rs skills list"), "{text}");
+        assert!(help("unknown-command").is_empty(), "an unknown command still has no help text");
+    }
+
+    #[test]
     fn dispatch_leaves_serve_and_devices_for_existing_parser() {
         assert!(!dispatch(&args(&["serve"])).unwrap());
         assert!(!dispatch(&args(&["devices"])).unwrap());

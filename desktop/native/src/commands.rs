@@ -618,7 +618,7 @@ pub fn personality_note(name: &str) -> &'static str {
 /// The commands the page knows (`BUILTIN_COMMANDS` of `code.js`), with the hint its `/` menu
 /// shows. `sandbox` stands twice, exactly as there — both entries are kept, and `/help` lists
 /// every name in this order, `/sandbox` twice.
-pub const BUILTIN_COMMANDS: [(&str, &str); 46] = [
+pub const BUILTIN_COMMANDS: [(&str, &str); 43] = [
     ("clear", "Start a new session"),
     ("compact", "Summarise older turns to free context"),
     ("init", "Let the agent write AGENTS.md"),
@@ -661,9 +661,6 @@ pub const BUILTIN_COMMANDS: [(&str, &str); 46] = [
     ("insights", "What the agent did in your saved sessions of this folder"),
     ("personality", "How the agent talks (/personality concise)"),
     ("autoreview", "Review my work before it counts as done (/autoreview on|off)"),
-    ("learn", "Learn from my sessions: on by default (/learn on|off, /learn project off|on|default)"),
-    ("good", "The skills of the last run helped"),
-    ("bad", "The skills of the last run did not help"),
     ("help", "List the commands"),
 ];
 
@@ -876,10 +873,6 @@ pub enum Step {
     /// `/batch <name> <task>`: a new worktree, the notice of it, and then the task as a run of
     /// its own (`agentRun(task, '/batch')` there).
     Batch { name: String, task: String },
-    /// `/learn [on|off|project …]`: the words as typed; `learn::plan_learn` reads them.
-    Learn(String),
-    /// `/good` (`up`) and `/bad` (`down`): a thumb for the skills of the last run.
-    Thumb(&'static str),
     /// `/spec` with no argument: reload the list and write the listing (`specCommand`'s
     /// empty branch).
     SpecList,
@@ -1203,9 +1196,6 @@ pub fn dispatch(text: &str, state: &CmdState) -> Option<Vec<Step>> {
                 }]
             }
         }
-        "learn" => vec![Step::Learn(arg_text.clone())],
-        "good" => vec![Step::Thumb("up")],
-        "bad" => vec![Step::Thumb("down")],
         "autoreview" => {
             // only `on` and `off` change anything, and the notice follows either way
             let want: Option<bool> = match arg_text.to_ascii_lowercase().as_str() {

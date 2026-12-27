@@ -468,11 +468,6 @@ pub struct App {
     /// the form (`skCurrent` of `skills.js`).
     pub sk_remove: Option<(String, String)>,
     pub sk_current: Option<(String, String)>,
-    /// The change of *Skill improvements* waiting for the answer of its dialog (the page's
-    /// `askDialog` before a rollback or an approval).
-    pub ln_confirm: Option<crate::skills::LnConfirm>,
-    /// What the three learning cards of Personalization hold and ask.
-    pub lp: crate::learncards::LearnPane,
     /// Settings > Browser (`browser.js`).
     pub bp: crate::browsercards::BrowserPane,
     /// Settings > Desktop app (`desktop.js`).
@@ -481,15 +476,6 @@ pub struct App {
     shell: Option<crate::shell::Shell>,
     /// Whether this is the program itself (the clock for the shell runs only then).
     desktop_live: bool,
-    /// Every entry of the log (the Personalization card shows all, the Skills card only its own).
-    pub ln_all: Vec<crate::skills::LearnEntry>,
-    /// What waits for a decision, the last step, the feed and the rows of *Skills with a history*.
-    pub ln_pending: String,
-    pub ln_last: String,
-    pub ln_feed: Vec<crate::skills::LearnEntry>,
-    pub ln_revisions: Vec<crate::skills::LearnSkill>,
-    pub ln_revisions_say: String,
-    pub ln_versions: std::collections::HashMap<String, String>,
     /// The tasks, what their Results buttons read, and the form over them.
     pub sc_note: String,
     pub sc_tasks: Vec<crate::skills::Task>,
@@ -1262,26 +1248,7 @@ pub enum Message {
     /// Deleting says which skill it was, so the form knows whether it held that one.
     SkDeleted(String, String, Result<serde_json::Value, String>),
     SkWritten(Result<serde_json::Value, String>),
-    /// The dialog of *Skill improvements* (`askDialog` before a rollback or an approval).
-    LnConfirmOk,
-    LnConfirmCancel,
     SkLoaded(Result<crate::skills::SkillsAnswer, String>),
-    /// *Skill improvements*: its lists, its feed, the buttons of its rows and *Consolidate now*.
-    LnRevisionsLoaded(Result<crate::skills::LearnSkills, String>),
-    LnLogLoaded(Result<crate::skills::LearnLog, String>),
-    LnStatusLoaded(Result<crate::skills::LearnOverview, String>),
-    LnVersion(String, String),
-    /// The skills list again after the 20000 ms the page waits after *Improve now*.
-    LnImproveTick,
-    /// Improve now, Approve, Reject and Roll back — with what the page sends for them.
-    LnAction(String, String, String, String, Option<u64>),
-    LnActionDone(String, Result<serde_json::Value, String>),
-    LnUndo(String),
-    LnUndoDone(Result<serde_json::Value, String>),
-    LnConsolidate,
-    LnConsolidated(Result<serde_json::Value, String>),
-    /// The three learning cards of Settings > Personalization.
-    Lp(crate::learncards::LpMsg),
     Bp(crate::browsercards::BpMsg),
     Dk(crate::desktopcards::DkMsg),
     /// The clock the hotkey and the tray are looked at with.
@@ -1730,19 +1697,10 @@ impl App {
             sk_text: iced::widget::text_editor::Content::default(),
             sk_remove: None,
             sk_current: None,
-            ln_confirm: None,
-            lp: crate::learncards::LearnPane::default(),
             bp: crate::browsercards::BrowserPane::default(),
             dk,
             shell: None,
             desktop_live: false,
-            ln_all: Vec::new(),
-            ln_pending: String::new(),
-            ln_last: String::new(),
-            ln_feed: Vec::new(),
-            ln_revisions: Vec::new(),
-            ln_revisions_say: String::new(),
-            ln_versions: std::collections::HashMap::new(),
             sc_note: String::new(),
             sc_tasks: Vec::new(),
             sc_tasks_say: String::new(),
@@ -1832,7 +1790,6 @@ impl App {
         // from its localStorage when it builds the state
         app.code.auto_approve = app.store.prefs.auto_approve;
         app.code.auto_review = app.store.prefs.auto_review;
-        app.code.learn = app.store.prefs.learn;
         app.code.auto_check = app.store.prefs.auto_check;
         app.code.personality = app.store.prefs.code_personality.clone();
         app.code.rich_answers = app.store.prefs.rich_answers;
@@ -2291,12 +2248,6 @@ impl App {
                         self.save();
                     }
                 }
-                if let Some(on) = self.code.pending_learn.take() {
-                    if self.store.prefs.learn != on {
-                        self.store.prefs.learn = on;
-                        self.save();
-                    }
-                }
                 if let Some(on) = self.code.pending_auto_check.take() {
                     if self.store.prefs.auto_check != on {
                         self.store.prefs.auto_check = on;
@@ -2333,12 +2284,6 @@ impl App {
                 // `/turbo` and `/sandbox` are asked of the runtime here: the same post the
                 // switches of Settings > Runtime send, and the answer is noted on the Code page
                 let mut posts: Vec<Task<Message>> = Vec::new();
-                // a learning step ended or a thumb was noted: the lists of the Settings page are
-                // read again (`lnRefreshAll`)
-                if std::mem::take(&mut self.code.learn_refresh) {
-                    posts.push(self.ln_refresh());
-                    posts.push(self.sk_refresh());
-                }
                 if let Some(next) = self.code.pending_turbo.take() {
                     self.runtime_notice = Some(RuntimeNotice::Turbo);
                     if next {
@@ -5518,124 +5463,6 @@ impl App {
                 self.sk_list_say = e;
                 Task::none()
             }
-            Message::LnRevisionsLoaded(Ok(answer)) => {
-                self.ln_revisions = answer.skills;
-                self.ln_revisions_say.clear();
-                Task::none()
-            }
-            Message::LnRevisionsLoaded(Err(e)) => {
-                self.ln_revisions_say = e;
-                Task::none()
-            }
-            Message::LnLogLoaded(Ok(answer)) => {
-                // the card shows the changes that are about a skill (`kind.startsWith('skill')`)
-                self.ln_all = answer.log.clone();
-                self.ln_feed = answer
-                    .log
-                    .into_iter()
-                    .filter(|entry| entry.kind.starts_with("skill"))
-                    .collect();
-                Task::none()
-            }
-            // the page never writes this failure into this card, so nothing changes here
-            Message::LnLogLoaded(Err(_)) => Task::none(),
-            Message::LnStatusLoaded(Ok(overview)) => {
-                let pending = crate::skills::pending_text(&overview);
-                let last = crate::skills::last_run_text(&overview);
-                self.ln_pending = pending;
-                self.ln_last = last;
-                Task::none()
-            }
-            // `fllmLearnStatus` answers null for a failed read and the lines stay as they were
-            Message::LnStatusLoaded(Err(_)) => Task::none(),
-            Message::LnVersion(name, label) => {
-                self.ln_versions.insert(name, label);
-                Task::none()
-            }
-            Message::LnAction(action, name, scope, workspace, version) => {
-                let mut body = serde_json::json!({ "action": action, "name": name, "scope": scope, "workspace": workspace });
-                if let Some(version) = version {
-                    body["version"] = serde_json::json!(version);
-                }
-                // Roll back and Approve ask first, the way the page's dialogs do — what is sent
-                // is built from the answer of the dialog, not from this click
-                if action == "rollback" {
-                    self.ln_confirm = Some(crate::skills::LnConfirm::Rollback(
-                        name,
-                        scope,
-                        workspace,
-                        version.unwrap_or_default(),
-                    ));
-                    return Task::none();
-                }
-                if action == "approve" {
-                    self.ln_confirm = Some(crate::skills::LnConfirm::Approve(name, scope, workspace));
-                    return Task::none();
-                }
-                Task::perform(
-                    models::learn_skill_action(self.base.clone(), body),
-                    move |result| Message::LnActionDone(action, result),
-                )
-            }
-            Message::LnConfirmCancel => {
-                self.ln_confirm = None;
-                Task::none()
-            }
-            Message::LnConfirmOk => match self.ln_confirm.take() {
-                Some(confirm) => {
-                    let action = match &confirm {
-                        crate::skills::LnConfirm::Rollback(..) => "rollback".to_string(),
-                        crate::skills::LnConfirm::Approve(..) => "approve".to_string(),
-                    };
-                    Task::perform(
-                        models::learn_skill_action(self.base.clone(), confirm.body()),
-                        move |result| Message::LnActionDone(action, result),
-                    )
-                }
-                None => Task::none(),
-            },
-            Message::LnActionDone(action, Ok(answer)) => {
-                self.toast = Some(match action.as_str() {
-                    "improve" => "Drafting a revision in the background. It appears here when it is ready."
-                        .into(),
-                    "approve" => "Revision applied.".into(),
-                    "reject" => "Revision dropped.".into(),
-                    "rollback" => format!(
-                        "Rolled back (the replaced text is version {}).",
-                        answer.get("version").and_then(serde_json::Value::as_u64).unwrap_or_default()
-                    ),
-                    other => format!("{other} done."),
-                });
-                if action == "improve" {
-                    // the page waits 20 seconds and reads the list again
-                    return Task::perform(
-                        async { tokio::time::sleep(std::time::Duration::from_millis(20000)).await; },
-                        |_| Message::LnImproveTick,
-                    );
-                }
-                // every answer of these buttons reads the lists again and tells the skills list
-                // to reload (`lnPost` and `fllmSkillsReload` of `learn.js`)
-                Task::batch([self.ln_refresh(), self.sk_refresh()])
-            }
-            Message::LnActionDone(_, Err(e)) => {
-                self.toast = Some(e);
-                Task::batch([self.ln_refresh(), self.sk_refresh()])
-            }
-            Message::LnImproveTick => self.ln_refresh(),
-            Message::Lp(m) => {
-                let root = self.code.workspace.as_ref().map(|w| w.root.clone()).unwrap_or_default();
-                let posted = matches!(m, crate::learncards::LpMsg::Posted(..));
-                let mut toast = None;
-                let task = self.lp.update(m, &self.base, &root, &mut toast);
-                if toast.is_some() {
-                    self.toast = toast;
-                }
-                if posted {
-                    // `lnPost` reads every list again, the skills and the feed among them
-                    return Task::batch([task, self.ln_refresh(), self.sk_refresh()]);
-                }
-                task
-            }
             Message::Dk(m) => self.dk.update(m, self.shell.as_mut()),
             Message::ShellTick => {
                 if self.shell.is_none() {
@@ -5682,34 +5509,6 @@ impl App {
                     return Task::batch([task, changed]);
                 }
                 task
-            }
-            Message::LnUndo(id) => {
-                Task::perform(models::learn_undo(self.base.clone(), id), Message::LnUndoDone)
-            }
-            Message::LnUndoDone(Ok(answer)) => {
-                if let Some(message) = answer.get("message").and_then(serde_json::Value::as_str) {
-                    self.toast = Some(format!("Undone: {message}"));
-                }
-                Task::batch([self.ln_refresh(), self.sk_refresh()])
-            }
-            Message::LnUndoDone(Err(e)) => {
-                self.toast = Some(e);
-                Task::batch([self.ln_refresh(), self.sk_refresh()])
-            }
-            Message::LnConsolidate => {
-                let workspace = self.sk_workspace.trim().to_string();
-                Task::perform(
-                    models::learn_consolidate(self.base.clone(), workspace),
-                    Message::LnConsolidated,
-                )
-            }
-            Message::LnConsolidated(Ok(_)) => {
-                self.toast = Some("Consolidating in the background: revisions that are due are drafted and repeated memory entries are proposed for removal.".into());
-                Task::none()
-            }
-            Message::LnConsolidated(Err(e)) => {
-                self.toast = Some(e);
-                Task::none()
             }
             Message::ScLoaded(Ok(answer)) => {
                 let note = crate::skills::schedule_note(&answer);
@@ -5781,11 +5580,6 @@ impl App {
             }
             Message::ScMode(mode) => {
                 self.sc_mode = mode;
-                // consolidating needs no prompt of its own; the field only has to hold something
-                if self.sc_mode == "learn" && self.sc_prompt.text().trim().is_empty() {
-                    self.sc_prompt =
-                        iced::widget::text_editor::Content::with_text("Consolidate memory and skills");
-                }
                 Task::none()
             }
             Message::ScFolder(folder) => {
@@ -7335,10 +7129,8 @@ impl App {
                     // the list of the MCP servers is read again on every click of the menu
                     // entry, which is every time this page opens
                     let mcp = self.mcp_refresh();
-                    // the skills, the learning lists and the tasks are read on every click of
-                    // the menu entry (`skRefreshPane`, `lnRefreshAll` and `scRefreshPane`)
+                    // the skills and the tasks are read on every click of the menu entry
                     let sk = self.sk_refresh();
-                    let ln = self.ln_refresh();
                     let sc = self.sc_refresh();
                     // the Browser pane reads its settings when its button is clicked
                     let bp = crate::browsercards::BrowserPane::refresh(&self.base);
@@ -7399,7 +7191,6 @@ impl App {
                             agents,
                             mcp,
                             sk,
-                            ln,
                             sc,
                             bp,
                             dk,
@@ -8594,18 +8385,6 @@ impl App {
             // the `confirmDialog` of `browser.js` before the browser is switched on
             layers = layers.push(backdrop(Message::Bp(crate::browsercards::BpMsg::EnableCancel))).push(crate::browsercards::dialog_window(t));
         }
-        if let Some(dialog) = self.lp.dialog.as_ref() {
-            // the `askDialog` of `learn.js` before a profile or a memory entry goes
-            layers = layers
-                .push(backdrop(Message::Lp(crate::learncards::LpMsg::DialogCancel)))
-                .push(crate::learncards::dialog_window(t, dialog));
-        }
-        if let Some(confirm) = self.ln_confirm.as_ref() {
-            // the `askDialog` of `learn.js` before a rollback or an approval
-            layers = layers
-                .push(backdrop(Message::LnConfirmCancel))
-                .push(crate::skills::confirm_window(t, confirm));
-        }
         if let Some(kind) = self.runtime_confirm {
             // the `confirmDialog` of `runtime.js` before computer use or turbo goes on
             layers = layers
@@ -8732,7 +8511,6 @@ impl App {
                 &self.sampling_text,
                 engine_settings::view(t, &self.engine, !matches!(self.server, Server::Down(_))),
                 self.personal_view(),
-                crate::learncards::view(t, &self.lp, &self.ln_pending, &self.ln_last, &self.ln_all),
                 crate::browsercards::view(t, &self.bp),
                 crate::desktopcards::view(t, &self.dk, crate::desktop::log_folder().display().to_string()),
                 crate::generalcards::view(
@@ -8886,11 +8664,6 @@ impl App {
                     skills: &self.sk_skills,
                     folder_info: &self.sk_folder_info,
                     list_say: &self.sk_list_say,
-                    pending: &self.ln_pending,
-                    last_run: &self.ln_last,
-                    feed: &self.ln_feed,
-                    revisions: &self.ln_revisions,
-                    revisions_say: &self.ln_revisions_say,
                     name: &self.sk_name,
                     scope: &self.sk_scope,
                     text: &self.sk_text,
@@ -11932,18 +11705,6 @@ impl App {
         )
     }
 
-    /// The three reads of *Skill improvements* (`lnRefreshSkills`, `lnRefreshCounters` and
-    /// `lnRefreshFeed` of `learn.js`, which the page runs together).
-    fn ln_refresh(&self) -> Task<Message> {
-        let workspace = self.sk_workspace.trim().to_string();
-        let code_root = self.code.workspace.as_ref().map(|w| w.root.clone()).unwrap_or_default();
-        Task::batch([
-            self.lp.refresh(&self.base, &code_root),
-            Task::perform(models::learn_skills(self.base.clone(), workspace.clone()), Message::LnRevisionsLoaded),
-            Task::perform(models::learn_overview(self.base.clone(), workspace), Message::LnStatusLoaded),
-            Task::perform(models::learn_log(self.base.clone()), Message::LnLogLoaded),
-        ])
-    }
 
     /// The list of tasks again (`scRefreshPane` of `skills.js`).
     /// The rows as the page gathers them before it changes or sends them (`collect()` of

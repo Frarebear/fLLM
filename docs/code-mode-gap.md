@@ -48,7 +48,7 @@ proposals) it is off by default and the good default for a small model is named 
 | Feature | Hermes | Claude Code | Codex | fLLM today | Priority |
 | --- | --- | --- | --- | --- | --- |
 | Project instructions | context files | `CLAUDE.md` (reads `AGENTS.md`) | `AGENTS.md` | **works**: `AGENTS.md`, `FLLM.md`, `CLAUDE.md`, nearest first | done |
-| Memory | agent-curated, user model (Honcho) | `/memory`, auto memory | no | **works**: `memory` tool, `/remember`, `/memory`; (*new*) a reflective step saves entries after a run and every 12 tool steps, deduped and with the source session, and keeps an editable profile of the user (on by default, see [Self-improvement](#self-improvement-learning-from-use)). A Honcho-style dialectic model is **missing** | done |
+| Memory | agent-curated, user model (Honcho) | `/memory`, auto memory | no | **works**: `memory` tool, `/remember`, `/memory` (the agent writes an entry only when asked). A Honcho-style dialectic model is **missing**; fLLM does not learn from runs on its own any more | done |
 | Context compression | `/compress` | `/compact`, auto | auto | **works**: `/compact`, automatic at 70% of the context | done |
 | Cross-session search | FTS5 with model summaries | `/resume` search | `resume` picker | **works** (*new* for the agent): `session_search` tool, `/search`, `fllm-rs sessions search`; every headless run is indexed. Ranking is BM25 (no SQLite); the "summary" is the start and end of the session, not a model summary | high |
 | Resume, continue, fork | yes | `-c`, `-r`, `/resume` | `resume`, `fork` | **works**: Studio `/resume`, `/fork`; headless `--continue`, `--resume NAME`, `--session NAME`, `--fork` and `fllm-rs sessions fork SRC [DEST]` | medium |
@@ -84,25 +84,13 @@ proposals) it is off by default and the good default for a small model is named 
 
 ### Self-improvement (learning from use)
 
-Hermes calls itself the self-improving agent: its README lists skills created after complex tasks, skills that improve during use, memory
-with periodic nudges, a deepening user model (Honcho) and session search with model summaries. fLLM does the same steps **by default and
-without asking**, with checks in front of every write and an undo behind it, and with prompts that a 3B to 4B model can follow. How to switch it off:
-`--no-learn`, `fllm-rs learn off` (per project: `--folder DIR`), `FLLM_NO_LEARN=1`, the toggle in the Code settings.
-
-| Hermes claim | fLLM today |
-| --- | --- |
-| Creates skills after complex tasks | **works** (*new*): a run that finished, passed its `--verify`, used at least 6 tool calls and no skill is turned into a skill by the model (JSON schema, validated, secrets refused) and saved at once |
-| Skills improve during use | **works** (*new*): each use is logged (outcome, `--verify`, retries, thumbs); a failure, a thumb down, many retries or five uses make the agent revise the skill itself. Applied after validation and a second model call that checks the revision; the old text is kept; **automatic rollback** when one of the next two uses fails or gets a thumb down; a skill a person wrote or edited is never overwritten (sibling `NAME-agent`) |
-| Nudges itself to persist knowledge | **works** (*new*): reflective step after the run and every N tool results; notes are saved at once (dedup by normalised words plus BM25, no embeddings; secrets refused; at most 5 per run; 100 per file); `learn forget` |
-| Deepening user model (Honcho dialectic) | **partly** (*new*): short dated lines in a plain `user-profile.md`, derived only from the user's own messages (a line must rest on their words), editable, exportable, deletable, in the prompt within 1,200 characters. No dialectic reasoning, no second model, nothing hidden |
-| Session search with LLM summaries | **partly**: BM25 search of sessions as before; the summary is still the start and end of a session, not a model summary |
-| Transparency | **works** (*new*): `fllm-rs learn log` and the *What I learned* feed in the Studio list every automatic change with time, session, reason, diff and one-step Undo; a `Learned: ...` line after a run and a toast in the Studio |
-| Runs on weak models | **works** (*new*): `response_format` JSON schema, fallback without it, validation (nothing is written when the answer does not fit), token and time caps, per-run write limits, run after the answer; proof and limits in [What was run](#what-was-run) |
-| Scheduled housekeeping | **works** (*new*): a schedule task "Consolidate memory and skills" (you add it; nothing is scheduled by default) |
-
-Safety nets that replace the question: validation and the second model call before a revision is applied, the previous text in the history, automatic rollback, protection of
-hand-written skills, redaction and caps, the log with Undo, `--ask-first` for those who want the earlier proposals-only behaviour. What they do not cover: a small model can write a
-plausible but wrong note or skill that no check catches; the log and the undo are the remedy, so read `fllm-rs learn log` now and then.
+Removed. An earlier build did the Hermes steps by default and without asking (skills written after complex tasks, revisions during
+use with automatic rollback, memory notes with periodic nudges, a plain-text user profile, a log with Undo) and was checked with a
+real 4B model: the notes and revisions were plausible but not sharp, and every run paid minutes of reflective model calls for them.
+fLLM is a server with an app to talk to models now; nothing is learned from a run on its own. What stays is the manual form:
+skills you write or install (read with the `skill` tool), memory entries you edit or ask for, and `--propose-skills`, which offers
+a skill after a long run for your approval. The old flags (`--learn`, `--no-learn`, `--ask-first`, `--nudge-every`) and
+`fllm-rs learn` answer that learning from sessions was removed; their files stay on disk, unread.
 
 ### Where the agent can be reached
 
@@ -159,7 +147,7 @@ page's change (**built**), what stays out and why (**skip**), or what is left fo
 | GitHub integration: review pull requests, comment, run in CI | Claude Code (Action, `ultrareview`), Codex, Kiro | before: none. Now `fllm-rs review --pr N --comment` and a workflow example | medium | **built** (not run on a real runner) |
 | IDE integration | Claude Code, Kiro, Codex, Zed through ACP | ACP agent, configuration for Zed and JetBrains, a VS Code skeleton | medium | **built** as documentation and a skeleton |
 | Sub-agents with their own model | Claude Code, Kiro | `.fllm/agents/NAME.md` with `tools`, `model`, `max_steps` | done | exists |
-| Memory the agent writes itself | Claude Code (auto memory), Hermes | `--learn`, `/remember`, proposals with approval | done | exists |
+| Memory the agent writes itself | Claude Code (auto memory), Hermes | only when asked (`memory` tool, `/remember`) | done | exists (manual only) |
 | Per-skill locks against autonomous writes | Hermes 0.22 | skill changes always wait for approval; no per-skill lock | low | **skip**: approval already covers it |
 | Scheduled routines in the cloud | Claude Code, Codex | local schedules and the heartbeat; no cloud | low | **skip** on purpose |
 | Skills with their own tool limits and model | Claude Code | `SKILL.md` carries a name, a description and a body | low | **later** |
@@ -216,12 +204,10 @@ Amp are the two ideas that may be worth a later look.
 * A real small model (Qwen2.5-Coder-3B-Instruct, Q4_K_M) driving `fllm-rs agent` and the Studio on a Windows PC: see the verified
   list in [agent-cli.md](user/agent-cli.md#what-was-verified). A 3B model completes the fix-the-test task in some runs and not in
   others; that is the model, and the page says where a larger one is needed.
-* The learning loop, on by default, with Qwen3-4B-Instruct-2507 Q4_K_M on the same PC (context 8,192): a matching skill was used, notes were saved on their own, and a revision of a hand-written
+* The learning loop that an earlier build had by default, checked with Qwen3-4B-Instruct-2507 Q4_K_M on the same PC (context 8,192): a matching skill was used, notes were saved on their own, and a revision of a hand-written
   skill was written as a sibling skill, listed in the log and undone. The note and the revision were plausible but not sharp, the profile stayed empty, and a third run ended in the server's
-  600 s timeout, so a skill written from scratch and an automatic rollback were **not** seen with a real model (unit tests with scripted answers cover them). Details:
-  [agent-cli.md](user/agent-cli.md#what-was-verified). The Studio pages were clicked through with Playwright (feed, undo of a note, a skill revision and a profile line, the switch).
-  Unit tests cover the usage log, creation, revision with the self-check, the watch and rollback, protection of hand-written skills, dedup, redaction, schema validation, the caps, the log and undo,
-  the switches; the routes were run by `scripts/api-tests/test_learn.py` against a server with the tiny test model.
+  600 s timeout, so a skill written from scratch and an automatic rollback were **not** seen with a real model (unit tests with scripted answers covered them). The loop was removed afterwards; see
+  [agent-cli.md](user/agent-cli.md#learning-from-runs-removed). The Studio pages were clicked through with Playwright at the time.
 * The additions of the second matrix: unit tests for each module, route checks against a real server, and a real Qwen3-4B-Instruct-2507 run that wrote the
   three spec files (the task run itself did not finish on this machine) and, for `--auto`, a real judge; the list of what was and was not run is at the end of
   [agent-workflows.md](user/agent-workflows.md#what-was-verified).

@@ -121,10 +121,8 @@ settings. `fllm-rs acp` is an Agent Client Protocol agent for editors such as Ze
 with their limits, in [agent-cli.md](agent-cli.md#as-an-mcp-server-and-as-an-acp-agent). They were run against scripted clients, not
 against Claude Code, Codex or an editor.
 
-`fllm-rs agent` also improves over time, and does so by default: it reads your skills, writes a skill after a complex task that went well, revises a skill that failed
-(and puts the old text back if the revision does not hold up), saves notes about the project and dated lines for a profile of you, and logs every change so that you can undo it
-(`fllm-rs learn log`, `learn undo`). It costs one to four short extra model calls after the answer. Switch it off with `--no-learn`, `fllm-rs learn off` or `FLLM_NO_LEARN=1`
-([agent-cli.md](agent-cli.md#learning-from-runs-on-by-default)).
+`fllm-rs agent` does not learn from a run on its own any more: no skill is revised, no note or profile line is saved unless you
+ask with a tool or a command ([agent-cli.md](agent-cli.md#learning-from-runs-removed)). With `--skills` it can read your skills.
 
 ## Review pull requests with your own model
 

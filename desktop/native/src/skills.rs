@@ -227,11 +227,11 @@ pub fn schedule_note(answer: &ScheduleAnswer) -> String {
 }
 
 /// The chips of a task and its buttons are drawn from the task itself; this is the chip of its
-/// kind (`t.mode === 'agent' ? 'agent' : t.mode === 'learn' ? 'consolidate' : 'chat'`).
+/// The chip of its kind (`t.mode === 'agent' ? 'agent' : 'chat'`; a task stored by an older build
+/// with the removed kind reads as chat here, it cannot run).
 pub fn mode_chip(mode: &str) -> &'static str {
     match mode {
         "agent" => "agent",
-        "learn" => "consolidate",
         _ => "chat",
     }
 }
@@ -292,10 +292,9 @@ pub fn when(epoch: i64) -> String {
 }
 
 /// The kinds of task the form offers (`#scMode`): the name in the request and the label.
-pub const MODES: [(&str, &str); 3] = [
+pub const MODES: [(&str, &str); 2] = [
     ("chat", "Chat answer"),
     ("agent", "Agent run in a folder (read-only)"),
-    ("learn", "Consolidate memory and skills (no prompt needed)"),
 ];
 
 /// The label of a kind of task.
@@ -319,17 +318,6 @@ pub const WHEN_PRESETS: [&str; 6] = [
     "*/15 9-17 * * mon-fri",
 ];
 
-/// What the page counts as *there* (`if (s.due)`, `t.deliver ? … : ''`): everything but nothing,
-/// `false`, `0` and the empty text.
-pub fn truthy(value: &Option<serde_json::Value>) -> bool {
-    match value {
-        None | Some(serde_json::Value::Null) => false,
-        Some(serde_json::Value::Bool(b)) => *b,
-        Some(serde_json::Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0),
-        Some(serde_json::Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
 
 /// A number of installs the way the page writes it (`Number(k.installs).toLocaleString()`):
 /// `1234` becomes `1,234`, and a value that is no number becomes what JavaScript writes for it.
@@ -446,103 +434,7 @@ pub struct CheckAnswer {
     pub error: Option<String>,
 }
 
-/// What waits for a decision, whether one is running and what the last step wrote
-/// (`GET /api/studio/learn`).
-#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
-pub struct LearnOverview {
-    #[serde(default)]
-    pub skills: Vec<serde_json::Value>,
-    #[serde(default)]
-    pub memory: Vec<serde_json::Value>,
-    #[serde(default)]
-    pub profile: Vec<serde_json::Value>,
-    #[serde(default)]
-    pub running: bool,
-    #[serde(default)]
-    pub last_run: Option<LastRun>,
-}
 
-/// What the last learning step left behind.
-#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
-pub struct LastRun {
-    #[serde(default)]
-    pub lines: Vec<String>,
-}
-
-/// The line over the two lists of the card (`lnPendingText` of `learn.js` plus the sentence of a
-/// step that runs now).
-pub fn pending_text(overview: &LearnOverview) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    for (list, one, many) in [
-        (&overview.skills, "skill revision", "skill revisions"),
-        (&overview.memory, "memory entry", "memory entries"),
-        (&overview.profile, "profile line", "profile lines"),
-    ] {
-        if !list.is_empty() {
-            parts.push(format!("{} {}", list.len(), if list.len() == 1 { one } else { many }));
-        }
-    }
-    let mut text = if parts.is_empty() {
-        "Nothing waits for a decision.".to_string()
-    } else {
-        format!("Waiting for a decision: {}.", parts.join(", "))
-    };
-    if overview.running {
-        text.push_str(" A learning step is running now.");
-    }
-    text
-}
-
-/// The line under it (`lnRefreshCounters`): the first four lines of the last step, and nothing
-/// when there was no step.
-pub fn last_run_text(overview: &LearnOverview) -> String {
-    match &overview.last_run {
-        Some(run) if !run.lines.is_empty() => {
-            let shown: Vec<&str> = run.lines.iter().take(4).map(String::as_str).collect();
-            format!("Last learning step ({}): {}", run.lines.len(), shown.join(" "))
-        }
-        _ => String::new(),
-    }
-}
-
-/// One change of the log of automatic changes (`GET /api/studio/learn/log`).
-#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
-pub struct LearnEntry {
-    pub id: String,
-    pub kind: String,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub text: Option<String>,
-    pub t: i64,
-    #[serde(default)]
-    pub session: Option<String>,
-    #[serde(default)]
-    pub reason: Option<String>,
-    #[serde(default)]
-    pub diff: Option<String>,
-    #[serde(default)]
-    pub undone: bool,
-}
-
-/// What `GET /api/studio/learn/log` answers.
-#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
-pub struct LearnLog {
-    #[serde(default)]
-    pub log: Vec<LearnEntry>,
-}
-
-/// The title of an entry of the log for the card (`lnLogTitle`), for the three kinds the feed of
-/// this card holds.
-pub fn log_title(entry: &LearnEntry) -> String {
-    let name = entry.name.clone().unwrap_or_default();
-    match entry.kind.as_str() {
-        "skill_create" => format!("Wrote the skill \"{name}\""),
-        "skill_revise" => format!("Revised the skill \"{name}\""),
-        "skill_rollback" => format!("Put back the previous text of \"{name}\""),
-        other => other.to_string(),
-    }
-}
 
 /// One answer of a task as the page writes it under the task (`scShowResults`): when it ran, how
 /// it went and how long it took.
@@ -556,97 +448,6 @@ pub fn result_line(answer: &TaskResult) -> String {
     )
 }
 
-/// One version of a skill, one draft of a revision and one use of it (the parts of a row of
-/// `GET /api/studio/learn/skills` that the card shows).
-#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
-pub struct Version {
-    pub version: u64,
-    #[serde(default)]
-    pub action: String,
-    pub t: i64,
-}
-
-/// A draft of the model: why it wants to change the skill and what it would write.
-#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
-pub struct Revision {
-    #[serde(default)]
-    pub trigger: Option<String>,
-    #[serde(default)]
-    pub reason: String,
-    #[serde(default)]
-    pub diff: String,
-}
-
-/// One recorded use of a skill.
-#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
-pub struct Recent {
-    pub t: i64,
-    #[serde(default)]
-    pub outcome: String,
-    #[serde(default)]
-    pub feedback: Option<String>,
-    #[serde(default)]
-    pub verify: Option<bool>,
-    #[serde(default)]
-    pub note: Option<String>,
-}
-
-/// A skill as the learning loop saw it.
-#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
-pub struct LearnSkill {
-    pub name: String,
-    #[serde(default)]
-    pub scope: String,
-    #[serde(default)]
-    pub workspace: String,
-    #[serde(default)]
-    pub uses: u64,
-    #[serde(default)]
-    pub failed: u64,
-    #[serde(default)]
-    pub up: u64,
-    #[serde(default)]
-    pub down: u64,
-    #[serde(default)]
-    pub retries: u64,
-    #[serde(default)]
-    pub pending: bool,
-    #[serde(default)]
-    pub due: Option<serde_json::Value>,
-    #[serde(default)]
-    pub versions: Vec<Version>,
-    #[serde(default)]
-    pub revision: Option<Revision>,
-    #[serde(default)]
-    pub recent: Vec<Recent>,
-}
-
-/// What `GET /api/studio/learn/skills` answers.
-#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
-pub struct LearnSkills {
-    #[serde(default)]
-    pub skills: Vec<LearnSkill>,
-}
-
-/// Whether a row has something to show (`lnSkillRelevant`).
-pub fn relevant(skill: &LearnSkill) -> bool {
-    skill.uses > 0 || skill.pending || !skill.versions.is_empty() || truthy(&skill.due)
-}
-
-/// What a row says about itself (`lnStatText`): its uses, and the numbers beside them.
-pub fn stat_text(skill: &LearnSkill) -> String {
-    let mut parts = vec![format!("{} use{}", skill.uses, if skill.uses == 1 { "" } else { "s" })];
-    if skill.failed > 0 {
-        parts.push(format!("{} failed", skill.failed));
-    }
-    if skill.up > 0 || skill.down > 0 {
-        parts.push(format!("thumbs {} up / {} down", skill.up, skill.down));
-    }
-    if skill.retries > 0 {
-        parts.push(format!("{} retries", skill.retries));
-    }
-    parts.join(", ")
-}
 
 /// What the Results button of one task has read so far (the page shows its answers in a box it
 /// toggles under the row).
@@ -656,55 +457,6 @@ pub struct ResultsState {
     pub filled: Option<Result<Vec<TaskResult>, String>>,
 }
 
-/// What the dialog of the card waits for: the page asks before a rollback and before an approval
-/// (`askDialog` of `learn.js`), with the values of the row that was clicked.
-#[derive(Debug, Clone, PartialEq)]
-pub enum LnConfirm {
-    Rollback(String, String, String, u64),
-    Approve(String, String, String),
-}
-
-impl LnConfirm {
-    /// The title of the dialog (`askDialog({title, text, ok})`).
-    pub fn title(&self) -> String {
-        match self {
-            LnConfirm::Rollback(name, _, _, _version) => format!("Roll back \"{name}\"?"),
-            LnConfirm::Approve(name, _, _) => format!("Apply the revision of \"{name}\"?"),
-        }
-    }
-
-    /// The sentence under it.
-    pub fn text(&self) -> String {
-        match self {
-            LnConfirm::Rollback(_, _, _, version) => format!(
-                "The text of version {version} is put back. The current text is kept as a new version, so this can be undone."
-            ),
-            LnConfirm::Approve(_, _, _) => {
-                "The current text is kept as a version; you can roll back at any time.".into()
-            }
-        }
-    }
-
-    /// The button that says yes (`ok` of the dialog).
-    pub fn ok(&self) -> &'static str {
-        match self {
-            LnConfirm::Rollback(..) => "Roll back",
-            LnConfirm::Approve(..) => "Apply",
-        }
-    }
-
-    /// What is sent when the answer is yes.
-    pub fn body(&self) -> serde_json::Value {
-        match self {
-            LnConfirm::Rollback(name, scope, workspace, version) => serde_json::json!({
-                "action": "rollback", "name": name, "scope": scope, "workspace": workspace, "version": version
-            }),
-            LnConfirm::Approve(name, scope, workspace) => serde_json::json!({
-                "action": "approve", "name": name, "scope": scope, "workspace": workspace
-            }),
-        }
-    }
-}
 
 /// The dialog before something is taken away (`askDialog({title, text, ok, danger})`): its
 /// question, the sentence under it, and the two buttons the caller brings.
@@ -754,41 +506,6 @@ pub fn delete_window<'a>(
         .into()
 }
 
-/// The dialog of the card: its question, its sentence and its two buttons (`askDialog`).
-pub fn confirm_window<'a>(t: Tokens, confirm: &LnConfirm) -> Element<'a, Message> {
-    let title = confirm.title();
-    let sentence = confirm.text();
-    let ok = confirm.ok();
-    let window = container(
-        column![
-            text(title).size(16).font(crate::models::bold()),
-            text(sentence).size(13).color(t.fg_soft),
-            row![
-                Space::new().width(Length::Fill),
-                button(text("Cancel").size(13))
-                    .on_press(Message::LnConfirmCancel)
-                    .padding([6, 12])
-                    .style(theme::ghost_button(t)),
-                button(text(ok).size(13))
-                    .on_press(Message::LnConfirmOk)
-                    .padding([6, 12])
-                    .style(theme::primary_button(t)),
-            ]
-            .spacing(8),
-        ]
-        .spacing(14),
-    )
-    .padding(16)
-    .width(460)
-    .style(theme::card(t, theme::R_LG, false));
-    container(iced::widget::opaque(window))
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(24)
-        .into()
-}
 
 /// The data the seven cards need (`spane-skills` of the page; the *Search of past chats* card in
 /// the middle of the Studio's pane is not ported, see the top of this file).
@@ -799,13 +516,6 @@ pub struct SkillsView<'a> {
     pub skills: &'a [Skill],
     pub folder_info: &'a str,
     pub list_say: &'a str,
-    /// Card 2: what waits for a decision, the last step, the feed and the rows with their
-    /// versions and drafts.
-    pub pending: &'a str,
-    pub last_run: &'a str,
-    pub feed: &'a [LearnEntry],
-    pub revisions: &'a [LearnSkill],
-    pub revisions_say: &'a str,
     /// Card 3: the form that writes one.
     pub name: &'a str,
     pub scope: &'a str,
@@ -931,45 +641,13 @@ fn chip(t: Tokens, label: String) -> Element<'static, Message> {
         .into()
 }
 
-/// The version a row of *Skills with a history* has chosen, the newest when nothing was chosen
-/// (the select of the page starts on its first entry, which is the newest).
-pub fn chosen_version(skill: &LearnSkill) -> u64 {
-    skill.versions.last().map(|v| v.version).unwrap_or(0)
-}
 
-/// The label of that version in the select.
-pub fn versions_label(skill: &LearnSkill) -> Option<String> {
-    skill
-        .versions
-        .iter()
-        .rev()
-        .find(|v| v.version == chosen_version(skill))
-        .map(|v| format!("v{}: {}, {}", v.version, v.action, when(v.t)))
-}
-
-/// The version a label of that select stands for (`v12: revised, 11/1/2026, 9:00:00 AM` → `12`),
-/// which is what Roll back sends.
-pub fn version_of(label: &str) -> Option<u64> {
-    label.strip_prefix('v')?.split(':').next()?.trim().parse().ok()
-}
-
-/// A coloured line of a unified diff (`lnDiffHtml`): what was added is green, what went is red.
-fn diff_line<'a>(t: Tokens, line: &'a str) -> Element<'a, Message> {
-    let colour = if line.starts_with("+ ") {
-        t.ok
-    } else if line.starts_with("- ") {
-        t.danger
-    } else {
-        t.muted
-    };
-    text(line).size(11).font(Font::MONOSPACE).color(colour).into()
-}
 
 /// Card 1 of the pane: the skills of the user and of a workspace folder.
 fn skills_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
     let mut body = column![].spacing(10);
     body = body.push(
-        text("A skill is a saved procedure (a Markdown file) that the model can read when a task matches it, and write itself after a task that is worth repeating. Skills of the user apply everywhere; skills of a workspace folder are kept in that folder.")
+        text("A skill is a saved procedure (a Markdown file) that the model can read when a task matches it, and be read by the model with the skill tool when a task matches. Skills of the user apply everywhere; skills of a workspace folder are kept in that folder.")
             .size(13)
             .color(t.fg_soft),
     );
@@ -1034,218 +712,6 @@ fn skill_row<'a>(t: Tokens, skill: &'a Skill) -> Element<'a, Message> {
     .into()
 }
 
-/// Card 2 of the pane: what the agent learned and what it wants to change (`#lnSkillCard`).
-fn improvements_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
-    let mut body = column![].spacing(10);
-    body = body.push(
-        text("The coding agent learns from your Code sessions on its own (switch it off in Settings > Personalization). When it reads a skill, how it went is noted: finished or failed, whether the checks passed, retries, and your thumbs. After a failure, a thumb down, many retries or five uses it revises the skill itself: the previous text is kept, and if one of the next two uses of the revised skill goes badly the previous text is put back. After a complex task that went well it writes a new skill. A skill you wrote or edited is never overwritten: the agent writes a copy named NAME-agent next to it. Every change is listed below and under What I learned with an Undo button. The model that is loaded writes the drafts, so a small model makes small changes.")
-            .size(13)
-            .color(t.fg_soft),
-    );
-    if !v.pending.is_empty() {
-        body = body.push(text(v.pending).size(12).color(t.fg_soft));
-    }
-    if !v.last_run.is_empty() {
-        body = body.push(text(v.last_run).size(12).color(t.fg_soft));
-    }
-    body = body.push(
-        text("What I learned about skills")
-            .size(13)
-            .color(t.fg)
-            .font(Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT }),
-    );
-    if v.feed.is_empty() {
-        body = body.push(
-            text("Nothing was learned automatically yet.").size(12).color(t.fg_soft),
-        );
-    } else {
-        let mut feed = column![].spacing(0);
-        for entry in v.feed {
-            feed = feed.push(feed_row(t, entry));
-        }
-        body = body.push(feed);
-    }
-    body = body.push(
-        text("Skills with a history")
-            .size(13)
-            .color(t.fg)
-            .font(Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT }),
-    );
-    if !v.revisions_say.is_empty() {
-        body = body.push(text(v.revisions_say).size(12).color(t.fg_soft));
-    } else if v.revisions.is_empty() {
-        body = body.push(
-            text("Nothing to show yet. Switch on \"Learn from this session\" in the Code page: when the agent reads a skill, how it went is noted here, and after a failure or a few uses it can draft a better version.")
-                .size(12)
-                .color(t.fg_soft),
-        );
-    } else {
-        let mut list = column![].spacing(0);
-        for skill in v.revisions.iter().filter(|s| relevant(s)) {
-            list = list.push(revision_row(t, skill));
-        }
-        body = body.push(list);
-    }
-    body = body.push(
-        row![
-            button(text("Consolidate now").size(13))
-                .on_press(Message::LnConsolidate)
-                .padding([6, 12])
-                .style(theme::secondary_button(t)),
-            text("The same job can run every night: add a task of the kind \"Consolidate memory and skills\" below.")
-                .size(12)
-                .color(t.fg_soft),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    );
-    card(t, "Skill improvements", body.into())
-}
-
-/// One entry of *What I learned*: what happened, when, and its Undo button (`lnFeedHtml`).
-pub(crate) fn feed_row<'a>(t: Tokens, entry: &'a LearnEntry) -> Element<'a, Message> {
-    let mut head = row![text(log_title(entry)).size(13).color(t.fg)]
-        .push(Space::new().width(Length::Fill))
-        .align_y(Alignment::Center);
-    if entry.undone {
-        head = head.push(chip(t, "undone".into()));
-    } else {
-        head = head.push(small_button(t, "Undo", Message::LnUndo(entry.id.clone())));
-    }
-    let mut description = when(entry.t);
-    if let Some(session) = entry.session.as_deref().filter(|s| !s.is_empty()) {
-        description.push_str(&format!(" · session {session}"));
-    }
-    if let Some(reason) = entry.reason.as_deref().filter(|s| !s.is_empty()) {
-        description.push_str(&format!(" · {reason}"));
-    }
-    let mut body = column![head, text(description).size(12).color(t.fg_soft)].spacing(4);
-    if let Some(diff) = entry.diff.as_deref().filter(|d| !d.is_empty()) {
-        // `<details>` of the page: its changes are drawn open
-        let mut lines = column![].spacing(0);
-        for line in diff.lines() {
-            lines = lines.push(diff_line(t, line));
-        }
-        body = body.push(
-            column![text("Changes").size(12).color(t.fg_soft), lines].spacing(4),
-        );
-    }
-    column![body, divider(t)].spacing(6).padding([4, 0]).into()
-}
-
-/// One row of *Skills with a history*: what it is called, how it went, the buttons that act on it
-/// and the draft of the model when one waits for a yes.
-fn revision_row<'a>(t: Tokens, skill: &'a LearnSkill) -> Element<'a, Message> {
-    let mut head = row![
-        text(skill.name.clone()).size(13).color(t.fg),
-        chip(t, stat_text(skill)),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-    if truthy(&skill.due) && !skill.pending {
-        head = head.push(chip(t, "review due".into()));
-    }
-    head = head.push(Space::new().width(Length::Fill));
-    if !skill.pending {
-        head = head.push(small_button(
-            t,
-            "Improve now",
-            Message::LnAction(
-                "improve".into(),
-                skill.name.clone(),
-                skill.scope.clone(),
-                skill.workspace.clone(),
-                None,
-            ),
-        ));
-    }
-    if !skill.versions.is_empty() {
-        // the page shows the newest first (`versions.slice().reverse()`), and Roll back takes the
-        // version that is chosen in the select — the newest when nothing was chosen
-        let options: Vec<String> = skill
-            .versions
-            .iter()
-            .rev()
-            .map(|v| format!("v{}: {}, {}", v.version, v.action, when(v.t)))
-            .collect();
-        let chosen = versions_label(skill).unwrap_or_else(|| options[0].clone());
-        head = head.push(pick_list(options, Some(chosen), move |label: String| {
-            Message::LnVersion(skill.name.clone(), label)
-        }).padding([2, 6]));
-        head = head.push(small_button(
-            t,
-            "Roll back",
-            Message::LnAction(
-                "rollback".into(),
-                skill.name.clone(),
-                skill.scope.clone(),
-                skill.workspace.clone(),
-                Some(chosen_version(skill)),
-            ),
-        ));
-    }
-    let mut body = column![head].spacing(4);
-    if let Some(revision) = &skill.revision {
-        let trigger = revision.trigger.clone().unwrap_or_default();
-        body = body.push(
-            text(format!("Draft revision ({trigger}): {}", revision.reason))
-                .size(12)
-                .color(t.fg_soft),
-        );
-        let mut lines = column![].spacing(0);
-        for line in revision.diff.lines() {
-            lines = lines.push(diff_line(t, line));
-        }
-        body = body.push(lines);
-        body = body.push(
-            row![
-                button(text("Approve").size(12))
-                    .on_press(Message::LnAction(
-                        "approve".into(),
-                        skill.name.clone(),
-                        skill.scope.clone(),
-                        skill.workspace.clone(),
-                        None,
-                    ))
-                    .padding([3, 10])
-                    .style(theme::primary_button(t)),
-                small_button(
-                    t,
-                    "Reject",
-                    Message::LnAction(
-                        "reject".into(),
-                        skill.name.clone(),
-                        skill.scope.clone(),
-                        skill.workspace.clone(),
-                        None,
-                    ),
-                ),
-                text("The skill stays as it is until you approve.").size(12).color(t.fg_soft),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        );
-    }
-    if !skill.recent.is_empty() {
-        // `<details>` of the page: its uses are drawn open
-        let mut uses = column![text("Recent uses").size(12).color(t.fg_soft)].spacing(2);
-        for use_of in &skill.recent {
-            let mut line = format!("{} · {}", when(use_of.t), use_of.outcome);
-            if let Some(feedback) = use_of.feedback.as_deref().filter(|f| !f.is_empty()) {
-                line.push_str(&format!(" · thumbs {feedback}"));
-            }
-            if use_of.verify == Some(false) {
-                line.push_str(" · checks failed");
-            }
-            if let Some(note) = use_of.note.as_deref().filter(|n| !n.is_empty()) {
-                line.push_str(&format!(" · {note}"));
-            }
-            uses = uses.push(text(line).size(12).color(t.fg_soft));
-        }
-        body = body.push(uses);
-    }
-    column![body, divider(t)].spacing(6).padding([4, 0]).into()
-}
 
 /// Card 3 of the pane: the form that writes a skill (`Write a skill`).
 fn write_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
@@ -1481,7 +947,7 @@ fn task_form_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
         .padding([6, 10])
         .into(),
     ));
-    if v.task_mode == "agent" || v.task_mode == "learn" {
+    if v.task_mode == "agent" {
         body = body.push(field(t, "Folder", input(t, "Absolute path", v.task_folder, Message::ScFolder)));
     }
     body = body.push(field(
@@ -1740,7 +1206,6 @@ fn installable_row<'a>(
 pub fn section<'a>(t: Tokens, v: SkillsView<'a>, past: Element<'a, Message>) -> Element<'a, Message> {
     column![
         skills_card(t, &v),
-        improvements_card(t, &v),
         write_card(t, &v),
         tasks_card(t, &v),
         task_form_card(t, &v),
@@ -1924,76 +1389,11 @@ mod tests {
         assert_eq!(parse(&text).meta.get("name").map(String::as_str), Some("my-skill"));
     }
 
-    /// What waits for a decision, and what the last step wrote (`lnPendingText`,
-    /// `lnRefreshCounters`).
-    #[test]
-    fn the_counters_say_what_waits_and_what_last_ran() {
-        let overview: LearnOverview = serde_json::from_value(serde_json::json!({
-            "skills": [{"name": "a"}], "memory": [], "profile": [{"id": 1}, {"id": 2}],
-            "running": true,
-            "last_run": {"lines": ["first", "second", "third", "fourth", "fifth"]}
-        }))
-        .expect("an answer of the learn overview");
-        assert_eq!(
-            pending_text(&overview),
-            "Waiting for a decision: 1 skill revision, 2 profile lines. A learning step is running now."
-        );
-        assert_eq!(
-            last_run_text(&overview),
-            "Last learning step (5): first second third fourth",
-            "four lines of the step are shown"
-        );
-
-        let nothing = LearnOverview::default();
-        assert_eq!(pending_text(&nothing), "Nothing waits for a decision.");
-        assert_eq!(last_run_text(&nothing), "", "a step that never ran writes nothing");
-    }
-
-    /// The title of a change of the log, and the row that has something to show
-    /// (`lnLogTitle`, `lnSkillRelevant`).
-    #[test]
-    fn a_change_is_named_by_what_it_did() {
-        let entry = LearnEntry {
-            kind: "skill_revise".into(),
-            name: Some("my-skill".into()),
-            ..Default::default()
-        };
-        assert_eq!(log_title(&entry), "Revised the skill \"my-skill\"");
-        let created = LearnEntry { kind: "skill_create".into(), name: Some("new".into()), ..Default::default() };
-        assert_eq!(log_title(&created), "Wrote the skill \"new\"");
-        let back = LearnEntry { kind: "skill_rollback".into(), name: Some("old".into()), ..Default::default() };
-        assert_eq!(log_title(&back), "Put back the previous text of \"old\"");
-        let other = LearnEntry { kind: "skill_other".into(), ..Default::default() };
-        assert_eq!(log_title(&other), "skill_other", "an unknown kind is written as it is");
-
-        assert!(!relevant(&LearnSkill::default()), "nothing to show yet");
-        assert!(relevant(&LearnSkill { uses: 1, ..Default::default() }), "used once");
-        assert!(relevant(&LearnSkill { pending: true, ..Default::default() }), "a draft waits");
-        assert!(
-            relevant(&LearnSkill { versions: vec![Version { version: 1, ..Default::default() }], ..Default::default() }),
-            "an older text is kept"
-        );
-    }
-
-    /// What a row says about itself (`lnStatText`): its uses and every number beside them.
-    #[test]
-    fn the_row_counts_uses_failures_thumbs_and_retries() {
-        assert_eq!(stat_text(&LearnSkill { uses: 5, ..Default::default() }), "5 uses");
-        assert_eq!(stat_text(&LearnSkill { uses: 1, ..Default::default() }), "1 use");
-        let all = LearnSkill { uses: 5, failed: 1, up: 2, down: 0, retries: 3, ..Default::default() };
-        assert_eq!(stat_text(&all), "5 uses, 1 failed, thumbs 2 up / 0 down, 3 retries");
-        // a thumb with no failure is still a number worth showing
-        assert_eq!(
-            stat_text(&LearnSkill { down: 1, ..Default::default() }),
-            "0 uses, thumbs 0 up / 1 down"
-        );
-    }
-
     /// The chips of a task and the line under it (`mode_chip`, `deliver_chip`, `task_runs_line`).
     #[test]
     fn a_task_is_told_by_its_chips_and_its_runs() {
         assert_eq!(mode_chip("agent"), "agent");
-        assert_eq!(mode_chip("learn"), "consolidate", "consolidating is called that on the page");
+        assert_eq!(mode_chip("learn"), "chat", "a stored task of the removed kind has no chip of its own");
         assert_eq!(mode_chip("chat"), "chat");
         assert_eq!(mode_chip("something else"), "chat");
         assert_eq!(deliver_chip(""), "", "nothing to send to is no chip");
@@ -2061,72 +1461,5 @@ mod tests {
         assert_eq!(installs_text(&Some(serde_json::json!(1234567))), "1,234,567");
         assert_eq!(installs_text(&Some(serde_json::json!("1234"))), "1,234", "a number as text counts");
         assert_eq!(installs_text(&Some(serde_json::json!("many"))), "NaN", "JavaScript writes NaN");
-    }
-
-    /// What the page counts as there, and the version a label of the select stands for.
-    #[test]
-    fn the_truth_and_the_version_of_a_label() {
-        assert!(!truthy(&None));
-        assert!(!truthy(&Some(serde_json::Value::Null)));
-        assert!(!truthy(&Some(serde_json::json!(false))));
-        assert!(!truthy(&Some(serde_json::json!(0))));
-        assert!(!truthy(&Some(serde_json::json!(""))));
-        assert!(truthy(&Some(serde_json::json!("in 2 days"))));
-        assert!(truthy(&Some(serde_json::json!(1))));
-
-        let skill = LearnSkill {
-            name: "a".into(),
-            versions: vec![
-                Version { version: 3, action: "revised".into(), t: 1_700_000_000 },
-                Version { version: 4, action: "revised again".into(), t: 1_700_000_100 },
-            ],
-            ..Default::default()
-        };
-        assert_eq!(chosen_version(&skill), 4, "the newest version is the one the select starts on");
-        let label = versions_label(&skill).expect("a label for it");
-        assert!(label.starts_with("v4: revised again"), "{label}");
-        assert_eq!(version_of(&label), Some(4));
-        assert_eq!(version_of("no version"), None);
-    }
-
-    /// The two sentences that are drawn as `rich_text`, held to the page here because the window
-    /// cannot look inside one.
-    #[test]
-    fn the_rich_sentences_of_the_card_are_the_ones_of_the_page() {
-        assert_eq!(
-            tasks_help_spans()
-                .into_iter()
-                .map(|s| s.text.to_string())
-                .collect::<Vec<_>>()
-                .join(""),
-            TASKS_HELP
-        );
-        let links: Vec<String> = finder_spans(None)
-            .into_iter()
-            .filter_map(|s| s.link.clone())
-            .collect();
-        assert_eq!(links, vec!["https://www.skills.sh/".to_string()]);
-        assert_eq!(
-            finder_spans(None)
-                .into_iter()
-                .map(|s| s.text.to_string())
-                .collect::<Vec<_>>()
-                .join(""),
-            FINDER_HELP
-        );
-    }
-
-    /// The line under the list names both folders (`skFolderInfo`).
-    #[test]
-    fn the_line_under_the_list_names_both_folders() {
-        let answer: SkillsAnswer = serde_json::from_value(serde_json::json!({
-            "skills": [],
-            "user_folder": "/home/m/.fllm/skills"
-        }))
-        .expect("an answer of the skills");
-        assert_eq!(
-            folder_info(&answer),
-            "Your skills are saved in /home/m/.fllm/skills. Workspace skills are saved in <folder>/.fllm/skills/<name>/SKILL.md."
-        );
     }
 }

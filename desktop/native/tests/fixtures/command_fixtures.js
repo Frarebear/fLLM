@@ -51,7 +51,7 @@ const CODE_SEED =
   "{ messages: [], view: [], workspace: { root: '/home/marco/p' }, sessionId: 's1', title: 't'," +
   " titleLocked: false, running: false, perm: 'ask', modes: {}, autoApprove: true, turbo: false," +
   " sandbox: 'workspace', sandboxAvailable: true, rules: { allow: '', deny: '' }, custom: []," +
-  " personality: 'default', learn: false, autoCheck: false, autoReview: false, lastBuildPerm: 'ask', memory: ''," +
+  " personality: 'default', autoCheck: false, autoReview: false, lastBuildPerm: 'ask', memory: ''," +
   " compactedAt: 0, reverted: null, alwaysAllow: new Set(), registry: new Map(), abort: null," +
   " sideOpen: {}, memDraft: null, todos: [], changed: new Map(), disabled: null, specs: [] }";
 
@@ -99,9 +99,6 @@ const stubs = [
   ['pickWorkspace', "__rec('pickWorkspace')"],
   ['resumeSession', "__rec('resume')"],
   ['readCustomCommand', "async (c) => { __log.push(['readCustom', c.name]); return 'Do it\\n\\nARGUMENTS: x'; }"],
-  ['fllmLearnStatus', "async () => null"],
-  ['fllmLearnSetEnabled', "async () => {}"],
-  ['fllmLearnFeedback', "async () => {}"],
   ['fllmSkillPropose', "null"],
   ['fireHook', "__rec('hook')"],
   ['$', "{ scrollIntoView: () => {}, querySelector: () => null, querySelectorAll: () => [], textContent: '', classList: { remove() {} } }"],
@@ -179,7 +176,7 @@ const legacyHarness = `
     messages: [], view: [], workspace: { root: '/home/marco/p' }, sessionId: 's1', title: 't',
     titleLocked: false, running: false, perm: 'ask', modes: {}, autoApprove: true, turbo: false,
     sandbox: 'workspace', sandboxAvailable: true, rules: { allow: '', deny: '' }, custom: [],
-    personality: 'default', learn: false, autoCheck: false, autoReview: false, lastBuildPerm: 'ask', memory: '',
+    personality: 'default', autoCheck: false, autoReview: false, lastBuildPerm: 'ask', memory: '',
     compactedAt: 0, reverted: null, alwaysAllow: new Set(), registry: new Map(), abort: null,
     sideOpen: {}, memDraft: null, todos: [], changed: new Map(), disabled: null,
   };
@@ -223,9 +220,6 @@ const legacyHarness = `
   const resumeSession = __rec('resume');
   const pickMention = __rec('pickMention');
   const readCustomCommand = async (c) => { __log.push(['readCustom', c.name]); return 'Do it\\n\\nARGUMENTS: x'; };
-  const fllmLearnStatus = async () => null;
-  const fllmLearnSetEnabled = async () => {};
-  const fllmLearnFeedback = async () => {};
   const fllmSkillPropose = null;
   const fireHook = __rec('hook');
   const $ = (id) => ({ scrollIntoView: () => {}, querySelector: () => null, querySelectorAll: () => [], textContent: '', classList: { remove() {} } });
@@ -303,25 +297,6 @@ const CASES = [
   ['/worktree'],
   ['/batch'],
   ['/check src'],
-  ['/good', '', { learn: {} }],
-  ['/bad', '', { learn: {} }],
-  ['/learn', '', { learn: { status: null } }],
-  ['/learn', '', { learn: { status: { enabled: true } } }],
-  ['/learn', '', { learn: { status: { enabled: true, ask_first: true } } }],
-  ['/learn', '', { learn: { status: { enabled: true, pending: 1 } } }],
-  ['/learn', '', { learn: { status: { enabled: false, pending: 3, ask_first: true } } }],
-  ['/learn', '', { learn: { status: { pending: 0 } } }],
-  ['/learn on', '', { learn: { status: { enabled: true } } }],
-  ['/learn ON', '', { learn: { status: { enabled: true, pending: 2 } } }],
-  ['/learn off', '', { learn: { status: { enabled: false } } }],
-  ['/learn off', 'code.learn = true;', { learn: { status: null } }],
-  ['/learn banana', '', { learn: { status: { enabled: true } } }],
-  ['/learn project on', '', { learn: { status: { enabled: true } } }],
-  ['/learn project OFF', '', { learn: { status: { enabled: false } } }],
-  ['/learn project default', '', { learn: { status: { enabled: true } } }],
-  ['/learn project', '', { learn: { status: { enabled: true } } }],
-  ['/learn project maybe', '', { learn: { status: { enabled: true } } }],
-  ['/learn project on', '', { learn: { status: null } }],
   ['/deploy something', '', { custom: [{ name: 'deploy', description: 'Ship it' }] }],
   ['/agent', 'code.running = true;'],
   ['/stop', 'code.running = true;'],
@@ -602,15 +577,6 @@ async function main() {
         context,
       );
     }
-    if (canned && canned.learn) {
-      // row 88: the three functions learn.js hangs on `window`, with the status of the server canned
-      vm.runInContext(
-        `window.fllmLearnStatus = async () => { __log.push(['learnStatus']); return ${JSON.stringify(canned.learn.status === undefined ? null : canned.learn.status)}; };
-         window.fllmLearnSetEnabled = async (on) => { __log.push(['learnSet', on]); return true; };
-         window.fllmLearnFeedback = async (value) => { __log.push(['learnFeedback', value]); return true; };`,
-        context,
-      );
-    }
     if (canned && canned.search) {
       vm.runInContext(
         `apiFetch = async (...a) => { __log.push(['api', ...a]); return { ok: true, json: async () => (${JSON.stringify(canned.search)}) }; };`,
@@ -628,7 +594,7 @@ async function main() {
     const record = vm.runInContext('__out()', context);
     const state = vm.runInContext(
       "(() => ({ title: code.title, titleLocked: code.titleLocked, rules: code.rules," +
-        " personality: code.personality, learn: code.learn, autoCheck: code.autoCheck, autoReview: code.autoReview," +
+        " personality: code.personality, autoCheck: code.autoCheck, autoReview: code.autoReview," +
         " autoApprove: code.autoApprove, perm: code.perm, lastBuildPerm: code.lastBuildPerm," +
         " sandbox: code.sandbox, turbo: code.turbo, view: code.view.length }))()",
       context,

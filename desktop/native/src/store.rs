@@ -424,9 +424,6 @@ pub struct Prefs {
     /// `Check my edits automatically` (`code.autoCheck` of the page, same file, default off).
     #[serde(default)]
     pub auto_check: bool,
-    /// `Learn from my sessions` (`code.learn` of the page, same file, default on).
-    #[serde(default = "auto_approve_on")]
-    pub learn: bool,
     /// The allow/deny rules of the Code page, one block per folder — the page keys them the same
     /// way in `fllm.studio.coderules.v1`.
     #[serde(default)]
@@ -675,7 +672,7 @@ fn default_top_p() -> f32 {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { auto_approve: true, auto_review: false, auto_check: false, learn: true, code_rules: std::collections::BTreeMap::new(), auto_title: true, rich_answers: true, session_index: true, session_sent: std::collections::BTreeMap::new(), code_personality: default_personality(), personal: Personal::default(), personal_loaded: false, tour_seen: false, shortcut_overrides: std::collections::HashMap::new(), voice: VoicePrefs::default(), saved_prompts: Vec::new(), manual_sampling: false, temperature: default_temperature(), top_p: default_top_p(), custom_system: false, system_prompt: String::new(), max_tokens: 0, recent_folders: Vec::new(), system_append: false, prompt_length: crate::prompts::Length::Full, sampling: Sampling::default(), thinking_level: String::new(), assistant: String::new() }
+        Prefs { auto_approve: true, auto_review: false, auto_check: false, code_rules: std::collections::BTreeMap::new(), auto_title: true, rich_answers: true, session_index: true, session_sent: std::collections::BTreeMap::new(), code_personality: default_personality(), personal: Personal::default(), personal_loaded: false, tour_seen: false, shortcut_overrides: std::collections::HashMap::new(), voice: VoicePrefs::default(), saved_prompts: Vec::new(), manual_sampling: false, temperature: default_temperature(), top_p: default_top_p(), custom_system: false, system_prompt: String::new(), max_tokens: 0, recent_folders: Vec::new(), system_append: false, prompt_length: crate::prompts::Length::Full, sampling: Sampling::default(), thinking_level: String::new(), assistant: String::new() }
     }
 }
 
@@ -878,6 +875,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_store_with_the_removed_learning_key_still_loads() {
+        // what an older build wrote: the Code page settings carried `learn` (on by default).
+        // The key is gone now; the file must load with the other settings intact.
+        let p: Prefs = serde_json::from_str(r#"{"learn": false, "auto_review": true, "auto_approve": false}"#).unwrap();
+        assert!(p.auto_review && !p.auto_approve, "the neighbouring settings survive");
+        let s: Store = serde_json::from_str(r#"{"chats": [], "prefs": {"learn": true}}"#).unwrap();
+        assert_eq!(s.prefs, Prefs::default(), "a store that only carried the removed key loads as the default");
+    }
 
     #[test]
     fn a_store_survives_a_round_trip_and_keeps_ids_unique() {

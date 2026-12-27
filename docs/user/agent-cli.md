@@ -35,7 +35,8 @@ Other options: `--profile NAME`, `--ask`, `--url` (default `http://127.0.0.1:800
 Newer options have their own sections below: `--plan`, `--allow-rule`/`--deny-rule`/`--ask-rule` ([rules](#permission-rules-plan-mode-and-settings-files)),
 `--review` and `--verify` ([self-review](#self-review---review)), `--output-format`, `--continue`, `--resume`, `--image`
 ([formats](#output-formats-sessions-and-pictures)), `--propose-skills` ([skills](#skills-proposals-and-exchange)),
-`--no-learn`, `--ask-first`, `--skills`, `--nudge-every` ([learning from runs, on by default](#learning-from-runs-on-by-default)).
+`--skills` ([skills](#skills-proposals-and-exchange)). The learning flags `--learn`, `--no-learn`, `--ask-first`, `--nudge-every`
+and `--auto-memory` are refused with a message (see below).
 How this compares with Hermes Agent, Claude Code and Codex CLI: [code-mode-gap.md](../code-mode-gap.md). Specs (`fllm-rs spec`), steering files (`--steering`), `--auto`,
 `--watch` (file-change hooks), `--rpc` (JSON-RPC server), `fllm-rs review` and `fllm-rs plugins`, plus the gateway's `--heartbeat` and `--routes`, are on
 [agent-workflows.md](agent-workflows.md).
@@ -196,62 +197,28 @@ it gives.
   `SKILL.md` below a folder or a git repository (`--dry-run` first). Existing skills are kept unless `--force`. fLLM only reads
   `SKILL.md`; scripts that ship with a skill are copied but the model has to be told to run them.
 
-## Learning from runs: on by default
+## Learning from runs: removed
 
-The agent learns from what it does, the way Hermes Agent does: **on its own, without asking**. After the answer is printed (so the
-answer is never held up) it spends one to four short model calls on the run, and every change it makes is written to a log from which you can undo it.
-A one-sentence notice explains this the first time. It runs in `fllm-rs agent`, `fllm-rs gateway` and the Studio's Code page.
+fLLM no longer learns from a run on its own. There is no step after a run and none during a long
+one: no skill is revised or written for you, no note or profile line is saved, and nothing is
+logged or undone. `fllm-rs learn ...` and the agent flags `--learn`, `--no-learn`, `--ask-first`,
+`--nudge-every` and `--auto-memory` answer that learning from sessions was removed. The routes
+`/api/studio/learn...` are unknown routes now.
 
-```
-fllm-rs agent -p "add a --verbose flag" --allow-edit --allow-command    # learns, unless you say no
-fllm-rs agent --no-learn -p "..."                                       # not this time
-fllm-rs learn off                                                       # never (fllm-rs learn on brings it back)
-fllm-rs learn off --folder ~/work/secret-project                        # not in this project (.fllm/learn.json)
-fllm-rs learn log                                                       # what it learned, with reason, session and id
-fllm-rs learn undo chg-1a2b3c4d                                         # take one change back
-```
+Your files stay where they are and nothing is deleted:
 
-`FLLM_NO_LEARN=1` switches it off for a process. `--ask-first` (or `fllm-rs learn mode ask`) turns every change into a proposal that waits for your
-yes (`fllm-rs learn review`, `accept`, `reject`); that was the only mode of the first version of this feature.
+* a skill the agent once wrote or revised is an ordinary skill folder now (`fllm-rs skills list`
+  shows it, the `skill` tool reads it, and you edit `SKILL.md` by hand);
+* the memory files (`agent-memory.md`, `.fllm/memory.md`) stay and are still put into the prompt;
+  the agent adds an entry when you ask it to remember something (the `memory` tool), never on
+  its own;
+* `user-profile.md` and the `learn/` folder (usage logs, drafts, history, the log) stay on disk
+  but are not read any more. A project file `.fllm/learn.json` and a scheduled task of the kind
+  "Consolidate memory and skills" likewise load without an error; the task cannot run and cannot
+  be created again.
 
-**What it does after a run**
-
-1. **Skills are used.** The agent gets a `skill` tool (`list`, `read`) and a one-line index of your skills (and those in `.fllm/skills` of the folder). The
-   skill that matches the task best is put into the prompt, because small models rarely look for one themselves. Each use is logged in
-   `learn/skills/<name>/usage.jsonl` of the Studio folder: finished or failed, the `--verify` result, failed tool calls (retries), a short redacted note, later your thumbs.
-2. **A skill is written after a complex task.** A run that finished, whose `--verify` passed (if there was one), that used at least 6 tool calls and no existing skill, is shown to
-   the model with a JSON schema (`save`, `name`, `description`, `when`, `steps`, `pitfalls`). If it says the procedure is worth keeping, the skill is saved in
-   the Studio folder and logged. One skill per run at most; a name that exists is never taken again.
-3. **A skill is revised when it is due:** after a failed run, a failed `--verify`, a thumb down, a use with 3 or more failed tool calls, or every 5 uses. The model drafts a new `SKILL.md`
-   (JSON: `change`, `reason`, `description`, `when`, `steps`). The draft is applied only if it passes the checks: valid front matter (the name stays), at most 64 KB, not
-   dropping most of the old content, no secret, **and** a second model call (`ok`, `problem`) confirms that it still does the same job, keeps what worked and answers
-   the stated reason. Otherwise nothing is written. The old text is kept as a version.
-4. **Automatic rollback.** A revised skill is watched for its next two uses. If one of them fails, fails its `--verify`, gets a thumb down or needs 3 or more retries, the previous
-   text is put back at once, the reason is logged (`skill_rollback`) and no new revision is drafted for that failure. Two good uses confirm the revision.
-5. **A skill you wrote is not overwritten.** The agent only replaces a skill it wrote itself and that nobody changed since (it remembers a hash of what it wrote). A skill you
-   wrote, imported or edited by hand gets a sibling named `NAME-agent`, described as the agent's revised copy; the original stays as it is. Later revisions go into the sibling
-   (unless you edited that one, too).
-6. **Notes.** A reflective step (also every `--nudge-every N` tool results of a long run, default 12, `0` = only at the end) saves up to five facts about the project: how to build,
-   test and run it, conventions, your stated preferences, traps. Each is cleaned (one line, 400 characters), refused when it looks like a secret (keys, tokens, passwords, private keys,
-   credentials in URLs, the API key of the run), compared with the memory files and the other candidates (same words after normalising, or a BM25 score of at least 75 % of
-   its own score; no embeddings) and written to `agent-memory.md` (or `.fllm/memory.md` of the project). Caps: 100 entries and 24 KB per file. `fllm-rs learn memory`
-   shows the entries and the session each came from; `fllm-rs learn forget WORDS` and `forget --all-learned` remove them.
-7. **A profile of you.** From the same step, at most five short dated lines (`- Prefers short answers (2026-11-03)`) in `user-profile.md`, under the headings Preferences, Skill level,
-   Languages, Conventions, Tool habits (8 lines each, 3,000 characters). The model sees the messages **you** wrote as a separate block, and a line is kept only if at least two of its
-   words and 40 % of them appear in what you wrote: nothing is taken from tool output, from the agent's own words or from text the loop added (review feedback). Edit the file any time; up
-   to 1,200 characters go into the system prompt. `fllm-rs learn profile` shows it, `profile off` keeps it out of the prompt, `export FILE` copies it, `delete` removes it.
-
-**What you see.** The last line of a run says what changed, for example `[learn] Learned: created skill 'release-build', saved 2 notes.` (shown unless `--quiet`);
-the Studio shows the same as a toast. `fllm-rs learn log` lists every change with time, session, reason and id (`--json` adds the diff of a skill); `undo ID` takes one back:
-a created skill is removed, a revised one gets its old text, a note or profile line is deleted, a removed duplicate comes back. A skill that was edited after the change is not touched by the undo.
-
-**Limits that always hold.** One reflection (5 notes, 4 profile lines), at most one new skill and two revisions per run; every step has a token cap (700 for notes, 1,200 for a new skill,
-1,500 for a revision, 200 for the check) and a time limit of two to four minutes; the transcript the model sees is a short account of the run (what was asked, which tools ran and how they ended,
-what was answered), cut in the middle at 6,000 characters (3,500 with a context below 8,192) and redacted the same way as the notes. The steps send a JSON schema as
-`response_format`; a server that refuses it is asked again without it and with thinking off; an answer that does not fit the schema writes nothing.
-
-**Nightly.** In the Studio a schedule task of the kind "Consolidate memory and skills" revises the skills that are due and removes memory entries that repeat an earlier one, logged like the rest.
-`fllm-rs learn consolidate` runs it once. **Gateway:** every answered chat message is learned from the same way.
+`--skills` stays: the agent can read your skills with the `skill` tool (list and read), and their
+names are in the prompt. That is the whole of it.
 
 ## `doctor`, `update`, `insights`, `import`
 
@@ -351,22 +318,13 @@ JavaScript project whose test fails because `add` subtracts:
 * Unit tests for the rules, the review feedback, stream events, skills, import, session search, gateway chats against stub servers
   (Discord and Slack through the real HTTP client), pairing, terminal backends, the MCP server and ACP against scripted clients.
 
-**Learning loop, run for real** (Windows 11 PC, Intel integrated graphics through Vulkan, Qwen3-4B-Instruct-2507 Q4_K_M, a context of 8,192, one run at a time because the PC had
-little free memory; learning left at its default). A tiny Node.js project whose test fails, and a skill in the Studio folder that was written by hand with a planted flaw (its last step said `npm test`; the project has no `package.json`).
-
-* Run 1 (fix the failing test, `--verify "node test.js"`): the first-run notice appeared, the skill matched and was put into the prompt (logged as used), `npm test` failed, the model recovered, `[verify] node test.js passed`.
-  The reflective step took 27 s and saved one note on its own ("Tests run with npm test after a package.json is created": plausible, but not the lesson one would want).
-* A thumb down on the skill through the Studio route made a revision due.
-* Run 2 (add a function and a test): the skill was used again; the revision was drafted, passed the second check and, because the skill is hand-written, was **written as the sibling
-  `node-project-workflow-agent`** (original untouched, `[learn] 'node-project-workflow' is yours, so the revision was written as the skill ...`). It did what was needed in substance
-  (fall back to `node test.js` when `npm test` fails) but copied details of the task into the steps, which is the typical weakness of a 4B model. One more note was saved
-  (`Tests run with node test.js`), one suggestion was dropped (not from the user's words), the profile stayed empty. The whole learning step took 161 s on this GPU.
-* `fllm-rs learn log` listed all three changes with reason and session; `learn undo` removed the sibling skill, a second undo said it was undone already.
-* Run 3 (a rename across files, with no skill present, to see a skill being created) ended with an HTTP 504 from the server's own 600 s request timeout before any learning step: **skill creation and the
-  automatic rollback were not seen with a real model**. They are covered by unit tests with scripted model answers.
-* The Studio (Playwright against a server with the tiny test model and a made-up log): Settings > Personalization shows the switch, *Ask me first*, the *What I learned* feed, the profile and the
-  memory list; *Undo* on a note, a revised skill and a profile line each restored the earlier state (checked through the API); the switch changed the server's setting and back; Settings > Skills shows the
-  feed, the usage numbers and the version list; the Code settings show *Learn from my sessions* checked by default.
+**Learning loop, run for real (historical, before its removal).** An earlier build learned from runs by default and was
+checked on a Windows 11 PC (Intel integrated graphics through Vulkan, Qwen3-4B-Instruct-2507 Q4_K_M, context 8,192): a hand-written
+skill matched a task, a note was saved on its own, a revision of the hand-written skill was written as a sibling skill, listed in the
+log and undone. Skill creation from scratch and the automatic rollback were not seen with a real model (a run ended in the server's
+600 s timeout first). The loop was then removed entirely (see [Learning from runs: removed](#learning-from-runs-removed)); those
+runs are the record of why it went: the notes and revisions were plausible but not sharp, and every run paid minutes of reflective
+model calls.
 
 **Not verified:** a model that can see (the picture path ends at the refusal), the self-proposed skill with a real model (it needs a run of
 eight tool calls, which the 3B model did not reach), the Discord, Slack, Telegram and Matrix gateways against the real services, the ACP

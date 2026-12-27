@@ -115,11 +115,11 @@ page in your default browser (`--no-open` keeps it closed). All other `serve` op
   next to `studio.json` (`GET`/`PUT /api/studio/memory`, this machine only); a browser with no stored personalization restores it from
   that copy. The *search_chats* tool lets the model look through the titles and text of your earlier chats when you refer to one; the
   page asks once per chat whether to allow it, and temporary chats are never searched.
-* **What the coding agent learned** (Settings > Personalization, three more cards). *Learning from my sessions* holds the switch, *Ask me first* and the *What I learned* feed
-  with Undo. *Your profile* is a plain text file (`user-profile.md` in the Studio folder: preferences, skill level, languages, conventions, tool habits, at most 3,000 characters)
-  with short dated lines that the agent adds from your own messages; edit, export and delete it; up to 1,200 characters go into the system prompt of the coding agent, and a switch keeps it
-  out. *Memory of the coding agent* lists the entries the agent keeps (`agent-memory.md`, and `.fllm/memory.md` of the open folder) with the session each learned entry came from, lets you
-  edit or delete them, and has *Forget everything that was learned* (entries you wrote stay). This is separate from the chat memory above, which is for the chat page.
+* **Memory of the coding agent.** The Code page keeps its own memory (`agent-memory.md` in the Studio folder, and
+  `.fllm/memory.md` of the open folder), shown one entry per line in the Memory box of its side panel; edit or delete them there.
+  The agent adds an entry only when you ask it to remember something (the `memory` tool), never on its own. Learning from sessions
+  was removed: there is no agent-kept profile and no *What I learned* feed any more (the files stay on disk, unread). This memory
+  is separate from the chat memory above, which is for the chat page.
 * **Prompt library.** Save prompts with a title in Settings > Personalization, then type `/` in the message box to list them, filter by
   typing, and insert one with Enter or Tab.
 * **Organizing chats.** The select button above the chat list allows bulk delete, move, archive and export. Drag a chat onto the
@@ -250,16 +250,10 @@ found a problem. It matches `/review` and the review step of Claude Code and Cod
 cheapest way to catch a typo or a half-finished edit; it does not replace running the tests. The terminal agent has the same step:
 `fllm-rs agent --review --verify "cargo test"` ([agent-cli.md](agent-cli.md#self-review---review)).
 
-**Learn from my sessions.** On by default, in the *Settings* box (or `/learn on|off`; `/learn project off|on|default` for the open folder only, kept in
-`.fllm/learn.json` there). The first time, a notice says in one sentence what it does. After each run, in the background and after the answer is shown, the server
-uses the loaded model for up to four short steps (each capped in tokens and time) and saves what it found **without asking**: it writes a skill after a complex task that
-went well, revises a skill that failed (the old text is kept, and the revision is taken back if one of the next two uses goes badly), saves notes about the project and adds
-short dated lines to your profile that rest on your own messages. A skill you wrote or edited is never overwritten; the revision becomes a copy named `NAME-agent`. The steps use a
-JSON schema, so a small model cannot answer in the wrong shape, and an answer that does not fit writes nothing. A toast says what was learned ("Learned: updated skill ..., saved 2
-notes"). Everything is listed under *What I learned* (Settings > Personalization, skills also in Settings > Skills) with time, session, reason, the diff of a skill and an **Undo**
-button. *Skills helped* / *Skills did not help* in the box (or `/good`, `/bad`) give the skills of the last run a thumb; a thumb down on a revised skill puts the old text back. *Ask me first*
-in Settings > Personalization turns every change into a proposal that waits for your yes. The Code page learns after a run; the notes every few tool steps of a long run exist in
-`fllm-rs agent` only. The same loop for the terminal: [agent-cli.md](agent-cli.md#learning-from-runs-on-by-default).
+**Learning from sessions: removed.** The agent no longer learns from a run on its own: there is no background step after a run,
+no *Learn from my sessions* switch, no *Skills helped* thumbs and no `/learn`, `/good` or `/bad` commands. A skill the agent once
+wrote is an ordinary skill (read it, edit it by hand). The memory files stay and are edited in the Memory box; the agent adds an
+entry only when you ask it to. The terminal side: [agent-cli.md](agent-cli.md#learning-from-runs-removed).
 
 **Style of the agent.** *Style of the agent* in the same box (or `/personality concise|teacher|reviewer|pair|default`) adds one line to the
 system prompt about how the agent talks: short, explaining, strictly self-critical or thinking aloud. It never changes what the agent may

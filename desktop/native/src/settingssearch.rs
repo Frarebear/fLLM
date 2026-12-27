@@ -50,7 +50,7 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "personalization",
         label: "Personalization",
-        text: "about me instructions memory remember facts learn from this session lookback personal",
+        text: "about me instructions memory remember facts lookback personal",
     },
     Page {
         id: "engine",
