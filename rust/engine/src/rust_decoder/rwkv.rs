@@ -132,11 +132,19 @@ impl Rwkv {
         let lerp = |tags: [&str; 6]| -> Result<[Vec<f32>; 6], String> {
             let fused = format!("{p}.time_mix_lerp_fused.weight");
             if has_tensor(mapping, &fused) {
-                // llama.cpp stacks the six vectors of RWKV-7 in the order r, w, k, v, a, g
-                let data = vector(mapping, &fused, 6 * h)?;
-                let mut parts = data.chunks_exact(h).map(<[f32]>::to_vec);
-                let mut next = || parts.next().ok_or("fused lerp tensor");
-                return Ok([next()?, next()?, next()?, next()?, next()?, next()?]);
+                // llama.cpp stacks the mixing vectors: six for RWKV-7 (r, w, k, v, a, g) and five for
+                // RWKV-6 (w, k, v, r, g; the x vector stays separate). The tensor shape decides how many
+                // vectors it holds; a 5-vector stack fills slots 1..6 and leaves slot 0 to `time_mix_lerp_x`.
+                let t = Tensor::load(mapping, &fused)?;
+                let count = t.data.len() / h;
+                let mut out: [Vec<f32>; 6] = Default::default();
+                for j in 0..count {
+                    out[6 - count + j] = t.data[j * h..(j + 1) * h].to_vec();
+                }
+                if count == 5 {
+                    out[0] = flat("time_mix_lerp_x")?;
+                }
+                return Ok(out);
             }
             let mut out: [Vec<f32>; 6] = Default::default();
             for (slot, tag) in out.iter_mut().zip(tags) {
