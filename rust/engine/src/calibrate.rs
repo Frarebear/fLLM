@@ -1159,11 +1159,9 @@ pub struct ServeFarm {
 /// One running candidate server.
 struct FarmServer {
     child: std::process::Child,
-    port: u16,
     base: String,
     client: reqwest::blocking::Client,
     served_id: String,
-    log_path: PathBuf,
     /// Last round measured (for LRU eviction when keeping both is not possible).
     last_used: u64,
 }
@@ -1270,7 +1268,7 @@ impl ServeFarm {
             .send();
         self.counter += 1;
         let last_used = self.counter;
-        let server = FarmServer { child, port, base: base.clone(), client: client.clone(), served_id: served_id.clone(), log_path, last_used };
+        let server = FarmServer { child, base: base.clone(), client: client.clone(), served_id: served_id.clone(), last_used };
         self.servers.insert(args.to_vec(), server);
         Ok((base, client, served_id))
     }

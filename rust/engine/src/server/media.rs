@@ -297,7 +297,23 @@ impl Drop for VisionInUse {
 /// the tower in use for the caller's whole encode.
 async fn vision_encoder(state: &Arc<AppState>) -> Result<(Arc<dyn MultimodalEncoder>, VisionInUse), String> {
     let guard = VisionInUse::begin(state);
-    if let Some(encoder) = state.vision.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|weak| weak.upgrade()) {
+    // Upgrade first, in its own scope: the mirror lock is not held across the
+    // (test) hold below or any later await.
+    let upgraded = {
+        let mirror = state.vision.lock().unwrap_or_else(|e| e.into_inner());
+        mirror.as_ref().and_then(|weak| weak.upgrade())
+    };
+    if let Some(encoder) = upgraded {
+        // Test hook (the unload-race test): hold this encode here until released, so
+        // the idle-unload ask can be fired deterministically behind the upgrade.
+        #[cfg(test)]
+        if let Some(gate) = state.metrics.vision_hold.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            let (lock, cvar) = &*gate;
+            let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !*held {
+                held = cvar.wait(held).unwrap_or_else(|e| e.into_inner());
+            }
+        }
         return Ok((encoder, guard));
     }
     if state.vision_source.is_none() {

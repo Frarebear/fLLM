@@ -677,9 +677,13 @@ impl InferenceRuntime {
     }
 
     /// Drop the vision tower after its idle time (`--vision-idle-unload`): the session
-    /// slot goes, and with it the last strong handle: the towers' device buffers and
-    /// host weights are freed here. The reload source stays, so the next picture
-    /// reloads the tower exactly as at start. Returns whether a tower was dropped.
+    /// slot goes, and with it the last strong handle. For an mmproj tower the
+    /// mapping's last `Arc` (every packed weight's `TensorBytes`) dies with it, so
+    /// the file pages leave with the munmap; for an in-model tower the mapping
+    /// stays for the language model and the tower's tensor pages are paged out
+    /// (`evict_tower_ranges`). The freed heap is trimmed back to the OS. The
+    /// reload source stays, so the next picture reloads the tower exactly as at
+    /// start. Returns whether a tower was dropped.
     pub fn unload_vision_idle(&mut self, idle: std::time::Duration) -> bool {
         if self.vision_tower.is_none() {
             return false;
@@ -687,8 +691,16 @@ impl InferenceRuntime {
         if self.vision_last_used.elapsed() < idle {
             return false;
         }
+        let source = self.vision_source.clone();
         self.vision_tower = None;
         self.asr = None;
+        if let Some(crate::vision::TowerSource::InModel { family }) = &source {
+            let advised = crate::vision::evict_tower_ranges(self.model.mapping(), family);
+            if advised > 0 {
+                tracing::info!("vision tower unloaded: paged out {advised} bytes of the in-model tower");
+            }
+        }
+        crate::vision::trim_heap();
         true
     }
 

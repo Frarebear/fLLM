@@ -1414,7 +1414,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     tts_kind: fllm_engine::tts::talker::LinKind::F32,
                     tts_model_preloaded: None,
                     realtime: fllm_engine::server::RealtimeOptions::default(),
-                    vision_tower: None,
+                    vision_source: None,
                     vision_idle_unload: std::time::Duration::ZERO,
                     vram_reserve_mib: 0,
                     asr_engine: None,
@@ -1661,7 +1661,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 tts_kind: fllm_engine::tts::talker::LinKind::Bf16,
                 tts_model_preloaded: None,
                 asr_engine: None,
-                vision_tower: None,
+                vision_source: None,
                 vision_idle_unload: std::time::Duration::ZERO,
                 vram_reserve_mib: 0,
             })
@@ -1709,7 +1709,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     idle_timeout: http.realtime_idle_timeout,
                     write_timeout: http.realtime_write_timeout,
                 },
-                vision_tower: None,
+                vision_source: None,
                 vision_idle_unload: std::time::Duration::ZERO,
                 vram_reserve_mib: 0,
                 asr_engine: None,
@@ -2796,7 +2796,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(dir) = &slot_save_path {
         let _ = std::fs::create_dir_all(dir);
     }
-    let vision_tower = runtime.vision_tower.clone();
+    let vision_source = runtime.vision_source.clone();
     serve(
         runtime,
         tokenizer,
@@ -2827,7 +2827,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 idle_timeout: http.realtime_idle_timeout,
                 write_timeout: http.realtime_write_timeout,
             },
-            vision_tower,
+            vision_source,
             vision_idle_unload: std::time::Duration::from_secs(vision_idle_unload_secs.unwrap_or(0)),
             vram_reserve_mib,
             asr_engine,

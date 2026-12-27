@@ -198,7 +198,7 @@ fn start_with(gguf: PathBuf, settings: Settings) -> Harness {
             tts_kind: crate::tts::talker::LinKind::F32,
             tts_model_preloaded: None,
             realtime: settings.realtime.clone(),
-            vision_tower: runtime.vision_tower.clone(),
+            vision_source: runtime.vision_source.clone(),
             vision_idle_unload: std::time::Duration::ZERO,
             vram_reserve_mib: 0,
             asr_engine: None,
@@ -286,7 +286,7 @@ fn start_with_asr_sidecar() -> Harness {
             tts_threads: 1,
             tts_kind: crate::tts::talker::LinKind::Bf16,
             tts_model_preloaded: None,
-            vision_tower: asr_runtime.vision_tower.clone(),
+            vision_source: asr_runtime.vision_source.clone(),
             vision_idle_unload: std::time::Duration::ZERO,
             vram_reserve_mib: 0,
         };
@@ -330,7 +330,7 @@ fn start_with_asr_sidecar() -> Harness {
             tts_threads: 1,
             tts_kind: crate::tts::talker::LinKind::Bf16,
             tts_model_preloaded: None,
-            vision_tower: runtime.vision_tower.clone(),
+            vision_source: runtime.vision_source.clone(),
             vision_idle_unload: std::time::Duration::ZERO,
             vram_reserve_mib: 0,
         };
@@ -691,6 +691,71 @@ async fn capabilities_and_media_survive_an_idle_unload() {
     let text = ollama.text().to_lowercase();
     assert!(!text.contains("images require a vision model"), "{text}");
     assert!(text.contains("route double"), "the ollama picture reached the tower: {} {text}", ollama.status);
+}
+
+/// The unload race, held deterministically (no sleeps): a picture's encode is
+/// held at the hand-out while the idle unload is asked behind it. The request
+/// must still succeed (its upgraded tower stays alive through the drop), and the
+/// *next* unload ask must still free the tower (the one the held encode upgraded).
+#[tokio::test]
+async fn an_encode_held_during_unload_still_succeeds_and_the_next_unload_frees() {
+    let h = start(Settings { vision_double: true, ..Settings::default() });
+    // Arm the hold: the next hand-out waits until released.
+    let hold = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    *h.state.metrics.vision_hold.lock().unwrap_or_else(|e| e.into_inner()) = Some(hold.clone());
+    let picture = json!({
+        "model": "tiny",
+        "messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+            {"type": "text", "text": "what is this?"}
+        ]}],
+        "max_tokens": 4,
+        "temperature": 0
+    });
+    // Drive the picture on a blocking thread so the test can fire the unload
+    // while the encode is held (no sleeps: the hold gate orders them).
+    let router = h.router.clone();
+    let picture_thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            let request = axum::http::Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .header("host", "127.0.0.1:8000")
+                .extension(crate::server::http::ClientAddr("127.0.0.1:50000".parse().unwrap()))
+                .body(axum::body::Body::from(picture.to_string()))
+                .unwrap();
+            use tower::ServiceExt;
+            let response = router.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        })
+    });
+    // Wait until the encode is actually held (in_use == 1), then unload behind it.
+    while *h.state.vision_in_use.lock().unwrap_or_else(|e| e.into_inner()) == 0 {
+        std::thread::yield_now();
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.state.worker.send(WorkerCommand::VisionUnload { output: tx }).unwrap();
+    assert_eq!(rx.recv().unwrap(), Some(1), "the unload dropped generation 1 behind the held encode");
+    // The held encode's upgraded tower is still alive and answers (its encode
+    // error is the double's, which is the proof it reached the tower).
+    assert!(h.state.vision.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap().upgrade().is_some(), "the held encode keeps its tower alive");
+    // Release the encode: it must complete against the tower it upgraded.
+    {
+        let mut held = hold.0.lock().unwrap_or_else(|e| e.into_inner());
+        *held = true;
+        hold.1.notify_all();
+    }
+    let (status, body) = picture_thread.join().unwrap();
+    assert!(body.to_lowercase().contains("route double"), "the held picture reached the tower: {status} {body}");
+    // The encode is over; the next unload ask frees what it held.
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.state.worker.send(WorkerCommand::VisionUnload { output: tx }).unwrap();
+    assert_eq!(rx.recv().unwrap(), None, "nothing left to drop: the held encode's tower was the last copy, released with it");
+    assert!(h.state.vision.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap().upgrade().is_none(), "freed by the next unload");
 }
 
 #[tokio::test]

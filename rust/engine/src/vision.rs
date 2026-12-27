@@ -183,6 +183,52 @@ pub struct LoadedTower {
     pub source: TowerSource,
 }
 
+/// The tensor-name prefixes a tower's weights live under in its file, per family:
+/// in-model towers store `v.hf.*`; mmproj towers store clip names (`v.*`,
+/// `a.blk.*`, `mm.*`). Used to page the tower's ranges out of the model mapping
+/// on an idle unload (the mapping itself stays for the language model).
+pub fn tower_tensor_prefixes(family: &str) -> &'static [&'static str] {
+    match family {
+        "qwen3_asr" => &["v.hf.", "a.", "mm."],
+        "qwen2_vl" | "qwen2_5_vl" | "qwen3_vl" | "qwen35_vl" | "qwen4_vl" => &["v.hf.", "v.transformer.", "v.merger.", "v.deepstack_merger_list.", "v.visual."],
+        "paligemma" | "gemma3" | "mllama" | "llava" => &["v.hf."],
+        _ => &["v.hf.", "v.", "a.", "mm."],
+    }
+}
+
+/// Page out the tower's tensor ranges of `mapping` (the expert cache's eviction
+/// ranges inward: pages shared with language weights stay). Returns the bytes
+/// advised. Used for an in-model tower at its idle unload: the mapping itself
+/// stays for the language model, only the tower's pages leave.
+pub fn evict_tower_ranges(mapping: &MappedGguf, family: &str) -> u64 {
+    let prefixes = tower_tensor_prefixes(family);
+    let mut advised = 0u64;
+    for tensor in &mapping.index().tensors {
+        if !prefixes.iter().any(|p| tensor.name.starts_with(p)) {
+            continue;
+        }
+        if let Ok(bytes) = mapping.owned_tensor_bytes(&tensor.name) {
+            if crate::expert_cache::release_mapped_pages(&bytes) {
+                advised += tensor.payload_len;
+            }
+        }
+    }
+    advised
+}
+
+/// Return freed heap to the OS (glibc `malloc_trim`): encoders' activation
+/// buffers otherwise sit in arenas and keep the RSS up long after the drop.
+pub fn trim_heap() {
+    #[cfg(all(unix, target_env = "gnu"))]
+    // SAFETY: malloc_trim(0) only releases free top-of-heap memory.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+    #[cfg(not(all(unix, target_env = "gnu")))]
+    {
+    }
+}
+
 /// [`Towers`] held weakly: `upgrade` while an encode runs.
 pub type WeakTowers = (std::sync::Weak<dyn MultimodalEncoder>, Option<std::sync::Weak<crate::asr::Qwen3AsrEncoder>>);
 

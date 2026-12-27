@@ -67,6 +67,11 @@ struct Metrics {
     /// Test hook: every worker step sleeps this many milliseconds first.
     #[cfg(test)]
     inject_delay_ms: AtomicU64,
+    /// Test hook: while armed, a vision hand-out waits at the gate until the test
+    /// releases it (the unload-race test holds an encode here, fires the idle
+    /// unload behind it, then releases — no sleeps anywhere).
+    #[cfg(test)]
+    vision_hold: std::sync::Mutex<Option<std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>>>,
     requests: AtomicU64,
     generated_tokens: AtomicU64,
     forward_calls: AtomicU64,
@@ -678,10 +683,12 @@ pub struct ServerConfig {
     pub tts_model_preloaded: Option<Arc<crate::tts::TtsModel>>,
     /// Realtime voice settings (recogniser/voice models, session limits); see `HttpOptions`.
     pub realtime: RealtimeOptions,
-    /// The loaded vision tower with its reload source (`--vision-idle-unload`); `None`
-    /// when the model has no tower. The runtime owns the strong handle; the state
-    /// below keeps only a weak mirror and the capability snapshot.
-    pub vision_tower: Option<crate::vision::LoadedTower>,
+    /// The vision tower's reload source (`--vision-idle-unload`); `None` when the
+    /// model has no tower. Only the source is taken from the runtime's tower at
+    /// build (for the capability snapshot): the runtime's session slot is the one
+    /// strong owner, and a clone kept here would hold the tower (and its mmproj
+    /// mapping) alive through every idle unload.
+    pub vision_source: Option<crate::vision::TowerSource>,
     /// `--vision-idle-unload` in force (0: never unload the tower).
     pub vision_idle_unload: std::time::Duration,
     /// `--vram-reserve-mib` at start: applied once after the model is up (the pool
@@ -764,6 +771,8 @@ fn build_state(
         inject_panic: AtomicU64::new(0),
         #[cfg(test)]
         inject_delay_ms: AtomicU64::new(0),
+        #[cfg(test)]
+        vision_hold: std::sync::Mutex::new(None),
         requests: AtomicU64::new(0),
         generated_tokens: AtomicU64::new(0),
         forward_calls: AtomicU64::new(0),
@@ -906,8 +915,8 @@ fn build_state(
         telemetry_sampler: crate::live_telemetry::sampler(),
         vram_resizing: Arc::new(std::sync::Mutex::new(false)),
         vram_reserve_mib: Arc::new(std::sync::Mutex::new(config.vram_reserve_mib)),
-        vision_source: config.vision_tower.as_ref().map(|t| t.source.clone()),
-        vision_markers: config.vision_tower.as_ref().map_or((false, false, false), |t| {
+        vision_source: runtime.vision_source.clone(),
+        vision_markers: runtime.vision_tower.as_ref().map_or((false, false, false), |t| {
             let encoder = &t.encoder.0;
             (
                 encoder.marker(crate::vision::MediaKind::Image).is_some(),
@@ -915,7 +924,7 @@ fn build_state(
                 encoder.marker(crate::vision::MediaKind::Audio).is_some(),
             )
         }),
-        vision_gen: std::sync::Mutex::new(if config.vision_tower.is_some() { 1 } else { 0 }),
+        vision_gen: std::sync::Mutex::new(if runtime.vision_tower.is_some() { 1 } else { 0 }),
         vision_last_used: std::sync::Mutex::new(std::time::Instant::now()),
         vision_in_use: std::sync::Mutex::new(0),
         vision_idle_unload: config.vision_idle_unload,
@@ -1267,7 +1276,7 @@ pub fn serve(
                 tts_threads: 1,
                 tts_kind: crate::tts::talker::LinKind::Bf16,
                 tts_model_preloaded: None,
-                vision_tower: None,
+                vision_source: None,
                 vision_idle_unload: std::time::Duration::ZERO,
                 vram_reserve_mib: 0,
             };
