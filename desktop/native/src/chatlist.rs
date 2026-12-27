@@ -381,7 +381,7 @@ impl ChatList {
     /// The part of the sidebar under "Chats": search box, groups, rows.
     pub fn view<'a>(&'a self, t: Tokens, store: &'a Store, current: Option<u64>, hover: Option<u64>, can_act: bool, now: i64) -> Element<'a, Message> {
         let (groups, archived_count) = self.groups(store, now);
-        let search = text_input("Search chats", &self.search)
+        let search = text_input(Box::leak(crate::i18n::tr("Search chats", &[]).into_boxed_str()), &self.search)
             .on_input(|s| Message::List(ListMsg::Search(s)))
             .size(13)
             .padding([6, 10])
@@ -393,7 +393,7 @@ impl ChatList {
                 value: t.fg,
                 selection: t.primary_soft,
             });
-        let mode_button = button(text(if self.select { "Cancel" } else { "Select" }).size(12))
+        let mode_button = button(text(crate::i18n::tr(if self.select { "Cancel" } else { "Select" }, &[])).size(12))
             .on_press(Message::List(ListMsg::SelectMode(!self.select)))
             .padding([2, 8])
             .style(theme::ghost_button(t));
@@ -408,16 +408,16 @@ impl ChatList {
             col = col.push(
                 row![
                     button(text(crate::i18n::tr("All", &[])).size(12)).on_press(Message::List(ListMsg::SelectAll)).padding([3, 8]).style(theme::secondary_button(t)),
-                    button(text(format!("Move {n}")).size(12)).on_press_maybe((n > 0).then_some(Message::List(ListMsg::MoveSelected))).padding([3, 8]).style(theme::secondary_button(t)),
-                    button(text(format!("Archive {n}")).size(12)).on_press_maybe((n > 0).then_some(Message::List(ListMsg::ArchiveSelected))).padding([3, 8]).style(theme::secondary_button(t)),
-                    button(text(format!("Delete {n}")).size(12)).on_press_maybe((n > 0 && can_act).then_some(Message::List(ListMsg::DeleteSelected))).padding([3, 8]).style(theme::secondary_button(t)),
+                    button(text(crate::i18n::tr("Move {0}", &[n.to_string()])).size(12)).on_press_maybe((n > 0).then_some(Message::List(ListMsg::MoveSelected))).padding([3, 8]).style(theme::secondary_button(t)),
+                    button(text(crate::i18n::tr("Archive {0}", &[n.to_string()])).size(12)).on_press_maybe((n > 0).then_some(Message::List(ListMsg::ArchiveSelected))).padding([3, 8]).style(theme::secondary_button(t)),
+                    button(text(crate::i18n::tr("Delete {0}", &[n.to_string()])).size(12)).on_press_maybe((n > 0 && can_act).then_some(Message::List(ListMsg::DeleteSelected))).padding([3, 8]).style(theme::secondary_button(t)),
                 ]
                 .spacing(6),
             );
         }
         let mut list = column![].spacing(2);
         if groups.is_empty() {
-            let msg = if self.search.trim().is_empty() { "No chats yet" } else { "No chat matches" };
+            let msg = crate::i18n::tr(if self.search.trim().is_empty() { "No chats yet" } else { "No chat matches" }, &[]);
             list = list.push(container(text(msg).size(13).color(t.muted)).padding([6, 10]));
         }
         for (name, chats) in groups {

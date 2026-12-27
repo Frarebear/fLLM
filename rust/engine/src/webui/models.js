@@ -73,7 +73,7 @@
       $('modelDropdownMoreHead').style.display = rows.length ? '' : 'none';
       $('modelDropdownMore').style.display = rows.length ? '' : 'none';
       $('modelDropdownMore').innerHTML = rows.slice(0, 12).map((r) => `
-        <button class="nav-item" data-menu-load="${escapeHtml(r.ref)}" data-label="${escapeHtml(r.name)}" data-key="${escapeHtml(r.key)}" title="Restart the server with this model">
+        <button class="nav-item" data-menu-load="${escapeHtml(r.ref)}" data-label="${escapeHtml(r.name)}" data-key="${escapeHtml(r.key)}" title="" + tr("Restart the server with this model") + ">
           <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;">${escapeHtml(r.name)}</span>
           <span class="quant-chip" style="margin-left:auto;">${formatBytes(r.size)}</span>
         </button>`).join('');
@@ -90,7 +90,7 @@
       const free = Number(state.modelsHub?.available_memory_bytes || 0);
       if (!bytes || !free) return '';
       const ok = bytes * 1.15 < free;
-      return `<span class="fit ${ok ? 'fit-ok' : 'fit-no'}" title="${ok ? 'Should fit into the memory that is free' : 'May not fit into the memory that is free'}">${ok ? 'fits in memory' : 'may not fit'}</span>`;
+      return `<span class="fit ${ok ? 'fit-ok' : 'fit-no'}" title="${ok ? tr("Should fit into the memory that is free") : tr("May not fit into the memory that is free")}">${ok ? tr("fits in memory") : 'may not fit'}</span>`;
     }
 
     function renderRecommended(hub) {
@@ -106,8 +106,8 @@
         <div class="catalog-row">
           <div class="catalog-name">
             <strong>${escapeHtml(entry.display_name)}</strong>
-            <span class="quant-chip">${escapeHtml(entry.recommended_quant)}</span>${entry.vision ? '<span class="quant-chip">vision</span>' : ''}
-            ${entry.installed ? '<span class="quant-chip">on this computer</span>' : `<small class="mono">about ${(Number(entry.estimated_bytes || 0) / 1073741824).toFixed(1)} GB</small>`}
+            <span class="quant-chip">${escapeHtml(entry.recommended_quant)}</span>${entry.vision ? '<span class="quant-chip">' + 'vision' + '</span>' : ''}
+            ${entry.installed ? '<span class="quant-chip">' + tr("on this computer") + '</span>' : `<small class="mono">about ${(Number(entry.estimated_bytes || 0) / 1073741824).toFixed(1)} GB</small>`}
           </div>
           <div class="app-item-actions">
             ${entry.installed
@@ -132,8 +132,8 @@
             ${shownOptions ? `<div class="app-item-desc mono">${escapeHtml(shownOptions)}</div>` : ''}
           </div>
           <div class="app-item-actions">
-            <button class="btn btn-sm btn-primary" data-use-model="1">Chat</button>
-            <button class="btn btn-sm btn-outline" data-unload="1" title="Stops the model and frees its memory">Unload</button>
+            <button class="btn btn-sm btn-primary" data-use-model="1">` + tr("Chat") + `</button>
+            <button class="btn btn-sm btn-outline" data-unload="1" title="" + tr("Stops the model and frees its memory") + ">` + tr("Unload") + `</button>
           </div>
         </div>`;
 
@@ -146,7 +146,7 @@
           </div>
           <div class="app-item-actions">
             <button class="btn btn-sm btn-secondary" data-load="${escapeHtml(l.path)}" data-label="${escapeHtml(l.name)}" data-key="${escapeHtml(l.name)}">Load</button>
-            <button class="btn btn-sm btn-ghost" data-del-local="${escapeHtml(l.path)}" title="Takes it off this list; the file stays on disk">Remove</button>
+            <button class="btn btn-sm btn-ghost" data-del-local="${escapeHtml(l.path)}" title="" + tr("Takes it off this list; the file stays on disk") + ">Remove</button>
           </div>
         </div>`).join('');
       const cachedHtml = local + (cached.length ? cached.map((c) => `
@@ -156,7 +156,7 @@
             <div class="app-item-desc mono">${formatBytes(c.size_bytes)} · ${escapeHtml(c.path)}</div>
           </div>
           <div class="app-item-actions">
-            <button class="btn btn-sm btn-secondary" data-load="${escapeHtml(c.name)}" data-key="${escapeHtml(baseName(c.path))}" title="Restart the server with this model">Load</button>
+            <button class="btn btn-sm btn-secondary" data-load="${escapeHtml(c.name)}" data-key="${escapeHtml(baseName(c.path))}" title="" + tr("Restart the server with this model") + ">Load</button>
             <button class="btn btn-sm btn-ghost" data-del-cache="${escapeHtml(c.name)}">Delete</button>
           </div>
         </div>`).join('') : '');
@@ -169,11 +169,11 @@
           </div>
           <div class="app-item-actions">
             <button class="btn btn-sm btn-secondary" data-load="${escapeHtml(f.path)}" data-label="${escapeHtml(f.name)}" data-key="${escapeHtml(f.name)}">Load</button>
-            <button class="btn btn-sm btn-ghost" data-add-found="${escapeHtml(f.path)}" title="Keeps it in this list; the file stays where it is">Add to my models</button>
+            <button class="btn btn-sm btn-ghost" data-add-found="${escapeHtml(f.path)}" title="" + tr("Keeps it in this list; the file stays where it is") + ">Add to my models</button>
           </div>
         </div>`).join('');
       const foundBlock = found ? `<p class="app-item-desc" style="margin-top:12px;">Found on this computer (the files stay where they are):</p>${found}` : '';
-      $('cachedModelsHubList').innerHTML = (cachedHtml || foundBlock) ? `${cachedHtml}${foundBlock}` : '<p class="app-item-desc">No models on this computer yet. Download one below or add a file you already have.</p>';
+      $('cachedModelsHubList').innerHTML = (cachedHtml || foundBlock) ? `${cachedHtml}${foundBlock}` : '<p class="app-item-desc">' + tr("No models on this computer yet. Download one below or add a file you already have.") + '</p>';
 
       const q = ($('hubSearchInput').value || '').toLowerCase().trim();
       const all = (hub.catalog || []).filter((item) => !q || item.id.toLowerCase().includes(q) || item.architecture.toLowerCase().includes(q));
@@ -186,8 +186,8 @@
         <div class="catalog-row">
           <div class="catalog-name">
             <strong>${escapeHtml(entry.display_name)}</strong>
-            <span class="quant-chip">${escapeHtml(entry.architecture)}</span>${entry.vision ? '<span class="quant-chip">vision</span>' : ''}
-            ${entry.installed ? '<span class="quant-chip">on this computer</span>' : `<small class="mono">${escapeHtml(entry.recommended_quant)}, about ${(Number(entry.estimated_bytes || 0) / 1073741824).toFixed(1)} GB ${fitBadge(entry.estimated_bytes)}</small>`}
+            <span class="quant-chip">${escapeHtml(entry.architecture)}</span>${entry.vision ? '<span class="quant-chip">' + 'vision' + '</span>' : ''}
+            ${entry.installed ? '<span class="quant-chip">' + tr("on this computer") + '</span>' : `<small class="mono">${escapeHtml(entry.recommended_quant)}, about ${(Number(entry.estimated_bytes || 0) / 1073741824).toFixed(1)} GB ${fitBadge(entry.estimated_bytes)}</small>`}
           </div>
           <div class="app-item-actions">
             <button class="btn btn-sm btn-outline" data-inspect="${escapeHtml(entry.default_repo || entry.gguf_repo || '')}">Files</button>
@@ -196,7 +196,7 @@
               : `<button class="btn btn-sm btn-ghost" data-download="${escapeHtml(entry.id)}" data-quant="${escapeHtml(entry.recommended_quant)}">Download</button>
             <button class="btn btn-sm btn-secondary" data-download="${escapeHtml(entry.id)}" data-quant="${escapeHtml(entry.recommended_quant)}" data-then-load="1">Download and load</button>`}
           </div>
-        </div>`).join('') + (tooLarge ? `<p class="app-item-desc" style="margin-top:10px;"><button class="btn btn-sm btn-ghost" data-toggle-large="1">${state.showLarge ? 'Hide' : 'Show'} ${tooLarge} models that are too large for this computer</button></p>` : '');
+        </div>`).join('') + (tooLarge ? `<p class="app-item-desc" style="margin-top:10px;"><button class="btn btn-sm btn-ghost" data-toggle-large="1">${state.showLarge ? tr("Hide") : tr("Show")} ${tooLarge} models that are too large for this computer</button></p>` : '');
     }
 
     // ---- search and files -------------------------------------------------------------------------
@@ -212,7 +212,7 @@
       if (looksLikeRepo(text)) { await showFiles(repoOf(text)); return; }
       const box = $('hfFilesBox');
       box.style.display = 'block';
-      box.innerHTML = '<div class="app-item-desc">Searching Hugging Face ...</div>';
+      box.innerHTML = '<div class="app-item-desc">' + tr("Searching Hugging Face ...") + '</div>';
       const res = await apiFetch(`/api/studio/models/search?q=${encodeURIComponent(text)}`);
       const data = await res.json().catch(() => ({}));
       if (!res.ok) { box.innerHTML = `<div class="msg-error">${escapeHtml(data.error?.message || 'The search failed.')}</div>`; return; }
@@ -221,7 +221,7 @@
         <div class="catalog-row">
           <div class="catalog-name"><strong class="mono">${escapeHtml(r.id)}</strong><small>${nf(r.downloads)} downloads · ${nf(r.likes)} likes</small></div>
           <div class="app-item-actions"><button class="btn btn-sm btn-secondary" data-inspect="${escapeHtml(r.id)}">Files</button></div>
-        </div>`).join('')}</div>` : '<div class="app-item-desc">Nothing found. Try other words.</div>';
+        </div>`).join('')}</div>` : '<div class="app-item-desc">' + tr("Nothing found. Try other words.") + '</div>';
     }
 
     async function showFiles(repo) {
@@ -233,8 +233,8 @@
       const data = await res.json().catch(() => ({}));
       if (!res.ok) { box.innerHTML = `<div class="msg-error">${escapeHtml(data.error?.message || 'The repository could not be read.')}</div>`; return; }
       const files = data.gguf_files || [];
-      const fitMark = (fits) => (fits === true ? '<span class="fit fit-ok" title="Should fit into the memory that is free">fits in memory</span>'
-        : fits === false ? '<span class="fit fit-no" title="May not fit into the memory that is free">may not fit</span>' : '');
+      const fitMark = (fits) => (fits === true ? '<span class="fit fit-ok" title="" + tr("Should fit into the memory that is free") + ">' + tr("fits in memory") + '</span>'
+        : fits === false ? '<span class="fit fit-no" title="" + tr("May not fit into the memory that is free") + ">' + tr("may not fit") + '</span>' : '');
       box.innerHTML = (files.length ? `
         <div class="app-item-desc" id="hfCard" style="margin-bottom:10px;white-space:pre-wrap;">Reading the model card ...</div>
         <div class="table-scroll"><table class="app-table"><thead><tr><th>${escapeHtml(repo)}</th><th>Quality</th><th>Size</th><th></th></tr></thead><tbody>
@@ -246,7 +246,7 @@
               <button class="btn btn-xs btn-secondary" data-download="hf://${escapeHtml(repo)}/${escapeHtml(f.filename)}">Download</button>
               <button class="btn btn-xs btn-primary" data-download="hf://${escapeHtml(repo)}/${escapeHtml(f.filename)}" data-then-load="1">Download and load</button>
             </td></tr>`).join('')}
-        </tbody></table></div>` : '<div class="app-item-desc">This repository has no GGUF files.</div>');
+        </tbody></table></div>` : '<div class="app-item-desc">' + tr("This repository has no GGUF files.") + '</div>');
       if (files.length) {
         // the model card is read when the files are opened
         apiFetch(`/api/studio/hf-readme?repo=${encodeURIComponent(repo)}`).then((r) => r.json().then((d) => ({ ok: r.ok, d }))).then(({ ok, d }) => {
@@ -453,7 +453,7 @@
       const rows = factRows(facts).map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join('');
       const usable = facts.mtp === true && !facts.speculation_blocked;
       box.innerHTML = `<dl class="mp-facts">${rows}</dl><p class="app-item-desc mp-mtp">${escapeHtml(mtpSummary(facts))}</p>`
-        + (usable ? '<button type="button" class="btn btn-sm btn-secondary" id="btnUseMtp">Use the prediction heads</button>' : '');
+        + (usable ? '<button type="button" class="btn btn-sm btn-secondary" id="btnUseMtp">' + tr("Use the prediction heads") + '</button>' : '');
       box.style.display = '';
       if (facts.mtp === false || facts.speculation_blocked) {
         mtpOption.disabled = true;
@@ -531,18 +531,18 @@
           const body = { model: reference };
           if ($('loadAdvanced').open) body.options = readOptions();
           $('loadOptionsOk').disabled = true;
-          $('loadOptionsOk').textContent = 'Preparing ...';
+          $('loadOptionsOk').textContent = tr("Preparing ...");
           const res = await apiFetch('/api/studio/models/load', { method: 'POST', body });
           const data = await res.json().catch(() => ({}));
           $('loadOptionsOk').disabled = false;
-          $('loadOptionsOk').textContent = 'Load';
+          $('loadOptionsOk').textContent = tr("Load");
           if (res.ok) break;
           $('loadOptionsError').textContent = data.error?.message || 'The model could not be loaded.';
           $('loadOptionsError').style.display = '';
         }
       } finally {
         $('loadOptionsOk').disabled = false;
-        $('loadOptionsOk').textContent = 'Load';
+        $('loadOptionsOk').textContent = tr("Load");
         $('loadOptionsModal').classList.remove('open');
       }
       $('switchTitle').textContent = tr("Switching model");
@@ -606,7 +606,7 @@
         const d = await (await apiFetch('/api/studio/hf-account')).json();
         $('hfAccountText').textContent = d.signed_in
           ? tr('Signed in as {0}{1}.', d.name, d.source === 'environment' ? tr(' (token from the environment)') : '')
-          : (d.error ? `The saved token does not work: ${d.error}` : 'Not signed in. Public models need no account.');
+          : (d.error ? `The saved token does not work: ${d.error}` : tr("Not signed in. Public models need no account."));
         $('btnHfSignOut').style.display = d.signed_in && d.source === 'saved' ? '' : 'none';
       } catch { $('hfAccountText').textContent = tr("The account could not be checked."); }
     }
@@ -674,7 +674,7 @@
       const path = await browse('folder');
       if (path) $('inpModelsDir').value = path;
     });
-    $('chkLoadOnStart').addEventListener('change', () => saveSettings({ load_on_start: $('chkLoadOnStart').checked }, $('chkLoadOnStart').checked ? 'The last model loads when the app starts.' : 'The last model loads with your first message.'));
+    $('chkLoadOnStart').addEventListener('change', () => saveSettings({ load_on_start: $('chkLoadOnStart').checked }, $('chkLoadOnStart').checked ? tr("The last model loads when the app starts.") : tr("The last model loads with your first message.")));
     $('btnSaveIdle').addEventListener('click', () => saveSettings({ idle_unload_minutes: Number($('inpIdleMinutes').value || 0) }, 'Saved'));
     $('btnUnloadSettings').addEventListener('click', () => (state.setup ? toast('No model is loaded.') : unloadModel()));
 
@@ -683,7 +683,7 @@
         const d = await (await apiFetch('/api/studio/logs?lines=300')).json();
         const box = $('preLogs');
         const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
-        box.textContent = (d.lines || []).join('\n') || 'Nothing has been logged yet.';
+        box.textContent = (d.lines || []).join('\n') || tr("Nothing has been logged yet.");
         if (atEnd) box.scrollTop = box.scrollHeight;
       } catch { $('preLogs').textContent = tr("The logs could not be read."); }
     }

@@ -1994,7 +1994,9 @@ pub(crate) fn bold() -> Font {
 }
 
 pub(crate) fn card<'a>(t: Tokens, title: &'a str, body: Element<'a, Message>) -> Element<'a, Message> {
-    container(column![text(title).size(13).font(bold()).color(t.fg_soft), body].spacing(12))
+    // Card titles are interface text (point 4): through the lookup, with the English title as
+    // its own fallback for titles that are data (file names) and never entered the catalogue.
+    container(column![text(crate::i18n::tr(title, &[])).size(13).font(bold()).color(t.fg_soft), body].spacing(12))
         .padding(16)
         .width(Length::Fill)
         .style(theme::card(t, theme::R_LG, false))
@@ -2012,7 +2014,7 @@ pub(crate) fn line<'a>(t: Tokens, title: String, detail: String, action: Element
 }
 
 pub(crate) fn small_button<'a>(t: Tokens, label: &'a str, message: Option<Message>, primary: bool) -> Element<'a, Message> {
-    let b = button(text(label).size(13)).on_press_maybe(message).padding([5, 14]);
+    let b = button(text(crate::i18n::tr(label, &[])).size(13)).on_press_maybe(message).padding([5, 14]);
     if primary {
         b.style(theme::primary_button(t)).into()
     } else {
@@ -2108,7 +2110,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     // on this computer
     let mut here = column![].spacing(10);
     if s.overview.installed.is_empty() {
-        here = here.push(text(if s.fetched { "No models downloaded yet." } else { "Looking…" }).size(13).color(t.muted));
+        here = here.push(text(crate::i18n::tr(if s.fetched { "No models downloaded yet." } else { "Looking…" }, &[])).size(13).color(t.muted));
     }
     for (i, m) in s.overview.installed.iter().enumerate() {
         if i > 0 {
@@ -2144,7 +2146,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     // search Hugging Face (`models/search`): a hit opens the dialog that lists its files
     let mut found = column![
         row![
-            text_input("Search Hugging Face for GGUF models, e.g. qwen3 4b", &s.hf_query)
+            text_input(Box::leak(crate::i18n::tr("Search Hugging Face for GGUF models, e.g. qwen3 4b", &[]).into_boxed_str()), &s.hf_query)
                 .on_input(|v| Message::ModelsTool(ModelsToolMsg::HfQuery(v)))
                 .on_submit(Message::ModelsTool(ModelsToolMsg::HfSearch))
                 .size(13)
@@ -2165,7 +2167,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     let local = column![
         text(crate::i18n::tr("Already have one? Choose a GGUF file, a Hugging Face model folder (config.json with .safetensors files), or type a Hugging Face name such as owner/name. Files stay where they are; fLLM shows what it found before anything is loaded.", &[])).size(12).color(t.muted),
         row![
-            text_input("C:\\Models\\model.gguf, a model folder, or owner/name", &s.local_path)
+            text_input(Box::leak(crate::i18n::tr("C:\\Models\\model.gguf, a model folder, or owner/name", &[]).into_boxed_str()), &s.local_path)
                 .on_input(Message::LocalPath)
                 .on_submit(Message::Mp(crate::modelpicker::MpMsg::Open(s.local_path.clone())))
                 .font(Font::MONOSPACE)
@@ -2190,7 +2192,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
 
     // the account of Hugging Face (`hfAccountCard`): a token is needed for private and gated models
     let account = s.hf.clone().unwrap_or_default();
-    let status_line = if s.hf.is_some() { account.line() } else { "Checking …".to_string() };
+    let status_line = if s.hf.is_some() { account.line() } else { crate::i18n::tr("Checking …", &[]) };
     let can_send = !s.hf_busy && !s.hf_token.trim().is_empty();
     let mut buttons = row![small_button(t, if s.hf_busy { "Checking …" } else { "Sign in" }, can_send.then_some(Message::HfSignIn), true)].spacing(8);
     if account.can_sign_out() {
@@ -2199,7 +2201,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     let mut hf = column![
         text(status_line).size(13).color(t.muted),
         row![
-            text_input("Paste an access token (hf_...)", &s.hf_token)
+            text_input(Box::leak(crate::i18n::tr("Paste an access token (hf_...)", &[]).into_boxed_str()), &s.hf_token)
                 .on_input(Message::HfToken)
                 .on_submit_maybe(can_send.then_some(Message::HfSignIn))
                 .secure(true)
@@ -2234,7 +2236,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     content = content.push(card(t, "Hugging Face account", hf.into()));
 
     // the catalog
-    let search = text_input("Search the catalog", &s.filter)
+    let search = text_input(Box::leak(crate::i18n::tr("Search the catalog", &[]).into_boxed_str()), &s.filter)
         .on_input(Message::Filter)
         .size(14)
         .padding([8, 12])
@@ -2249,7 +2251,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     let mut shop = column![search].spacing(12);
     let visible = s.visible();
     if visible.is_empty() {
-        shop = shop.push(text(if s.fetched { "Nothing matches." } else { "Looking…" }).size(13).color(t.muted));
+        shop = shop.push(text(crate::i18n::tr(if s.fetched { "Nothing matches." } else { "Looking…" }, &[])).size(13).color(t.muted));
     }
     for (i, e) in visible.into_iter().take(40).enumerate() {
         if i > 0 {

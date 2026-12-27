@@ -47,7 +47,7 @@ pub fn snippets(m: &ModelFacts) -> (String, String) {
 }
 
 fn action<'a>(t: Tokens, label: &'a str, msg: Message, danger: bool) -> Element<'a, Message> {
-    let b = button(text(label).size(13)).on_press(msg).padding([5, 12]);
+    let b = button(text(crate::i18n::tr(label, &[])).size(13)).on_press(msg).padding([5, 12]);
     if danger {
         b.style(move |_, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -110,7 +110,7 @@ pub fn delete_all_window<'a>(t: Tokens, chats: usize) -> Element<'a, Message> {
     let window = container(
         column![
             text(crate::i18n::tr("Delete all chats?", &[])).size(16).font(Font { weight: iced::font::Weight::Bold, ..Font::default() }),
-            text(format!("{chats} chats will be deleted for good. Export them first if you want to keep them.")).size(13).color(t.fg_soft),
+            text(crate::i18n::tr("{0} chats will be deleted for good. Export them first if you want to keep them.", &[chats.to_string()])).size(13).color(t.fg_soft),
             row![Space::new().width(Length::Fill), button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(Message::ChatsDeleteCancel).padding([6, 12]).style(theme::ghost_button(t)), action(t, "Delete all", Message::ChatsDeleteOk, true)].spacing(8),
         ]
         .spacing(10),

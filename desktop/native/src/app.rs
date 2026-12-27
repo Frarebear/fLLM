@@ -1683,7 +1683,7 @@ impl App {
             prov_net_open: false,
             prov_remove: None,
             prov_loaded: false,
-            logs_text: "Loading ...".into(),
+            logs_text: crate::i18n::tr("Loading ...", &[]),
             diag_preview: None,
             key_list: crate::localapi::KeyList::default(),
             keys_loaded: false,
@@ -1697,7 +1697,7 @@ impl App {
             route: "POST:/v1/chat/completions".into(),
             route_req: iced::widget::text_editor::Content::new(),
             route_res: "// Click \"Send Request\" to inspect response".into(),
-            metrics: "Loading /metrics...".into(),
+            metrics: crate::i18n::tr("Loading /metrics...", &[]),
             metrics_open: false,
             tok_text: iced::widget::text_editor::Content::with_text(crate::localapi::TOKEN_TEXT),
             tok_special: true,
@@ -9150,7 +9150,7 @@ impl App {
         };
         let mut list = column![].spacing(2);
         if self.models.overview.installed.is_empty() {
-            list = list.push(container(text(if self.models.fetched { "No models downloaded yet." } else { "Looking…" }).size(13).color(t.muted)).padding([8, 10]));
+            list = list.push(container(text(crate::i18n::tr(if self.models.fetched { "No models downloaded yet." } else { "Looking…" }, &[])).size(13).color(t.muted)).padding([8, 10]));
         }
         for m in &self.models.overview.installed {
             let is_loaded = loaded.is_some_and(|l| m.name.starts_with(l) || l.starts_with(&m.name)) || self.models.overview.loaded.as_deref() == Some(m.name.as_str());
@@ -9453,20 +9453,20 @@ impl App {
         }
         let mut parts: Vec<Element<'_, Message>> = vec![
             row(dots).spacing(6).into(),
-            text(tour::STEPS[step]).size(16).font(bold()).into(),
+            text(crate::i18n::tr(tour::STEPS[step], &[])).size(16).font(bold()).into(),
         ];
 
         // what this step says (`tourBody`)
         match self.tour_data.body(step) {
             tour::Body::Welcome => {
                 for paragraph in tour::WELCOME {
-                    parts.push(text(paragraph).size(13).color(t.fg_soft).into());
+                    parts.push(text(crate::i18n::tr(paragraph, &[])).size(13).color(t.fg_soft).into());
                 }
             }
             tour::Body::Computer { text: about, hint } => {
                 // the box of `.tour-box` around the line about this computer
                 parts.push(
-                    container(text(about).size(13).color(t.fg))
+                    container(text(crate::i18n::tr(&about, &[])).size(13).color(t.fg))
                         .padding([8, 10])
                         .width(Length::Fill)
                         .style(move |_| iced::widget::container::Style {
@@ -9481,7 +9481,7 @@ impl App {
                         .into(),
                 );
                 if !hint.is_empty() {
-                    parts.push(text(hint).size(13).color(t.fg_soft).into());
+                    parts.push(text(crate::i18n::tr(&hint, &[])).size(13).color(t.fg_soft).into());
                 }
             }
             tour::Body::Model {
@@ -9502,7 +9502,7 @@ impl App {
                         .into(),
                     );
                 } else {
-                    parts.push(text(hint).size(13).color(t.fg_soft).into());
+                    parts.push(text(crate::i18n::tr(&hint, &[])).size(13).color(t.fg_soft).into());
                 }
                 if !suggested.is_empty() {
                     parts.push(
@@ -9540,7 +9540,7 @@ impl App {
                 for tip in tips {
                     list.push(
                         row![
-                            text(format!("• {}", tip.lead)).size(13).font(bold()),
+                            text(format!("• {}", crate::i18n::tr(tip.lead, &[]))).size(13).font(bold()),
                             text(tip.rest).size(13).color(t.fg_soft),
                         ]
                         .spacing(4)
@@ -9572,7 +9572,7 @@ impl App {
             );
         }
         actions.push(
-            button(text(if last { "Get started" } else { "Next" }).size(13))
+            button(text(crate::i18n::tr(if last { "Get started" } else { "Next" }, &[])).size(13))
                 .on_press(Message::TourNext)
                 .padding([6, 12])
                 .style(theme::primary_button(t))
@@ -9628,10 +9628,7 @@ impl App {
             // the empty line of palette.js: nothing found for what was typed
             body.push(
                 container(
-                    text(format!(
-                        "Nothing found for \"{}\".",
-                        self.palette_query.trim()
-                    ))
+                    text(crate::i18n::tr("Nothing found for \"{0}\".", &[self.palette_query.trim().to_string()]))
                     .size(13)
                     .color(t.muted),
                 )
@@ -9645,7 +9642,7 @@ impl App {
                 if last_kind != Some(item.kind) {
                     last_kind = Some(item.kind);
                     rows.push(
-                        container(text(item.kind.label()).size(11).color(t.muted))
+                        container(text(crate::i18n::tr(item.kind.label(), &[])).size(11).color(t.muted))
                             .padding(iced::Padding {
                                 top: 8.0,
                                 right: 4.0,
@@ -9678,7 +9675,7 @@ impl App {
                         .into()
                 };
                 let title = row![
-                    text(item.title.as_str()).size(13).color(t.fg).width(Length::Fill),
+                    text(crate::i18n::tr(&item.title, &[])).size(13).color(t.fg).width(Length::Fill),
                     sub,
                     hint_chip,
                 ]
@@ -9708,9 +9705,11 @@ impl App {
         // the foot: how to move, and how many rows there are (the count of palette.js)
         let count = self.palette_rows.len();
         let count_text = if count == 0 {
-            String::from("No results")
+            crate::i18n::tr("No results", &[])
+        } else if count == 1 {
+            crate::i18n::tr("{0} result", &[count.to_string()])
         } else {
-            format!("{count} result{}", if count == 1 { "" } else { "s" })
+            crate::i18n::tr("{0} results", &[count.to_string()])
         };
         body.push(
             row![
@@ -9772,7 +9771,7 @@ impl App {
                     .into()
             };
             let mut actions: Vec<Element<'_, Message>> = vec![
-                button(text(if capturing { "Cancel" } else { "Change" }).size(12))
+                button(text(crate::i18n::tr(if capturing { "Cancel" } else { "Change" }, &[])).size(12))
                     .on_press(Message::ScChange(s.id.to_string()))
                     .padding([3, 8])
                     .style(theme::ghost_button(t))
@@ -9789,7 +9788,7 @@ impl App {
             }
             rows.push(
                 row![
-                    text(s.desc).size(13).color(t.fg).width(Length::Fill),
+                    text(crate::i18n::tr(s.desc, &[])).size(13).color(t.fg).width(Length::Fill),
                     chip,
                     row(actions).spacing(4),
                 ]
@@ -9806,7 +9805,7 @@ impl App {
             }
             rows.push(
                 row![
-                    text(desc).size(13).color(t.fg_soft).width(Length::Fill),
+                    text(crate::i18n::tr(desc, &[])).size(13).color(t.fg_soft).width(Length::Fill),
                     container(text(shortcuts::format(&shortcuts::norm_combo(keys))).size(12).color(t.fg_soft))
                         .padding([2, 6])
                         .style(move |_| iced::widget::container::Style {
@@ -10080,7 +10079,7 @@ impl App {
                 .height(16)
                 .style(move |_, _| svg::Style { color: Some(color) })
                 .into();
-            let summary = if a.system.trim().is_empty() { "No instructions".to_string() } else { a.summary() };
+            let summary = if a.system.trim().is_empty() { crate::i18n::tr("No instructions", &[]) } else { crate::i18n::tr(&a.summary(), &[]) };
             let row_i = row![
                 badge,
                 button(
@@ -10380,8 +10379,8 @@ impl App {
     fn topbar(&self, t: Tokens) -> Element<'_, Message> {
         let (name, max) = match &self.server {
             Server::Ready(m) => (m.id.clone(), m.max_context),
-            Server::Connecting => ("Connecting…".into(), 0),
-            Server::NoModel | Server::Down(_) => ("No model".into(), 0),
+            Server::Connecting => (crate::i18n::tr("Connecting…", &[]), 0),
+            Server::NoModel | Server::Down(_) => (crate::i18n::tr("No model", &[]), 0),
         };
         let pill = button(row![svg(icon(ICON_CUBE)).width(15).height(15).style(accent_svg(t)), text(name).size(13).font(Font::MONOSPACE), svg(icon(ICON_CHEVRON)).width(13).height(13).style(muted_svg(t))].spacing(8).align_y(Alignment::Center))
             .on_press_maybe((!matches!(self.server, Server::Down(_)) && self.live.is_none()).then_some(Message::TogglePicker))
@@ -10394,7 +10393,7 @@ impl App {
         let active = self.active_assistant();
         let (asst_name, asst_icon, asst_color) = match &active {
             Some(a) => (a.name.clone(), a.icon.clone(), a.color.clone()),
-            None => ("Standard".to_string(), "pen".to_string(), "patina".to_string()),
+            None => (crate::i18n::tr("Standard", &[]), "pen".to_string(), "patina".to_string()),
         };
         let badge_color = assistants::color(&asst_color);
         let asst_open = self.asst_menu;
@@ -10587,10 +10586,10 @@ impl App {
                 .map(|s| crate::hero::hero_facts(s.parameters, &s.parameter_size, &s.quantization, s.max_context))
                 .unwrap_or_default();
             let words = match &self.server {
-                Server::Ready(_) if !facts.is_empty() => format!("Running locally on this computer: {facts}."),
-                Server::Ready(_) => String::from("Running locally on this computer."),
-                _ if !facts.is_empty() => format!("Running locally on this computer: {facts}."),
-                _ => String::from("Connecting to the server…"),
+                Server::Ready(_) if !facts.is_empty() => crate::i18n::tr("Running locally on this computer: {0}.", &[facts.clone()]),
+                Server::Ready(_) => crate::i18n::tr("Running locally on this computer.", &[]),
+                _ if !facts.is_empty() => crate::i18n::tr("Running locally on this computer: {0}.", &[facts.clone()]),
+                _ => crate::i18n::tr("Connecting to the server…", &[]),
             };
             (words, None)
         };
@@ -10980,7 +10979,7 @@ impl App {
         let memories = &self.store.prefs.personal.memories;
         let (_lines, dropped) = memory::select(memories, memory::limits::PROMPT);
         let usage = if memories.is_empty() {
-            "Nothing remembered yet.".to_string()
+            crate::i18n::tr("Nothing remembered yet.", &[])
         } else {
             format!(
                 "{} of {} entries.{}",
@@ -11261,7 +11260,7 @@ impl App {
     pub fn starter_list(&self) -> Vec<String> {
         match self.active_assistant() {
             Some(a) => assistants::starters(&a),
-            None => STARTERS.iter().map(|s| (*s).to_string()).collect(),
+            None => STARTERS.iter().map(|s| crate::i18n::tr(s, &[])).collect(),
         }
     }
 
@@ -11847,7 +11846,7 @@ impl App {
                 palette::PaletteItem::new(
                     "find-setting",
                     palette::Kind::Setting,
-                    format!("Search the settings for \"{raw}\""),
+                    crate::i18n::tr("Search the settings for \"{0}\".", &[raw.to_string()]),
                 )
                 .weak(),
                 PaletteAction::FindSetting(raw.to_string()),
@@ -12609,7 +12608,7 @@ impl App {
                 svg(icon(ICON_LINES)).width(14).height(14).style(move |theme, status| {
                     if style_id == "default" { muted_svg(t)(theme, status) } else { accent_svg(t)(theme, status) }
                 }),
-                text(if style_id == "default" { "Style".to_string() } else { format!("Style: {}", prompts::style::label_of(style_id)) })
+                text(if style_id == "default" { crate::i18n::tr("Style", &[]) } else { crate::i18n::tr("Style: {0}", &[prompts::style::label_of(style_id).to_string()]) })
                     .size(13),
             ]
             .spacing(6)
@@ -12622,7 +12621,7 @@ impl App {
             let mut items = column![].spacing(1);
             for s in prompts::style::STYLES.iter() {
                 items = items.push(
-                    button(text(s.label).size(13).width(Length::Fill).align_x(iced::alignment::Horizontal::Left))
+                    button(text(crate::i18n::tr(s.label, &[])).size(13).width(Length::Fill).align_x(iced::alignment::Horizontal::Left))
                         .on_press(Message::StylePick(s.id.to_string()))
                         .padding([6, 10])
                         .width(Length::Fill)

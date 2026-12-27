@@ -20,7 +20,8 @@ use crate::theme::Tokens;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page {
     pub id: &'static str,
-    pub label: &'static str,
+    pub label_key: &'static str,
+    pub label: String,
     pub text: &'static str,
 }
 
@@ -39,125 +40,131 @@ pub struct Ranked {
 pub const PAGES: &[Page] = &[
     Page {
         id: "general",
-        label: "General",
+        label_key: "General", label: String::new(),
         text: "startup send key name new chat where chats are saved open the folder language of the app update",
     },
     Page {
         id: "answers",
-        label: "Answers",
+        label_key: "Answers", label: String::new(),
         text: "sampling automatic manual temperature top-p top-k min-p token limit reply length stream steps server endpoint answers",
     },
     Page {
         id: "personalization",
-        label: "Personalization",
+        label_key: "Personalization", label: String::new(),
         text: "about me instructions memory remember facts learn from this session lookback personal",
     },
     Page {
         id: "engine",
-        label: "Engine",
+        label_key: "Engine", label: String::new(),
         text: "engine cache kv prefix state state_tier compress output cache preemption otel prometheus metrics drain limits speed quantisation quantization processor features threads",
     },
     Page {
         id: "appearance",
-        label: "Appearance",
+        label_key: "Appearance", label: String::new(),
         text: "theme dark light accent colour font size density look style",
     },
     Page {
         id: "hardware",
-        label: "Hardware",
+        label_key: "Hardware", label: String::new(),
         text: "processor check graphics gpu npu amd nvidia device memory test report simd tier",
     },
     Page {
         id: "local-api",
-        label: "Local API server",
+        label_key: "Local API server", label: String::new(),
         text: "server and api keys try the api statistics metrics openai anthropic ollama port rate limit token count requests",
     },
     Page {
         id: "logs",
-        label: "Logs",
+        label_key: "Logs", label: String::new(),
         text: "log lines refresh copy server output errors",
     },
     Page {
         id: "model",
-        label: "Model details",
+        label_key: "Model details", label: String::new(),
         text: "model details facts architecture parameters quantization context length vocabulary word pieces other names aliases chat format template",
     },
     Page {
         id: "tokenizer",
-        label: "Tokenizer",
+        label_key: "Tokenizer", label: String::new(),
         text: "tokenize tokens bytes jinja template messages chat template count",
     },
     Page {
         id: "connect",
-        label: "Connect other apps",
+        label_key: "Connect other apps", label: String::new(),
         text: "claude code codex cursor cli sdk python typescript curl key plan shell environment",
     },
     Page {
         id: "search",
-        label: "Search",
+        label_key: "Search", label: String::new(),
         text: "document search embeddings vector web search engines searxng brave test query hybrid keyword",
     },
     Page {
         id: "mcp",
-        label: "MCP servers",
+        label_key: "MCP servers", label: String::new(),
         text: "model context protocol tools servers registry find add url command headers resources",
     },
     Page {
         id: "skills",
-        label: "Skills",
+        label_key: "Skills", label: String::new(),
         text: "skill improvements scheduled tasks new task library finder template workspace markdown learning consolidate",
     },
     Page {
         id: "plugins",
-        label: "Plugins",
+        label_key: "Plugins", label: String::new(),
         text: "plugin folder install repository clone remove contributions skills agents commands hooks",
     },
     Page {
         id: "hooks",
-        label: "Hooks",
+        label_key: "Hooks", label: String::new(),
         text: "hook shell commands before a tool call after a file edit prompt submit stop compact matcher timeout",
     },
     Page {
         id: "agents",
-        label: "Sub-agents",
+        label_key: "Sub-agents", label: String::new(),
         text: "sub agent helper instructions tools model step limit scope built in explore general",
     },
     Page {
         id: "usage",
-        label: "Usage and cost",
+        label_key: "Usage and cost", label: String::new(),
         text: "usage cost tokens price minutes spend cache",
     },
     Page {
         id: "runtime",
-        label: "Runtime",
+        label_key: "Runtime", label: String::new(),
         text: "sandbox computer use turbo limits restricted agent commands runtime",
     },
     Page {
         id: "providers",
-        label: "Providers",
+        label_key: "Providers", label: String::new(),
         text: "model providers cloud openai anthropic google ollama address key test connection models list",
     },
     Page {
         id: "dictation",
-        label: "Dictation",
+        label_key: "Dictation", label: String::new(),
         text: "dictation speech to text microphone voice input transcribe",
     },
     Page {
         id: "reading",
-        label: "Reading aloud",
+        label_key: "Reading aloud", label: String::new(),
         text: "reading aloud text to speech voice sound play chime",
     },
     Page {
         id: "desktop",
-        label: "Desktop app",
+        label_key: "Desktop app", label: String::new(),
         text: "desktop app tray menu bar autostart launch on login close button hide quit window",
     },
     Page {
         id: "alerts",
-        label: "Alerts",
+        label_key: "Alerts", label: String::new(),
         text: "alerts notify sound desktop notification permission",
     },
 ];
+
+/// The pages with their labels in the current interface language (point 4): ranking and the
+/// card titles read the English label as its key, so the visible name follows the lookup.
+pub fn pages() -> Vec<Page> {
+    PAGES.iter().map(|p| Page { id: p.id, label_key: p.label_key, label: crate::i18n::tr(p.label_key, &[]), text: p.text }).collect()
+}
 
 /// Splits a question into lower-case words (`searchWords`): everything that is neither a letter
 /// nor a digit separates, and nothing empty is kept. The page splits on `[^\p{L}\p{N}]+`; Rust's
@@ -223,12 +230,12 @@ pub fn rank_settings_pages(query: &str, pages: &[Page]) -> Vec<Ranked> {
 /// Whether the empty line stands (`empty.hidden = !searching || ranked.length > 0`): a word is
 /// asked and no page has it.
 pub fn shows_empty(query: &str) -> bool {
-    !search_words(query).is_empty() && rank_settings_pages(query, PAGES).is_empty()
+    !search_words(query).is_empty() && rank_settings_pages(query, &pages()).is_empty()
 }
 
 /// The id of the best match, which is the page Enter opens (`rankSettingsPages(...)[0]`).
 pub fn best_match(query: &str) -> Option<&'static str> {
-    rank_settings_pages(query, PAGES).first().map(|rank| rank.id)
+    rank_settings_pages(query, &pages()).first().map(|rank| rank.id)
 }
 
 /// Whether a page stands in the column while a question is asked (`btn.hidden = searching &&
@@ -238,12 +245,12 @@ pub fn keep(id: &'static str, query: &str) -> bool {
     if search_words(query).is_empty() {
         return true;
     }
-    rank_settings_pages(query, PAGES).iter().any(|rank| rank.id == id)
+    rank_settings_pages(query, &pages()).iter().any(|rank| rank.id == id)
 }
 
 /// The box over the settings pages with the line under it (`settings-search` of the page).
 pub fn search_box<'a>(t: Tokens, query: &'a str, showing_empty: bool) -> Element<'a, Message> {
-    let mut body = column![text_input("Search settings", query)
+    let mut body = column![text_input(Box::leak(crate::i18n::tr("Search settings", &[]).into_boxed_str()), query)
         .on_input(Message::SettingsQuery)
         .on_submit(Message::SettingsEnter)
         .size(13)
@@ -293,17 +300,17 @@ mod tests {
         vec![
             Page {
                 id: "one",
-                label: "Theme",
+                label_key: "Theme", label: "Theme".to_string(),
                 text: "dark light accent colour",
             },
             Page {
                 id: "two",
-                label: "Models",
+                label_key: "Models", label: "Models".to_string(),
                 text: "the theme of the answer is not here token",
             },
             Page {
                 id: "three",
-                label: "Logs",
+                label_key: "Logs", label: "Logs".to_string(),
                 text: "server output",
             },
         ]
@@ -372,12 +379,12 @@ mod tests {
         let equal = vec![
             Page {
                 id: "a",
-                label: "Alpha",
+                label_key: "Alpha", label: "Alpha".to_string(),
                 text: "first",
             },
             Page {
                 id: "b",
-                label: "Alps",
+                label_key: "Alps", label: "Alps".to_string(),
                 text: "second",
             },
         ];
@@ -440,7 +447,7 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), before, "an id gates one card only");
         for page in PAGES {
-            assert!(!page.label.is_empty() && !page.text.is_empty());
+            assert!(!page.label_key.is_empty() && !page.text.is_empty());
         }
         assert!(PAGES.iter().any(|page| page.id == "alerts"), "the last card of the column");
     }

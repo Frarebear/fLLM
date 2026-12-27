@@ -34,9 +34,9 @@ pub const CONNECT_HELP: &str = "Pick your tool: you get the exact settings for t
 /// placeholder is always fine here, and a server that wants a real key is said so.
 pub fn status_line(auth_required: bool) -> String {
     if auth_required {
-        "The key \"fllm\" is a placeholder; this server wants a real key, put yours in its place.".into()
+        crate::i18n::tr("The key \"fllm\" is a placeholder; this server wants a real key, put yours in its place.", &[])
     } else {
-        "The key \"fllm\" is a placeholder: this server accepts any value.".into()
+        crate::i18n::tr("The key \"fllm\" is a placeholder: this server accepts any value.", &[])
     }
 }
 
@@ -232,9 +232,9 @@ pub struct ConnectView<'a> {
 /// (`render()` of `connect.js`).
 fn block_element<'a>(t: Tokens, b: Block, copied: &Option<String>) -> Element<'a, Message> {
     match b.kind {
-        Kind::Plain => text(b.body).size(13).color(t.fg_soft).into(),
+        Kind::Plain => text(crate::i18n::tr(&b.body, &[])).size(13).color(t.fg_soft).into(),
         Kind::Strong => column![
-            text(b.title)
+            text(crate::i18n::tr(&b.title, &[]))
                 .size(13)
                 .color(t.fg)
                 .font(Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT }),
@@ -244,8 +244,8 @@ fn block_element<'a>(t: Tokens, b: Block, copied: &Option<String>) -> Element<'a
         .into(),
         Kind::Card => {
             let Block { title, body, .. } = b;
-            let label = if copied.as_deref() == Some(body.as_str()) { "Copied" } else { "Copy" };
-            let mut head = row![text(title).size(13).color(t.fg)]
+            let label = crate::i18n::tr(if copied.as_deref() == Some(body.as_str()) { "Copied" } else { "Copy" }, &[]);
+            let mut head = row![text(crate::i18n::tr(&title, &[])).size(13).color(t.fg)]
                 .push(Space::new().width(Length::Fill))
                 .align_y(Alignment::Center);
             if !body.is_empty() {
@@ -292,13 +292,13 @@ pub fn section<'a>(t: Tokens, v: ConnectView<'a>, copied: &Option<String>) -> El
     let mut tabs = row![].spacing(6);
     for (id, label) in SDKS {
         tabs = tabs.push(
-            button(text(label).size(13))
+            button(text(crate::i18n::tr(label, &[])).size(13))
                 .on_press(Message::SdkTab(id))
                 .style(theme::row_button(t, id == v.sdk_lang)),
         );
     }
     let first = column![
-        text(SDK_HELP).size(13).color(t.fg_soft),
+        text(crate::i18n::tr(SDK_HELP, &[])).size(13).color(t.fg_soft),
         tabs,
         code_card(t, SDK_LANG, &example, Message::SdkCopy),
     ]
@@ -308,7 +308,7 @@ pub fn section<'a>(t: Tokens, v: ConnectView<'a>, copied: &Option<String>) -> El
     let mut second = column![].spacing(10);
     // one sentence, as every description of these cards is drawn (`app-item-desc` is one
     // paragraph: its `mono` words are set like the rest of it, not put beside it)
-    second = second.push(text(CONNECT_HELP).size(13).color(t.fg_soft));
+    second = second.push(text(crate::i18n::tr(CONNECT_HELP, &[])).size(13).color(t.fg_soft));
 
     // the two selects: the tool comes from the answer of the server, and the select shows what
     // it is called there — the id comes back out of the label, the way `AmdNpuChosen` reads it

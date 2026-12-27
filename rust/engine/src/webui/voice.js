@@ -3,7 +3,7 @@
     // the welcome tour, and the hook for the quick-entry hotkey of the desktop app.
     // The keyboard shortcuts live in boot.js. Nothing here sends audio or text anywhere: the browser does the speech work.
     // ==========================================================================
-    (function voiceAndAlerts() {
+    function build_voiceAndAlerts() {
       // @pure-begin
       /** Turns Markdown into plain text that sounds right when read aloud: no code, no marks, no web addresses. */
       function stripForSpeech(markdown) {
@@ -229,37 +229,36 @@
         const button = document.createElement('button');
         button.className = 'settings-nav-btn';
         button.dataset.spane = 'voice';
-        button.innerHTML = '<svg viewBox="0 0 24 24" class="icon"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg><span>Voice and alerts</span>';
+        button.innerHTML = '<svg viewBox="0 0 24 24" class="icon"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg><span>' + tr("Voice and alerts") + '</span>';
         const after = nav.querySelector('[data-spane="appearance"]');
         nav.insertBefore(button, after ? after.nextSibling : null);
         const pane = document.createElement('div');
         pane.className = 'settings-pane';
         pane.id = 'spane-voice';
         const dictation = Recognition
-          ? 'Dictation uses the speech recognition of your browser. Depending on the browser, the audio may be sent to the speech service of its maker; fLLM itself never receives or stores any audio.'
-          : 'Dictation is not available here: this browser, or the web view of the desktop app on this system, has no speech recognition, so the microphone button is hidden. Chrome, Edge and Safari have it.';
+          ? tr("Dictation uses the speech recognition of your browser. Depending on the browser, the audio may be sent to the speech service of its maker; fLLM itself never receives or stores any audio.") : tr("Dictation is not available here: this browser, or the web view of the desktop app on this system, has no speech recognition, so the microphone button is hidden. Chrome, Edge and Safari have it.");
         pane.innerHTML =
-          '<div class="app-card"><div class="app-card-title">Dictation</div>' +
-          row('Microphone', dictation, '') +
-          row('Language', 'Used for dictation, and for reading aloud when the voice does not set one.', `<select id="selVoiceLang" class="ui-select">${LANGUAGES.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select>`) +
+          '<div class="app-card"><div class="app-card-title">' + tr("Dictation") + '</div>' +
+          row(tr("Microphone"), dictation, '') +
+          row(tr("Language"), tr("Used for dictation, and for reading aloud when the voice does not set one."), `<select id="selVoiceLang" class="ui-select">${LANGUAGES.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select>`) +
           '</div>' +
-          '<div class="app-card"><div class="app-card-title">Reading aloud</div>' +
-          row('Voice', synth ? 'The voices come from your system or browser.' : 'This browser cannot read aloud.', '<select id="selVoiceName" class="ui-select"><option value="">Default</option></select>') +
-          row('Speed', '<span id="valVoiceRate"></span>', '<input type="range" id="rngVoiceRate" min="0.5" max="2" step="0.1">') +
-          row('Pitch', '<span id="valVoicePitch"></span>', '<input type="range" id="rngVoicePitch" min="0.5" max="2" step="0.1">') +
-          row('Read answers automatically', 'Reads each finished answer aloud. The speaker button under an answer reads one answer.', sw('chkVoiceAuto')) +
-          row('Try it', 'Code and Markdown marks are left out when reading.', '<button class="btn btn-sm btn-secondary" id="btnVoiceTest">Read a sample</button>') +
+          '<div class="app-card"><div class="app-card-title">' + tr("Reading aloud") + '</div>' +
+          row(tr("Voice"), synth ? tr("The voices come from your system or browser.") : tr("This browser cannot read aloud."), '<select id="selVoiceName" class="ui-select"><option value="">' + tr("Default") + '</option></select>') +
+          row(tr("Speed"), '<span id="valVoiceRate"></span>', '<input type="range" id="rngVoiceRate" min="0.5" max="2" step="0.1">') +
+          row(tr("Pitch"), '<span id="valVoicePitch"></span>', '<input type="range" id="rngVoicePitch" min="0.5" max="2" step="0.1">') +
+          row(tr("Read answers automatically"), tr("Reads each finished answer aloud. The speaker button under an answer reads one answer."), sw('chkVoiceAuto')) +
+          row(tr("Try it"), tr("Code and Markdown marks are left out when reading."), '<button class="btn btn-sm btn-secondary" id="btnVoiceTest">' + tr("Read a sample") + '</button>') +
           '</div>' +
-          '<div class="app-card"><div class="app-card-title">Alerts</div>' +
-          row('System notification', 'When a long answer (over 20 seconds) or an agent run finishes while this window is not in front.', sw('chkNotify')) +
-          row('Sound', 'A short tone at the same moment.', sw('chkNotifySound') + ' <button class="btn btn-sm btn-ghost" id="btnChimeTest">Play</button>') +
+          '<div class="app-card"><div class="app-card-title">' + tr("Alerts") + '</div>' +
+          row(tr("System notification"), tr("When a long answer (over 20 seconds) or an agent run finishes while this window is not in front."), sw('chkNotify')) +
+          row(tr("Sound"), tr("A short tone at the same moment."), sw('chkNotifySound') + ' <button class="btn btn-sm btn-ghost" id="btnChimeTest">' + tr("Play") + '</button>') +
           '<div class="app-card-item"><div class="app-item-desc" id="notifyStatus"></div></div></div>';
         content.appendChild(pane);
         const $$ = (id) => pane.querySelector(`#${id}`);
         const fillVoices = () => {
           if (!synth) return;
           const list = synth.getVoices().slice().sort((a, b) => a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name));
-          $$('selVoiceName').innerHTML = '<option value="">Default</option>' + list.map((v) => `<option value="${escapeHtml(v.voiceURI)}">${escapeHtml(v.name)} (${escapeHtml(v.lang)})</option>`).join('');
+          $$('selVoiceName').innerHTML = '<option value="">' + tr("Default") + '</option>' + list.map((v) => `<option value="${escapeHtml(v.voiceURI)}">${escapeHtml(v.name)} (${escapeHtml(v.lang)})</option>`).join('');
           $$('selVoiceName').value = settings.voice;
         };
         const notifyNote = () => {
@@ -309,7 +308,7 @@
           if (state.hardware) {
             const usable = Number(state.modelsHub?.available_memory_bytes || 0);
             return `<p class="tour-box">${escapeHtml(describeComputer(state.hardware, state.modelsHub))}</p>` +
-              `<p>${usable ? 'This is the memory a model can use. Bigger models are smarter but need more memory and are slower; the Models page tells you which ones fit.' : 'The Models page tells you which models fit.'}</p>`;
+              `<p>${usable ? tr("This is the memory a model can use. Bigger models are smarter but need more memory and are slower; the Models page tells you which ones fit.") : tr("The Models page tells you which models fit.")}</p>`;
           }
           if (state.hardwareError) return `<p class="tour-box">${escapeHtml(describeComputer(null, null))}</p><p>You can still pick a model on the Models page.</p>`;
           return '<p>Looking at your computer ...</p>';
@@ -336,7 +335,7 @@
         $('tourDots').setAttribute('role', 'img');
         $('tourDots').setAttribute('aria-label', `Step ${tour.step + 1} of ${STEPS.length}`);
         $('tourBack').style.visibility = tour.step ? 'visible' : 'hidden';
-        $('tourNext').textContent = tour.step === STEPS.length - 1 ? 'Get started' : 'Next';
+        $('tourNext').textContent = tour.step === STEPS.length - 1 ? tr("Get started") : tr("Next");
         $('tourSkip').style.visibility = tour.step === STEPS.length - 1 ? 'hidden' : 'visible';
         const open = $('tourOpenModels');
         if (open) open.addEventListener('click', () => { closeTour(); switchSurface('hub'); });
@@ -374,4 +373,13 @@
         startNewChat();
         setTimeout(() => $('chatTextarea').focus(), 60);
       };
-    })();
+    }
+function rebuild_voiceAndAlerts() {
+  const _old = document.getElementById('spane-voice'); if (_old) _old.remove();
+  const _btn = document.querySelector('.settings-nav-btn[data-spane="voice"]'); if (_btn) _btn.remove();
+  build_voiceAndAlerts();
+}
+window.__fllmRebuildQueue = window.__fllmRebuildQueue || [];
+window.__fllmRebuildQueue.push(rebuild_voiceAndAlerts);
+build_voiceAndAlerts();
+

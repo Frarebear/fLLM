@@ -397,13 +397,13 @@ fn control<'a>(t: Tokens, f: &'static Field, s: &'a EngineState) -> Element<'a, 
             let now = now.as_str().unwrap_or_default();
             if locked {
                 let label = options.iter().find(|(v, _)| *v == now).map_or(now.to_string(), |(_, l)| l.to_string());
-                return container(text(label).size(13).color(t.muted)).padding([5, 14]).style(crate::theme::chip(t)).into();
+                return container(text(crate::i18n::tr(&label, &[])).size(13).color(t.muted)).padding([5, 14]).style(crate::theme::chip(t)).into();
             }
             segmented(t, options.iter().map(|(v, label)| (*label, *v == now, Message::EngineSet(f.key.into(), json!(v)))).collect())
         }
         Kind::Number(unit, _) | Kind::Text(unit) => {
             let numeric = matches!(f.kind, Kind::Number(..));
-            let mut input = text_input(if numeric { "" } else { unit }, &s.shown(f.key)).size(13).padding([6, 10]).width(if numeric { 110 } else { 200 }).style(move |_, status| text_input::Style {
+            let mut input = text_input(Box::leak(crate::i18n::tr(if numeric { "" } else { unit }, &[]).into_boxed_str()), &s.shown(f.key)).size(13).padding([6, 10]).width(if numeric { 110 } else { 200 }).style(move |_, status| text_input::Style {
                 background: iced::Background::Color(t.surface_2),
                 border: iced::Border { radius: 8.0.into(), width: 1.0, color: if matches!(status, text_input::Status::Focused { .. }) { t.fg_soft } else { t.separator } },
                 icon: t.muted,
@@ -415,7 +415,7 @@ fn control<'a>(t: Tokens, f: &'static Field, s: &'a EngineState) -> Element<'a, 
                 input = input.on_input(move |v| Message::EngineDraft(f.key.into(), v)).on_submit(Message::EngineSubmit(f.key.into()));
             }
             if numeric {
-                row![input, text(unit).size(12).color(t.muted).width(60)].spacing(8).align_y(Alignment::Center).into()
+                row![input, text(crate::i18n::tr(unit, &[])).size(12).color(t.muted).width(60)].spacing(8).align_y(Alignment::Center).into()
             } else {
                 input.into()
             }
@@ -445,7 +445,7 @@ fn stats<'a>(t: Tokens, line: &'a str) -> Element<'a, Message> {
 }
 
 fn ghost<'a>(t: Tokens, label: &'a str, msg: Option<Message>) -> Element<'a, Message> {
-    button(text(label).size(13)).on_press_maybe(msg).padding([5, 12]).style(crate::theme::ghost_button(t)).into()
+    button(text(crate::i18n::tr(label, &[])).size(13)).on_press_maybe(msg).padding([5, 12]).style(crate::theme::ghost_button(t)).into()
 }
 
 fn switch<'a>(t: Tokens, on: bool, msg: Option<fn(bool) -> Message>) -> Element<'a, Message> {
@@ -494,7 +494,7 @@ pub fn view<'a>(t: Tokens, s: &'a EngineState, connected: bool) -> Element<'a, M
         return card(t, "Server", text(crate::i18n::tr("Settings of the server appear when it is running.", &[])).size(13).color(t.muted).into());
     }
     if !s.loaded {
-        return card(t, "Server", text(s.error.as_deref().unwrap_or("Looking…")).size(13).color(if s.error.is_some() { t.danger } else { t.muted }).into());
+        return card(t, "Server", text(crate::i18n::tr(s.error.as_deref().unwrap_or("Looking…"), &[])).size(13).color(if s.error.is_some() { t.danger } else { t.muted }).into());
     }
     let live = &s.live;
     let answers = column![group(t, ANSWERS, s), stats(t, &live.cache), row![ghost(t, "Empty the cache now", live.cache_controls.then_some(Message::EngineCacheClear))]].spacing(8);

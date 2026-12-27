@@ -252,7 +252,7 @@
         <div class="device-card" style="margin-bottom:6px;">
           <div style="font-weight:600;color:var(--foreground);">${escapeHtml(h.label)}</div>
           <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;">
-            <span class="quant-chip">${escapeHtml(h.badge)}</span>
+            <span class="quant-chip">${escapeHtml(tr(h.badge))}</span>
             ${h.problem ? `<span class="quant-chip" style="color:var(--destructive,#c0392b);">${escapeHtml(h.problem)}</span>` : ''}
           </div>
         </div>`).join('');

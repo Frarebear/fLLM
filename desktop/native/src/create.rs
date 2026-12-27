@@ -218,8 +218,8 @@ impl Default for CreateState {
     fn default() -> Self {
         Self {
             tab: CreateTab::Image,
-            prompt: "Architectural studio lighting, metallic ceramic turbine, crisp cobalt sky".into(),
-            negative_prompt: "blurry, watermark".into(),
+            prompt: crate::i18n::tr("Architectural studio lighting, metallic ceramic turbine, crisp cobalt sky", &[]),
+            negative_prompt: crate::i18n::tr("blurry, watermark", &[]),
             checkpoint_path: String::new(),
             size: "512x512".into(),
             steps: "8".into(),
@@ -1173,7 +1173,7 @@ async fn delete_dataset_item(base: String, name: String) -> Result<Vec<DatasetIt
 }
 
 pub fn page<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
-    let tab_btn = |label: &'static str, tab: CreateTab| {
+    let tab_btn = |label: String, tab: CreateTab| {
         let active = state.tab == tab;
         button(text(label).size(13).color(if active { t.on_primary } else { t.fg_soft }))
             .on_press(Message::Create(CreateMsg::Tab(tab)))
@@ -1188,10 +1188,10 @@ pub fn page<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
     };
 
     let tabs = row![
-        tab_btn("Image Studio", CreateTab::Image),
-        tab_btn("Video Studio", CreateTab::Video),
-        tab_btn("Model Arena", CreateTab::Arena),
-        tab_btn("Data Recipes", CreateTab::Recipes),
+        tab_btn(crate::i18n::tr("Image Studio", &[]), CreateTab::Image),
+        tab_btn(crate::i18n::tr("Video Studio", &[]), CreateTab::Video),
+        tab_btn(crate::i18n::tr("Model Arena", &[]), CreateTab::Arena),
+        tab_btn(crate::i18n::tr("Data Recipes", &[]), CreateTab::Recipes),
     ]
     .spacing(8);
 
@@ -1247,16 +1247,16 @@ fn input_field<'a>(
 fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
     let is_video = state.tab == CreateTab::Video;
     if is_video {
-        let preset_btn = |label: &'static str, preset: &'static str| {
+        let preset_btn = |label: String, preset: &'static str| {
             button(text(label).size(12).color(t.fg_soft))
                 .on_press(Message::Create(CreateMsg::ApplyMediaPreset(preset)))
                 .padding([4, 10])
                 .style(theme::secondary_button(t))
         };
         let presets = row![
-            preset_btn("Fast 512×512 · 9f", "wan_fast"),
-            preset_btn("Standard 832×480 · 17f", "wan_832x480"),
-            preset_btn("HD 1280×704 · 33f", "wan_1280x704"),
+            preset_btn(crate::i18n::tr("Fast 512×512 · 9f", &[]), "wan_fast"),
+            preset_btn(crate::i18n::tr("Standard 832×480 · 17f", &[]), "wan_832x480"),
+            preset_btn(crate::i18n::tr("HD 1280×704 · 33f", &[]), "wan_1280x704"),
         ]
         .spacing(6);
         let mut controls = column![
@@ -1280,7 +1280,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
                 column![text(crate::i18n::tr("FPS", &[])).size(11).color(t.muted), input_field(t, "16", &state.fps, CreateMsg::Fps)].spacing(4).width(64),
                 column![text(crate::i18n::tr("Steps", &[])).size(11).color(t.muted), input_field(t, "20", &state.steps, CreateMsg::Steps)].spacing(4).width(68),
                 column![text(crate::i18n::tr("Guidance", &[])).size(11).color(t.muted), input_field(t, "5.0", &state.cfg_scale, CreateMsg::Cfg)].spacing(4).width(74),
-                column![text(crate::i18n::tr("Seed", &[])).size(11).color(t.muted), input_field(t, "random", &state.seed, CreateMsg::Seed)].spacing(4).width(100),
+                column![text(crate::i18n::tr("Seed", &[])).size(11).color(t.muted), input_field(t, Box::leak(crate::i18n::tr("random", &[]).into_boxed_str()), &state.seed, CreateMsg::Seed)].spacing(4).width(100),
             ]
             .spacing(10),
             row![
@@ -1366,17 +1366,17 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
 
         return column![form_card, preview_card].spacing(14).into();
     }
-    let preset_btn = |label: &'static str, preset: &'static str| {
+    let preset_btn = |label: String, preset: &'static str| {
         button(text(label).size(12).color(t.fg_soft))
             .on_press(Message::Create(CreateMsg::ApplyMediaPreset(preset)))
             .padding([4, 10])
             .style(theme::secondary_button(t))
     };
     let presets = row![
-        preset_btn("512×512 Fast", "square_512"),
-        preset_btn("Portrait 512×768", "portrait"),
-        preset_btn("HD 1024×1024", "hd_1024"),
-        preset_btn("Quality 20 steps", "quality"),
+        preset_btn(crate::i18n::tr("512×512 Fast", &[]), "square_512"),
+        preset_btn(crate::i18n::tr("Portrait 512×768", &[]), "portrait"),
+        preset_btn(crate::i18n::tr("HD 1024×1024", &[]), "hd_1024"),
+        preset_btn(crate::i18n::tr("Quality 20 steps", &[]), "quality"),
     ]
     .spacing(6);
     let mut controls = column![
@@ -1386,7 +1386,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         text(crate::i18n::tr("Negative Prompt & Diffusers Checkpoint (required local directory or HF repo id, e.g. Tongyi-MAI/Z-Image-Turbo)", &[])).size(12).color(t.muted),
         row![
             input_field(t, "Negative prompt (optional; ignored at CFG 0)", &state.negative_prompt, CreateMsg::NegativePrompt),
-            input_field(t, "Diffusers directory or Tongyi-MAI/Z-Image-Turbo", &state.checkpoint_path, CreateMsg::CheckpointPath),
+            input_field(t, Box::leak(crate::i18n::tr("Diffusers directory or Tongyi-MAI/Z-Image-Turbo", &[]).into_boxed_str()), &state.checkpoint_path, CreateMsg::CheckpointPath),
             button(text(crate::i18n::tr("Browse…", &[])).size(12).color(t.fg_soft))
                 .on_press(Message::Create(CreateMsg::PickCheckpoint))
                 .padding([8, 12])
@@ -1399,18 +1399,18 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
             column![text(crate::i18n::tr("Steps", &[])).size(11).color(t.muted), input_field(t, "8", &state.steps, CreateMsg::Steps)].spacing(4).width(80),
             column![text("CFG").size(11).color(t.muted), input_field(t, "0.0", &state.cfg_scale, CreateMsg::Cfg)].spacing(4).width(80),
             column![text(crate::i18n::tr("Step cache", &[])).size(11).color(t.muted), input_field(t, "off", &state.step_cache, CreateMsg::StepCache)].spacing(4).width(80),
-            column![text(crate::i18n::tr("Seed", &[])).size(11).color(t.muted), input_field(t, "random", &state.seed, CreateMsg::Seed)].spacing(4).width(120),
+            column![text(crate::i18n::tr("Seed", &[])).size(11).color(t.muted), input_field(t, Box::leak(crate::i18n::tr("random", &[]).into_boxed_str()), &state.seed, CreateMsg::Seed)].spacing(4).width(120),
         ]
         .spacing(10),
         text(crate::i18n::tr("Optional Component Overrides & LoRA (leave blank for ungated defaults)", &[])).size(11).color(t.muted),
         row![
-            input_field(t, "text_encoder (Qwen3-4B / clip_l)", &state.text_encoder, CreateMsg::TextEncoder),
-            input_field(t, "text_encoder_2 (T5-XXL for FLUX)", &state.text_encoder_2, CreateMsg::TextEncoder2),
-            input_field(t, "vae (ae.safetensors)", &state.vae, CreateMsg::Vae),
+            input_field(t, Box::leak(crate::i18n::tr("text_encoder (Qwen3-4B / clip_l)", &[]).into_boxed_str()), &state.text_encoder, CreateMsg::TextEncoder),
+            input_field(t, Box::leak(crate::i18n::tr("text_encoder_2 (T5-XXL for FLUX)", &[]).into_boxed_str()), &state.text_encoder_2, CreateMsg::TextEncoder2),
+            input_field(t, Box::leak(crate::i18n::tr("vae (ae.safetensors)", &[]).into_boxed_str()), &state.vae, CreateMsg::Vae),
         ]
         .spacing(10),
         row![
-            input_field(t, "LoRA .safetensors (diffusers / ComfyUI / kohya)", &state.lora_path, CreateMsg::LoraPath),
+            input_field(t, Box::leak(crate::i18n::tr("LoRA .safetensors (diffusers / ComfyUI / kohya)", &[]).into_boxed_str()), &state.lora_path, CreateMsg::LoraPath),
             input_field(t, "1.0", &state.lora_strength, CreateMsg::LoraStrength),
         ]
         .spacing(10),
@@ -1418,9 +1418,9 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
     .spacing(10);
 
     let action_label = if state.busy {
-        "Generating in Pure Rust…"
+        crate::i18n::tr("Generating in Pure Rust…", &[])
     } else {
-        "Generate Image (PNG)"
+        crate::i18n::tr("Generate Image (PNG)", &[])
     };
     let go_btn = button(text(action_label).size(14).color(t.on_primary))
         .on_press_maybe((!state.busy).then_some(Message::Create(CreateMsg::Generate)))

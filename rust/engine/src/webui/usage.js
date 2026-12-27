@@ -6,7 +6,7 @@
     // Exposed on window: fllmUsageRecord(model, usage), fllmUsageSummary(), fllmUsageReset().
     // ==========================================================================
 
-    (function usageModule() {
+    function build_usageModule() {
       const KEY = 'fllm.studio.usage';
       const MAX_MODELS = 60;
 
@@ -91,13 +91,13 @@
         pane.querySelector('#usageTotals').textContent = tr("{0} in / {1} out in {2} answer(s)", fmtTokens(t.prompt), fmtTokens(t.completion), t.calls) +
           (t.priced ? ` · about ${fmtMoney(t.cost)}` : ' · no prices entered, so no dollar amount');
         pane.querySelector('#usageTable').innerHTML = rows.length
-          ? '<table class="tabular" style="width:100%;"><thead><tr><th>Model</th><th>Answers</th><th>Input</th><th>Output</th><th>Cost</th></tr></thead><tbody>' +
+          ? '<table class="tabular" style="width:100%;"><thead><tr><th>' + tr("Model") + '</th><th>' + tr("Answers") + '</th><th>' + tr("Input") + '</th><th>' + tr("Output") + '</th><th>' + tr("Cost") + '</th></tr></thead><tbody>' +
             rows.map(([model, entry]) => {
               const c = costOf(model, entry);
               return `<tr><td class="mono">${escapeHtml(model)}</td><td>${entry.calls}</td><td>${fmtTokens(entry.prompt)}</td><td>${fmtTokens(entry.completion)}</td><td>${fmtMoney(c)}</td></tr>`;
             }).join('') +
             `</tbody><tfoot><tr><th>All</th><th>${t.calls}</th><th>${fmtTokens(t.prompt)}</th><th>${fmtTokens(t.completion)}</th><th>${fmtMoney(t.priced ? t.cost : null)}</th></tr></tfoot></table>`
-          : '<div class="app-item-desc">Nothing counted yet in this browser. Ask something in Chat or run the Code agent.</div>';
+          : '<div class="app-item-desc">' + tr("Nothing counted yet in this browser. Ask something in Chat or run the Code agent.") + '</div>';
         renderPrices();
       }
 
@@ -109,8 +109,8 @@
           '  <input class="ui-input mono" data-f="input_per_million" type="number" min="0" step="0.01" value="' + (row.input_per_million ?? 0) + '" style="width:110px;" title="Dollars per million input tokens">' +
           '  <input class="ui-input mono" data-f="output_per_million" type="number" min="0" step="0.01" value="' + (row.output_per_million ?? 0) + '" style="width:110px;" title="Dollars per million output tokens">' +
           '  <input class="ui-input" data-f="note" value="' + attr(row.note || '') + '" placeholder="note (optional)" style="flex:1;min-width:140px;">' +
-          '  <button class="btn btn-sm btn-ghost" data-action="remove-price">Remove</button>' +
-          '</div>').join('') || '<div class="app-item-desc">No price rows. Local models need none.</div>';
+          '  <button class="btn btn-sm btn-ghost" data-action="remove-price">' + tr("Remove") + '</button>' +
+          '</div>').join('') || '<div class="app-item-desc">' + tr("No price rows. Local models need none.") + '</div>';
       }
 
       function attr(text) { return escapeHtml(text).replace(/"/g, '&quot;'); }
@@ -149,9 +149,9 @@
           prices = Array.isArray(data.prices) ? data.prices : [];
           renderPrices();
           renderUsage();
-          say('Prices saved.');
+          say(tr("Prices saved."));
         } catch (e) {
-          say('Could not save: ' + ((e && e.message) || e));
+          say(tr("Could not save: ") + ((e && e.message) || e));
         }
       }
 
@@ -167,24 +167,24 @@
         const button = document.createElement('button');
         button.className = 'settings-nav-btn';
         button.dataset.spane = 'usage';
-        button.innerHTML = '<svg viewBox="0 0 24 24" class="icon"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg><span>Usage and cost</span>';
+        button.innerHTML = '<svg viewBox="0 0 24 24" class="icon"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg><span>' + tr("Usage and cost") + '</span>';
         nav.appendChild(button);
 
         pane = document.createElement('div');
         pane.className = 'settings-pane';
         pane.id = 'spane-usage';
         pane.innerHTML =
-          '<div class="app-card"><div class="app-card-title">Usage and cost</div>' +
-          '<div class="app-item-desc" style="margin-bottom:10px;">Tokens are counted in this browser from the usage block of every answer. A local model costs nothing; for a model behind a provider, add its price below and the cost appears here and in <span class="mono">/cost</span>.</div>' +
+          '<div class="app-card"><div class="app-card-title">' + tr("Usage and cost") + '</div>' +
+          '<div class="app-item-desc" style="margin-bottom:10px;">' + tr("Tokens are counted in this browser from the usage block of every answer. A local model costs nothing; for a model behind a provider, add its price below and the cost appears here and in ") + '<span class="mono">/cost</span>.</div>' +
           '<div class="app-item-desc" id="usageTotals" style="margin-bottom:10px;"></div>' +
           '<div id="usageTable" style="margin-bottom:10px;"></div>' +
-          '<button class="btn btn-sm btn-ghost" id="btnUsageReset">Reset counters</button>' +
-          '<div class="app-card-title" style="margin-top:18px;">Prices (dollars per million tokens)</div>' +
-          '<div class="app-item-desc" style="margin-bottom:8px;">A pattern is matched against the model name; the longest match wins, <span class="mono">*</span> matches any tail (for example <span class="mono">gpt-6*</span>). Models without a row show tokens only.</div>' +
+          '<button class="btn btn-sm btn-ghost" id="btnUsageReset">' + tr("Reset counters") + '</button>' +
+          '<div class="app-card-title" style="margin-top:18px;">' + tr("Prices (dollars per million tokens)") + '</div>' +
+          '<div class="app-item-desc" style="margin-bottom:8px;">' + tr("A pattern is matched against the model name; the longest match wins, ") + '<span class="mono">*</span>' + tr(" matches any tail (for example ") + '<span class="mono">gpt-6*</span>' + tr("). Models without a row show tokens only.") + '</div>' +
           '<div id="priceRows"></div>' +
           '<div style="display:flex;gap:8px;align-items:center;margin-top:8px;">' +
-          '  <button class="btn btn-sm btn-ghost" id="btnPriceAdd">+ Add price</button>' +
-          '  <button class="btn btn-sm" id="btnPriceSave">Save prices</button>' +
+          '  <button class="btn btn-sm btn-ghost" id="btnPriceAdd">' + tr("+ Add price") + '</button>' +
+          '  <button class="btn btn-sm" id="btnPriceSave">' + tr("Save prices") + '</button>' +
           '  <span class="app-item-desc mono" id="usageStatus" style="font-size:11px;"></span>' +
           '</div></div>';
         content.appendChild(pane);
@@ -193,7 +193,7 @@
           const action = e.target.dataset && e.target.dataset.action;
           if (action === 'remove-price') {
             const row = e.target.closest('[data-price]');
-            if (row) { row.remove(); say('Removed. Press Save prices to write it.'); }
+            if (row) { row.remove(); say(tr("Removed. Press Save prices to write it.")); }
           }
         });
         pane.querySelector('#btnPriceAdd').addEventListener('click', () => {
@@ -206,7 +206,7 @@
           usage = { byModel: {}, since: new Date().toISOString() };
           save();
           renderUsage();
-          say('Counters reset.');
+          say(tr("Counters reset."));
         });
 
         renderUsage();
@@ -224,4 +224,13 @@
         };
       };
       window.fllmUsageReset = () => { usage = { byModel: {}, since: new Date().toISOString() }; save(); renderUsage(); };
-    })();
+    }
+function rebuild_usageModule() {
+  const _old = document.getElementById('spane-usage'); if (_old) _old.remove();
+  const _btn = document.querySelector('.settings-nav-btn[data-spane="usage"]'); if (_btn) _btn.remove();
+  build_usageModule();
+}
+window.__fllmRebuildQueue = window.__fllmRebuildQueue || [];
+window.__fllmRebuildQueue.push(rebuild_usageModule);
+build_usageModule();
+

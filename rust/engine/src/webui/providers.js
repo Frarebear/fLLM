@@ -193,7 +193,7 @@
     function provRender() {
       const box = $('provList');
       if (!provState.providers.length) {
-        box.innerHTML = '<div class="app-item-desc">No providers yet. Choose a service below, paste its key and test the connection.</div>';
+        box.innerHTML = '<div class="app-item-desc">' + tr("No providers yet. Choose a service below, paste its key and test the connection.") + '</div>';
         return;
       }
       box.innerHTML = provState.providers.map((p) => `

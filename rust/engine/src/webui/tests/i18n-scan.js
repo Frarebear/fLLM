@@ -94,7 +94,7 @@ function pendingList() {
   return present;
 }
 
-const CODEISH = new Set(['${NAME}', '.gguf', '.jsonl', '.safetensors', '/metrics', '.fllm/memory.md', '0 selected', '0/8 busy', 'A', 'CPU', 'Down', 'Enter', 'Esc', 'F32']);
+const CODEISH = new Set(['${NAME}', '.gguf', '.jsonl', '.safetensors', '/metrics', '.fllm/memory.md', '0 selected', '0/8 busy', 'A', 'CPU', 'Down', 'Enter', 'F32']);
 
 function decodeEntities(s) {
   return s.replace(/&amp;/g, '&').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
@@ -115,14 +115,155 @@ function usedKeys() {
     const src = fs.readFileSync(file, 'utf8');
     for (const m of src.matchAll(/\btr(?:Plural)?\s*\(\s*"((?:[^"\\]|\\.)*)"/g)) used.add(JSON.parse(`"${m[1]}"`));
     for (const m of src.matchAll(/\btr(?:Plural)?\s*\(\s*'([^']*)'/g)) used.add(m[1]);
+    // A display site may tr() a whole value a pure builder returned (tr(h.badge), tr(m.title),
+    // tr(s) over a starter): the builder's literal arms are catalogue keys even though the
+    // tr() call spells no string. Catalogue-gated, in-scope files only, same as the native side.
+    // Tokenized by hand: a regex over the raw file desyncs on apostrophes in comments.
+    {
+      const enKeysJs = new Set(Object.keys(JSON.parse(fs.readFileSync(path.join(webui, 'i18n/en.json'), 'utf8'))));
+      let i = 0;
+      while (i < src.length) {
+        const c = src[i];
+        if (c === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
+        if (c === '/' && src[i + 1] === '*') { const e = src.indexOf('*/', i + 2); i = e < 0 ? src.length : e + 2; continue; }
+        if (c === '`') {
+          // A template whose static text (holes as {0},{1},...) is a catalogue key: collect
+          // it catalogue-gated, exactly like a plain string literal.
+          let j = i + 1; let tmpl = ''; let hole = 0;
+          while (j < src.length) {
+            if (src[j] === '\\' && src[j + 1] === '$') { tmpl += '$'; j += 2; continue; }
+            if (src[j] === '\\') { tmpl += src[j + 1] || ''; j += 2; continue; }
+            if (src[j] === '`') { j++; break; }
+            if (src[j] === '$' && src[j + 1] === '{') {
+              tmpl += `{${hole++}}`;
+              let depth = 1; j += 2;
+              while (j < src.length && depth > 0) {
+                if (src[j] === '{') depth++;
+                else if (src[j] === '}') depth--;
+                j++;
+              }
+              continue;
+            }
+            tmpl += src[j]; j++;
+          }
+          if (enKeysJs.has(tmpl)) used.add(tmpl);
+          i = j;
+          continue;
+        }
+        if (c === '"' || c === "'") {
+          const q = c; let j = i + 1; let raw = '';
+          let closed = false;
+          while (j < src.length) {
+            if (src[j] === '\\') { raw += src[j] + (src[j + 1] || ''); j += 2; continue; }
+            if (src[j] === q) { closed = true; break; }
+            if (src[j] === '\n') break;
+            raw += src[j]; j++;
+          }
+          if (closed) {
+            let key = raw;
+            try { key = JSON.parse('"' + raw.replace(/"/g, '\\"') + '"'); } catch { /* raw */ }
+            if (enKeysJs.has(key)) used.add(key);
+          }
+          i = closed ? j + 1 : i + 1;
+          continue;
+        }
+        i++;
+      }
+    }
   }
+  // Helpers that tr() a label/title argument (card, small_button, segmented, danger_card,
+  // setting, line, item, pages, ...): a literal handed to one is a used key even though no
+  // tr("...") call site spells it. The helper set is read from the code: a fn whose body
+  // passes one of its parameters to i18n::tr. Literal collection walks each call's
+  // parentheses and keeps the first quoted string; only catalogue keys (or title-case /
+  // spaced interface-looking text) are kept, so data literals stay out.
+  const trHelpers = new Set();
+  const nativeFiles = [];
   for (const file of listDir(nativeSrc, '.rs')) {
     const base = path.basename(file);
     const relRs = path.relative(nativeSrc, file).split(path.sep).join('/');
     if (relRs.startsWith('code/') || REMOVED_SOON_NATIVE.includes(base) || PENDING_NATIVE.includes(base) || base === 'i18n.rs') continue;
+    nativeFiles.push(file);
+  }
+  const fnHead = /fn\s+(\w+)\s*(?:<[^>]*>)?\s*\(([^)]*)\)/g;
+  for (const file of nativeFiles) {
+    const src = fs.readFileSync(file, 'utf8');
+    for (const m of src.matchAll(fnHead)) {
+      const params = m[2].split(',').map((x) => x.trim().split(/[:\s]/)[0]).filter((x) => /^[A-Za-z_]\w*$/.test(x));
+      if (!params.length) continue;
+      const after = src.slice(m.index + m[0].length);
+      const brace = after.indexOf('{');
+      if (brace < 0 || brace > 500) continue;
+      let body = after.slice(brace, brace + 8000);
+      const cut = body.indexOf('\n}');
+      if (cut >= 0) body = body.slice(0, cut);
+      for (const p of params) {
+        if (body.includes('i18n::tr(' + p + ',') || body.includes('i18n::tr(' + p + ')') ||
+            body.includes('i18n::tr(&' + p + ',') || body.includes('i18n::tr(&' + p + ')') ||
+            body.includes('i18n::tr(' + p + '.') || body.includes('i18n::tr(&' + p + '.')) {
+          trHelpers.add(m[1]);
+        }
+      }
+      // helpers that tr() a fixed parameter shape used throughout the app (label/title/s)
+      if (body.includes('i18n::tr(label') || body.includes('i18n::tr(&label') ||
+          body.includes('i18n::tr(title') || body.includes('i18n::tr(&title') ||
+          body.includes('i18n::tr(s,') || body.includes('i18n::tr(&s,')) {
+        trHelpers.add(m[1]);
+      }
+    }
+  }
+  const enKeysForHelpers = new Set(Object.keys(JSON.parse(fs.readFileSync(path.join(webui, 'i18n/en.json'), 'utf8'))));
+  const isIdentChar = (ch) => /[A-Za-z0-9_]/.test(ch || ' ');
+  const helperLiterals = (src, h) => {
+    const out = [];
+    let from = 0;
+    while (true) {
+      const i = src.indexOf(h + '(', from);
+      if (i < 0) break;
+      from = i + h.length + 1;
+      if (isIdentChar(src[i - 1])) continue;
+      let depth = 1;
+      let j = i + h.length + 1;
+      while (j < src.length && depth > 0) {
+        const ch = src[j];
+        if (ch === '"') {
+          let k = j + 1;
+          let lit = '';
+          while (k < src.length && src[k] !== '"') {
+            if (src[k] === '\\') { lit += src[k] + (src[k + 1] || ''); k += 2; } else { lit += src[k]; k++; }
+          }
+          if (lit) {
+            let key = lit;
+            try { key = JSON.parse('"' + lit + '"'); } catch { /* raw */ }
+            out.push(key);
+          }
+          j = k + 1;
+          continue;
+        }
+        if (ch === '(') depth++;
+        else if (ch === ')') depth--;
+        j++;
+      }
+    }
+    return out;
+  };
+  for (const file of nativeFiles) {
     const src = fs.readFileSync(file, 'utf8');
     for (const m of src.matchAll(/\btr(?:_plural)?\s*\("((?:[^"\\]|\\.)*)"/g)) used.add(JSON.parse(`"${m[1]}"`));
     for (const m of src.matchAll(/\btext_in\([^,]+,\s*"((?:[^"\\]|\\.)*)"/g)) used.add(JSON.parse(`"${m[1]}"`));
+    for (const h of trHelpers) {
+      for (const lit of helperLiterals(src, h)) {
+        if (enKeysForHelpers.has(lit)) used.add(lit);
+      }
+    }
+    // Any other bare catalogue literal in an in-scope file (ternary arms fed to tr(), label_key
+    // fields, const titles handed to card()): the same "used by code" rule, catalogue-gated so
+    // data strings that merely resemble a key cannot invent one.
+    for (const m of src.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
+      let key = m[1];
+      try { key = JSON.parse('"' + m[1] + '"'); } catch { continue; }
+      if (enKeysForHelpers.has(key)) used.add(key);
+    }
   }
   // infrastructure keys the picker and the tests use directly
   used.add('catalogue.help');

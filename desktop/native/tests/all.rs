@@ -5,6 +5,8 @@
 
 #[path = "i18n.rs"]
 mod i18n;
+#[path = "pseudo.rs"]
+mod pseudo;
 #[path = "actions.rs"]
 mod actions;
 #[path = "amdnpu_fixtures.rs"]

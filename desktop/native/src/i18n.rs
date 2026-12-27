@@ -135,6 +135,23 @@ fn parse_catalogue(json: &str) -> BTreeMap<String, Entry> {
 
 fn load_all() -> BTreeMap<&'static str, BTreeMap<String, Entry>> {
     let mut all = BTreeMap::new();
+    // Pseudo language (point 4): every key becomes "⟦key⟧" so a window test can fail on any
+    // on-screen text that never reached tr(). Built always (one extra map) but only reachable
+    // when a test sets it; no production path produces the code.
+    {
+        let en = parse_catalogue(include_str!("../../../rust/engine/src/webui/i18n/en.json"));
+        let pseudo: BTreeMap<String, Entry> = en
+            .into_iter()
+            .map(|(k, v)| {
+                let marked = match &v {
+                    Entry::Text(_) => Entry::Text(format!("⟦{k}⟧")),
+                    Entry::Plural(forms) => Entry::Plural(forms.keys().map(|c| (c.clone(), format!("⟦{k}⟧"))).collect()),
+                };
+                (k, marked)
+            })
+            .collect();
+        all.insert("pseudo", pseudo);
+    }
     for code in LANGUAGES {
         let json = match code {
             "en" => include_str!("../../../rust/engine/src/webui/i18n/en.json"),
@@ -172,6 +189,13 @@ pub static LANG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Sets the language `tr` answers in. Unknown codes are ignored (English stays).
 pub fn set_language(code: &str) {
+    // Accepted so tests can switch to the pseudo catalogue; the picker and system_language()
+    // only ever produce codes from LANGUAGES, so production never lands here.
+    if code == "pseudo" {
+        let mut guard = CURRENT.write().unwrap_or_else(|e| e.into_inner());
+        *guard = "pseudo";
+        return;
+    }
     if let Some(l) = LANGUAGES.iter().find(|l| **l == code) {
         let mut guard = CURRENT.write().unwrap_or_else(|e| e.into_inner());
         *guard = l;
@@ -279,6 +303,12 @@ pub fn plural_category(code: &str, n: i64) -> &'static str {
 /// A missing key falls back to the English text, then to the key itself.
 pub fn tr(key: &str, values: &[String]) -> String {
     let lang = current();
+    // The pseudo catalogue marks every key it knows; a routed text whose key is not in the
+    // catalogue yet must still show the marks (point 4), never pass silently as plain English.
+    if lang == "pseudo" {
+        let text = format!("⟦{key}⟧");
+        return if values.is_empty() { text } else { fill(&text, values) };
+    }
     let text = catalogue(lang)
         .and_then(|c| c.get(key))
         .and_then(|e| entry_text(e, "other"))

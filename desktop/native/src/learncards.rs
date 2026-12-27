@@ -393,7 +393,7 @@ fn semibold() -> Font {
 
 fn switch<'a>(t: Tokens, title: &'a str, on: bool, message: fn(bool) -> LpMsg) -> Element<'a, Message> {
     row![
-        text(title).size(13).color(t.fg),
+        text(crate::i18n::tr(title, &[])).size(13).color(t.fg),
         Space::new().width(Length::Fill),
         crate::settings::segmented(t, vec![("On", on, Message::Lp(message(true))), ("Off", !on, Message::Lp(message(false)))]),
     ]
@@ -403,16 +403,16 @@ fn switch<'a>(t: Tokens, title: &'a str, on: bool, message: fn(bool) -> LpMsg) -
 }
 
 fn small<'a>(t: Tokens, label: &'static str, message: LpMsg, primary: bool) -> Element<'a, Message> {
-    let b = button(text(label).size(12)).on_press(Message::Lp(message)).padding([2, 8]);
+    let b = button(text(crate::i18n::tr(label, &[])).size(12)).on_press(Message::Lp(message)).padding([2, 8]);
     if primary { b.style(theme::primary_button(t)).into() } else { b.style(theme::ghost_button(t)).into() }
 }
 
 fn heading<'a>(t: Tokens, label: &'a str) -> Element<'a, Message> {
-    text(label).size(13).color(t.fg).font(semibold()).into()
+    text(crate::i18n::tr(label, &[])).size(13).color(t.fg).font(semibold()).into()
 }
 
 fn line<'a>(t: Tokens, label: String) -> Element<'a, Message> {
-    text(label).size(12).color(t.fg_soft).into()
+    text(crate::i18n::tr(&label, &[])).size(12).color(t.fg_soft).into()
 }
 
 /// A row of a list: title, description under it, buttons at the end (`app-card-item`).
@@ -442,7 +442,7 @@ pub fn view<'a>(t: Tokens, pane: &'a LearnPane, pending: &'a str, last_run: &'a 
     }
     learn = learn.push(heading(t, "What I learned"));
     if feed.is_empty() {
-        learn = learn.push(line(t, "Nothing was learned automatically yet.".into()));
+        learn = learn.push(line(t, crate::i18n::tr("Nothing was learned automatically yet.", &[])));
     } else {
         let mut f = column![].spacing(0);
         for e in feed {
@@ -471,9 +471,9 @@ pub fn view<'a>(t: Tokens, pane: &'a LearnPane, pending: &'a str, last_run: &'a 
     profile = profile.push(switch(t, "Use the profile in the agent's prompt", shown.is_none_or(|p| p.in_prompt != Some(false)), LpMsg::UseInPrompt));
     profile = profile.push(
         row![
-            button(text("Save").size(13)).on_press(Message::Lp(LpMsg::Save)).padding([6, 12]).style(theme::primary_button(t)),
-            button(text("Export").size(13)).on_press(Message::Lp(LpMsg::Export)).padding([6, 12]).style(theme::secondary_button(t)),
-            button(text("Delete").size(13)).on_press(Message::Lp(LpMsg::DeleteProfileAsk)).padding([6, 12]).style(move |_, status| {
+            button(text(crate::i18n::tr("Save", &[])).size(13)).on_press(Message::Lp(LpMsg::Save)).padding([6, 12]).style(theme::primary_button(t)),
+            button(text(crate::i18n::tr("Export", &[])).size(13)).on_press(Message::Lp(LpMsg::Export)).padding([6, 12]).style(theme::secondary_button(t)),
+            button(text(crate::i18n::tr("Delete", &[])).size(13)).on_press(Message::Lp(LpMsg::DeleteProfileAsk)).padding([6, 12]).style(move |_, status| {
                 let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                 button::Style { background: Some(iced::Background::Color(if hovered { t.fill_hover } else { t.fill })), text_color: t.danger, border: iced::border::rounded(8), ..Default::default() }
             }),
@@ -525,7 +525,7 @@ pub fn view<'a>(t: Tokens, pane: &'a LearnPane, pending: &'a str, last_run: &'a 
     memory = memory.push(
         row![
             Space::new().width(Length::Fill),
-            button(text("Forget everything that was learned").size(13)).on_press(Message::Lp(LpMsg::ForgetAsk)).padding([6, 12]).style(move |_, status| {
+            button(text(crate::i18n::tr("Forget everything that was learned", &[])).size(13)).on_press(Message::Lp(LpMsg::ForgetAsk)).padding([6, 12]).style(move |_, status| {
                 let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                 button::Style { background: Some(iced::Background::Color(if hovered { t.fill_hover } else { t.fill })), text_color: t.danger, border: iced::border::rounded(8), ..Default::default() }
             }),
@@ -551,7 +551,7 @@ pub fn dialog_window<'a>(t: Tokens, d: &'a Dialog) -> Element<'a, Message> {
             None,
         ),
     };
-    let ok_button = button(text(ok).size(13)).on_press(Message::Lp(LpMsg::DialogOk)).padding([6, 12]);
+    let ok_button = button(text(crate::i18n::tr(ok, &[])).size(13)).on_press(Message::Lp(LpMsg::DialogOk)).padding([6, 12]);
     let ok_button: Element<'a, Message> = if danger {
         ok_button
             .style(move |_, status| {
@@ -562,11 +562,11 @@ pub fn dialog_window<'a>(t: Tokens, d: &'a Dialog) -> Element<'a, Message> {
     } else {
         ok_button.style(theme::primary_button(t)).into()
     };
-    let mut body = column![text(title).size(16).font(crate::models::bold()), text(sentence).size(13).color(t.fg_soft)].spacing(14);
+    let mut body = column![text(crate::i18n::tr(&title, &[])).size(16).font(crate::models::bold()), text(crate::i18n::tr(&sentence, &[])).size(13).color(t.fg_soft)].spacing(14);
     if let Some(value) = input {
         body = body.push(text_input("", value).on_input(|v| Message::Lp(LpMsg::MemEditInput(v))).on_submit(Message::Lp(LpMsg::DialogOk)).size(13).padding([6, 10]));
     }
-    body = body.push(row![Space::new().width(Length::Fill), button(text("Cancel").size(13)).on_press(Message::Lp(LpMsg::DialogCancel)).padding([6, 12]).style(theme::ghost_button(t)), ok_button].spacing(8));
+    body = body.push(row![Space::new().width(Length::Fill), button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(Message::Lp(LpMsg::DialogCancel)).padding([6, 12]).style(theme::ghost_button(t)), ok_button].spacing(8));
     container(iced::widget::opaque(container(body).padding(16).width(460).style(theme::card(t, theme::R_LG, false))))
         .center_x(Length::Fill)
         .center_y(Length::Fill)

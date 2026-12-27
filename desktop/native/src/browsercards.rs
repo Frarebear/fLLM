@@ -248,7 +248,7 @@ fn semibold() -> Font {
 }
 
 fn line<'a>(t: Tokens, s: &'a str) -> Element<'a, Message> {
-    text(s).size(12).color(t.fg_soft).into()
+    text(crate::i18n::tr(s, &[])).size(12).color(t.fg_soft).into()
 }
 
 /// The three cards.
@@ -260,24 +260,24 @@ pub fn view<'a>(t: Tokens, pane: &'a BrowserPane) -> Element<'a, Message> {
     };
     let first = column![
         line(t, ENABLE_TEXT),
-        checkbox(pane.enabled).label(ENABLE_LABEL).on_toggle(|on| Message::Bp(BpMsg::Enable(on))).size(16).text_size(13),
+        checkbox(pane.enabled).label(crate::i18n::tr(ENABLE_LABEL, &[])).on_toggle(|on| Message::Bp(BpMsg::Enable(on))).size(16).text_size(13),
         found,
     ]
     .spacing(10);
     let selected = LOCAL_CHOICES.iter().find(|l| l.0 == pane.local).cloned();
     let second = column![
-        checkbox(pane.show).label(SHOW_LABEL).on_toggle(|on| Message::Bp(BpMsg::Show(on))).size(16).text_size(13),
+        checkbox(pane.show).label(crate::i18n::tr(SHOW_LABEL, &[])).on_toggle(|on| Message::Bp(BpMsg::Show(on))).size(16).text_size(13),
         container(line(t, SHOW_TEXT)).padding(iced::Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 24.0 }),
-        checkbox(pane.keep).label(KEEP_LABEL).on_toggle(|on| Message::Bp(BpMsg::Keep(on))).size(16).text_size(13),
+        checkbox(pane.keep).label(crate::i18n::tr(KEEP_LABEL, &[])).on_toggle(|on| Message::Bp(BpMsg::Keep(on))).size(16).text_size(13),
         container(line(t, KEEP_TEXT)).padding(iced::Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 24.0 }),
-        text(LOCAL_LABEL).size(13).color(t.fg).font(semibold()),
+        text(crate::i18n::tr(LOCAL_LABEL, &[])).size(13).color(t.fg).font(semibold()),
         pick_list(LOCAL_CHOICES.to_vec(), selected, |l| Message::Bp(BpMsg::Local(l))).text_size(13).width(Length::Fill),
         line(t, LOCAL_TEXT),
-        text(EXE_LABEL).size(13).color(t.fg).font(semibold()),
-        text_input(EXE_PLACEHOLDER, &pane.exe).on_input(|v| Message::Bp(BpMsg::Exe(v))).on_submit(Message::Bp(BpMsg::Save)).size(13).padding([6, 10]).font(Font::MONOSPACE),
+        text(crate::i18n::tr(EXE_LABEL, &[])).size(13).color(t.fg).font(semibold()),
+        text_input(Box::leak(crate::i18n::tr(EXE_PLACEHOLDER, &[]).into_boxed_str()), &pane.exe).on_input(|v| Message::Bp(BpMsg::Exe(v))).on_submit(Message::Bp(BpMsg::Save)).size(13).padding([6, 10]).font(Font::MONOSPACE),
         line(t, EXE_TEXT),
         row![
-            button(text("Save").size(13)).on_press(Message::Bp(BpMsg::Save)).padding([5, 16]).style(theme::primary_button(t)),
+            button(text(crate::i18n::tr("Save", &[])).size(13)).on_press(Message::Bp(BpMsg::Save)).padding([5, 16]).style(theme::primary_button(t)),
             text(pane.message.as_str()).size(11).font(Font::MONOSPACE).color(t.fg_soft),
         ]
         .spacing(8)
@@ -291,12 +291,12 @@ pub fn view<'a>(t: Tokens, pane: &'a BrowserPane) -> Element<'a, Message> {
 /// The question before the browser is switched on (`confirmDialog` of the page).
 pub fn dialog_window<'a>(t: Tokens) -> Element<'a, Message> {
     let body = column![
-        text("Let the agent use a browser?").size(16).font(crate::models::bold()),
-        text(CONFIRM_ENABLE).size(13).color(t.fg_soft),
+        text(crate::i18n::tr("Let the agent use a browser?", &[])).size(16).font(crate::models::bold()),
+        text(crate::i18n::tr(CONFIRM_ENABLE, &[])).size(13).color(t.fg_soft),
         row![
             Space::new().width(Length::Fill),
-            button(text("Cancel").size(13)).on_press(Message::Bp(BpMsg::EnableCancel)).padding([6, 12]).style(theme::ghost_button(t)),
-            button(text("OK").size(13)).on_press(Message::Bp(BpMsg::EnableOk)).padding([6, 12]).style(theme::primary_button(t)),
+            button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(Message::Bp(BpMsg::EnableCancel)).padding([6, 12]).style(theme::ghost_button(t)),
+            button(text(crate::i18n::tr("OK", &[])).size(13)).on_press(Message::Bp(BpMsg::EnableOk)).padding([6, 12]).style(theme::primary_button(t)),
         ]
         .spacing(8),
     ]

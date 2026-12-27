@@ -156,12 +156,12 @@ pub fn provider_preset_groups(presets: &[Preset]) -> Vec<PresetGroup> {
     Vec::from([
         PresetGroup {
             id: "cloud".into(),
-            title: "Cloud APIs".into(),
+            title: crate::i18n::tr("Cloud APIs", &[]),
             items: presets.iter().filter(|p| group_of(p) == "cloud").cloned().collect(),
         },
         PresetGroup {
             id: "network".into(),
-            title: "Other servers on your network".into(),
+            title: crate::i18n::tr("Other servers on your network", &[]),
             items: presets.iter().filter(|p| group_of(p) == "network").cloned().collect(),
         },
     ])
@@ -420,8 +420,8 @@ impl Form {
     /// The title of the card: *Add a provider*, or *Edit <name>*.
     pub fn title(&self) -> String {
         match &self.editing {
-            Some(_) => format!("Edit {}", self.name.trim()),
-            None => "Add a provider".into(),
+            Some(_) => crate::i18n::tr("Edit {0}", &[self.name.trim().to_string()]),
+            None => crate::i18n::tr("Add a provider", &[]),
         }
     }
 
@@ -463,8 +463,8 @@ pub fn section<'a>(t: Tokens, v: ProvidersView<'a>) -> Element<'a, Message> {
 fn list_card<'a>(t: Tokens, v: ProvidersView<'a>) -> Element<'a, Message> {
     let mut body = column![].spacing(10);
     body = body
-        .push(text(LIST_HELP).size(13).color(t.fg_soft))
-        .push(text(PRIVACY_HELP).size(13).color(t.fg_soft));
+        .push(text(crate::i18n::tr(LIST_HELP, &[])).size(13).color(t.fg_soft))
+        .push(text(crate::i18n::tr(PRIVACY_HELP, &[])).size(13).color(t.fg_soft));
 
     let mut rows = column![].spacing(10);
     if v.list.providers.is_empty() {
@@ -553,7 +553,7 @@ fn form_card<'a>(t: Tokens, v: ProvidersView<'a>) -> Element<'a, Message> {
     .style(theme::ghost_button(t));
     presets = presets.push(net_line);
     if v.network_open {
-        presets = presets.push(text(NETWORK_HELP).size(12).color(t.muted));
+        presets = presets.push(text(crate::i18n::tr(NETWORK_HELP, &[])).size(12).color(t.muted));
         presets = presets.push(preset_row(t, &net.items));
     }
     body = body.push(presets);
@@ -632,12 +632,12 @@ fn preset_row<'a>(t: Tokens, items: &[Preset]) -> Element<'a, Message> {
 
 /// One labelled field of the form (`app-card-item column` of `shell.html`).
 fn field<'a>(t: Tokens, title: &'a str, control: Element<'a, Message>) -> Element<'a, Message> {
-    column![text(title).size(13).font(bold()).color(t.fg_soft), control].spacing(6).into()
+    column![text(crate::i18n::tr(title, &[])).size(13).font(bold()).color(t.fg_soft), control].spacing(6).into()
 }
 
 /// A text box of the form.
 fn box_input<'a>(t: Tokens, placeholder: &'a str, value: &'a str, typed: fn(String) -> Message, mono: bool) -> Element<'a, Message> {
-    let mut b = text_input(placeholder, value).on_input(typed).size(13).padding([6, 10]);
+    let mut b = text_input(Box::leak(crate::i18n::tr(placeholder, &[]).into_boxed_str()), value).on_input(typed).size(13).padding([6, 10]);
     if mono {
         b = b.font(Font::MONOSPACE);
     }

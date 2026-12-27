@@ -332,7 +332,7 @@ pub const HELP: &str = "Chats and code sessions are searched by their words. A t
 
 /// `fllmSessionIndexInfo`: what is searchable and what was copied.
 pub fn info_line(searchable: usize, copied: usize, enabled: bool) -> String {
-    format!("{searchable} chats and code sessions in this app, {copied} copied to the computer. {}", if enabled { "" } else { "The copy is switched off." })
+    crate::i18n::tr("{0} chats and code sessions in this app, {1} copied to the computer. {2}", &[searchable.to_string(), copied.to_string(), if enabled { String::new() } else { crate::i18n::tr("The copy is switched off.", &[]) }])
 }
 
 pub struct PastView<'a> {
@@ -346,13 +346,13 @@ pub struct PastView<'a> {
 
 pub fn card<'a>(t: Tokens, v: PastView<'a>) -> Element<'a, Message> {
     let mut body = column![
-        text(HELP).size(12).color(t.muted),
+        text(crate::i18n::tr(HELP, &[])).size(12).color(t.muted),
         row![
             column![text(crate::i18n::tr("Keep a searchable copy on this computer", &[])).size(14)].width(Length::Fill),
             toggler(v.enabled).on_toggle(Message::PastIndexOn).size(22),
         ]
         .align_y(Alignment::Center),
-        text_input("Search chats and code sessions", v.query).on_input(Message::PastQuery).size(13).padding([8, 12]),
+        text_input(Box::leak(crate::i18n::tr("Search chats and code sessions", &[]).into_boxed_str()), v.query).on_input(Message::PastQuery).size(13).padding([8, 12]),
     ]
     .spacing(10);
     if v.query.trim().is_empty() {
@@ -364,8 +364,8 @@ pub fn card<'a>(t: Tokens, v: PastView<'a>) -> Element<'a, Message> {
     } else {
         let mut list = column![].spacing(2);
         for (i, h) in v.hits.iter().enumerate() {
-            let title = if h.title.is_empty() { "(untitled)" } else { h.title.as_str() };
-            let chip = if h.from_copy { format!("{} - copy", h.kind) } else { h.kind.clone() };
+            let title = if h.title.is_empty() { crate::i18n::tr("(untitled)", &[]) } else { h.title.clone() };
+            let chip = if h.from_copy { format!("{} - {}", h.kind, crate::i18n::tr("copy", &[])) } else { h.kind.clone() };
             list = list.push(
                 button(
                     row![column![text(title).size(13), text(h.snippet.as_str()).size(11).color(t.muted)].spacing(2).width(Length::Fill), text(chip).size(11).color(t.muted)]

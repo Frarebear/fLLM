@@ -125,20 +125,23 @@ fn megabytes(bytes: u64) -> String {
 
 /// The line under the *Updates* title; with a pending update it says what rolling back does.
 pub fn update_line(state: &State, current: &str, tag: &str, pending: Option<&crate::selfupdate::Pending>) -> String {
+    // Interface text (point 4): through the lookup with the English line as its key, so the
+    // Settings pane shows it in the interface language. The failure arm carries a message
+    // built elsewhere (already interface text at its source) and passes through unchanged.
     if let Some(p) = pending {
-        return format!("This is version {}. The update from {} is not kept yet: Roll back puts version {} back, and the next start keeps this version by itself.", p.to_version, p.from_version, p.from_version);
+        return crate::i18n::tr("This is version {0}. The update from {1} is not kept yet: Roll back puts version {2} back, and the next start keeps this version by itself.", &[p.to_version.clone(), p.from_version.clone(), p.from_version.clone()]);
     }
     let version = tag.trim_start_matches('v');
     match state {
-        State::Idle => format!("This is version {current}."),
-        State::Checking => "Looking for a newer version ...".into(),
-        State::Newest => format!("You have the newest version ({current})."),
-        State::Available => format!("Version {version} is there; you have {current}."),
-        State::Downloading { written, total } if *total > 0 => format!("Downloading version {version}: {} of {} ({} %)", megabytes(*written), megabytes(*total), written * 100 / total),
-        State::Downloading { .. } => format!("Downloading version {version} ..."),
-        State::Verifying => format!("Checking the download of version {version} ..."),
-        State::Unpacking => format!("Unpacking version {version} ..."),
-        State::Ready => format!("Version {version} is ready. Restart to use it; you have {current}."),
+        State::Idle => crate::i18n::tr("This is version {0}.", &[current.to_string()]),
+        State::Checking => crate::i18n::tr("Looking for a newer version ...", &[]),
+        State::Newest => crate::i18n::tr("You have the newest version ({0}).", &[current.to_string()]),
+        State::Available => crate::i18n::tr("Version {0} is there; you have {1}.", &[version.to_string(), current.to_string()]),
+        State::Downloading { written, total } if *total > 0 => crate::i18n::tr("Downloading version {0}: {1} of {2} ({3} %)", &[version.to_string(), megabytes(*written), megabytes(*total), (written * 100 / total).to_string()]),
+        State::Downloading { .. } => crate::i18n::tr("Downloading version {0} ...", &[version.to_string()]),
+        State::Verifying => crate::i18n::tr("Checking the download of version {0} ...", &[version.to_string()]),
+        State::Unpacking => crate::i18n::tr("Unpacking version {0} ...", &[version.to_string()]),
+        State::Ready => crate::i18n::tr("Version {0} is ready. Restart to use it; you have {1}.", &[version.to_string(), current.to_string()]),
         State::Failed(e) => e.clone(),
     }
 }

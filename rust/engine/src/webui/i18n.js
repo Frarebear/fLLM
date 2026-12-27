@@ -43,7 +43,7 @@ const UI_LANG_STORAGE_KEY = 'fllm.studio.lang.v1';
 function savedUiLanguage() {
   try {
     const v = localStorage.getItem(UI_LANG_STORAGE_KEY);
-    return v && UI_LANGUAGE_KEYS.has(v) ? v : null;
+    return v && (UI_LANGUAGE_KEYS.has(v) || v === 'pseudo') ? v : null;
   } catch (_) { return null; }
 }
 function saveUiLanguage(v) {
@@ -140,8 +140,14 @@ function applyUiLanguage() {
   document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => { el.placeholder = tr(el.getAttribute('data-i18n-placeholder')); });
   document.querySelectorAll('[data-i18n-aria-label]').forEach((el) => { el.setAttribute('aria-label', tr(el.getAttribute('data-i18n-aria-label'))); });
   if (typeof window !== 'undefined' && typeof window.__fllmRedrawForLanguage === 'function') window.__fllmRedrawForLanguage();
+  // The JS-built panes (engine.js, voice.js, ...) bake English into innerHTML once at boot;
+  // a language switch must rebuild them, or the switch only changes the annotated shell.
+  if (typeof window !== 'undefined' && typeof window.__fllmRebuildPanesForLanguage === 'function') window.__fllmRebuildPanesForLanguage();
 }
 function setUiLanguage(v, redraw) {
+  // 'pseudo' is accepted for the point-4 window proof only: no picker or system path produces it,
+  // and the catalogue it selects is injected by the test harness, never shipped.
+  if (v === 'pseudo') { uiLang = v; applyUiLanguage(); return; }
   if (!UI_LANGUAGE_KEYS.has(v)) return;
   uiLang = v;
   saveUiLanguage(v);

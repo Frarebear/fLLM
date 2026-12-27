@@ -5,7 +5,7 @@
     //  - the server says whether sandboxing is even possible here, so nothing is promised that the machine cannot do
     // ==========================================================================
 
-    (function runtimeSettings() {
+    function build_runtimeSettings() {
       const nav = document.getElementById('settingsMenuNav');
       const content = document.querySelector('.settings-content-scroll');
       if (!nav || !content) return;
@@ -13,37 +13,37 @@
       const button = document.createElement('button');
       button.className = 'settings-nav-btn';
       button.dataset.spane = 'runtime';
-      button.innerHTML = '<svg viewBox="0 0 24 24" class="icon"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg><span>Runtime</span>';
+      button.innerHTML = '<svg viewBox="0 0 24 24" class="icon"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg><span>' + tr("Runtime") + '</span>';
       nav.appendChild(button);
 
       const pane = document.createElement('div');
       pane.className = 'settings-pane';
       pane.id = 'spane-runtime';
       pane.innerHTML =
-        '<div class="app-card"><div class="app-card-title">Sandbox for agent commands</div>' +
-        '<div class="app-item-desc" style="margin-bottom:10px;">Approvals decide whether a command may run; the sandbox decides what it can reach once it runs. <span class="mono">workspace</span>: the system is read-only, the workspace writable, private /tmp, own PID namespace. <span class="mono">strict</span>: also no network. <span class="mono">off</span>: a plain shell. How it is done depends on the system: bubblewrap on Linux, a restricted low-integrity token in a job object on Windows (<span class="mono">strict</span> is unavailable there), Seatbelt on macOS. Windows and macOS are implemented but not yet verified on real machines, so they stay <span class="mono">off</span> until you choose a mode. When the mechanism does not work, the command runs unwrapped and the status below says so.</div>' +
+        '<div class="app-card"><div class="app-card-title">' + tr("Sandbox for agent commands") + '</div>' +
+        '<div class="app-item-desc" style="margin-bottom:10px;">' + tr("Approvals decide whether a command may run; the sandbox decides what it can reach once it runs.") + ' <span class="mono">' + tr("workspace") + '</span>' + tr(": the system is read-only, the workspace writable, private /tmp, own PID namespace.") + ' <span class="mono">' + tr("strict") + '</span>' + tr(": also no network.") + ' <span class="mono">' + tr("off") + '</span>' + tr(": a plain shell. How it is done depends on the system: bubblewrap on Linux, a restricted low-integrity token in a job object on Windows (") + '<span class="mono">' + tr("strict") + '</span>' + tr(" is unavailable there), Seatbelt on macOS. Windows and macOS are implemented but not yet verified on real machines, so they stay") + ' <span class="mono">' + tr("off") + '</span>' + tr(" until you choose a mode. When the mechanism does not work, the command runs unwrapped and the status below says so.") + '</div>' +
         '<div id="rtSandboxRow" style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">' +
-        '  <label style="display:flex;gap:6px;align-items:center;"><input type="radio" name="rtSandbox" value="off"> off</label>' +
-        '  <label style="display:flex;gap:6px;align-items:center;"><input type="radio" name="rtSandbox" value="workspace"> workspace</label>' +
-        '  <label style="display:flex;gap:6px;align-items:center;"><input type="radio" name="rtSandbox" value="strict"> strict</label>' +
+        '  <label style="display:flex;gap:6px;align-items:center;"><input type="radio" name="rtSandbox" value="off">' + tr(" off") + '</label>' +
+        '  <label style="display:flex;gap:6px;align-items:center;"><input type="radio" name="rtSandbox" value="workspace">' + tr(" workspace") + '</label>' +
+        '  <label style="display:flex;gap:6px;align-items:center;"><input type="radio" name="rtSandbox" value="strict">' + tr(" strict") + '</label>' +
         '</div>' +
         '<div class="app-item-desc mono" id="rtSandboxState" style="margin-top:8px;font-size:11px;"></div>' +
         '<div class="app-item-desc" id="rtSandboxDetails" style="margin-top:6px;font-size:11px;"></div>' +
         '</div>' +
         '<div class="app-card" id="rtComputerCard" style="margin-top:12px;border:1px solid var(--destructive,#d33);">' +
-        '<div class="app-card-title" style="color:var(--destructive,#d33);">Computer use</div>' +
-        '<div class="app-item-desc" style="margin-bottom:10px;"><b>Warning.</b> When this is on, the coding agent can look at your whole screen (everything that is open on it, including private messages, other windows and passwords you can see) and can move the mouse, click and type on this computer as if you did it. It can do anything you can do in the programs that are open. A mistake of the model can send a message, delete a file or pay for something. Every action asks you first, a red banner shows while it is on, and you can stop it at any time with the STOP button, by pressing <span class="mono">Esc</span> three times, or with <span class="mono">Ctrl+Alt+Shift+Esc</span> anywhere. It is meant for programs that have no command line and no API; for web pages use the browser tool. It only works with a model that can see pictures and find things on them, and most small local models are bad at that. It is off until you switch it on here, and it can only be used from this computer.</div>' +
-        '<label style="display:flex;gap:8px;align-items:center;font-size:13px;"><input type="checkbox" id="rtComputer"> Let the agent see the screen and use mouse and keyboard</label>' +
+        '<div class="app-card-title" style="color:var(--destructive,#d33);">' + tr("Computer use") + '</div>' +
+        '<div class="app-item-desc" style="margin-bottom:10px;"><b>' + tr("Warning.") + '</b>' + tr(" When this is on, the coding agent can look at your whole screen (everything that is open on it, including private messages, other windows and passwords you can see) and can move the mouse, click and type on this computer as if you did it. It can do anything you can do in the programs that are open. A mistake of the model can send a message, delete a file or pay for something. Every action asks you first, a red banner shows while it is on, and you can stop it at any time with the STOP button, by pressing") + ' <span class="mono">' + tr("Esc") + '</span>' + tr(" three times, or with") + ' <span class="mono">' + tr("Ctrl+Alt+Shift+Esc") + '</span>' + tr(" anywhere. It is meant for programs that have no command line and no API; for web pages use the browser tool. It only works with a model that can see pictures and find things on them, and most small local models are bad at that. It is off until you switch it on here, and it can only be used from this computer.") + '</div>' +
+        '<label style="display:flex;gap:8px;align-items:center;font-size:13px;"><input type="checkbox" id="rtComputer">' + tr(" Let the agent see the screen and use mouse and keyboard") + '</label>' +
         '<div id="rtComputerLimits" style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin-top:10px;font-size:12px;">' +
-        '  <label style="display:flex;gap:6px;align-items:center;">At most <input type="number" class="ui-input" id="rtComputerRate" min="1" max="600" style="width:76px;"> actions per minute</label>' +
-        '  <label style="display:flex;gap:6px;align-items:center;">At most <input type="number" class="ui-input" id="rtComputerSteps" min="1" max="5000" style="width:76px;"> actions per task</label>' +
+        '  <label style="display:flex;gap:6px;align-items:center;">' + tr("At most") + ' <input type="number" class="ui-input" id="rtComputerRate" min="1" max="600" style="width:76px;">' + tr(" actions per minute") + '</label>' +
+        '  <label style="display:flex;gap:6px;align-items:center;">' + tr("At most") + ' <input type="number" class="ui-input" id="rtComputerSteps" min="1" max="5000" style="width:76px;">' + tr(" actions per task") + '</label>' +
         '</div>' +
         '<div class="app-item-desc mono" id="rtComputerState" style="margin-top:8px;font-size:11px;white-space:pre-wrap;"></div>' +
         '</div>' +
         '<div class="app-card" style="margin-top:12px;border:1px solid var(--destructive,#d33);">' +
-        '<div class="app-card-title" style="color:var(--destructive,#d33);">Turbo</div>' +
-        '<div class="app-item-desc" style="margin-bottom:10px;">No permission questions at all: every tool call runs, the sandbox is off, and the agent does not stop to ask. Meant for a machine you trust and work you can throw away. Deny rules are ignored too, because that is what “no restrictions” means — turn it off again when the job is done.</div>' +
-        '<label style="display:flex;gap:8px;align-items:center;font-size:13px;"><input type="checkbox" id="rtTurbo"> Enable turbo</label>' +
+        '<div class="app-card-title" style="color:var(--destructive,#d33);">' + tr("Turbo") + '</div>' +
+        '<div class="app-item-desc" style="margin-bottom:10px;">' + tr("No permission questions at all: every tool call runs, the sandbox is off, and the agent does not stop to ask. Meant for a machine you trust and work you can throw away. Deny rules are ignored too, because that is what “no restrictions” means — turn it off again when the job is done.") + '</div>' +
+        '<label style="display:flex;gap:8px;align-items:center;font-size:13px;"><input type="checkbox" id="rtTurbo">' + tr(" Enable turbo") + '</label>' +
         '<div class="app-item-desc mono" id="rtStatus" style="margin-top:8px;font-size:11px;"></div>' +
         '</div>';
       content.appendChild(pane);
@@ -100,7 +100,7 @@
           const res = await apiFetch('/api/studio/runtime');
           show(await res.json());
         } catch (e) {
-          say('Could not read the setting: ' + ((e && e.message) || e));
+          say(tr("Could not read the setting: ") + ((e && e.message) || e));
         }
       }
 
@@ -111,9 +111,9 @@
           if (!res.ok) { say((data.error && data.error.message) || 'Could not save it.'); return; }
           show(data);
           if (typeof window.fllmRuntimeChanged === 'function') window.fllmRuntimeChanged(data);
-          say('Saved.');
+          say(tr("Saved."));
         } catch (e) {
-          say('Could not save it: ' + ((e && e.message) || e));
+          say(tr("Could not save it: ") + ((e && e.message) || e));
         }
       }
 
@@ -142,4 +142,13 @@
       });
 
       load();
-    })();
+    }
+function rebuild_runtimeSettings() {
+    const _old_runtimeSettings = document.getElementById('spane-runtime'); if (_old_runtimeSettings) _old_runtimeSettings.remove();
+    const _btn_runtimeSettings = document.querySelector('.settings-nav-btn[data-spane="runtime"]'); if (_btn_runtimeSettings) _btn_runtimeSettings.remove();
+  build_runtimeSettings();
+}
+window.__fllmRebuildQueue = window.__fllmRebuildQueue || [];
+window.__fllmRebuildQueue.push(rebuild_runtimeSettings);
+build_runtimeSettings();
+

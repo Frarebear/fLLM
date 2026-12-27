@@ -305,7 +305,7 @@ impl DesktopPane {
 
 fn item<'a>(t: Tokens, title: &'a str, desc: String, action: Element<'a, Message>) -> Element<'a, Message> {
     row![
-        column![text(title).size(13).color(t.fg).font(Font { weight: iced::font::Weight::Semibold, ..Font::default() }), text(desc).size(12).color(t.muted)].spacing(2).width(Length::Fill),
+        column![text(crate::i18n::tr(title, &[])).size(13).color(t.fg).font(Font { weight: iced::font::Weight::Semibold, ..Font::default() }), text(crate::i18n::tr(&desc, &[])).size(12).color(t.muted)].spacing(2).width(Length::Fill),
         action,
     ]
     .spacing(14)
@@ -317,9 +317,9 @@ pub fn view<'a>(t: Tokens, pane: &'a DesktopPane, log_folder: String) -> Element
     let tray_box = checkbox(pane.s.keep_in_tray).on_toggle(|on| Message::Dk(DkMsg::Tray(on)));
     let field = button(
         text(if pane.recording {
-            "Press the keys …".to_string()
+            crate::i18n::tr("Press the keys …", &[])
         } else if pane.s.quick_entry.is_empty() {
-            "Off".to_string()
+            crate::i18n::tr("Off", &[])
         } else {
             pane.s.quick_entry.clone()
         })
@@ -382,7 +382,7 @@ pub fn view<'a>(t: Tokens, pane: &'a DesktopPane, log_folder: String) -> Element
         item(t, VARIANT_TITLE, VARIANT_TEXT.into(), variants),
         item(t, LOG_TITLE, log_folder, button(text(crate::i18n::tr("Open log folder", &[])).size(12)).on_press(Message::Dk(DkMsg::Logs)).padding([4, 10]).style(theme::secondary_button(t)).into()),
         item(t, UPDATE_TITLE, crate::updates::update_line(&pane.update, env!("CARGO_PKG_VERSION"), tag, pane.pending.as_ref()), update_actions),
-        item(t, BUILD_TITLE, format!("{} Updates fetch the bundle of this build.", pane.variant().label()), Space::new().into()),
+        item(t, BUILD_TITLE, crate::i18n::tr("{0} Updates fetch the bundle of this build.", &[pane.variant().label().to_string()]), Space::new().into()),
         item(t, UPDATE_AUTO_TITLE, UPDATE_AUTO_TEXT.into(), checkbox(pane.s.check_updates).on_toggle(|on| Message::Dk(DkMsg::UpdateAuto(on))).into()),
         item(t, SERVER_TITLE, SERVER_TEXT.into(), button(text(crate::i18n::tr("Restart server", &[])).size(12)).on_press(Message::RestartServer).padding([4, 10]).style(theme::secondary_button(t)).into()),
     ]

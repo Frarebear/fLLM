@@ -13,7 +13,10 @@ use iced::{Alignment, Element, Length, Padding};
 
 /// Two or three choices side by side; the selected one is filled.
 pub fn segmented<'a>(t: Tokens, options: Vec<(&'a str, bool, Message)>) -> Element<'a, Message> {
-    segmented_owned(t, options.into_iter().map(|(label, selected, message)| (label.to_string(), selected, message)).collect())
+    // Labels are interface text (point 4): through the lookup here, so every call site is
+    // covered at once. A label that is data (a value like "q8_0") is not a key and tr returns
+    // it unchanged. [`segmented_owned`] keeps caller-built labels untouched.
+    segmented_owned(t, options.into_iter().map(|(label, selected, message)| (crate::i18n::tr(label, &[]), selected, message)).collect())
 }
 
 /// [`segmented`] with labels built for this draw (the translated On/Off of the appearance card).
@@ -254,7 +257,9 @@ fn mem_input<'a>(t: Tokens, placeholder: &'a str, value: &'a str, on_input: fn(S
 
 /// A setting with a title and a sentence of help on the left and its control on the right.
 pub fn setting<'a>(t: Tokens, title: &'a str, help: &'a str, control: Element<'a, Message>) -> Element<'a, Message> {
-    row![column![text(title).size(14), text(help).size(12).color(t.muted)].spacing(3).width(Length::Fill), container(control).width(280).align_x(iced::alignment::Horizontal::Right)]
+    // Title and help are interface text (point 4): through the lookup. A title that is data
+    // (a file name) is not a catalogue key, so tr falls back to the title itself, unchanged.
+    row![column![text(crate::i18n::tr(title, &[])).size(14), text(crate::i18n::tr(help, &[])).size(12).color(t.muted)].spacing(3).width(Length::Fill), container(control).width(280).align_x(iced::alignment::Horizontal::Right)]
         .spacing(20)
         .align_y(Alignment::Center)
         .into()
@@ -470,7 +475,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
     // System memory: the line of the Studio under the title, the bar and the numbers beside it —
     // before the report arrives the row holds what `shell.html` writes into it
     let (memory_line, memory_free, memory_pct) = match view.report {
-        None => (String::from("Measuring ..."), String::from("—"), 35),
+        None => (crate::i18n::tr("Measuring ...", &[]), String::from("—"), 35),
         Some(_) => {
             let memory = crate::tour::system_memory(report);
             (memory.desc, memory.free_text, memory.pct)
@@ -693,7 +698,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
         "warn" => t.primary,
         _ => t.muted,
     };
-    npu_body = npu_body.push(text(npu.summary.clone()).size(13).color(summary_colour));
+    npu_body = npu_body.push(text(crate::i18n::tr(&npu.summary, &[])).size(13).color(summary_colour));
     if !npu.offload.is_empty() {
         npu_body = npu_body.push(text(npu.offload.clone()).size(13).color(t.fg_soft));
     }
@@ -752,7 +757,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
     }
     npu_body = npu_body.push(text(crate::i18n::tr("Explanation", &[])).size(12).font(bold()).color(t.muted));
     for paragraph in npu.explanation {
-        npu_body = npu_body.push(text(paragraph).size(12).color(t.muted));
+        npu_body = npu_body.push(text(crate::i18n::tr(paragraph, &[])).size(12).color(t.muted));
     }
     body = body.push(
         container(npu_body).width(Length::Fill).padding(14).style(theme::card(t, theme::R_LG, false)),
@@ -771,10 +776,10 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
         } else {
             t.muted
         };
-        amd_body = amd_body.push(text(amd.summary.clone()).size(13).color(amd_tone));
+        amd_body = amd_body.push(text(crate::i18n::tr(&amd.summary, &[])).size(13).color(amd_tone));
         if !amd.native_text.is_empty() {
             let colour = if amd.native_ready { t.ok } else { t.muted };
-            amd_body = amd_body.push(text(amd.native_text.clone()).size(13).color(colour));
+            amd_body = amd_body.push(text(crate::i18n::tr(&amd.native_text, &[])).size(13).color(colour));
         }
         for h in &amd.hardware {
             amd_body = amd_body.push(match &h.problem {
@@ -783,7 +788,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
             });
         }
         if let Some(install) = &amd.install {
-            amd_body = amd_body.push(text(install.text.clone()).size(13).color(t.fg_soft));
+            amd_body = amd_body.push(text(crate::i18n::tr(&install.text, &[])).size(13).color(t.fg_soft));
             amd_body = amd_body.push(
                 button(text(install.url.clone()).size(12).color(t.primary))
                     .on_press(Message::OpenUrl(install.url.clone()))
@@ -965,7 +970,7 @@ fn appearance_card<'a>(t: Tokens, look: LookView<'a>) -> Element<'a, Message> {
     for accent in theme::ACCENTS {
         let chosen = accent.value == look.accent;
         let colour = accent.thumb;
-        let label = accent.name;
+        let label = crate::i18n::tr(accent.name, &[]);
         let text_colour = theme::on_accent(colour);
         swatches = swatches.push(
             button(text(label).size(11).color(text_colour))
@@ -1037,9 +1042,9 @@ fn appearance_card<'a>(t: Tokens, look: LookView<'a>) -> Element<'a, Message> {
     .style(select_style(t));
     let font_note = crate::i18n::font_note(lang_now).unwrap_or_default();
     let lang_help = if font_note.is_empty() {
-        String::from("Language of the interface. The model still answers as it did; this only changes what the app shows.")
+        crate::i18n::tr("Language of the interface. The model still answers as it did; this only changes what the app shows.", &[])
     } else {
-        format!("Language of the interface. The model still answers as it did; this only changes what the app shows. {font_note}")
+        format!("{} {font_note}", crate::i18n::tr("Language of the interface. The model still answers as it did; this only changes what the app shows.", &[]))
     };
     body = body.push(setting_owned(t, crate::i18n::tr("Language", &[]), lang_help, lang_control.into()));
 
@@ -1393,7 +1398,7 @@ pub fn page<'a>(
         answers = answers.push(text(crate::i18n::tr("An empty text leaves the automatic prompt as it is.", &[])).size(12).color(t.muted));
     }
     answers = answers.push(rule(t));
-    let limit = text_input("automatic", max_tokens_text)
+    let limit = text_input(Box::leak(crate::i18n::tr("automatic", &[]).into_boxed_str()), max_tokens_text)
         .on_input(Message::MaxTokensText)
         .on_submit(Message::SavePrefs)
         .size(14)
@@ -1534,7 +1539,7 @@ pub fn page<'a>(
     }
     pers = pers.push(
         row![
-            mem_input(t, "Add something to remember", personal.new_text, Message::MemNewInput, Message::MemAddNow),
+            mem_input(t, Box::leak(crate::i18n::tr("Add something to remember", &[]).into_boxed_str()), personal.new_text, Message::MemNewInput, Message::MemAddNow),
             button(text(crate::i18n::tr("Add", &[])).size(13)).on_press(Message::MemAddNow).padding([5, 12]).style(theme::secondary_button(t)),
         ]
         .spacing(6)
@@ -1596,7 +1601,7 @@ pub fn page<'a>(
                                 selection: t.primary_soft,
                             }),
                         text_editor(held)
-                            .placeholder("Prompt")
+                            .placeholder(&*Box::leak(crate::i18n::tr("Prompt", &[]).into_boxed_str()))
                             .on_action(move |a| Message::PromptText(text_of.clone(), a))
                             .size(13)
                             .padding([6, 8])

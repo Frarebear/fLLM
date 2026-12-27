@@ -205,7 +205,7 @@ test('no multiword entry equals English unless allow-listed with a reason (point
     'mxfp4 (MXFP4)', 'nvfp4 (NVFP4)', 'f16 (unquantized GGUF)', 'q2_k (ultra-small)', 'q3_k (compact)',
     'q4_0 (quarter of the size)', 'q4_k_m (balanced, recommended)', 'q5_k_m (higher quality)',
     'q8_0 (half the size)', 'q8_0 (near lossless)', 'name (lowercase, dashes)',
-    'text_encoder (optional: Qwen3-4B / clip_l path or owner/repo:file)',
+    'text_encoder (optional: Qwen3-4B / clip_l path or owner/repo:file)', 'fllm-rs serve --encoder &lt;model&gt;', 'fllm-rs serve --encoder <model>', 'vercel env pull', // shell commands shown as examples, identical by definition
     'text_encoder_2 (optional: T5-XXL fp16 / fp8 / GGUF for FLUX)',
     'vae (optional: ae.safetensors path or owner/repo:file)',
     'webhook:https://... | ntfy:https://ntfy.host/topic | telegram:CHAT_ID',
@@ -218,8 +218,12 @@ test('no multiword entry equals English unless allow-listed with a reason (point
     'daily at 08:30', 'every 30 minutes', 'weekdays at 09:00', 'weekly on mon at 09:00',
     'C:\\Models\\model.gguf, a model folder, or owner/name', 'Blind A/B',
     'Prompt {0}', '{0} tok', 'Frames (4k+1: 5, 9, 17, 33, 49, 81, 121)',
+    // size/preset labels and component file names: numbers and wire names, same in every language
+    'HD 1024×1024', 'HD 1280×704 · 33f', 'Standard 832×480 · 17f', 'text_encoder (Qwen3-4B / clip_l)', 'vae (ae.safetensors)', 'Portrait 512×768', // "Portrait" is the same word in French
     // "tokens" and "bytes" are the same unit words in Spanish and Portuguese
     '{0} tokens · {1} bytes',
+    // shell program names and a command template: identical by definition
+    'bash / zsh', 'cmd', 'fllm-rs connect TOOL',
   ]);
   const decode = (s) => s.replace(/&amp;/g, '&').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
   for (const lang of LANGS.filter((l) => l !== 'en')) {

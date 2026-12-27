@@ -214,7 +214,7 @@ pub fn section<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
 /// The card with a red ring and a red title (`border:1px solid var(--destructive)` of the two
 /// cards that can do damage).
 fn danger_card<'a>(t: Tokens, title: &'a str, body: Element<'a, Message>) -> Element<'a, Message> {
-    container(column![text(title).size(13).font(bold()).color(t.danger), body].spacing(12))
+    container(column![text(crate::i18n::tr(title, &[])).size(13).font(bold()).color(t.danger), body].spacing(12))
         .padding(16)
         .width(Length::Fill)
         .style(move |_| iced::widget::container::Style {
@@ -235,7 +235,7 @@ fn modes<'a>(t: Tokens, d: &Status, loaded: bool) -> Element<'a, Message> {
     for label in ["off", "workspace", "strict"] {
         let selected = d.sandbox == label;
         r = r.push(
-            button(text(label).size(13).width(Length::Fill).align_x(Alignment::Center))
+            button(text(crate::i18n::tr(label, &[])).size(13).width(Length::Fill).align_x(Alignment::Center))
                 .on_press_maybe((!dead).then_some(Message::RuntimeSandbox(label)))
                 .width((label.chars().count() as f32 * 7.6 + 28.0).max(80.0))
                 .padding([5, 10])
@@ -271,7 +271,7 @@ fn switch<'a>(t: Tokens, on: bool, enabled: bool, when_on: Message, when_off: Me
     let mut r = row![].spacing(2);
     for (label, selected, message) in [("On", on, when_on), ("Off", !on, when_off)] {
         r = r.push(
-            button(text(label).size(13).width(Length::Fill).align_x(Alignment::Center))
+            button(text(crate::i18n::tr(label, &[])).size(13).width(Length::Fill).align_x(Alignment::Center))
                 .on_press_maybe(enabled.then_some(message))
                 .width(70.0)
                 .padding([5, 10])
@@ -345,7 +345,7 @@ fn sandbox_card<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
         String::new()
     };
     let body = column![
-        text(SANDBOX_HELP).size(13).color(t.fg_soft),
+        text(crate::i18n::tr(SANDBOX_HELP, &[])).size(13).color(t.fg_soft),
         modes(t, &d, v.status.is_some()),
         text(state).size(11).font(Font::MONOSPACE).color(t.muted),
         text(details).size(11).font(Font::MONOSPACE).color(t.muted),
@@ -359,7 +359,7 @@ fn computer_card<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
     let can = !computer_disabled(&c);
     let state = if v.status.is_some() { computer_state(&c) } else { String::new() };
     let body = column![
-        text(COMPUTER_HELP).size(13).color(t.fg_soft),
+        text(crate::i18n::tr(COMPUTER_HELP, &[])).size(13).color(t.fg_soft),
         row![
             text(crate::i18n::tr("Let the agent see the screen and use mouse and keyboard", &[])).size(13).width(Length::Fill),
             switch(t, c.enabled, can, Message::RuntimeComputer(true), Message::RuntimeComputer(false)),
@@ -392,7 +392,7 @@ fn computer_card<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
 fn turbo_card<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
     let turbo = v.status.is_some_and(|d| d.turbo);
     let body = column![
-        text(TURBO_HELP).size(13).color(t.fg_soft),
+        text(crate::i18n::tr(TURBO_HELP, &[])).size(13).color(t.fg_soft),
         row![
             text(crate::i18n::tr("Enable turbo", &[])).size(13).width(Length::Fill),
             switch(t, turbo, v.status.is_some(), Message::RuntimeTurbo(true), Message::RuntimeTurbo(false)),
@@ -409,8 +409,8 @@ fn turbo_card<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
 pub fn confirm_window<'a>(t: Tokens, kind: Confirm) -> Element<'a, Message> {
     let window = container(
         column![
-            text(kind.title()).size(16).font(bold()),
-            text(kind.question()).size(13).color(t.fg_soft),
+            text(crate::i18n::tr(kind.title(), &[])).size(16).font(bold()),
+            text(crate::i18n::tr(kind.question(), &[])).size(13).color(t.fg_soft),
             row![
                 Space::new().width(Length::Fill),
                 button(text(crate::i18n::tr("Cancel", &[])).size(13))

@@ -71,7 +71,7 @@
         }
         const items = data.items || [];
         if (!items.length) {
-          grid.innerHTML = '<p class="app-item-desc">Generated images and videos appear here.</p>';
+          grid.innerHTML = '<p class="app-item-desc">' + tr("Generated images and videos appear here.") + '</p>';
           return;
         }
         grid.innerHTML = items.map((item) => {
@@ -137,12 +137,12 @@
       const steps = parseInt($('vidSteps')?.value, 10) || 20;
 
       btn.disabled = true;
-      btn.textContent = 'Generating…';
+      btn.textContent = tr("Generating…");
       if (cancelBtn) cancelBtn.style.display = '';
       if (progWrap) progWrap.style.display = '';
       if (progBar) progBar.style.width = '0%';
-      if (progTxt) progTxt.textContent = 'Starting…';
-      out.innerHTML = '<div class="app-item-desc">Running pure-Rust Wan video pipeline…</div>';
+      if (progTxt) progTxt.textContent = tr("Starting…");
+      out.innerHTML = '<div class="app-item-desc">' + tr("Running pure-Rust Wan video pipeline…") + '</div>';
 
       stopVideoPoll();
       createState.videoPollTimer = setInterval(async () => {
@@ -185,7 +185,7 @@
         const item = (data.data || [])[0] || {};
         const url = item.url || '';
         const isAvi = (item.container || '').includes('avi') || url.toLowerCase().endsWith('.avi');
-        const extLabel = isAvi ? 'Download AVI' : 'Download APNG';
+        const extLabel = isAvi ? tr("Download AVI") : tr("Download APNG");
         const dlLink = url ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(url)}" download="${escapeHtml(item.file || (isAvi ? 'video.avi' : 'video.png'))}">${extLabel}</a>` : '';
         const preview = url && !isAvi
           ? `<img src="${escapeHtml(url)}" alt="Generated video (APNG)" style="max-width:100%;border-radius:var(--r-md);border:1px solid var(--border);">`
@@ -247,8 +247,8 @@
         ? [{ path: loraPath, strength: Number.isNaN(loraStrengthRaw) ? 1.0 : loraStrengthRaw }]
         : undefined;
       btn.disabled = true;
-      btn.textContent = 'Generating...';
-      out.innerHTML = '<div class="app-item-desc">Running pure-Rust image pipeline...</div>';
+      btn.textContent = tr("Generating...");
+      out.innerHTML = '<div class="app-item-desc">' + tr("Running pure-Rust image pipeline...") + '</div>';
       try {
         const body = {
           prompt,
@@ -378,7 +378,7 @@
         const data = await res.json();
         const list = data.datasets || [];
         if (!list.length) { box.innerHTML = ''; return; }
-        box.innerHTML = `<div class="app-item-desc" style="margin-bottom:4px;">Saved datasets:</div>` +
+        box.innerHTML = `<div class="app-item-desc" style="margin-bottom:4px;">` + tr("Saved datasets:") + `</div>` +
           list.map((d) => `
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border:1px solid var(--border);border-radius:var(--r-sm);margin-bottom:4px;">
               <span class="mono" style="font-size:12px;">${escapeHtml(d.name)} (${d.examples} rows · ${formatBytes(d.bytes)})</span>
@@ -465,7 +465,7 @@
         if ($('vidStartImgMeta')) $('vidStartImgMeta').style.display = 'none';
       });
       $('vidCancelBtn')?.addEventListener('click', async () => {
-        if ($('vidProgressText')) $('vidProgressText').textContent = 'Cancelling…';
+        if ($('vidProgressText')) $('vidProgressText').textContent = tr("Cancelling…");
         await apiFetch('/api/studio/media/video/cancel', { method: 'POST' }).catch(() => {});
       });
       $('vidGenerateBtn')?.addEventListener('click', () => runCreateMedia('video'));

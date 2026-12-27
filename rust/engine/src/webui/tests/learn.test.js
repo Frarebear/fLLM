@@ -99,7 +99,7 @@ test('the Code page offers the toggle, the commands and the hook', () => {
   assert(code.includes('learn: code.learn'), 'the setting is saved with the other Code settings');
   assert(/if \(code\.learn && typeof window\.fllmLearnAfterRun === 'function'\)/.test(code), 'learning only runs when the toggle is on');
   const html = read('shell.html');
-  assert(html.includes('<option value="learn">'), 'the schedule offers the nightly consolidation');
+  assert(html.includes('<option value="learn" data-i18n='), 'the schedule offers the nightly consolidation');
 });
 
 test('the feed lists every automatic change with its reason and an undo button', () => {

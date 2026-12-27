@@ -398,7 +398,7 @@ fn input<'a>(
     value: &'a str,
     typed: fn(String) -> Message,
 ) -> Element<'a, Message> {
-    text_input(placeholder, value)
+    text_input(Box::leak(crate::i18n::tr(placeholder, &[]).into_boxed_str()), value)
         .on_input(typed)
         .size(13)
         .padding([6, 10])
@@ -462,7 +462,7 @@ fn engine_row<'a>(t: Tokens, e: &Engine, index: usize) -> Element<'a, Message> {
 pub fn section<'a>(t: Tokens, v: SearchView<'a>) -> Element<'a, Message> {
     // ---- Document search (`searchSettings` of `rag.js`) --------------------------------
     let mut doc = column![].spacing(10);
-    doc = doc.push(text(DOC_HELP).size(13).color(t.fg_soft));
+    doc = doc.push(text(crate::i18n::tr(DOC_HELP, &[])).size(13).color(t.fg_soft));
     doc = doc.push(
         row![
             input(t, "http://127.0.0.1:8100", v.embed_url, Message::EmbedUrl),
@@ -487,7 +487,7 @@ pub fn section<'a>(t: Tokens, v: SearchView<'a>) -> Element<'a, Message> {
 
     // ---- Web search engines (`searchengines.js`) ---------------------------------------
     let mut engines = column![].spacing(10);
-    engines = engines.push(text(ENGINES_HELP).size(13).color(t.fg_soft));
+    engines = engines.push(text(crate::i18n::tr(ENGINES_HELP, &[])).size(13).color(t.fg_soft));
     if v.engines.is_empty() {
         engines = engines.push(text(crate::i18n::tr("No engine yet.", &[])).size(13).color(t.fg_soft));
     } else {

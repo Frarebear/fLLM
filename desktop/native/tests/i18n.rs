@@ -165,7 +165,7 @@ fn every_key_is_used_and_every_used_key_exists() {
                 else if p.extension().map(|x| x == ext).unwrap_or(false) { sink.push(p); }
             }
         }
-    };
+    }
     let decode = |s: &str| s.replace("&amp;", "&").replace("&gt;", ">").replace("&lt;", "<").replace("&quot;", "\"").replace("&#39;", "'");
     let shell_raw = std::fs::read_to_string(root.join("rust/engine/src/webui/shell.html")).unwrap();
     // the removed coding surface is out of scope, exactly as in i18n-scan.js
@@ -232,11 +232,109 @@ fn every_key_is_used_and_every_used_key_exists() {
             rest = &rest[i + 8..];
         }
     }
+    // Keys fed as literals to helpers that tr() their label/title argument (card, small_button,
+    // segmented, danger_card, item, setting...): found from the code, mirroring i18n-scan.js.
+    {
+        let helper_keys: BTreeSet<String> = english().keys().cloned().collect();
+        let mut tr_helpers: BTreeSet<String> = BTreeSet::new();
+        for f in &files {
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            let rel = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().replace('\\', "/");
+            if rel.starts_with("desktop/native/src/code/") || rel.contains("/code/") || skip_web.contains(&name.as_str()) || skip_rs.contains(&name.as_str()) { continue; }
+            let src = std::fs::read_to_string(f).unwrap_or_default();
+            let mut rest = src.as_str();
+            while let Some(i) = rest.find("fn ") {
+                let tail = &rest[i + 3..];
+                let name_end = tail.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(0);
+                let fname = &tail[..name_end];
+                if let Some(pb) = tail[name_end..].find('(') {
+                    let after = &tail[name_end + pb + 1..];
+                    if let Some(pe) = after.find(')') {
+                        let params = &after[..pe];
+                        if let Some(body_start) = after[pe..].find('{') {
+                            let body = &after[pe + body_start..];
+                            let body_end = body.find("\n}").unwrap_or(body.len());
+                            let body = &body[..body_end];
+                            for param in params.split(',') {
+                                let pname = param.trim().split(|c: char| c == ':' || c.is_whitespace()).next().unwrap_or("").trim();
+                                if pname.is_empty() { continue; }
+                                let needle = format!("i18n::tr({pname}");
+                                let needle2 = format!("i18n::tr(&{pname}");
+                                if body.contains(&needle) || body.contains(&needle2) {
+                                    tr_helpers.insert(fname.to_string());
+                                }
+                            }
+                            rest = &after[pe + body_start + body_end..];
+                            continue;
+                        }
+                    }
+                }
+                rest = &rest[i + 3..];
+            }
+        }
+        for f in &files {
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            let rel = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().replace('\\', "/");
+            if rel.starts_with("desktop/native/src/code/") || rel.contains("/code/") || skip_web.contains(&name.as_str()) || skip_rs.contains(&name.as_str()) { continue; }
+            let src = std::fs::read_to_string(f).unwrap_or_default();
+            for h in &tr_helpers {
+                let pat = format!("{h}(");
+                let mut rest = src.as_str();
+                while let Some(i) = rest.find(&pat) {
+                    let tail = &rest[i + pat.len()..];
+                    if let Some(q) = tail.find('"') {
+                        // only literals inside this call's parentheses (before its close at depth 0 is approximated by first quote well inside)
+                        let lit = &tail[q + 1..];
+                        if let Some(e) = lit.find('"') {
+                            let k = lit[..e].replace("\\\"", "\"").replace("\\n", "\n");
+                            if helper_keys.contains(&k) { used.insert(k); }
+                        }
+                    }
+                    rest = &rest[i + pat.len()..];
+                }
+            }
+        }
+    }
+    // Bare catalogue literals anywhere in an in-scope file (ternary arms fed to tr(),
+    // label_key fields, const titles): catalogue-gated, mirroring i18n-scan.js.
+    {
+        let keys: BTreeSet<String> = english().keys().cloned().collect();
+        for f in &files {
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            let rel = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().replace('\\', "/");
+            if rel.starts_with("desktop/native/src/code/") || rel.contains("/code/") || skip_web.contains(&name.as_str()) || skip_rs.contains(&name.as_str()) { continue; }
+            let src = std::fs::read_to_string(f).unwrap_or_default();
+            let mut rest = src.as_str();
+            while let Some(i) = rest.find('"') {
+                let tail = &rest[i + 1..];
+                let mut key = String::new();
+                let mut chars = tail.chars();
+                let mut closed = false;
+                while let Some(c) = chars.next() {
+                    if c == '\\' {
+                        match chars.next() {
+                            Some('n') => key.push('\n'),
+                            Some('"') => key.push('"'),
+                            Some(other) => { key.push(other); }
+                            None => {}
+                        }
+                    } else if c == '"' {
+                        closed = true;
+                        break;
+                    } else {
+                        key.push(c);
+                    }
+                }
+                if closed && keys.contains(&key) { used.insert(key); }
+                rest = if let Some(j) = tail.find('"') { &tail[j + 1..] } else { "" };
+            }
+        }
+    }
     used.insert("catalogue.help".to_string());
     // code-ish literals and sentence fragments that only continue a template (leading space/dot)
     // are not catalogue keys; the JS scan applies the same CODEISH list.
     used.retain(|k| {
-        let codeish = ["${NAME}", ".gguf", ".jsonl", ".safetensors", "/metrics", ".fllm/memory.md", "0 selected", "0/8 busy", "A", "CPU", "Down", "Enter", "Esc", "F32"];
+        let codeish = ["${NAME}", ".gguf", ".jsonl", ".safetensors", "/metrics", ".fllm/memory.md", "0 selected", "0/8 busy", "A", "CPU", "Down", "Enter", "F32"];
         !codeish.contains(&k.as_str())
     });
     let have: BTreeSet<&String> = english().keys().collect();

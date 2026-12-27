@@ -528,30 +528,26 @@ pub fn body(
             Some(Ok(text)) => Body::Computer {
                 text: text.to_string(),
                 hint: if usable > 0 {
-                    String::from(
-                        "This is the memory a model can use. Bigger models are smarter but need more memory and are slower; the Models page tells you which ones fit.",
-                    )
+crate::i18n::tr("This is the memory a model can use. Bigger models are smarter but need more memory and are slower; the Models page tells you which ones fit.", &[])
                 } else {
-                    String::from("The Models page tells you which models fit.")
+                    crate::i18n::tr("The Models page tells you which models fit.", &[])
                 },
             },
             Some(Err(e)) => Body::Computer {
                 text: format!("The hardware could not be read: {e}"),
-                hint: String::from("You can still pick a model on the Models page."),
+                hint: crate::i18n::tr("You can still pick a model on the Models page.", &[]),
             },
             None => Body::Computer {
-                text: String::from("Looking at your computer ..."),
+                text: crate::i18n::tr("Looking at your computer ...", &[]),
                 hint: String::new(),
             },
         },
         2 => Body::Model {
             loaded: loaded.map(str::to_string),
             hint: if loaded.is_some() {
-                String::from(". You can start chatting, or look for another one.")
+crate::i18n::tr(". You can start chatting, or look for another one.", &[])
             } else {
-                String::from(
-                    "You need a model before the first answer. The Models page suggests ones that run well on this computer and downloads them with one click.",
-                )
+crate::i18n::tr("You need a model before the first answer. The Models page suggests ones that run well on this computer and downloads them with one click.", &[])
             },
             suggested: suggested.to_vec(),
             open_models: true,
@@ -559,24 +555,15 @@ pub fn body(
         _ => Body::Tips(vec![
             Tip {
                 lead: "Shortcuts.",
-                rest: format!(
-                    "Press {} or ? to see all keys and change them. {} searches, {} starts a new chat.",
-                    shortcut_label("shortcuts"),
-                    shortcut_label("search"),
-                    shortcut_label("newChat")
-                ),
+                rest: crate::i18n::tr("Press {0} or ? to see all keys and change them. {1} searches, {2} starts a new chat.", &[shortcut_label("shortcuts"), shortcut_label("search"), shortcut_label("newChat")]),
             },
             Tip {
                 lead: "Code mode.",
-                rest: String::from(
-                    "Switch to Code in the sidebar: an agent that reads and edits the files of a folder you choose and runs commands, asking you first.",
-                ),
+                rest: crate::i18n::tr("Switch to Code in the sidebar: an agent that reads and edits the files of a folder you choose and runs commands, asking you first.", &[]),
             },
             Tip {
                 lead: "Documents.",
-                rest: String::from(
-                    "Attach a PDF, Word, Excel or text file with the plus button, or drop it into the chat, and ask about it.",
-                ),
+                rest: crate::i18n::tr("Attach a PDF, Word, Excel or text file with the plus button, or drop it into the chat, and ask about it.", &[]),
             },
         ]),
     }

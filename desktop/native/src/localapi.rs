@@ -117,7 +117,7 @@ pub const LOGS_HELP: &str = "The latest messages of the server. Useful when some
 /// and it wraps the lines the way `white-space: pre-wrap` does.
 pub fn logs_card<'a>(t: Tokens, body: &'a str) -> Element<'a, Message> {
     let mut b = column![].spacing(10);
-    b = b.push(text(LOGS_HELP).size(13).color(t.fg_soft));
+    b = b.push(text(crate::i18n::tr(LOGS_HELP, &[])).size(13).color(t.fg_soft));
     b = b.push(
         row![
             button(text(crate::i18n::tr("Refresh", &[])).size(12))
@@ -486,7 +486,7 @@ pub struct ServerView<'a> {
 pub fn server_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
     let url = format!("{}/v1", v.base);
     let mut body = column![].spacing(14);
-    let mut head = column![text(SERVER_HELP).size(13).color(t.fg_soft)].spacing(8);
+    let mut head = column![text(crate::i18n::tr(SERVER_HELP, &[])).size(13).color(t.fg_soft)].spacing(8);
     if v.running {
         head = head.push(
             row![
@@ -551,7 +551,7 @@ pub fn server_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
     .spacing(6);
     body = body.push(
         row![
-            column![text(crate::i18n::tr("Request limits", &[])).size(14), text(RATE_HELP).size(12).color(t.muted)]
+            column![text(crate::i18n::tr("Request limits", &[])).size(14), text(crate::i18n::tr(RATE_HELP, &[])).size(12).color(t.muted)]
                 .spacing(3)
                 .width(Length::Fill),
             container(control).width(320).align_x(iced::alignment::Horizontal::Right),
@@ -564,7 +564,7 @@ pub fn server_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
 
 /// One of the two boxes of the limits (`inpGlobalRpm` and `inpGlobalTpm`).
 fn number_box<'a>(t: Tokens, value: &'a str, typed: fn(String) -> Message, hint: &'a str) -> Element<'a, Message> {
-    text_input(hint, value)
+    text_input(Box::leak(crate::i18n::tr(hint, &[]).into_boxed_str()), value)
         .on_input(typed)
         .on_submit(Message::RateApply)
         .size(13)
@@ -599,11 +599,11 @@ pub const KEYS_HELP: &str = "fLLM makes the key for you; you never type one. Mak
 /// made (shown once) and the table of the keys the server knows (`refreshApiKeys` of `panels.js`).
 pub fn keys_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
     let mut body = column![].spacing(12);
-    body = body.push(text(KEYS_HELP).size(13).color(t.fg_soft));
+    body = body.push(text(crate::i18n::tr(KEYS_HELP, &[])).size(13).color(t.fg_soft));
 
     // the row above the table: name, the two limits, admin rights, and the button
     let form = row![
-        text_input("Name, for example Cursor or Claude Code", v.label)
+        text_input(Box::leak(crate::i18n::tr("Name, for example Cursor or Claude Code", &[]).into_boxed_str()), v.label)
             .on_input(Message::KeyLabel)
             .size(13)
             .padding([6, 10])
@@ -691,7 +691,7 @@ const KEY_COLS: [(&str, f32); 8] = [
 fn key_table<'a>(t: Tokens, keys: &'a [Key]) -> Element<'a, Message> {
     let mut table = column![].spacing(6);
     let head = KEY_COLS.iter().fold(row![].spacing(6), |r, (label, w)| {
-        r.push(text(*label).size(12).font(bold()).color(t.muted).width(Length::Fixed(*w)))
+        r.push(text(crate::i18n::tr(label, &[])).size(12).font(bold()).color(t.muted).width(Length::Fixed(*w)))
     });
     table = table.push(head);
     for k in keys {

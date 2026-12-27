@@ -413,7 +413,7 @@
     });
 
     // ---- Settings > Search: the embeddings server for the document search --------
-    (function searchSettings() {
+    function build_searchSettings() {
       const nav = document.getElementById('settingsMenuNav');
       const content = document.querySelector('.settings-content-scroll');
       if (!nav || !content) return;
@@ -421,19 +421,19 @@
       const button = document.createElement('button');
       button.className = 'settings-nav-btn';
       button.dataset.spane = 'search';
-      button.innerHTML = '<svg viewBox="0 0 24 24" class="icon"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><span>Search</span>';
+      button.innerHTML = '<svg viewBox="0 0 24 24" class="icon"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><span>' + tr("Search") + '</span>';
       nav.appendChild(button);
 
       const pane = document.createElement('div');
       pane.className = 'settings-pane';
       pane.id = 'spane-search';
       pane.innerHTML =
-        '<div class="app-card"><div class="app-card-title">Document search</div>' +
-        '<div class="app-item-desc" style="margin-bottom:10px;">Documents are cut into passages and ranked by keyword (BM25) in this browser. With an embeddings server the ranking becomes hybrid: half keyword, half meaning, so a passage is found even when the question uses another word for the same thing. Nothing to install: run <span class="mono">fllm-rs serve --encoder &lt;model&gt;</span> or point it at any OpenAI-compatible <span class="mono">/v1/embeddings</span>. Leave the field empty to keep keyword-only search.</div>' +
+        '<div class="app-card"><div class="app-card-title">' + tr("Document search") + '</div>' +
+        '<div class="app-item-desc" style="margin-bottom:10px;">' + tr("Documents are cut into passages and ranked by keyword (BM25) in this browser. With an embeddings server the ranking becomes hybrid: half keyword, half meaning, so a passage is found even when the question uses another word for the same thing. Nothing to install: run") + ' <span class="mono">' + tr("fllm-rs serve --encoder &lt;model&gt;") + '</span>' + tr(" or point it at any OpenAI-compatible") + ' <span class="mono">' + tr("/v1/embeddings") + '</span>' + tr(". Leave the field empty to keep keyword-only search.") + '</div>' +
         '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">' +
         '  <input class="ui-input mono" id="embedUrl" placeholder="http://127.0.0.1:8100" style="flex:1;min-width:260px;" autocomplete="off">' +
-        '  <button class="btn btn-sm" id="btnEmbedSave">Save</button>' +
-        '  <button class="btn btn-sm btn-ghost" id="btnEmbedTest">Test</button>' +
+        '  <button class="btn btn-sm" id="btnEmbedSave">' + tr("Save") + '</button>' +
+        '  <button class="btn btn-sm btn-ghost" id="btnEmbedTest">' + tr("Test") + '</button>' +
         '</div>' +
         '<div class="app-item-desc mono" id="embedStatus" style="margin-top:8px;font-size:11px;white-space:pre-wrap;"></div>' +
         '</div>';
@@ -448,9 +448,9 @@
           const res = await apiFetch('/api/studio/embeddings');
           const data = await res.json();
           input.value = data.url || '';
-          say(data.configured ? 'Hybrid search is on.' : 'Keyword search only.');
+          say(data.configured ? tr("Hybrid search is on.") : tr("Keyword search only."));
         } catch (e) {
-          say('Could not read the setting: ' + ((e && e.message) || e));
+          say(tr("Could not read the setting: ") + ((e && e.message) || e));
         }
       }
 
@@ -464,12 +464,12 @@
           for (const entry of ragIndexCache.values()) { entry.index.vecs = null; entry.index.vecsFailed = null; }
           say(data.configured ? 'Saved. The next question searches hybrid.' : 'Saved. Keyword search only.');
         } catch (e) {
-          say('Could not save it: ' + ((e && e.message) || e));
+          say(tr("Could not save it: ") + ((e && e.message) || e));
         }
       });
 
       pane.querySelector('#btnEmbedTest').addEventListener('click', async () => {
-        say('Asking the server ...');
+        say(tr("Asking the server ..."));
         try {
           const res = await apiFetch('/api/studio/embed', { method: 'POST', body: { input: ['the quick brown fox', 'a fast brown fox'] } });
           const data = await res.json().catch(() => ({}));
@@ -478,9 +478,18 @@
           const close = vectors.length === 2 ? ragCosine(vectors[0], vectors[1]) : 0;
           say(`${vectors.length} vector(s), ${data.dims || 0} numbers each${data.model ? ', model ' + data.model : ''}. Similarity of two similar sentences: ${close.toFixed(3)}.`);
         } catch (e) {
-          say('The server did not answer: ' + ((e && e.message) || e));
+          say(tr("The server did not answer: ") + ((e && e.message) || e));
         }
       });
 
       load();
-    })();
+    }
+function rebuild_searchSettings() {
+  const _old = document.getElementById('spane-search'); if (_old) _old.remove();
+  const _btn = document.querySelector('.settings-nav-btn[data-spane="search"]'); if (_btn) _btn.remove();
+  build_searchSettings();
+}
+window.__fllmRebuildQueue = window.__fllmRebuildQueue || [];
+window.__fllmRebuildQueue.push(rebuild_searchSettings);
+build_searchSettings();
+
