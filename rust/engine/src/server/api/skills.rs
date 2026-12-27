@@ -178,19 +178,6 @@ pub(in crate::server) async fn list(Query(query): Query<HashMap<String, String>>
             skills.push(skill);
         }
     }
-    // skills of plugins come last and cannot shadow your own
-    for (plugin, base) in super::plugins::skill_bases() {
-        let scope = format!("plugin:{plugin}");
-        for mut skill in list_in(&base) {
-            let name = skill["name"].as_str().unwrap_or("");
-            if skills.iter().any(|s| s["name"].as_str() == Some(name)) {
-                continue;
-            }
-            skill["scope"] = json!(scope);
-            skill["read_only"] = json!(true);
-            skills.push(skill);
-        }
-    }
     Json(json!({"skills": skills, "user_folder": user_base().display().to_string()})).into_response()
 }
 
@@ -198,12 +185,10 @@ pub(in crate::server) async fn list(Query(query): Query<HashMap<String, String>>
 pub(in crate::server) async fn read(Query(query): Query<HashMap<String, String>>) -> Response {
     let scope = query.get("scope").map_or("user", String::as_str);
     let name = query.get("name").map_or("", String::as_str);
-    let found = match scope.strip_prefix("plugin:") {
-        Some(plugin) => super::plugins::folder(plugin)
-            .map(|path| path.join("skills"))
-            .ok_or_else(|| format!("there is no plugin '{plugin}'"))
-            .and_then(|base| read_in(&base, name)),
-        None => base_for(scope, query.get("workspace").map(String::as_str)).and_then(|base| read_in(&base, name)),
+    let found = if scope.starts_with("plugin:") {
+        Err("plugins were removed with the coding agent".into())
+    } else {
+        base_for(scope, query.get("workspace").map(String::as_str)).and_then(|base| read_in(&base, name))
     };
     match found {
         Ok(content) => Json(json!({"name": name, "scope": scope, "content": content})).into_response(),

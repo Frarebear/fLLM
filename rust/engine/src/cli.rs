@@ -82,39 +82,24 @@ pub fn dispatch(args: &[String]) -> Result<bool, String> {
             chat(&args[1..])?;
             Ok(true)
         }
-        "gateway" => {
-            let code = crate::gateway::run(&args[1..])?;
-            if code != 0 {
-                std::process::exit(code);
-            }
-            Ok(true)
-        }
         "agent" => {
-            let code = crate::agent_cli::run(&args[1..])?;
-            if code != 0 {
-                std::process::exit(code);
-            }
-            Ok(true)
+            eprintln!("fllm-rs agent was removed with the coding agent. For programming with an agent use PrimeCortex or another agent (Claude Code, OpenCode) with this server (http://127.0.0.1:8000/v1).");
+            std::process::exit(1);
+        }
+        "gateway" => {
+            eprintln!("fllm-rs gateway was removed with the coding agent: it ran tasks with the agent's tools, not as a plain chat. For programming with an agent use PrimeCortex or another agent (Claude Code, OpenCode) with this server (http://127.0.0.1:8000/v1).");
+            std::process::exit(1);
         }
         "learn" => {
             eprintln!("fllm-rs learn was removed with learning from sessions. Your files stay where they are: skills are ordinary skill folders now (fllm-rs skills list), memory stays in agent-memory.md and .fllm/memory.md, and the profile file is no longer read. Nothing is learned from a run any more.");
             std::process::exit(1);
         }
-        "skills" | "import" | "doctor" | "update" | "insights" | "usage" | "sessions" | "mcp-server" | "acp" | "spec" | "review" | "plugins" => {
-            let rest = &args[1..];
-            let code = match command {
-                "skills" => crate::skills_cli::run(rest)?,
-                "import" => crate::agent_import::run(rest)?,
-                "doctor" => crate::agent_ops::doctor(rest)?,
-                "update" => crate::agent_ops::update(rest)?,
-                "insights" | "usage" => crate::agent_ops::insights(rest)?,
-                "sessions" => crate::agent_ops::sessions(rest)?,
-                "acp" => crate::acp::run(rest)?,
-                "spec" => crate::spec::run(rest)?,
-                "review" => crate::review_cli::run(rest)?,
-                "plugins" => crate::plugins_cli::run(rest)?,
-                _ => crate::mcp_server::run(rest)?,
-            };
+        "import" | "doctor" | "update" | "insights" | "usage" | "sessions" | "mcp-server" | "acp" | "spec" | "review" | "plugins" | "watch" => {
+            eprintln!("fllm-rs {command} was removed with the coding agent. For programming with an agent use PrimeCortex or another agent (Claude Code, OpenCode) with this server (http://127.0.0.1:8000/v1).");
+            std::process::exit(1);
+        }
+        "skills" => {
+            let code = crate::skills_cli::run(&args[1..])?;
             if code != 0 {
                 std::process::exit(code);
             }
@@ -211,19 +196,19 @@ A repository or directory without GGUF files but with a checkpoint (safetensors,
 TYPE: q4_0, q4_1, q5_0, q5_1, q8_0, q4_k_s, q4_k_m, q5_k_s, q5_k_m, q6_k. Float tensors are re-encoded; norms, routers and already quantized tensors are kept.",
         "inspect" => "usage: fllm-rs inspect PATH [--revision REV] [--local-files-only]\nPATH may be a GGUF file or a supported dense checkpoint directory.",
         "formats" => "usage: fllm-rs formats\nLists registered GGML storage types and the Rust decoder class; registration does not promise inference support.",
-        "gateway" => crate::gateway::HELP,
-        "agent" => crate::agent_cli::HELP,
+        "gateway" => "fllm-rs gateway was removed with the coding agent. Use PrimeCortex or another agent with this server (http://127.0.0.1:8000/v1).",
+        "agent" => "fllm-rs agent was removed with the coding agent. Use PrimeCortex or another agent with this server (http://127.0.0.1:8000/v1).",
         "skills" => crate::skills_cli::HELP,
         "learn" => "fllm-rs learn was removed with learning from sessions. Skills stay ordinary folders (fllm-rs skills list); memory stays in agent-memory.md and .fllm/memory.md.",
-        "import" => crate::agent_import::HELP,
-        "doctor" => crate::agent_ops::DOCTOR_HELP,
-        "insights" | "usage" => crate::agent_ops::INSIGHTS_HELP,
-        "sessions" => crate::agent_ops::SESSIONS_HELP,
-        "mcp-server" => crate::mcp_server::HELP,
-        "acp" => crate::acp::HELP,
-        "spec" => crate::spec::HELP,
-        "review" => crate::review_cli::HELP,
-        "plugins" => crate::plugins_cli::HELP,
+        "import" => "fllm-rs import was removed with the coding agent.",
+        "doctor" => "fllm-rs doctor was removed with the coding agent.",
+        "insights" | "usage" => "fllm-rs insights was removed with the coding agent.",
+        "sessions" => "fllm-rs sessions was removed with the coding agent.",
+        "mcp-server" => "fllm-rs mcp-server was removed with the coding agent (it served the agent tools). The server's MCP routes stay.",
+        "acp" => "fllm-rs acp was removed with the coding agent.",
+        "spec" => "fllm-rs spec was removed with the coding agent.",
+        "review" => "fllm-rs review was removed with the coding agent.",
+        "plugins" => "fllm-rs plugins was removed with the coding agent.",
         "connect" => crate::connect_cli::HELP,
         "plan" => crate::plan::HELP,
         "launch" => crate::launch::HELP,

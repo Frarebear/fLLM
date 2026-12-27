@@ -189,7 +189,7 @@ pub fn import_skills(from: &Path, dest_root: &Path, dry_run: bool, force: bool) 
         }
         let fallback = dir.file_name().and_then(|n| n.to_str()).unwrap_or("skill");
         let (name, file) = rewrite(&text, fallback, false);
-        if !crate::agent_cli::valid_session_name(&name) {
+        if !valid_name(&name) {
             lines.push(format!("skipped {}: '{name}' is not a usable name", dir.display()));
             continue;
         }
@@ -233,8 +233,21 @@ fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }
 
+
+/// Whether a name is a usable folder name for a skill or a session (a letter or digit, then
+/// letters, digits, `-` or `_`, at most 64 characters).
+fn valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) && name.len() <= 64 && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// Where proposed skills wait for your approval (`<studio>/skills-proposed`).
+fn proposals_dir(studio: &Path) -> PathBuf {
+    studio.join("skills-proposed")
+}
+
 pub fn run(args: &[String]) -> Result<i32, String> {
-    let studio = crate::agent_cli::studio_folder();
+    let studio = crate::hub::studio_data_file("");
     let folder = flag(args, "--folder").map(PathBuf::from);
     let root = skills_root(&studio, folder.as_deref());
     let dry = args.iter().any(|a| a == "--dry-run");
@@ -255,7 +268,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             Ok(0)
         }
         Some("proposed") => {
-            let dir = crate::agent_extras::proposals_dir(&studio);
+            let dir = proposals_dir(&studio);
             let found = find_skills(&dir);
             if found.is_empty() {
                 println!("no proposed skills ({} is empty)", dir.display());
@@ -267,8 +280,8 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             Ok(0)
         }
         Some(verb @ ("approve" | "reject")) => {
-            let name = args.get(1).filter(|n| crate::agent_cli::valid_session_name(n)).ok_or("give the name of a proposed skill")?;
-            let from = crate::agent_extras::proposals_dir(&studio).join(name);
+            let name = args.get(1).filter(|n| valid_name(n)).ok_or("give the name of a proposed skill")?;
+            let from = proposals_dir(&studio).join(name);
             if !from.join("SKILL.md").is_file() {
                 return Err(format!("no proposed skill '{name}'"));
             }

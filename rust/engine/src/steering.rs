@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn load_orders_user_then_workspace_and_workspace_wins() {
-        let base = std::env::temp_dir().join(format!("fllm-steer-{}-{}", std::process::id(), crate::agent_extras::fresh_session_name(1)));
+        let base = std::env::temp_dir().join(format!("fllm-steer-{}-run", std::process::id()));
         let user = base.join("user");
         let ws = base.join("ws");
         std::fs::create_dir_all(&user).unwrap();

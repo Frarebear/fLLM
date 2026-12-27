@@ -134,13 +134,13 @@ fn now_ms() -> u64 {
 }
 
 fn media_dir() -> PathBuf {
-    let dir = crate::agent_cli::studio_folder().join("media");
+    let dir = crate::hub::studio_data_file("").join("media");
     let _ = fs::create_dir_all(&dir);
     dir
 }
 
 fn datasets_dir() -> PathBuf {
-    let dir = crate::agent_cli::studio_folder().join("datasets");
+    let dir = crate::hub::studio_data_file("").join("datasets");
     let _ = fs::create_dir_all(&dir);
     dir
 }

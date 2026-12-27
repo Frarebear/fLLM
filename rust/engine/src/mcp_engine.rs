@@ -15,7 +15,7 @@
 //! named by its reference (a Hub reference, a catalog alias, or a `.gguf` name), never by a
 //! folder to write into.
 
-use crate::agent_cli::HttpBackend;
+use crate::server_client::HttpBackend;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Write as _;

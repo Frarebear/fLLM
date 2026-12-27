@@ -344,14 +344,9 @@ pub(crate) fn status_json() -> Value {
         "not_enforced": description.not_enforced,
         "verification": description.verification,
         "default_mode": DEFAULT_MODE,
-        "terminal": super::agent_terminal::status_json(),
     })
 }
 
-/// `GET /api/studio/agent/sandbox`: mode, availability and the reason when it is missing.
-pub(in crate::server) async fn status() -> Response {
-    Json(status_json()).into_response()
-}
 
 #[cfg(test)]
 mod tests {

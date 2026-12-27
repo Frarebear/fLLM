@@ -129,7 +129,6 @@ struct AppState {
     hidden_size: usize,
     admission: Arc<tokio::sync::Semaphore>,
     studio_config: std::sync::RwLock<api::studio::StudioRuntimeConfig>,
-    agent: api::agent::AgentSession,
     vision: Option<Arc<dyn crate::vision::MultimodalEncoder>>,
     /// The Qwen3-ASR tower behind `vision`, when the loaded model has one:
     /// transcription reads the concrete type through this handle.
@@ -772,7 +771,6 @@ fn build_state(
         hidden_size,
         // requests running plus requests waiting for a sequence slot; a request beyond that gets 429 with Retry-After
         admission: Arc::new(tokio::sync::Semaphore::new(max_sequences + queue)),
-        agent: api::agent::AgentSession::default(),
         studio_config: std::sync::RwLock::new(api::studio::StudioRuntimeConfig {
             sampling: config.sampling_defaults,
             override_temperature: config.default_temperature,
@@ -904,26 +902,9 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
         .route("/api/studio/providers/test", post(api::providers::test_connection))
         .route("/api/studio/providers/models", get(api::providers::models))
         .route("/api/studio/providers/chat", post(api::providers::chat).layer(DefaultBodyLimit::max(api::providers::MAX_CHAT_BODY)))
-        .route("/api/studio/agent/workspace", post(api::agent::workspace))
-        .route("/api/studio/agent/tool", post(api::agent::tool))
-        .route("/api/studio/agent/undo", post(api::agent::undo))
-        .route("/api/studio/agent/tools", get(api::agent::tools))
-        .route("/api/studio/agent/changes", get(api::agent::changes))
-        .route("/api/studio/agent/end", post(api::agent::end))
         .route("/api/studio/memory", get(api::memory::get_memory).put(api::memory::put_memory).layer(DefaultBodyLimit::max(api::memory::MAX_BODY)))
-        .route("/api/studio/agent/cancel", post(api::agent::cancel))
-        .route("/api/studio/agent/files", post(api::agent::files))
-        .route("/api/studio/agent/memory", post(api::agent_mem::memory))
-        .route("/api/studio/agent/instructions", post(api::agent_mem::instructions))
-        .route("/api/studio/agent/hook", post(api::hooks::fire))
-        .route("/api/studio/agent/specs", get(api::agent_specs::list).post(api::agent_specs::act))
-        .route("/api/studio/hooks", get(api::hooks::list).post(api::hooks::save_handler))
-        .route("/api/studio/hooks/test", post(api::hooks::test))
-        .route("/api/studio/agents", get(api::agents::list).post(api::agents::write).delete(api::agents::remove_route))
         .route("/api/studio/connect", get(api::connect::connect))
         .route("/api/studio/prices", get(api::prices::list).post(api::prices::save_handler))
-        .route("/api/studio/agent/sandbox", get(api::agent_sandbox::status))
-        .route("/api/studio/agent/worktree", post(api::agent_worktree::route))
         .route("/api/studio/embeddings", get(api::studio_embed::route_status).post(api::studio_embed::route_save))
         .route("/api/studio/embed", post(api::studio_embed::route_embed))
         .route("/api/studio/runtime", get(api::studio_mode::route_status).post(api::studio_mode::route_save))
@@ -933,13 +914,6 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
         .route("/api/studio/skills/directory", get(api::skills::directory_list))
         .route("/api/studio/skills/directory/install", post(api::skills::directory_install))
         .route("/api/studio/skills/directory/token", post(api::skills::directory_token_save))
-        .route(
-            "/api/studio/agent/messages",
-            get(api::agent_messages::route_list).post(api::agent_messages::route_add).delete(api::agent_messages::route_dismiss),
-        )
-        .route("/api/studio/plugins", get(api::plugins::list).post(api::plugins::install_route).delete(api::plugins::remove_route))
-        .route("/api/studio/plugins/commands", get(api::plugins::commands_route))
-        .route("/api/studio/plugins/command", get(api::plugins::command_route))
         .route("/api/studio/web/fetch", post(api::webnet::fetch_route))
         .route("/api/studio/web/search", post(api::websearch::search_route))
         .route("/api/studio/search", post(api::websearch::search_route))

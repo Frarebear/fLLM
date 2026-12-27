@@ -19,12 +19,9 @@ const MAX_TASKS: usize = 50;
 const KEEP_RESULTS: usize = 20;
 const MAX_RESULT_CHARS: usize = 20_000;
 const MAX_PROMPT_CHARS: usize = 8_000;
-const MAX_AGENT_STEPS: usize = 12;
 const TICK_SECS: u64 = 5;
 /// A run that is later than this when the clock notices it (the computer was asleep) is skipped, not made up.
 const MISSED_GRACE_SECS: i64 = 3600;
-const READ_ONLY_TOOLS: [&str; 6] = ["list_dir", "read_file", "grep", "glob", "web_fetch", "web_search"];
-const NET_TOOLS: [&str; 2] = ["web_fetch", "web_search"];
 
 // ---------------------------------------------------------------------------------------------------------------
 // Schedules (pure)
@@ -306,7 +303,8 @@ pub(super) struct Task {
     pub name: String,
     pub prompt: String,
     pub when: String,
-    /// `chat` or `agent`. (Tasks an older build stored with mode `learn` load as `learn`, see `from_json`;
+    /// `chat`. (Tasks an older build stored with mode `agent` or `learn` load under that name, see `from_json`;
+    /// they cannot run any more and cannot be created either.)
     /// they cannot run any more and cannot be created either.)
     pub mode: String,
     /// The folder of an agent run.
@@ -359,17 +357,10 @@ pub(super) fn task_from_request(body: &Value, existing: Option<&Task>, id: Strin
     parse(&when)?;
     let mode = match body["mode"].as_str().unwrap_or("chat") {
         "chat" => "chat",
-        "agent" => "agent",
+        "agent" => return Err("mode 'agent' needs the coding agent, which was removed. Use a chat task instead.".into()),
         "learn" => return Err("mode 'learn' (consolidate memory and skills) was removed with learning from sessions".into()),
-        other => return Err(format!("unknown mode '{other}' (chat or agent)")),
+        other => return Err(format!("unknown mode '{other}' (chat)")),
     };
-    let folder = body["folder"].as_str().unwrap_or_default().trim().to_owned();
-    if mode == "agent" {
-        let path = Path::new(&folder);
-        if !path.is_absolute() || !path.is_dir() {
-            return Err("an agent task needs an existing absolute folder".into());
-        }
-    }
     let deliver = body["deliver"].as_str().unwrap_or_default().trim().to_owned();
     super::schedule_deliver::parse(&deliver)?;
     Ok(Task {
@@ -378,7 +369,7 @@ pub(super) fn task_from_request(body: &Value, existing: Option<&Task>, id: Strin
         prompt,
         when,
         mode: mode.to_owned(),
-        folder: if mode == "agent" { folder } else { String::new() },
+        folder: String::new(),
         notify: body["notify"].as_bool().unwrap_or(false),
         enabled: body["enabled"].as_bool().unwrap_or(true),
         created: existing.map_or(now, |t| t.created),
@@ -457,13 +448,10 @@ pub(super) struct Env<'a> {
 
 fn system_prompt(task: &Task) -> String {
     let now = Local::now().format("%A, %Y-%m-%d %H:%M");
-    let mut text = format!(
+    let text = format!(
         "You run as a scheduled task named \"{}\" of the fLLM app. Nobody is watching and nobody can answer questions, so do the task completely and finish with the result as a short report in Markdown. Local time now: {now}.",
         task.name
     );
-    if task.mode == "agent" {
-        text.push_str(" You may only read and search (list_dir, read_file, grep, glob) inside the folder and look things up on the web (web_fetch, web_search). You cannot change files or run commands.");
-    }
     text
 }
 
@@ -485,73 +473,11 @@ fn run_chat(task: &Task, env: &Env) -> Result<String, String> {
     Ok(text)
 }
 
-fn tool_schemas() -> Vec<Value> {
-    super::agent_tools::catalog()
-        .into_iter()
-        .filter(|t| t["function"]["name"].as_str().is_some_and(|n| READ_ONLY_TOOLS.contains(&n)))
-        .map(|mut t| {
-            if let Some(o) = t.as_object_mut() {
-                o.remove("permission");
-            }
-            t
-        })
-        .collect()
-}
-
-fn run_agent(task: &Task, env: &Env) -> Result<String, String> {
-    if super::agent::agent_disabled() {
-        return Err("the agent is switched off on this server (FLLM_NO_AGENT)".into());
-    }
-    let session = super::agent::AgentSession::default();
-    session.set_root(&task.folder)?;
-    let tools = tool_schemas();
-    let mut messages = vec![json!({"role": "system", "content": system_prompt(task)}), json!({"role": "user", "content": task.prompt})];
-    for _ in 0..MAX_AGENT_STEPS {
-        let reply = (env.complete)(json!({"messages": messages, "tools": tools}))?;
-        let message = &reply["choices"][0]["message"];
-        let calls = message["tool_calls"].as_array().cloned().unwrap_or_default();
-        if calls.is_empty() {
-            let text = message_text(message);
-            if text.trim().is_empty() {
-                return Err("the model gave an empty answer".into());
-            }
-            return Ok(text);
-        }
-        messages.push(json!({"role": "assistant", "content": message_text(message), "tool_calls": calls}));
-        for call in &calls {
-            let name = call["function"]["name"].as_str().unwrap_or_default();
-            let args: Value = match &call["function"]["arguments"] {
-                Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
-                other if other.is_object() => other.clone(),
-                _ => json!({}),
-            };
-            let output = if !READ_ONLY_TOOLS.contains(&name) {
-                format!("Error: the tool '{name}' is not available in a scheduled task (read-only: {})", READ_ONLY_TOOLS.join(", "))
-            } else {
-                let result = if NET_TOOLS.contains(&name) { (env.net)(name, &args).unwrap_or_else(|| Err("no such tool".into())) } else { session.run_tool(name, &args) };
-                match result {
-                    Ok(text) => text,
-                    Err(e) => format!("Error: {e}"),
-                }
-            };
-            messages.push(json!({"role": "tool", "tool_call_id": call["id"], "content": output.chars().take(30_000).collect::<String>()}));
-        }
-    }
-    // out of steps: ask for the report with what was found
-    messages.push(json!({"role": "user", "content": "Stop using tools now and write the final report with what you found."}));
-    let text = message_text(&(env.complete)(json!({"messages": messages}))?["choices"][0]["message"]);
-    if text.trim().is_empty() {
-        return Err("the model did not finish the task".into());
-    }
-    Ok(text)
-}
-
-
 pub(super) fn execute(task: &Task, env: &Env) -> Result<String, String> {
     match task.mode.as_str() {
-        "agent" => run_agent(task, env),
+        "agent" => Err("this task needs the coding agent, which was removed. Delete the task or change its kind to a chat task.".into()),
         // a task an older build stored: it loads and stays listed, but the job it named is gone
-        "learn" => Err("this task consolidated memory and skills (learning from sessions), which was removed. Delete the task or change its kind to a chat or agent task.".into()),
+        "learn" => Err("this task consolidated memory and skills (learning from sessions), which was removed. Delete the task or change its kind to a chat task.".into()),
         _ => run_chat(task, env),
     }
 }
@@ -956,7 +882,8 @@ mod tests {
             assert!(task_from_request(&bad, None, "i".into(), 0).is_err(), "{bad}");
         }
         let agent = json!({"name": "n", "prompt": "x", "when": "hourly", "mode": "agent", "folder": dir.to_str().unwrap()});
-        assert_eq!(task_from_request(&agent, Some(&t), "task_1".into(), 99).unwrap().created, 5);
+        let refused = task_from_request(&agent, Some(&t), "task_1".into(), 99).unwrap_err();
+        assert!(refused.contains("coding agent, which was removed"), "{refused}");
         assert_eq!(Task::from_json(&t.to_json()).unwrap(), t);
         // the delivery target is validated and kept
         let with = json!({"name": "n", "prompt": "x", "when": "hourly", "deliver": " ntfy:http://10.7.0.5:8080/t "});
@@ -1050,45 +977,13 @@ mod tests {
         assert!(execute(&t, &Env { complete: &empty, net: &net }).is_err());
     }
 
-    #[test]
-    fn an_agent_task_reads_but_cannot_write() {
-        let dir = std::env::temp_dir().join(format!("fllm-sched-{}-{}", std::process::id(), new_id("t")));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("notes.txt"), "the secret word is plum\n").unwrap();
-        let mut t = task("g", "hourly", true);
-        t.mode = "agent".into();
-        t.folder = dir.to_str().unwrap().into();
-        let step = std::cell::Cell::new(0);
-        let complete = |body: Value| -> Result<Value, String> {
-            let n = step.get();
-            step.set(n + 1);
-            let names: Vec<&str> = body["tools"].as_array().map(|a| a.iter().filter_map(|t| t["function"]["name"].as_str()).collect()).unwrap_or_default();
-            if n == 0 {
-                assert_eq!(names.len(), READ_ONLY_TOOLS.len(), "{names:?}");
-                assert!(!names.contains(&"write_file") && !names.contains(&"bash"));
-                assert!(body["tools"][0].get("permission").is_none());
-                return Ok(json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [
-                    {"id": "1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\": \"notes.txt\"}"}},
-                    {"id": "2", "type": "function", "function": {"name": "write_file", "arguments": "{\"path\": \"x.txt\", \"content\": \"no\"}"}}]}}]}));
-            }
-            let messages = body["messages"].as_array().unwrap();
-            let read = messages[messages.len() - 2]["content"].as_str().unwrap();
-            let refused = messages[messages.len() - 1]["content"].as_str().unwrap();
-            assert!(read.contains("plum"), "{read}");
-            assert!(refused.contains("not available"), "{refused}");
-            Ok(json!({"choices": [{"message": {"role": "assistant", "content": "The word is plum."}}]}))
-        };
+    fn a_stored_agent_task_loads_but_cannot_run() {
+        let v = json!({"id": "t1", "name": "old", "prompt": "p", "when": "daily at 09:00", "mode": "agent", "folder": "/tmp"});
+        let t = Task::from_json(&v).expect("a stored agent task still loads");
+        assert_eq!(t.mode, "agent");
         let net = |_: &str, _: &Value| None;
-        let text = execute(&t, &Env { complete: &complete, net: &net }).unwrap();
-        assert_eq!(text, "The word is plum.");
-        assert!(!dir.join("x.txt").exists());
-        // the tool loop is bounded
-        let endless = |body: Value| -> Result<Value, String> {
-            if body.get("tools").is_none() {
-                return Ok(json!({"choices": [{"message": {"content": "Gave up."}}]}));
-            }
-            Ok(json!({"choices": [{"message": {"content": "", "tool_calls": [{"id": "x", "function": {"name": "list_dir", "arguments": "{}"}}]}}]}))
-        };
-        assert_eq!(execute(&t, &Env { complete: &endless, net: &net }).unwrap(), "Gave up.");
+        let complete = |_: Value| -> Result<Value, String> { unreachable!("no model call for a task that cannot run") };
+        let err = execute(&t, &Env { complete: &complete, net: &net }).unwrap_err();
+        assert!(err.contains("coding agent, which was removed"), "{err}");
     }
 }

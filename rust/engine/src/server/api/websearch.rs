@@ -9,7 +9,7 @@
 //! failed is never shown as "no results", because that would be a lie about the network.
 //!
 //! `search.json` next to `studio.json`: `{"engines": [{"kind": "ddg"}, {"kind": "searxng", "url": "http://..."}], "limit": 8}`
-use super::agent::{agent_disabled, disabled_reply};
+use super::webnet::{tools_disabled, tools_disabled_reply};
 use super::*;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -281,8 +281,8 @@ pub(super) fn as_text(value: &Value) -> String {
 
 /// `POST /api/studio/web/search` (and `/api/studio/search`): `{query, limit?}`.
 pub(in crate::server) async fn search_route(Json(body): Json<Value>) -> Response {
-    if agent_disabled() {
-        return disabled_reply();
+    if tools_disabled() {
+        return tools_disabled_reply();
     }
     let query = body.get("query").and_then(Value::as_str).unwrap_or("");
     let value = search(query, limit_of(&body)).await;

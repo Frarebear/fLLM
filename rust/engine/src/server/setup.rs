@@ -211,13 +211,7 @@ fn router(context: Arc<http::HttpContext>) -> Router {
         .route("/api/studio/skills/directory", get(api::skills::directory_list))
         .route("/api/studio/skills/directory/install", post(api::skills::directory_install))
         .route("/api/studio/skills/directory/token", post(api::skills::directory_token_save))
-        .route("/api/studio/hooks", get(api::hooks::list).post(api::hooks::save_handler))
-        .route("/api/studio/hooks/test", post(api::hooks::test))
-        .route("/api/studio/agents", get(api::agents::list).post(api::agents::write).delete(api::agents::remove_route))
         .route("/api/studio/prices", get(api::prices::list).post(api::prices::save_handler))
-        .route("/api/studio/plugins", get(api::plugins::list).post(api::plugins::install_route).delete(api::plugins::remove_route))
-        .route("/api/studio/plugins/commands", get(api::plugins::commands_route))
-        .route("/api/studio/plugins/command", get(api::plugins::command_route))
         .route("/api/studio/runtime", get(api::studio_mode::route_status).post(api::studio_mode::route_save))
         .route("/api/studio/embeddings", get(api::studio_embed::route_status).post(api::studio_embed::route_save))
         .route("/api/studio/embed", post(api::studio_embed::route_embed))
@@ -239,9 +233,6 @@ fn router(context: Arc<http::HttpContext>) -> Router {
         .route("/api/studio/tune/recipe", post(api::media::tune_data_recipe))
         .route("/api/studio/tune/datasets", get(api::media::list_datasets))
         .route("/api/studio/tune/datasets/{name}", get(api::media::get_dataset_file).delete(api::media::delete_dataset_file))
-        .route("/api/studio/agent/tools", get(api::agent::tools))
-        .route("/api/studio/agent/sandbox", get(api::agent_sandbox::status))
-        .route("/api/studio/agent/hook", post(setup_no_model))
         .layer(axum::middleware::from_fn_with_state(context, http::layer))
 }
 
@@ -314,8 +305,6 @@ mod tests {
         for path in [
             "/api/studio/connect",
             "/api/studio/keys",
-            "/api/studio/agent/tools",
-            "/api/studio/agent/sandbox",
             "/admin/prefix-cache",
             "/admin/config",
             "/v1/models",
