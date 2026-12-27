@@ -204,6 +204,7 @@ pub struct LoadOptionsDraft {
     pub gpu_memory_utilization: String,
     pub tensor_parallel: String,
     pub expert_cache_mb: String,
+    pub expert_helper: String,
     pub direct_load: String,
     pub npu_mode: String,
     pub speculative_tokens: String,
@@ -236,6 +237,7 @@ impl LoadOptionsDraft {
         put(&mut m, "gpu_memory_utilization", &self.gpu_memory_utilization);
         put(&mut m, "tensor_parallel", &self.tensor_parallel);
         put(&mut m, "expert_cache_mb", &self.expert_cache_mb);
+        put(&mut m, "expert_helper", &self.expert_helper);
         put(&mut m, "direct_load", &self.direct_load);
         put(&mut m, "npu_mode", &self.npu_mode);
         put(&mut m, "speculative_tokens", &self.speculative_tokens);
@@ -1814,6 +1816,7 @@ pub fn update_tools(s: &mut ModelsState, base: &str, msg: ModelsToolMsg) -> iced
                 "gpu_memory_utilization" => s.opts.gpu_memory_utilization = v,
                 "tensor_parallel" => s.opts.tensor_parallel = v,
                 "expert_cache_mb" => s.opts.expert_cache_mb = v,
+                "expert_helper" => s.opts.expert_helper = v,
                 "direct_load" => s.opts.direct_load = v,
                 "npu_mode" => s.opts.npu_mode = v,
                 "speculative_tokens" => s.opts.speculative_tokens = v,
@@ -2334,6 +2337,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
                 column![text("GPU mem util").size(11).color(t.muted), opt_input("0.92", &s.opts.gpu_memory_utilization, "gpu_memory_utilization")].spacing(4).width(Length::Fill),
                 column![text("Tensor parallel").size(11).color(t.muted), opt_input("auto", &s.opts.tensor_parallel, "tensor_parallel")].spacing(4).width(Length::Fill),
                 column![text("MoE expert cache (MB)").size(11).color(t.muted), opt_input("auto / off", &s.opts.expert_cache_mb, "expert_cache_mb")].spacing(4).width(Length::Fill),
+                column![text("Expert helper").size(11).color(t.muted), opt_input("off / auto / DEVICE", &s.opts.expert_helper, "expert_helper")].spacing(4).width(Length::Fill),
                 column![text("Direct load").size(11).color(t.muted), opt_input("auto / direct / cache", &s.opts.direct_load, "direct_load")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(row![
