@@ -349,7 +349,7 @@ pub(crate) fn has_tokenizer_source(names: &[&str]) -> bool {
         matches!(
             *n,
             "tokenizer.json" | "tekken.json" | "tiktoken.model" | "qwen.tiktoken" | "tokenizer.model" | "spiece.model" | "sentencepiece.bpe.model"
-                | "vocab.json"
+                | "vocab.json" | "rwkv_vocab_v20230424.txt"
         ) || n.ends_with(".tiktoken")
     })
 }
@@ -359,7 +359,7 @@ fn require_tokenizer(has_tokenizer: bool, what: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{what} has no tokenizer the conversion can use to build the GGUF vocabulary: expected tokenizer.json, tekken.json, a tiktoken rank file (tiktoken.model, qwen.tiktoken, *.tiktoken) or a SentencePiece model (tokenizer.model, spiece.model, sentencepiece.bpe.model)"
+            "{what} has no tokenizer the conversion can use to build the GGUF vocabulary: expected tokenizer.json, tekken.json, a tiktoken rank file (tiktoken.model, qwen.tiktoken, *.tiktoken), a SentencePiece model (tokenizer.model, spiece.model, sentencepiece.bpe.model) or the RWKV world vocabulary (rwkv_vocab_v20230424.txt)"
         ))
     }
 }
@@ -844,7 +844,7 @@ fn local_fingerprint(root: &Path) -> Result<(Vec<String>, u64), String> {
     for path in names {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let weight = is_weight_name(&name);
-        let relevant = weight || matches!(name.as_str(), "config.json" | "hf_quant_config.json" | "tokenizer.json" | "tokenizer_config.json" | "generation_config.json" | "chat_template.jinja" | "chat_template.json" | "params.json" | "tekken.json" | "tokenizer.model" | "tiktoken.model" | "qwen.tiktoken" | "spiece.model" | "sentencepiece.bpe.model" | "vocab.json" | "merges.txt")
+        let relevant = weight || matches!(name.as_str(), "config.json" | "hf_quant_config.json" | "tokenizer.json" | "tokenizer_config.json" | "generation_config.json" | "chat_template.jinja" | "chat_template.json" | "params.json" | "tekken.json" | "tokenizer.model" | "tiktoken.model" | "qwen.tiktoken" | "spiece.model" | "sentencepiece.bpe.model" | "vocab.json" | "merges.txt" | "rwkv_vocab_v20230424.txt")
             || name.ends_with(".tiktoken")
             || name.ends_with(".index.json");
         if !relevant {
