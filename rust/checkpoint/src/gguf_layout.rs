@@ -110,7 +110,7 @@ pub static ARCH_LAYOUTS: &[ArchLayout] = &[
     ArchLayout { name: "kimi-linear", pairs: Adjacent, proof: "llama.cpp Kimi-Linear converter needs the remote config; no fixture built" },
     ArchLayout { name: "mamba2", pairs: NoRotary, proof: "fixture:mamba2" },
     ArchLayout { name: "rwkv6", pairs: NoRotary, proof: "fixture:rwkv6" },
-    ArchLayout { name: "rwkv7", pairs: NoRotary, proof: "fixture:rwkv7 (llama.cpp graph hardcodes group-norm eps for head size 64; fixture uses the released head size)" },
+    ArchLayout { name: "rwkv7", pairs: NoRotary, proof: "fixture:rwkv7" },
     ArchLayout { name: "qwen3next", pairs: Split, proof: "llama.cpp converter rejects the tiny fixture (delta-net shapes)" },
     ArchLayout { name: "qwen35", pairs: Split, proof: "llama.cpp converter rejects the tiny fixture (delta-net shapes)" },
     ArchLayout { name: "qwen35moe", pairs: Split, proof: "llama.cpp converter rejects the tiny fixture (delta-net shapes)" },
