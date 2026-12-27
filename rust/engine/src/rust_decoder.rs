@@ -3438,18 +3438,44 @@ impl RustDecoder {
                 let moe_experts = cfg.moe.as_ref().map_or(0, |m| m.experts);
                 let (cdw, cg) = ((heads + kv_heads) * dk, (heads + kv_heads) * dk);
                 let four = |name: &str| -> Result<[Vec<f32>; 4], String> {
-                    Ok([
-                        vector(mapping, &format!("{p}.zaya_res_{name}_hs.weight"), hidden)?,
-                        vector(mapping, &format!("{p}.zaya_res_{name}_hb.weight"), hidden)?,
-                        vector(mapping, &format!("{p}.zaya_res_{name}_rs.weight"), hidden)?,
-                        vector(mapping, &format!("{p}.zaya_res_{name}_rb.weight"), hidden)?,
-                    ])
+                    let hs = vector(mapping, &format!("{p}.zaya_res_{name}_hs.weight"), hidden)?;
+                    let rs = vector(mapping, &format!("{p}.zaya_res_{name}_rs.weight"), hidden)?;
+                    let rb = vector(mapping, &format!("{p}.zaya_res_{name}_rb.weight"), hidden)?;
+                    // llama.cpp folds the two biases into one (`attn_resid_scale.bias` =
+                    // hb * hs + rb * rs, renamed to the residual bias above): with the residual
+                    // bias taken as zero, the hidden bias is the folded value over hs.
+                    let (hb, rb) = if has_tensor(mapping, &format!("{p}.zaya_res_{name}_hb.weight")) {
+                        (vector(mapping, &format!("{p}.zaya_res_{name}_hb.weight"), hidden)?, rb)
+                    } else {
+                        ((0..hidden).map(|j| rb[j] / hs[j]).collect::<Vec<f32>>(), vec![0.0; hidden])
+                    };
+                    Ok([hs, hb, rs, rb])
                 };
                 Some(Box::new(ZayaLayer {
                     v_delayed: linear(&format!("{p}.zaya_v_del"), vr / 2, hidden)?,
                     conv_dw: vector(mapping, &format!("{p}.zaya_conv_dw.weight"), cdw * zc.k0)?,
                     conv_dw_bias: vector(mapping, &format!("{p}.zaya_conv_dw.bias"), cdw)?,
-                    conv_g: vector(mapping, &format!("{p}.zaya_conv_g.weight"), cg * dk * zc.k1)?,
+                    conv_g: {
+                        // llama.cpp stores the grouped convolution as [in, out, groups, taps]; this
+                        // program reads [channels * head_dim * taps] with channel = group * head_dim + out.
+                        let t = Tensor::load(mapping, &format!("{p}.zaya_conv_g.weight"))?;
+                        if t.shape.len() == 4 {
+                            let (inp, out, groups, taps) = (t.shape[0], t.shape[1], t.shape[2], t.shape[3]);
+                            let mut permuted = vec![0.0f32; t.data.len()];
+                            for g in 0..groups {
+                                for o in 0..out {
+                                    for (ci, v) in (0..inp).enumerate() {
+                                        for j in 0..taps {
+                                            permuted[((g * out + o) * inp + ci) * taps + j] = t.data[v + inp * (o + out * (g + groups * j))];
+                                        }
+                                    }
+                                }
+                            }
+                            permuted
+                        } else {
+                            t.data
+                        }
+                    },
                     conv_g_bias: vector(mapping, &format!("{p}.zaya_conv_g.bias"), cg)?,
                     temp: vector(mapping, &format!("{p}.zaya_temp.weight"), kv_heads)?,
                     res_attn: four("attn")?,

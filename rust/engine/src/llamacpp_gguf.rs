@@ -81,8 +81,84 @@ pub(crate) fn view_ref(mapping: &Arc<MappedGguf>) -> MappedGguf {
     let owned = mapping.with_tensor_aliases(&[]).unwrap_or_else(|_| mapping.with_metadata("__view_probe__", Value::Null));
     match arch.as_str() {
         "lfm2" | "lfm2moe" => lfm2(owned, &arch).unwrap_or_else(|_| mapping.with_metadata("__view_probe__", Value::Null)),
+        "zaya1" => zaya1(owned).unwrap_or_else(|_| mapping.with_metadata("__view_probe__", Value::Null)),
         _ => owned,
     }
+}
+
+/// llama.cpp ZAYA (`zaya1`): the same weights as this program's `zaya` layout under other names and with the
+/// four residual vectors folded. Per layer the residual is `(branch + hb) * hs + (x + rb) * rs`, which the
+/// llama.cpp graph computes as `branch * hs + x * rs + (hb * hs + rb * rs)`, so it stores the two scales and
+/// one bias. The value projection is one `attn_v` tensor whose first half is the current token and whose
+/// second half is the delayed one. The grouped convolution is stored permuted to
+/// `[head_dim, head_dim, groups, taps]`; this program reads `[taps, head_dim, channels]`.
+/// The router's final projection carries a bias in llama.cpp files; this program's router has none (its
+/// balancing bias is the `exp_probs_b` of the layer, shared by both layouts).
+fn zaya1(mapping: MappedGguf) -> Result<MappedGguf, String> {
+    let layers = number(&mapping, "zaya1.block_count").ok_or("missing zaya1.block_count")?;
+    let kv_heads = number(&mapping, "zaya1.attention.head_count_kv").ok_or("missing zaya1.attention.head_count_kv")?;
+    let head_dim = number(&mapping, "zaya1.attention.key_length").ok_or("missing zaya1.attention.key_length")?;
+    let experts = number(&mapping, "zaya1.expert_count").ok_or("missing zaya1.expert_count")?;
+    let router = number(&mapping, "zaya1.router_hidden_size").ok_or("missing zaya1.router_hidden_size")?;
+    let kernel = number(&mapping, "zaya1.ssm.conv_kernel").ok_or("missing zaya1.ssm.conv_kernel")?;
+    let mut renames: Vec<(String, String)> = vec![
+        ("res_scale_in.weight".into(), "zaya_input_scale.weight".into()),
+        ("res_scale_in.bias".into(), "zaya_input_bias.weight".into()),
+    ];
+    // the value halves are row ranges of the fused projection (rows are output channels)
+    let half = kv_heads * head_dim / 2;
+    let mut slices: Vec<(String, String, usize, usize)> = Vec::new();
+    for i in 0..layers {
+        for (from, to) in [
+            (format!("blk.{i}.ssm_conv1d.weight"), format!("blk.{i}.zaya_conv_dw.weight")),
+            (format!("blk.{i}.ssm_conv1d.bias"), format!("blk.{i}.zaya_conv_dw.bias")),
+            (format!("blk.{i}.cca_conv_grp.weight"), format!("blk.{i}.zaya_conv_g.weight")),
+            (format!("blk.{i}.cca_conv_grp.bias"), format!("blk.{i}.zaya_conv_g.bias")),
+            (format!("blk.{i}.cca_temp.weight"), format!("blk.{i}.zaya_temp.weight")),
+            (format!("blk.{i}.attn_res_scale_hs.weight"), format!("blk.{i}.zaya_res_attn_hs.weight")),
+            (format!("blk.{i}.attn_resid_scale.weight"), format!("blk.{i}.zaya_res_attn_rs.weight")),
+            (format!("blk.{i}.attn_resid_scale.bias"), format!("blk.{i}.zaya_res_attn_rb.weight")),
+            (format!("blk.{i}.ffn_res_scale_hs.weight"), format!("blk.{i}.zaya_res_mlp_hs.weight")),
+            (format!("blk.{i}.ffn_resid_scale.weight"), format!("blk.{i}.zaya_res_mlp_rs.weight")),
+            (format!("blk.{i}.ffn_resid_scale.bias"), format!("blk.{i}.zaya_res_mlp_rb.weight")),
+            (format!("blk.{i}.ffn_gate_inp.weight"), format!("blk.{i}.zaya_router_down.weight")),
+            (format!("blk.{i}.ffn_gate_inp.bias"), format!("blk.{i}.zaya_router_down.bias")),
+            (format!("blk.{i}.ffn_router_norm.weight"), format!("blk.{i}.zaya_router_norm.weight")),
+            (format!("blk.{i}.ffn_router_fc1.weight"), format!("blk.{i}.zaya_router_fc1.weight")),
+            (format!("blk.{i}.ffn_router_fc1.bias"), format!("blk.{i}.zaya_router_fc1.bias")),
+            (format!("blk.{i}.ffn_router_fc2.weight"), format!("blk.{i}.zaya_router_fc2.weight")),
+            (format!("blk.{i}.ffn_router_fc2.bias"), format!("blk.{i}.zaya_router_fc2.bias")),
+        ] {
+            if dims(&mapping, &from).is_some() {
+                renames.push((from, to));
+            }
+        }
+        if i > 0 {
+            renames.push((format!("blk.{i}.ffn_router_eda.weight"), format!("blk.{i}.zaya_router_scale.weight")));
+        }
+        slices.push((format!("blk.{i}.zaya_v_cur.weight"), format!("blk.{i}.attn_v.weight"), 0, half));
+        slices.push((format!("blk.{i}.zaya_v_del.weight"), format!("blk.{i}.attn_v.weight"), half, half));
+    }
+    let router_out: Vec<(String, String)> = (0..layers)
+        .map(|i| (format!("blk.{i}.ffn_router_out.weight"), format!("blk.{i}.ffn_gate_inp.weight")))
+        .filter(|(from, _)| dims(&mapping, from).is_some())
+        .collect();
+    let viewed = mapping
+        .with_renamed_tensors(&renames)?
+        .with_renamed_tensors(&router_out)?
+        .with_row_slices(&slices)?
+        .with_architecture_alias("zaya1", "zaya");
+    // the folded residual bias of llama.cpp (`attn_resid_scale.bias`) is the sum `hb * hs + rb * rs`; this
+    // program keeps the four vectors apart, so the hidden-state bias is recovered as `folded - rb * rs`
+    // over `hs` in the decoder only when the folded tensor is present. Here the alias only completes the
+    // metadata the ZAYA parser needs; the bias itself is handled by the loader (see `rust_decoder.rs`).
+    let _ = (head_dim, experts);
+    Ok(viewed
+        .with_metadata_default("zaya.attention.cca_kernels", Value::from([kernel, kernel]))
+        .with_metadata_default("zaya.router.hidden_size", Value::from(router))
+        .with_metadata("zaya.expert_count", Value::from(experts + 1))
+        .with_metadata_default("zaya.expert_zero_count", Value::from(1))
+        .with_metadata_default("zaya.expert_weights_norm", Value::Bool(false)))
 }
 
 /// The engine view of `mapping`, whose architecture is already the canonical one.
@@ -91,6 +167,7 @@ pub(crate) fn view(mapping: MappedGguf) -> Result<MappedGguf, String> {
     match arch.as_str() {
         "qwen35" | "qwen35moe" | "qwen3next" => split_delta_net(mapping, &arch),
         "lfm2" | "lfm2moe" => lfm2(mapping, &arch),
+        "zaya1" => zaya1(mapping),
         _ => Ok(mapping),
     }
 }
