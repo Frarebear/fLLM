@@ -78,7 +78,7 @@ pub fn locale_tag(code: &str) -> &'static str {
         "de" => "de-DE",
         "fr" => "fr-FR",
         "es" => "es-ES",
-        "pt" => "pt-PT",
+        "pt" => "pt-BR",
         "ru" => "ru-RU",
         "ja" => "ja-JP",
         "ko" => "ko-KR",

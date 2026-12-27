@@ -54,7 +54,7 @@ let uiCatalog = null;      // { en: {...}, de: {...}, ... } as embedded by the s
 let uiCatalogReady = false;
 
 function uiLocaleTag() {
-  return uiLang === 'zh' ? 'zh-CN' : uiLang === 'he' ? 'he-IL' : uiLang;
+  return uiLang === 'zh' ? 'zh-CN' : uiLang === 'he' ? 'he-IL' : uiLang === 'pt' ? 'pt-BR' : uiLang;
 }
 function pluralCategory(n) {
   if (uiLang === 'ru') {
