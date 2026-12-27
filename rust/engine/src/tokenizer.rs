@@ -21,6 +21,7 @@ pub struct TokenizerBundle {
     skipped_special_ids: HashSet<u32>,
     vocab_size: usize,
     eos_ids: Vec<u32>,
+    eot_ids: Vec<u32>,
     bos_ids: Vec<u32>,
     pub chat_template: String,
     mask: Option<u32>,
@@ -223,7 +224,7 @@ impl TokenizerBundle {
             .filter(|(token, _)| !token.chars().all(char::is_whitespace))
             .map(|(_, id)| *id)
             .collect();
-        let (eos_ids, bos_ids, add_eos) = resolve_eos_bos(metadata, &tokens, &special_ids)?;
+        let (eos_ids, eot_ids, bos_ids, add_eos) = resolve_eos_bos(metadata, &tokens, &special_ids)?;
         let add_bos = metadata
             .get("tokenizer.ggml.add_bos_token")
             .and_then(Value::as_bool)
@@ -272,6 +273,7 @@ impl TokenizerBundle {
             skipped_special_ids,
             vocab_size: tokens.len(),
             eos_ids,
+            eot_ids,
             bos_ids,
             chat_template: metadata
                 .get("tokenizer.chat_template")
@@ -310,6 +312,10 @@ impl TokenizerBundle {
     }
     pub fn eos_ids(&self) -> &[u32] {
         &self.eos_ids
+    }
+    /// End-of-turn tokens: chat requests stop on them, raw completions do not.
+    pub fn eot_ids(&self) -> &[u32] {
+        &self.eot_ids
     }
     pub fn bos_ids(&self) -> &[u32] {
         &self.bos_ids
@@ -1363,17 +1369,26 @@ fn plain_call_markers(grammar_bytes: &mut [Vec<u8>], literals: &[&str]) {
     }
 }
 
-/// Resolves `(eos_ids, bos_ids, add_eos)` from GGUF metadata, token strings, and special token IDs.
+/// Resolves `(eos_ids, eot_ids, bos_ids, add_eos)` from GGUF metadata, token strings, and special token IDs.
+/// `eos_ids` stop every generation; `eot_ids` (the end-of-turn token) stop chat requests only, so a raw
+/// completion never ends at a blank line (RWKV) or an end-of-turn marker the base model writes past.
 fn resolve_eos_bos(
     metadata: &serde_json::Map<String, Value>,
     tokens: &[String],
     special_ids: &[u32],
-) -> Result<(Vec<u32>, Vec<u32>, bool), String> {
-    let mut eos_ids = ["tokenizer.ggml.eos_token_id", "tokenizer.ggml.eot_token_id"]
+) -> Result<(Vec<u32>, Vec<u32>, Vec<u32>, bool), String> {
+    let mut eos_ids = ["tokenizer.ggml.eos_token_id"]
         .into_iter()
         .filter_map(|key| metadata.get(key).and_then(Value::as_u64))
         .filter_map(|id| u32::try_from(id).ok())
         .collect::<Vec<_>>();
+    let mut eot_ids: Vec<u32> = metadata
+        .get("tokenizer.ggml.eot_token_id")
+        .and_then(Value::as_u64)
+        .and_then(|id| u32::try_from(id).ok())
+        .filter(|id| !eos_ids.contains(id))
+        .into_iter()
+        .collect();
     if let Some(value) = metadata.get("tokenizer.huggingface.eos_token_ids") {
         let ids = value
             .as_array()
@@ -1403,12 +1418,24 @@ fn resolve_eos_bos(
             let template_uses = chat_template.is_some_and(|tpl| tpl.contains(token.as_str()));
             if !had_explicit_eos || template_uses {
                 if let Ok(id) = u32::try_from(id) {
-                    if !eos_ids.contains(&id) {
+                    // With an explicit EOS these are end-of-turn tokens (chat only); without one they
+                    // are the only stop tokens the file names, so they keep stopping everything.
+                    if had_explicit_eos {
+                        if !eot_ids.contains(&id) && !eos_ids.contains(&id) {
+                            eot_ids.push(id);
+                        }
+                    } else if !eos_ids.contains(&id) {
                         eos_ids.push(id);
                     }
                 }
             }
         }
+    }
+    if let Some(bad) = eot_ids.iter().find(|&&id| id as usize >= tokens.len()) {
+        return Err(format!(
+            "EOT token ID {bad} is outside the GGUF vocabulary of {} tokens",
+            tokens.len()
+        ));
     }
     if let Some(bad) = eos_ids.iter().find(|&&id| id as usize >= tokens.len()) {
         return Err(format!(
@@ -1440,7 +1467,7 @@ fn resolve_eos_bos(
     {
         bos_ids.push(11);
     }
-    Ok((eos_ids, bos_ids, add_eos))
+    Ok((eos_ids, eot_ids, bos_ids, add_eos))
 }
 
 /// HF-folder constructors for `TokenizerBundle` (a safetensors checkpoint's
@@ -1474,6 +1501,7 @@ impl TokenizerBundle {
             skipped_special_ids: skipped,
             vocab_size: vocab.len(),
             eos_ids: vec![151645],
+            eot_ids: Vec::new(),
             bos_ids: Vec::new(),
             chat_template: String::new(),
             add_bos: false,
@@ -1514,6 +1542,7 @@ impl TokenizerBundle {
             special,
             vocab_size: grammar_bytes.len(),
             eos_ids: vec![151645],
+            eot_ids: Vec::new(),
             bos_ids: Vec::new(),
             chat_template: String::new(),
             add_bos: false,
@@ -1713,6 +1742,27 @@ mod tests {
     }
 
     #[test]
+    fn rwkv_blank_line_is_not_a_completion_stop() {
+        // The RWKV world vocabulary ends a chat turn with the blank-line token (261), but a raw
+        // completion must not stop there: base/G1 models write paragraphs. eos stays [0]; 261 is
+        // kept apart as the end-of-turn token for chat requests.
+        let mut tokens: Vec<String> = (0..300).map(|i| format!("t{i}")).collect();
+        tokens[0] = "<s>".into();
+        tokens[261] = "\n\n".into();
+        let metadata = serde_json::from_value(json!({
+            "tokenizer.ggml.model": "rwkv",
+            "tokenizer.ggml.tokens": tokens,
+            "tokenizer.ggml.token_type": tokens.iter().enumerate().map(|(i, _)| if i == 0 { 3 } else { 1 }).collect::<Vec<i32>>(),
+            "tokenizer.ggml.eos_token_id": 0,
+            "tokenizer.ggml.eot_token_id": 261,
+            "tokenizer.ggml.add_bos_token": false,
+        })).unwrap();
+        let bundle = TokenizerBundle::from_metadata(&metadata).unwrap();
+        assert_eq!(bundle.eos_ids(), &[0], "completion stop set must not contain the blank-line token");
+        assert_eq!(bundle.eot_ids(), &[261], "chat stop set keeps the end-of-turn token");
+    }
+
+    #[test]
     fn hf_tokenizer_json_requires_exact_gguf_token_ids() {
         let json = br#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],"normalizer":null,"pre_tokenizer":null,"post_processor":null,"decoder":null,"model":{"type":"BPE","dropout":null,"unk_token":null,"continuing_subword_prefix":null,"end_of_word_suffix":null,"fuse_unk":false,"byte_fallback":false,"ignore_merges":false,"vocab":{"a":0,"b":1},"merges":[]}}"#;
         assert!(tokenizer_from_hf_json(json, &["a".into(), "b".into()], None).is_ok());
@@ -1882,7 +1932,7 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
-        let (eos, bos, add_eos) = resolve_eos_bos(&qwen_meta, &tokens, &specials).unwrap();
+        let (eos, _, bos, add_eos) = resolve_eos_bos(&qwen_meta, &tokens, &specials).unwrap();
         assert_eq!(eos, vec![im_end_id]);
         assert!(bos.is_empty(), "comma token at ID 11 must never become BOS");
         assert!(!add_eos);
@@ -1890,7 +1940,7 @@ mod tests {
         // Template explicitly references <|endoftext|> -> it IS included as EOS
         let mut meta_with_endo = qwen_meta.clone();
         meta_with_endo.insert("tokenizer.chat_template".into(), json!("{{ messages }}<|im_end|><|endoftext|>"));
-        let (eos, _, _) = resolve_eos_bos(&meta_with_endo, &tokens, &specials).unwrap();
+        let (eos, _, _, _) = resolve_eos_bos(&meta_with_endo, &tokens, &specials).unwrap();
         assert_eq!(eos, vec![im_end_id, endo_id]);
 
         // Falcon3 case: gpt2 with only special EOS=11 -> BOS=11 allowed
@@ -1903,13 +1953,13 @@ mod tests {
         .unwrap()
         .clone();
         let falcon_specials = [11u32];
-        let (eos, bos, add_eos) = resolve_eos_bos(&falcon_meta, &tokens, &falcon_specials).unwrap();
+        let (eos, _, bos, add_eos) = resolve_eos_bos(&falcon_meta, &tokens, &falcon_specials).unwrap();
         assert_eq!(eos, vec![11]);
         assert_eq!(bos, vec![11]);
         assert!(add_eos);
 
         // Non-special EOS=11 must still NOT become BOS
-        let (_, bos_plain, _) = resolve_eos_bos(&falcon_meta, &tokens, &[]).unwrap();
+        let (_, _, bos_plain, _) = resolve_eos_bos(&falcon_meta, &tokens, &[]).unwrap();
         assert!(bos_plain.is_empty());
     }
 

@@ -4277,6 +4277,16 @@ async fn openai_generate_pp(
     {
         return api_error(StatusCode::BAD_REQUEST, &error);
     }
+    // End-of-turn tokens end a chat answer (the model's own turn format); a raw completion does not
+    // stop on them, so base models can write blank lines and further paragraphs.
+    if is_chat {
+        for &id in state.tokenizer.eot_ids() {
+            let id = i64::from(id);
+            if !sampling.stop_token_ids.contains(&id) {
+                sampling.stop_token_ids.push(id);
+            }
+        }
+    }
     if use_beam_search {
         // a beam search scores plain log-probabilities: what the model recommends for sampling (a repetition penalty ...) is not applied to
         // it; a penalty the request itself asks for is still refused by the runtime
