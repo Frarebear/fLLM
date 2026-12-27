@@ -1,7 +1,7 @@
 # Desktop app
 
-The desktop app is a native program written in Rust ([iced](https://iced.rs): no web view, no Chromium). It has the chat, the coding agent
-(sub-agents, skills, MCP), the model manager and the settings of the [Studio](studio.md), and it comes with the server.
+The desktop app is a native program written in Rust ([iced](https://iced.rs): no web view, no Chromium). It has the chat (skills, MCP), the model manager and the settings of the [Studio](studio.md), and it comes with the server.
+For programming with an agent use PrimeCortex or another agent with fLLM as its server ([studio.md](studio.md#the-coding-agent-removed)).
 Unpack it, start `fllm-app`, and pick a model on the first start. No terminal is needed.
 
 ## Download
@@ -43,8 +43,8 @@ made the file, because the cosign signature is not verified by the app yet.
   opens a new chat with the cursor in the message field. Settings, Desktop app. Some Linux desktops (Wayland) do not allow global hotkeys, and on
   GNOME the tray needs an app-indicator extension.
 * **Window place:** size and position are remembered. A maximized window comes back as a window of the screen's size.
-* **Browser and computer use** of the coding agent were removed: for that work use PrimeCortex or another agent with fLLM
-  as its server ([studio.md](studio.md#computer-use-and-the-browser-removed)).
+* **Browser use, computer use and the coding agent** were removed: for that work use PrimeCortex or another agent with
+  fLLM as its server ([studio.md](studio.md#the-coding-agent-removed)).
 * **Answers with pictures:** math in LaTeX, charts (```` ```chart ````), Mermaid diagrams and SVG are drawn in the answer (Settings, General,
   *Charts, diagrams and math in answers*).
 * **Pasting:** an image on the clipboard is attached to the message, a very long text becomes a file.

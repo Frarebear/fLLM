@@ -114,25 +114,11 @@ With `--api-key` on the server the key is a real one; without it any value is ac
 
 ### The other direction: fLLM's agent inside those tools
 
-Besides serving the model to them, fLLM can be one of their tools. `fllm-rs mcp-server --folder PROJECT` is an MCP server (standard input
-and output) with fLLM's file, search and shell tools and `fllm_agent`, which hands a whole job to the local model: in Claude Code
-`claude mcp add fllm -- fllm-rs mcp-server --folder /path/to/project --allow-edit`; Codex and Cursor take the same command in their MCP
-settings. `fllm-rs acp` is an Agent Client Protocol agent for editors such as Zed. Both need a running fLLM server and are described,
-with their limits, in [agent-cli.md](agent-cli.md#as-an-mcp-server-and-as-an-acp-agent). They were run against scripted clients, not
-against Claude Code, Codex or an editor.
-
-`fllm-rs agent` does not learn from a run on its own any more: no skill is revised, no note or profile line is saved unless you
-ask with a tool or a command ([agent-cli.md](agent-cli.md#learning-from-runs-removed)). With `--skills` it can read your skills.
-
-## Review pull requests with your own model
-
-`fllm-rs review --pr 42 --comment` lets the agent read pull request 42 (through the GitHub CLI `gh`) and the repository, and posts its findings as one
-comment; `fllm-rs review --base main` and `--staged` do the same for a branch or the staged changes without GitHub. The agent cannot change anything during
-a review. For GitHub Actions copy [.github/workflows/fllm-review.yml.example](../../.github/workflows/fllm-review.yml.example) into
-the `.github/workflows` folder of your repository and drop the `.example` ending; it needs a machine with `fllm-rs`, `gh` and a running fLLM server (a self-hosted runner on that machine is the
-simplest setup, or put the server's address and API key into the secrets `FLLM_URL` and `FLLM_API_KEY`). Details, options and what was tried:
-[agent-workflows.md](agent-workflows.md#review-a-pull-request-fllm-rs-review). Zed and JetBrains IDEs take `fllm-rs acp` as a custom agent; the settings
-are in [agent-workflows.md](agent-workflows.md#editors).
+That direction is removed: fLLM no longer has a coding agent of its own to hand to other tools, so `fllm-rs mcp-server`
+(which served the agent's file and shell tools and ran the agent on a task) and `fllm-rs acp` (the editor protocol agent)
+are gone, each answering one sentence saying so. The other direction stays and is the point of this page: the coding
+tools above drive fLLM as their model server. For programming with an agent, use
+[PrimeCortex](https://github.com/Marco-Lu2508/PrimeCortex) or one of these tools with fLLM behind it.
 
 ## Autocomplete: `/infill`
 

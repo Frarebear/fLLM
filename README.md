@@ -1,6 +1,6 @@
 # fLLM
 
-fLLM is an LLM inference engine written in Rust, with a desktop app (chat, coding agent and model manager)
+fLLM is an LLM inference engine written in Rust, with a desktop app (chat and model manager)
 on top. It runs models **as they are published**: GGUF files (all 38 ggml storage types it registers, including the K
 and IQ quants) and Hugging Face checkpoints in safetensors or PyTorch form load directly, with no conversion step and
 no GGUF file written, and quantized weights **stay quantized**: AWQ and GPTQ 4-bit (act-order included), FP8 (per-tensor
@@ -9,7 +9,7 @@ their packed form by native kernels wherever a backend has one (the tables below
 16 bits unless a table says so). It quantizes, and serves OpenAI, Anthropic, Ollama, SGLang, TGI and llama.cpp style HTTP
 APIs from one port. Backends: the CPU (AVX2, AVX-512, NEON), CUDA, native Vulkan, Metal, ROCm/HIP, OpenGL and wgpu
 (Vulkan, Metal, DirectX 12), plus SYCL, Intel NPU and TPU paths in various states. It also has a terminal chat
-(`fllm-rs run`), a headless coding agent and a Telegram / Matrix gateway, encoder and embedding models, and image input
+(`fllm-rs run`), encoder and embedding models, and image input
 (SigLIP/Idefics3 projectors, Qwen-VL).
 Block diffusion models (Nemotron-Labs-Diffusion, SDAR) fill a whole block of tokens in a few parallel passes instead of one token per pass (DiffusionGemma is refused at load with its reason); on a CPU at the reference threshold they are slower than one token per pass (294 tokens in 301 reference passes), see [docs/diffusion-language-models.md](docs/diffusion-language-models.md).
 
@@ -154,7 +154,7 @@ random checkpoints, see [docs/vision-audio.md](docs/vision-audio.md)), and `--mm
 | `studio` | start the server and open the Studio (the browser app) |
 | `amd-npu status\|list\|pull\|serve\|build-shim\|native-bench` | the NPU of an AMD Ryzen AI processor: through FastFlowLM, or with fLLM's own kernels (`build-shim` builds the helper library over XRT, `native-bench` times a projection on the NPU against the processor) ([docs/user/amd-npu.md](docs/user/amd-npu.md), [docs/npu-xdna.md](docs/npu-xdna.md)) |
 | `connect TOOL` | prints (and with `--write` writes) the settings that point Claude Code, Codex, OpenCode, Aider, Continue, Cline or an SDK at the running server ([docs/user/coding.md](docs/user/coding.md)) |
-| `agent -p "TASK"`, `gateway telegram\|matrix\|discord\|slack` | the coding agent without a browser (plan mode, permission rules, self-review, `stream-json`, resume, reading your skills with `--skills`), and the same agent behind a Telegram, Matrix, Discord or Slack chat with an allowlist and pairing codes ([docs/user/agent-cli.md](docs/user/agent-cli.md)) |
+| `agent -p "TASK"`, `gateway telegram\|matrix\|discord\|slack` | removed with the coding agent; each answers one sentence saying so ([docs/user/agent-cli.md](docs/user/agent-cli.md)) |
 | `spec new\|run\|list\|tick`, `review --pr N`, `plugins add owner/repo`, `agent --watch`, `agent --rpc`, `agent --auto` | plan a feature in requirements, design and task files and build it task by task; review a pull request with your own model; install plugins from git repositories; react to file changes; embed the agent in other programs (JSON-RPC, Python and TypeScript clients); let a model judge risky actions ([docs/user/agent-workflows.md](docs/user/agent-workflows.md)) |
 | `mcp-server`, `acp`, `skills`, `import`, `doctor`, `update --check`, `insights`, `sessions` | fLLM's agent as an MCP server and as an editor (ACP) agent, skills in the agentskills.io format, import of Claude Code / Codex / Hermes settings, health check, usage overview, search of earlier sessions ([docs/user/agent-cli.md](docs/user/agent-cli.md)) |
 
@@ -182,7 +182,7 @@ One port, several dialects, all translated onto the same chat pipeline
 
 Common to the chat routes: streaming (SSE); tool calling with 19 tool-call parsers (Hermes/Qwen, Qwen3-Coder,
 GLM, Llama 3, Mistral, DeepSeek, Kimi, gpt-oss and others; `--tool-parser auto` picks from the chat
-template; `tool_call_grammar` limits a reply to text or valid calls, checked in the coding agent with
+template; `tool_call_grammar` limits a reply to text or valid calls, checked with
 Qwen3-4B-Instruct-2507, Qwen3-4B-Thinking-2507, Qwen3-4B and Qwen2.5-Coder-3B on a Windows PC, see
 [docs/server-api.md](docs/server-api.md#constrained-tool-calls)); reasoning split into `reasoning_content` with 7 parsers; structured output (`response_format`
 JSON schema and `json_object`, GBNF, Lark and regex grammars); log probabilities; and sampling controls
@@ -280,7 +280,7 @@ not a repeated benchmark or an AMD/multi-GPU result.
 
 ### Tools and clients
 
-`fllm-rs studio` starts the server and opens the Studio, the built-in browser app with chat, a coding agent and a
+`fllm-rs studio` starts the server and opens the Studio, the built-in browser app with chat and a
 model manager (the native desktop app has the same things in its own window, drawn by the program itself): [docs/user/studio.md](docs/user/studio.md).
 The model manager loads a GGUF file (also a split one), a Hugging Face folder with `.safetensors`, or an `owner/name` from Hugging Face, and tells you what it found before loading.
 Inside the Studio:
@@ -293,11 +293,9 @@ settings search, and its footer and Hardware page show which device runs the mod
 and the log folder.
 
 - **Chat**: projects, assistants, documents, web access and research, sampling controls, thinking levels.
-- **Coding agent** (Code page): reads, searches and edits files and runs commands in one folder, with permission
-  rules, plan and build modes, sub-agents the agent can create itself, hooks, plugins, memory, skills and MCP tools.
-  Optional and off by default: a **command sandbox** (bubblewrap on
-  Linux; a restricted token and job object on Windows, checked on one Windows 11 machine; Seatbelt on macOS, unchecked).
-  Browser use and computer use are removed: for that work use PrimeCortex or another agent with fLLM as its server.
+- **No coding agent of its own**: fLLM is a server with this app to talk to models. For programming with an agent use
+  PrimeCortex or another agent (Claude Code, Codex, OpenCode) with fLLM as its server (`http://127.0.0.1:8000/v1`, see
+  [docs/user/coding.md](docs/user/coding.md)). Browser use, computer use and the built-in agent were removed.
 - **Skills and MCP servers**: install skills from any GitHub repository or the skills.sh directory, and find MCP servers
   in the official registry or on Smithery; nothing runs before you read the command and save it. Pictures, sound and
   files a tool returns are shown in the chat and seen by vision models, and with `--allow-engine` another assistant can
@@ -316,7 +314,7 @@ and the log folder.
   ([docs/datacenter-gap.md](docs/datacenter-gap.md)); none of it has run on a GPU node yet.
 
 - **Coding tools**: Claude Code, Codex CLI, OpenCode and the OpenAI and Anthropic SDKs were run against the server (Messages and Responses APIs, streamed tool calls, `/infill` for autocomplete); `fllm-rs connect TOOL` and the Studio section *Connect a coding tool* give the exact settings, the output ceilings of the agents are cut to the context, and the conversation prefix is reused between turns (10th turn of a tool session: first token after 17 s instead of 174 s on a laptop processor). What was run, with versions, and what only has a config: [docs/user/coding.md](docs/user/coding.md).
-- **Without a browser**: `fllm-rs agent -p "task"` runs the coding agent in the terminal (reading is always allowed; edits, commands, network and memory only with `--allow-*` flags), `fllm-rs gateway telegram|matrix` puts it behind a chat with a required allowlist, and scheduled tasks can send their result to a webhook, a ntfy topic or a Telegram chat ([docs/user/agent-cli.md](docs/user/agent-cli.md)). The gateways (Telegram, Matrix, Discord, Slack) ran against stubs only, not against the real services. Around that: spec-driven planning (`fllm-rs spec`, a Specs block in the Studio), steering files with inclusion modes, eleven hook events and file-change hooks, an auto mode that lets the model judge risky actions, a gateway heartbeat (`HEARTBEAT.md`) and per-chat routes, a JSON-RPC mode with Python and TypeScript clients, `fllm-rs review --pr N` and plugins from git repositories ([docs/user/agent-workflows.md](docs/user/agent-workflows.md)); the parts were run with unit tests and stub servers, and the spec flow, the steering and the auto judge also with Qwen3-4B-Instruct-2507 (what ran and what did not: the same page). How the coding side compares with Hermes Agent, Claude Code, Codex CLI, Kiro, Pi and OpenClaw, feature by feature with what is missing and why: [docs/code-mode-gap.md](docs/code-mode-gap.md).
+- **The built-in coding agent is removed**: `fllm-rs agent`, `fllm-rs gateway` (Telegram, Matrix, Discord, Slack), specs, steering, hooks, auto mode, review and plugins went with it; each command answers one sentence saying so ([docs/user/agent-cli.md](docs/user/agent-cli.md), [docs/user/agent-workflows.md](docs/user/agent-workflows.md)). Scheduled chat tasks can still send their result to a webhook, a ntfy topic or a Telegram chat. For programming with an agent use PrimeCortex or another agent with fLLM as its server ([docs/user/coding.md](docs/user/coding.md)); how the coding side compared with Hermes Agent, Claude Code, Codex CLI, Kiro, Pi and OpenClaw is kept in the history ([docs/code-mode-gap.md](docs/code-mode-gap.md)).
 
 `fllm-rs chat` and `bench` talk to any running OpenAI-compatible server;
 [docs/user/clients.md](docs/user/clients.md) covers curl, the OpenAI, Anthropic and Ollama SDKs and program integrations.
@@ -413,7 +411,7 @@ The code and `--help` are authoritative where a page and the program disagree.
 - [docs/benchmarks.md](docs/benchmarks.md): fLLM against llama.cpp, Ollama, vLLM, SGLang and the AMD NPU on an RTX 2000 Ada and a Radeon 840M laptop
 - [deploy/](deploy): Kubernetes manifests and a Helm chart
 - [docs/quickstart-windows-linux.md](docs/quickstart-windows-linux.md): Docker with an NVIDIA GPU, step by step
-- [docs/user/studio.md](docs/user/studio.md): the Studio and desktop app: chat, the coding agent, sandbox, skills, MCP, settings, where files are kept
+- [docs/user/studio.md](docs/user/studio.md): the Studio and desktop app: chat, sandbox, skills, MCP, settings, where files are kept
 - [docs/user/commands.md](docs/user/commands.md): every `fllm-rs` subcommand
 - [docs/user/amd-npu.md](docs/user/amd-npu.md): the NPU of an AMD Ryzen AI processor through FastFlowLM
 - [docs/npu-xdna.md](docs/npu-xdna.md): the same NPU with fLLM's own kernels (built from open tools, run through XRT): how, measurements, limits, Windows notes

@@ -1,6 +1,6 @@
 # Studio: the browser app
 
-The Studio is the app that ships inside `fllm-rs`: a chat, a coding agent, a model manager and the server settings in one page. It needs
+The Studio is the app that ships inside `fllm-rs`: a chat, a model manager and the server settings in one page. It needs
 nothing but the binary and a browser; the page and all its scripts are embedded and nothing is loaded from the internet.
 
 ```sh
@@ -115,11 +115,9 @@ page in your default browser (`--no-open` keeps it closed). All other `serve` op
   next to `studio.json` (`GET`/`PUT /api/studio/memory`, this machine only); a browser with no stored personalization restores it from
   that copy. The *search_chats* tool lets the model look through the titles and text of your earlier chats when you refer to one; the
   page asks once per chat whether to allow it, and temporary chats are never searched.
-* **Memory of the coding agent.** The Code page keeps its own memory (`agent-memory.md` in the Studio folder, and
-  `.fllm/memory.md` of the open folder), shown one entry per line in the Memory box of its side panel; edit or delete them there.
-  The agent adds an entry only when you ask it to remember something (the `memory` tool), never on its own. Learning from sessions
-  was removed: there is no agent-kept profile and no *What I learned* feed any more (the files stay on disk, unread). This memory
-  is separate from the chat memory above, which is for the chat page.
+* **Memory files of an older build.** The chat memory (above) is what the chat reads and writes. An older build's agent
+  memory (`agent-memory.md` in the Studio folder, `.fllm/memory.md` of a folder) stays on disk unread: the coding agent
+  that used it is removed (below).
 * **Prompt library.** Save prompts with a title in Settings > Personalization, then type `/` in the message box to list them, filter by
   typing, and insert one with Enter or Tab.
 * **Organizing chats.** The select button above the chat list allows bulk delete, move, archive and export. Drag a chat onto the
@@ -148,7 +146,7 @@ page in your default browser (`--no-open` keeps it closed). All other `serve` op
   the system prompt of that chat.
 * **Rewind.** Every message has a rewind button (the clock): the conversation ends at that message. Nothing is deleted —
   the messages below stay attached to the node and are only detached from the visible path, so the notice's *Undo* brings
-  them back, and a reload keeps the state. That is the chat counterpart of what the Code page does with files.
+  them back, and a reload keeps the state.
 * **Temporary chat.** The ghost button in the header starts a chat that is never saved: it is kept out of the chat list and of
   `localStorage`, a banner says so, and it is gone when you close it, open another chat or reload the page.
 * **Math and tables.** `$...$`, `$$...$$`, `\(...\)` and `\[...\]` are typeset by a small built-in renderer (fractions, powers,
@@ -176,239 +174,16 @@ page in your default browser (`--no-open` keeps it closed). All other `serve` op
   notification is shown (the browser asks for permission once) and, if switched on, a short tone is played. Both are optional in
   Settings, Voice and alerts.
 
-## Code: the coding agent
+## The coding agent: removed
 
-Pick a folder and describe a task. The model works through tools that the server runs inside that folder, plus tools of the page itself
-(task list, `ask_user`, `task` for sub-agents). Tools of configured MCP servers are added too. Every step is shown as a card, file
-changes with a diff, long output cut with a "Show all" button. The design borrows ideas from [OpenCode](https://opencode.ai) (MIT): build
-and plan agents, sub-agents by type, permissions per tool, tolerant edits, a diff tool, sessions you can fork and revert, project
-instruction files and custom commands. Nothing was copied from it; the prompts and the code are fLLM's own.
-
-| Tool | What it does |
-| --- | --- |
-| `list_dir` | Folder tree (`depth` 1 to 4), folders first. Build output and what `.gitignore` excludes is listed but not opened. |
-| `glob` | Find files by pattern, newest first. `.gitignore` and `.ignore` are respected. |
-| `read_file` | Text file with line numbers, `offset` and `limit`. Binary files and images are refused with a clear message; a missing file suggests similar names. A Jupyter notebook (`.ipynb`) is shown as text cells with their outputs. |
-| `grep` | Regular-expression search (or `literal` text, `word` matches). `output_mode` (`content`, `files`, `count`), `context` lines, `case_insensitive`, `head_limit`. Respects `.gitignore`. |
-| `write_file` | Create a file or replace it completely. |
-| `edit_file` | Replace text. Exact match first; if there is none, a unique match that ignores indentation and trailing spaces is accepted. CRLF files stay CRLF. A failing edit says where the closest text is, which lines differ and the line numbers of every place when the text is not unique. |
-| `multi_edit` | Several edits to one file, all or nothing, one undo step. |
-| `patch` | A unified diff over one or several files (create, change, delete), all or nothing. Hunks are placed by their content, line numbers only need to be roughly right. |
-| `diagnostics` | A quick check without a language server: `python -m py_compile`, `node --check`, JSON parse for a file; `cargo check`, `tsc --noEmit` or `go vet` for the project when it has `Cargo.toml`, `tsconfig.json` or `go.mod`. Returns the first problems. Only fixed commands run. |
-| `bash` | Run a shell command; stdout and stderr keep their order, long output keeps its start and its end. A `cd` stays in effect for the next call (never outside the folder). With `background: true` it starts a job and returns a job id. A timeout or Stop ends the whole process tree. |
-| `bash_output`, `bash_kill` | Read the output of a background job (the newest 256 KB are kept) or stop it. Jobs are stopped when the session ends, the folder changes or the server stops. |
-| `memory` | List, add, update or remove short memory entries (see below). |
-| `web_fetch`, `web_search` | Download an http(s) page as readable text (10 s connect and 30 s total timeout, 2 MB body cap, at most 5 redirects); best-effort web search through an HTML search page that needs no key. |
-| `todo_write`, `todo_read` | The task list shown in the side panel (page tool). |
-| `task` | Start a sub-agent with a fresh context (page tool, below). |
-| `ask_user` | Ask you a question with a few answer choices (page tool). |
-
-The server lists its tools, with the permission category the page asks about (`read`, `edit`, `command`, `network`, `memory`), at
-`GET /api/studio/agent/tools`. `GET /api/studio/agent/changes` lists every file change of the session (id, path, `create` or `edit`,
-time), `POST /api/studio/agent/undo` takes `{"steps": n}` or `{"to": id}` to go back several changes at once (newest first) and
-`{"redo": n}` to apply undone changes again. `POST /api/studio/agent/cancel` ends running commands (the Stop button),
-`POST /api/studio/agent/files` (`{query, limit}`) lists workspace files and folders by fuzzy match, `POST /api/studio/agent/instructions`
-returns the project instruction files and the memories, and `POST /api/studio/agent/memory` (`{scope, op: get | set | append, text}`)
-reads and writes a memory file. All of them, like the tools, can only be reached from the machine fLLM runs on. The chat page can use
-the network tools without an agent session through `POST /api/studio/web/fetch` (`{url, max_chars?}`) and `POST /api/studio/web/search`
-(`{query, limit?}`).
-
-**Agents and system prompts.** The header switches between the *Build* agent (reads, changes files, runs commands) and the *Plan* agent
-(only reads, then writes a plan; "Run the plan" hands it to Build). Alt+B does the same. Under Build, *Ask* and *Auto-edit* choose
-whether file changes are asked about. The system prompt is assembled from separate parts: the agent's rules, a note for the model family
-(Qwen, Llama, Mistral, Gemma, gpt-oss or generic, read from the model name) with an example of a correct tool call, an environment block
-(folder, system, shell, git branch and state, date), the project instruction files and the memory. Small models (8B parameters or less,
-or a context of 8192 tokens or less) get a short numbered-rules form and one tool call at a time; larger ones get the full guidance
-(how to choose a tool, how to edit safely, how to check the work, when to use the task list, when to ask, what not to do). Mentions of
-tools the server does not offer are left out.
-
-| Mode | What the agent does on its own |
-| --- | --- |
-| Build, Ask (default) | Reads and searches. Asks before every file change and every command. |
-| Build, Auto-edit | Also changes files. Still asks before commands. |
-| Plan | Only reads, then writes a plan. |
-
-**Permissions.** The *Permissions* box of the side panel has a table: for each kind of action (read and search, change files, commands,
-web, MCP tools, memory) and for each agent (build, plan) *allow*, *ask* or *deny*; "default" keeps the built-in behaviour. Below it,
-pattern rules per folder (or `/allow` and `/deny`): one `category: pattern` per line with the categories `bash`, `edit`, `network`, `mcp`,
-`read` and `memory`, for example `bash: npm test*`, `edit: src/**`, `network: *`, optionally for one agent: `[plan] bash: ls*`. A deny
-rule or a *deny* mode always wins; an allow rule answers the question but never overrides a *deny* mode. An allow rule never covers a
-command with shell operators, and a risky program (`rm`, `curl`, `sudo`, `git`, shells, ...) is only covered by a rule that names it
-(`bash: git status*`, not `bash: *`). "Always" on a question allows that kind of action for the rest of the session. A patch is checked
-against the rules for every file it touches. A call that is repeated three times in a row with the same arguments is not run again; the
-model is told to try something else.
-
-**Check my edits automatically.** In the *Settings* box: after every edit the agent runs `diagnostics` for the changed file and the
-first problems are added to the edit result (and shown on the card). It is off by default because it can take seconds per edit.
-`/check [path]` runs the same check by hand.
-
-**Review my work before it counts as done.** Also in the *Settings* box (or `/autoreview on|off`), off by default. When a run has
-changed files, the agent reads its own change once more before it finishes: the page collects the `review` tool (the diff plus the
-findings of a fixed rule set) and `diagnostics` for each changed file, sends them back as a message ("Self-review before you finish ...")
-and lets the agent fix what is wrong. Round one always happens (a clean run costs one extra step); a second round only when a check
-found a problem. It matches `/review` and the review step of Claude Code and Codex, run automatically. For small models it is the
-cheapest way to catch a typo or a half-finished edit; it does not replace running the tests. The terminal agent has the same step:
-`fllm-rs agent --review --verify "cargo test"` ([agent-cli.md](agent-cli.md#self-review---review)).
-
-**Learning from sessions: removed.** The agent no longer learns from a run on its own: there is no background step after a run,
-no *Learn from my sessions* switch, no *Skills helped* thumbs and no `/learn`, `/good` or `/bad` commands. A skill the agent once
-wrote is an ordinary skill (read it, edit it by hand). The memory files stay and are edited in the Memory box; the agent adds an
-entry only when you ask it to. The terminal side: [agent-cli.md](agent-cli.md#learning-from-runs-removed).
-
-**Style of the agent.** *Style of the agent* in the same box (or `/personality concise|teacher|reviewer|pair|default`) adds one line to the
-system prompt about how the agent talks: short, explaining, strictly self-critical or thinking aloud. It never changes what the agent may
-do. (Hermes calls this a personality, Claude Code an output style.)
-
-**Pictures.** The picture button next to the input, or pasting an image into it, attaches up to four pictures to the next message.
-Only a model that can see takes them (the page says so otherwise); pictures are not kept in the saved session.
-
-**Search and recovery.** `/search words` looks through the chats and code sessions the app has stored (the same index the agent's
-`session_search` tool uses, so the agent can also find "how we fixed that last month" itself); `/retry` takes your last message back
-with its file changes and sends it again; `/stop` (or Esc) stops the agent, also while it is working; `/insights` counts the agent's
-steps, tool calls and edits in the saved sessions of the folder.
-
-**Sub-agents.** The model can hand a self-contained job to a sub-agent with a fresh context and gets back only its report. `task` with
-`agent: "explore"` (default) can only read and search; `agent: "general"` may also change files and run commands (the usual questions
-still apply; the Plan agent can only start explore agents). Several started in one turn run in parallel as nested cards with live
-status. They have a step and context budget and stop when you stop the agent. All requests share the same system prompt and tool list,
-so the server can reuse its prompt cache.
-
-**Your own sub-agents.** Settings, *Sub-agents* is a small manager: the two built-in agents (`explore` reads only, `general` may also edit and run commands) and your own are listed, *New sub-agent* opens a form (name, when to use it, instructions, the tools it may call as checkboxes, model, step limit, all folders or the open folder only), each of your agents has *Edit* and *Delete*, and *Try the instructions* sends a sample job to the loaded model (without tools). A new agent starts with the reading tools only. The folder with the files is named at the bottom of the page (click to copy the path). The agents are Markdown files: `agents/<name>.md` in the Studio folder (all
-folders) or `.fllm/agents/<name>.md` in a workspace. The front matter holds `name`, `description`, `tools` (a comma-separated list of
-tool names; empty keeps the tools of the session), `model` (empty uses the model of the session, so one agent can run on another model or
-provider) and `max_steps`; the body is the instruction the sub-agent starts with. The `task` tool lists them by name, and an agent whose
-tool list contains no writing, command or memory tool is treated as read-only. The list is read when a folder is opened, so a new agent
-shows up without a restart.
-
-**Hooks.** Settings, *Hooks* attaches shell commands (or a prompt for the agent) to eleven points of the loop: `pre_tool_call`, `post_tool_call`,
-`on_file_edit`, `on_session_start`, `on_session_end`, `user_prompt_submit`, `stop`, `subagent_stop`, `notification`, `pre_compact` and `file_changed`
-(the new ones are described in [agent-workflows.md](agent-workflows.md#hooks-more-events-prompts-and-file-changes)). A hook gets one JSON object on stdin (`event`, `tool`, `arguments`, `workspace`) and runs in the
-workspace folder with your rights; its exit code decides: `0` passes and its output is added to the tool result as notes, `2` blocks the
-call and its stderr is the reason the model reads, any other code is reported as a failed hook without stopping the agent. A hook may
-also print `{"decision": "block", "reason": "..."}` or `{"context": "..."}`. The matcher is a comma-separated list of tool names, a
-prefix such as `edit*`, or empty for every tool; a timeout of 1 to 300 s per hook keeps a hanging command from blocking the turn. That is
-how a formatter runs after every edit, a guard refuses writes outside a folder, or a script records what the agent did — deterministically,
-instead of hoping the prompt is followed. The list lives in `hooks.json` next to `studio.json`; *Test* runs the matching hooks once with a
-sample payload. The routes are `GET`/`POST /api/studio/hooks` and `POST /api/studio/hooks/test`; the agents use
-`GET`/`POST`/`DELETE /api/studio/agents`.
-
-**Sessions.** Sessions of each folder are saved in the browser (up to 30) and get a short title from the model after the first answer.
-The side panel lists them with search, *Rename*, *Fork*, *Export* (a Markdown file with the messages and the tools used) and *Delete*.
-Hover a message of yours for *Fork* (a new session that continues from before that message; its text goes back into the input) and
-*Revert* (the conversation and the file changes since that message are taken back, through the same change log as `/rewind`; the
-notice offers *Undo the revert*). Messages from before a compaction cannot be forked or reverted to. Stopping the agent leaves the
-session valid: calls that did not finish get an "interrupted" result, so the next request works with every chat template, and commands
-the server was running are ended.
-
-**Message queue and shell.** Enter while the agent works queues the message (shown as a chip above the input; ✕ removes it) and sends
-it when the run is over; Stop returns queued text to the input. `!command` runs a shell command yourself; its output is shown and
-given to the model with your next message. `@` completes file and folder names with a fuzzy search over the folder (it respects
-`.gitignore`); the content of mentioned files is attached. The header has a model switch for the agent.
-
-**Long sessions.** When the conversation passes about 70% of the model's context, older turns are summarised by the model and replaced
-(the task list and the changed files are kept, and a notice says so). `/compact [focus]` does it on demand. Tool output keeps its start
-and its end when it is cut.
-
-**Project instructions and memory.** `AGENTS.md`, `FLLM.md` or `CLAUDE.md` (the first one found per folder, in this order) of the folder
-and of its parent folders up to the repository root are part of the prompt, nearest first, capped. `/init` has the agent write an
-`AGENTS.md`. The memory is two short lists: `.fllm/memory.md` in the folder and one for you in the Studio folder (`agent-memory.md`).
-The model adds entries itself with the `memory` tool when it learns something lasting (your preferences, project conventions, commands
-that work); `/remember [global] text` adds one by hand, and the *Memory* box in the side panel shows and edits both. Both files are
-plain Markdown lists (`- entry`), at most 100 entries of 400 characters each.
-
-Commands (type `/` for the list, with search): `/init`, `/compact`, `/resume`, `/fork`, `/revert`, `/rename`, `/export`, `/rewind` (undo
-file changes back to a chosen point), `/undo [n]`, `/plan`, `/build`, `/ask`, `/edit`, `/agent`, `/model`, `/remember`, `/memory`,
-`/check`, `/diff`, `/review` (the changes with the findings of a fixed set of rules; `/review staged` and `/review branch <base>` too), `/security-review` (only the security rules), `/status`, `/cd path`, `/allow`, `/deny`, `/rules`, `/search`, `/retry`, `/stop`, `/insights`, `/personality`, `/autoreview`, `/clear`. Your own commands are Markdown files in
-`.fllm/commands/` of the folder: `review.md` becomes `/review` (a built-in command of the same name wins), an optional `description:`
-front matter line is shown in the list, and
-`$ARGUMENTS` (or `$1` ... `$9`) is replaced by what follows the command. Keyboard: Alt+B switches the agent, Alt+L picks a session,
-Esc stops, Mod+N starts a new session (all rebindable under Keyboard shortcuts).
-
-Commands started in the background appear in the *Background jobs* panel, where you can read their output and stop them. Requests of
-agent turns ask the server to constrain tool calls to valid ones (`tool_call_grammar`); servers that do not know it ignore it.
-
-**Sandbox.** The approval rules decide *whether* a command may run; the sandbox decides what it can reach once it runs. With
-`bwrap` (bubblewrap) installed, every `bash` command and every background job runs with the root filesystem mounted read-only, the
-workspace writable, a private `/tmp` and its own PID and IPC namespace; `FLLM_SANDBOX=strict` also takes the network away and
-`FLLM_SANDBOX=off` switches it off. The server checks at the first command whether bubblewrap really works (a test run, not just the
-binary); if it does not — a missing `bwrap`, or a kernel or container policy that forbids user namespaces — the command runs as before
-and `GET /api/studio/agent/sandbox` says why. Nothing is reported as sandboxed that is not; `/sandbox` shows the state.
-
-On **Windows** there is a different mechanism (implemented and checked on one Windows 11 machine, **not yet on others**, so it is off by default
-there and you switch it on under Settings > Runtime or with `FLLM_SANDBOX=workspace`). Each command is started through
-`fllm-rs sandbox-exec`, which runs it under a restricted token at low integrity level inside a job object:
-
-- *Enforced (mode `workspace`)*: the whole process tree is killed on stop, timeout or when the server ends; writes are refused outside
-  the workspace and a private temp folder under `%USERPROFILE%\AppData\LocalLow\fLLM`; privileges are removed and administrator groups
-  are deny-only; at most 512 processes and three quarters of the physical memory per command; no clipboard, desktop or window-handle
-  access; environment variables that look like secrets (`..._TOKEN`, `..._KEY`, `..._PASSWORD`, ...) are removed and `TEMP`/`TMP` point
-  to the private folder.
-- *Not enforced*: **reading** (the whole disk stays readable, including your profile), **the network**, and other places that are
-  writable at low integrity (such as `AppData\LocalLow`). `strict` is **unavailable** on Windows because a network cut-off needs an
-  AppContainer, which is not implemented: in that mode commands are refused with a message instead of running with a network.
-- *Side effect*: the workspace folder gets a low integrity label (with `icacls`, once, remembered in `sandbox-labelled.txt`), which is
-  what lets a low-integrity process write there. Drive roots, the user profile, personal folders such as Documents and system folders
-  are refused as workspaces for this reason. Programs that need to write elsewhere (`~/.cargo`, `%APPDATA%`) fail in `workspace` mode,
-  as they do on Linux with the read-only root.
-- *Self-test*: before the Windows sandbox counts as available, fLLM runs real commands through it on your machine and demands that a
-  write into the allowed folder works and a write outside fails. If that does not hold, the status says why and commands run unwrapped
-  (as with a missing `bwrap` on Linux). If the sandbox works but cannot start one particular command, the command fails with the
-  reason; it never silently runs unsandboxed.
-
-**Where commands run: terminal backends.** By default `bash` runs on this machine. Two other places exist, chosen by the environment
-variable `FLLM_TERMINAL` or by `terminal.json` in the Studio folder:
-
-```json
-{ "default": "docker:python:3.12",
-  "network": "none",
-  "projects": { "/home/me/app": "ssh://me@buildbox/srv/app" } }
-```
-
-* `docker:IMAGE`: every command is a `docker run --rm` of that image with the workspace bind-mounted at `/workspace` (working directory
-  mapped, files created as your user on Linux, all capabilities dropped, `no-new-privileges`). `"network": "none"` (or
-  `FLLM_TERMINAL_NETWORK=none`) cuts the network. The container is the isolation, so the local sandbox is not stacked on top. A stopped or
-  timed-out command removes its container. The image must have `sh`; build tools you need have to be in the image.
-* `ssh://[user@]host[:port]/REMOTE/ROOT`: every command runs on that host (key login only, no password prompt) in the folder that
-  corresponds to the local one. The file tools still read and write the **local** workspace, so the remote folder has to show the same
-  files (a shared mount, sshfs, a synchronised folder); fLLM maps the folder, it does not copy anything.
-* The working directory a command ends in is mapped back (`/workspace/src` is `<workspace>/src`), so `cd` keeps working; a `cd` out of
-  the mapped folder is ignored. Diagnostics, hooks and language servers always run on this machine.
-* The setting is read from your Studio folder only. A `terminal.json` inside a downloaded project is **not** read: a repository must not be
-  able to send the agent's commands to a host of its choice. `GET /api/studio/agent/sandbox` shows the backend in use (`terminal`).
-
-On **macOS** a Seatbelt (`sandbox-exec`) profile exists for the three modes, also off by default and **unverified** (profile text and
-arguments are unit-tested, no Mac was available; the same self-test guards it). Diagnostics and hook commands are not sandboxed on any system.
-
-Safety: the agent tools are reachable from the machine fLLM runs on only, also when an API key is set. Paths cannot leave the folder
-(also through symbolic links; on Windows the drive letter and folder names are compared without regard to case). The agent can still run
-any command you allow, so choose the folder with care. Set `FLLM_NO_AGENT=1` to switch the agent routes off completely. On Windows
-commands run with `cmd.exe`; a command written over several lines is joined with `&`, and a `!` inside a command may be taken by
-cmd's delayed expansion, which the working-directory tracking needs (known limit, not worked around yet).
-
-Network safety: `web_fetch`, `web_search` and the two web routes only speak http and https, refuse URLs with credentials, and refuse
-targets on loopback, private, link-local (including cloud metadata) and other reserved addresses. The host name is resolved by the
-server and the connection is pinned to the checked address; every redirect is checked again. They are reachable from the machine
-fLLM runs on only, like the other agent routes. To let them reach a documentation server on your own network, start fLLM with
-`FLLM_AGENT_ALLOW_PRIVATE_URLS=1`. `FLLM_NO_AGENT=1` switches them off too.
-
-A small model often writes a command into the answer instead of calling the tool. Use a model with good tool calling for real work.
-
-The pure logic of this page (rule matching, compaction, command expansion) has tests: `node rust/engine/src/webui/tests/code.test.js`.
-The logic of assistants, memory and project retrieval is tested by `node rust/engine/src/webui/tests/projects.test.js`; the chat tool loop,
-the memory tool and secret refusal by `tools.test.js`; system prompts, titles and the parsing of all page scripts by `prompts.test.js` (same folder).
-The pure logic of this page (rule matching, permission modes, compaction, message repair, session cutting, command expansion, the
-prompts) has tests: `node rust/engine/src/webui/tests/code.test.js` and `node rust/engine/src/webui/tests/codeprompts.test.js`.
-The logic of assistants, memory and project retrieval is tested by `node rust/engine/src/webui/tests/projects.test.js`.
-
-### Specs and steering files
-
-`/spec NAME what you want` makes the agent plan a feature in three files under `.fllm/specs/NAME/` (`requirements.md`, `design.md`, `tasks.md`) and
-stop after each for your review; `/spec run NAME [N]` does the next unchecked task (or task N), and `/spec` alone lists the specs. The side panel has a
-**Specs** block: three dots per spec show which files exist, every task is a check box (a click ticks or unticks the line in `tasks.md`), and *Run next
-task* starts the agent on it; the agent ticks the box when the task is done. The same files are made and run from a terminal with `fllm-rs spec`.
-Files in `.fllm/steering/` (or `steering/` of the Studio folder) are standing instructions like `AGENTS.md`, each with an optional `inclusion:`
-(`always`, `fileMatch` with a pattern, `manual`, `auto`); a file-matching one is added to the result of the first read or edit of a matching file. Both are
-described, with what was tried, in [agent-workflows.md](agent-workflows.md).
+The Studio no longer has a coding agent: the Code page with its folder tools, sub-agents, hooks, review, worktrees,
+terminals, sandboxes and plugins is gone, and so are `fllm-rs agent`, `fllm-rs gateway` and the `/api/studio/agent/*`
+routes. For programming with an agent, use [PrimeCortex](https://github.com/Marco-Lu2508/PrimeCortex) or another agent
+(Claude Code, Codex, OpenCode) with fLLM as its server at `http://127.0.0.1:8000/v1` (see
+[Coding with fLLM](coding.md)). Sessions the Code page saved stay as files; nothing reads them any more. What stayed:
+the chat with pictures, documents and RAG, web search and research, MCP servers and tools in the chat, scheduled chat
+tasks, skills as ordinary folders, and the APIs other programs use (`/v1/chat/completions`, `/v1/responses` with tools,
+`/v1/messages`, `/infill`, realtime).
 
 ## Models
 
@@ -512,7 +287,7 @@ and under More: model details, text tools and ready-made examples for connecting
 the OpenAI libraries and curl.
 
 **Usage and cost.** Every answer returns its token counts; the page adds them per model and keeps them in the browser
-(Settings, *Usage and cost*; `/cost` shows the summary in the Code page). A local model costs nothing and needs no entry.
+(Settings, *Usage and cost*). A local model costs nothing and needs no entry.
 For a model behind a provider, add a price row — a pattern matched against the model name (the longest wins, `*` matches any
 tail, for example `gpt-6*`), dollars per million input and output tokens, and an optional note. Models without a row show
 tokens only: no dollar amount is invented. The rows live in `prices.json`; `GET`/`POST /api/studio/prices` are the routes.
@@ -605,55 +380,12 @@ a task can ask for a desktop notification while a page is open.
 `studio.json`, so they can be found after the browser storage was cleared; it can be switched off and deleted in the same page.
 Temporary chats are never copied.
 
-A task can also send its result to a webhook, a ntfy topic or a Telegram chat (*Also send the result to*; see [agent-cli.md](agent-cli.md)). The agent can run without the page too: `fllm-rs agent -p` and `fllm-rs gateway telegram` use the same tools ([agent-cli.md](agent-cli.md)).
+A task can also send its result to a webhook, a ntfy topic or a Telegram chat (*Also send the result to*).
 
 A task of the kind *Consolidate memory and skills* (not there until you add it, for example `daily at 03:00`) runs that consolidation on the clock; it
 needs no prompt of its own and its changes are logged like the rest.
 
 These routes (`/api/studio/skills`, `/api/studio/sessions/*`, `/api/studio/schedule*`, `/api/studio/learn*`) work only from this machine, reads included.
-
-## Plugins
-
-A plugin is a folder that adds several things at once, without copying anything into your own configuration:
-
-```
-plugins/<name>/plugin.json          {"name", "version", "description", "author"}
-plugins/<name>/skills/<skill>/SKILL.md
-plugins/<name>/agents/<name>.md     same front matter as your own sub-agents
-plugins/<name>/commands/<name>.md   your own slash commands (description in the front matter)
-plugins/<name>/hooks.json           the same shape as Settings > Hooks
-```
-
-Settings, *Plugins* installs a plugin from a local folder or from a repository (`git clone --depth 1`, with an optional
-branch; the clone gets `GIT_TERMINAL_PROMPT=0`, so it can never ask for a password, and only https, http, ssh, `git@` and
-`file://` addresses are accepted). The folder is copied into `plugins/`, lists what each plugin
-contributes and removes it again; removing the folder removes every contribution, because nothing was merged into your
-files. Contributions are read-only: a skill from your own folder wins over one of the same name, a plugin's sub-agents
-cannot be edited in place (copy the file into `agents/`), and its hooks appear in Settings > Hooks under *From plugins*
-with the plugin's name. A hook of a plugin gets `FLLM_PLUGIN_DIR` in its environment, so it can call the scripts that ship
-with the plugin. Installation refuses links, more than 5,000 files and more than 50 MB, and a plugin name has to be a
-lowercase slug. Routes: `GET`/`POST`/`DELETE /api/studio/plugins`, `GET /api/studio/plugins/commands`,
-`GET /api/studio/plugins/command?plugin=&name=`.
-
-## Worktrees
-
-A change can run in its own checkout on its own branch, while the main folder keeps its state: `/worktree new <name>`
-creates `git worktree add .fllm/worktrees/<name> -b <name>` and switches the agent there, `/worktree leave` goes back to
-the main worktree, `/worktree remove <name>` deletes the checkout (the branch stays), `/worktree` lists them. `/batch <name>
-<task>` is the same in one step: it makes the worktree and runs the task there, so a risky change never touches the main
-tree and you decide afterwards whether to merge the branch. `.fllm/worktrees/` is added to `.git/info/exclude`, so the
-worktrees never show up as untracked files. Everything goes through `git worktree`, never through a shell; the route is
-`POST /api/studio/agent/worktree` with `{action: new|list|leave|remove, name, branch}`.
-
-## Language servers
-
-The `lsp` tool asks a real language server instead of guessing: `diagnostics` for a file (types, imports, borrows —
-exactly what the server says, with file, line and column), `symbols` for a workspace-wide symbol search and `definition`
-for a position. It uses `rust-analyzer` for Rust, `typescript-language-server` for TS/JS, `pyright-langserver` or `pylsp`
-for Python, `gopls` for Go and `clangd` for C/C++ — whichever is first on `PATH`. Without a server the tool says so and
-names the ones that are installed; the `diagnostics` tool then still works, because it calls the compiler directly. Each
-call starts the server, asks and stops it, so the first answer of a big project takes as long as the server needs to
-index.
 
 ## Document search with an embeddings server
 
@@ -704,46 +436,12 @@ Settings > *Skills* has a library of six skills inside the binary (commit messag
 release notes). One click writes one into your skills folder as a normal file you can edit. *Import from URL* fetches any
 `SKILL.md` over http(s) — a raw GitHub link, for example — and stores it under its front-matter name.
 
-## Automatic approval
-
-Asking a question for `ls` and `git status` costs attention, so harmless commands run without one: reading (`ls`, `cat`,
-`rg`, `find`, `jq`, `sed`, `awk`), building and testing (`cargo build/check/test/clippy/fmt`, `npm run`, `npm test`, `tsc`,
-`pytest`, `go build/test/vet`, `make`, `deno`, `bun`) and git reading or staging (`git status/diff/log/show/branch/add/…`).
-The decision comes from a fixed table, not from a model: every part of the command line (split at `&&`, `||`, `;` and `|`)
-has to be on the list. Four hard rules then reject a command no matter what: a redirect into anything but `/dev/null`, a
-heredoc, a substitution (`$(…)`, backticks) whose inside is not harmless again, and any interpreter that would run
-arbitrary code (`python3 script.py`, `node -e`, `node script.js`). Instead of the table, `python3 -m pytest` and
-`node --check` pass, because they run tests or a syntax check.
-
-Everything else still asks: `rm`, `mv`, `git push/reset/clean/checkout`, package installs, `curl`/`wget`, `docker`,
-`sudo`, `kill`, and every network, MCP or edit call — auto approval only ever covers plain shell commands. A deny rule
-beats it. `/autoapprove` shows the switch, `/autoapprove on|off` sets it (kept in the browser). Approved calls say why in
-the tool card: “Approved on its own: reads, builds or tests only”.
-
-## Notebooks
-
-`read_file` shows a `.ipynb` as text cells; `notebook_edit` changes one cell without touching the JSON around it:
-`{path, action: replace|insert|delete, cell, source, cell_type}` with 1-based cell numbers. Replacing the source of a code
-cell clears its old output and its execution count, because they no longer match the code. `insert` takes the position the
-new cell gets (1 to count+1) and a `cell_type` of code, markdown or raw; `delete` refuses to remove the last cell. The tool
-answers with the cell list, so the model sees the notebook rather than the JSON, and it refuses anything that is not a
-`.ipynb`.
-
 ## MCP resources
 
 Besides tools, an MCP server can publish resources (files, records, documents it owns). The MCP page has a *Resources*
 button per server that lists them with their uri and reads one on click; the model has the `mcp_resource` tool for the
 same thing: only `server` lists the resources, `server` plus `uri` reads one. A server that does not support resources is
 not an error — it simply has none. Routes: `POST /api/studio/mcp/resources` and `POST /api/studio/mcp/resource`.
-
-## Notes between sessions
-
-A chat lives in the browser, so one session cannot talk to another session that is closed. What works is a handover: the
-`session_note` tool (`{text, to?}`, or `{list: true}`) writes a note into `.fllm/messages.json` of the workspace, and the
-next chat shows it — the header has an *Inbox* button with the number of waiting notes, one click puts a note into the
-composer, another marks it done. `to` narrows a note to one chat title; empty means every chat of the workspace sees it.
-That is deliberately not a fake message bus: nothing runs in the background, the note simply waits. Routes:
-`GET`/`POST`/`DELETE /api/studio/agent/messages`.
 
 ## The command palette
 

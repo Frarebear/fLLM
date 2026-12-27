@@ -114,6 +114,12 @@ mod tokenizer_convert_tests;
 #[cfg(test)]
 mod gemma_tests;
 #[cfg(test)]
+mod spec_tests;
+#[cfg(test)]
+mod spec_state_tests;
+#[cfg(test)]
+mod spec_exact_tests;
+#[cfg(test)]
 mod dspine_tests;
 #[cfg(test)]
 mod state_checkpoint_tests;

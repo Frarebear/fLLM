@@ -493,16 +493,6 @@ pub fn linear_group(
 
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
-    /// Random weights of one float kind as bytes (the helper the deleted speculative-decoding
-    /// exactness tests lent this module).
-    fn float_bytes(kind: u32, count: usize, rng: &mut crate::cpu_selftest::Lcg) -> Vec<u8> {
-        let values = rng.vector(count, 0.3);
-        match kind {
-            0 => values.iter().flat_map(|v| v.to_le_bytes()).collect(),
-            1 => values.iter().flat_map(|v| f16::from_f32(*v).to_le_bytes()).collect(),
-            _ => values.iter().flat_map(|v| bf16::from_f32(*v).to_le_bytes()).collect(),
-        }
-    }
 
     #[test]
     fn matmul_bt_matches_scalar() {
@@ -548,7 +538,7 @@ mod tests {
                 continue;
             }
             for (rows, cols) in [(13usize, 519usize), (37, 1003), (64, 2076)] {
-                let weights = float_bytes(kind, rows * cols, &mut rng);
+                let weights = crate::spec_exact_tests::float_bytes(kind, rows * cols, &mut rng);
                 let bias: Vec<f32> = (0..rows).map(|r| (r as f32 - 3.0) / 7.0).collect();
                 for use_bias in [false, true] {
                     let p = Projection { weights: &weights, rows, bias: use_bias.then_some(bias.as_slice()) };
