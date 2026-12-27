@@ -663,8 +663,8 @@ mod tests {
         let e = Editor {
             name: "  My   assistant ".into(),
             temperature: "".into(),
-            system: Content::with_text("Rules.\n"),
-            starters: Content::with_text("one\ntwo\nthree\nfour\nfive"),
+            system: Content::with_text(crate::i18n::tr("Rules.\n", &[])),
+            starters: Content::with_text(crate::i18n::tr("one\ntwo\nthree\nfour\nfive", &[])),
             ..Default::default()
         };
         let a = e.draft().unwrap();

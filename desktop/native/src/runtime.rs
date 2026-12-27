@@ -361,23 +361,23 @@ fn computer_card<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
     let body = column![
         text(COMPUTER_HELP).size(13).color(t.fg_soft),
         row![
-            text("Let the agent see the screen and use mouse and keyboard").size(13).width(Length::Fill),
+            text(crate::i18n::tr("Let the agent see the screen and use mouse and keyboard", &[])).size(13).width(Length::Fill),
             switch(t, c.enabled, can, Message::RuntimeComputer(true), Message::RuntimeComputer(false)),
         ]
         .spacing(10)
         .align_y(Alignment::Center),
         row![
             row![
-                text("At most").size(12).color(t.fg_soft),
+                text(crate::i18n::tr("At most", &[])).size(12).color(t.fg_soft),
                 limit_box(t, v.rate, Message::RuntimeRate, Message::RuntimeRateSave),
-                text("actions per minute").size(12).color(t.fg_soft),
+                text(crate::i18n::tr("actions per minute", &[])).size(12).color(t.fg_soft),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
             row![
-                text("At most").size(12).color(t.fg_soft),
+                text(crate::i18n::tr("At most", &[])).size(12).color(t.fg_soft),
                 limit_box(t, v.steps, Message::RuntimeSteps, Message::RuntimeStepsSave),
-                text("actions per task").size(12).color(t.fg_soft),
+                text(crate::i18n::tr("actions per task", &[])).size(12).color(t.fg_soft),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -394,7 +394,7 @@ fn turbo_card<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
     let body = column![
         text(TURBO_HELP).size(13).color(t.fg_soft),
         row![
-            text("Enable turbo").size(13).width(Length::Fill),
+            text(crate::i18n::tr("Enable turbo", &[])).size(13).width(Length::Fill),
             switch(t, turbo, v.status.is_some(), Message::RuntimeTurbo(true), Message::RuntimeTurbo(false)),
         ]
         .spacing(10)
@@ -413,11 +413,11 @@ pub fn confirm_window<'a>(t: Tokens, kind: Confirm) -> Element<'a, Message> {
             text(kind.question()).size(13).color(t.fg_soft),
             row![
                 Space::new().width(Length::Fill),
-                button(text("Cancel").size(13))
+                button(text(crate::i18n::tr("Cancel", &[])).size(13))
                     .on_press(Message::RuntimeConfirmCancel)
                     .padding([6, 12])
                     .style(theme::ghost_button(t)),
-                button(text("OK").size(13))
+                button(text(crate::i18n::tr("OK", &[])).size(13))
                     .on_press(Message::RuntimeConfirmOk)
                     .padding([6, 12])
                     .style(theme::primary_button(t)),

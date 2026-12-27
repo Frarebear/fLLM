@@ -398,7 +398,7 @@ impl ChatList {
             .padding([2, 8])
             .style(theme::ghost_button(t));
         // the import beside it (the btnImportThreads of the Studio's chat header)
-        let import_button = button(text("Import").size(12))
+        let import_button = button(text(crate::i18n::tr("Import", &[])).size(12))
             .on_press(Message::ImportChats)
             .padding([2, 8])
             .style(theme::ghost_button(t));
@@ -407,7 +407,7 @@ impl ChatList {
             let n = self.selected.len();
             col = col.push(
                 row![
-                    button(text("All").size(12)).on_press(Message::List(ListMsg::SelectAll)).padding([3, 8]).style(theme::secondary_button(t)),
+                    button(text(crate::i18n::tr("All", &[])).size(12)).on_press(Message::List(ListMsg::SelectAll)).padding([3, 8]).style(theme::secondary_button(t)),
                     button(text(format!("Move {n}")).size(12)).on_press_maybe((n > 0).then_some(Message::List(ListMsg::MoveSelected))).padding([3, 8]).style(theme::secondary_button(t)),
                     button(text(format!("Archive {n}")).size(12)).on_press_maybe((n > 0).then_some(Message::List(ListMsg::ArchiveSelected))).padding([3, 8]).style(theme::secondary_button(t)),
                     button(text(format!("Delete {n}")).size(12)).on_press_maybe((n > 0 && can_act).then_some(Message::List(ListMsg::DeleteSelected))).padding([3, 8]).style(theme::secondary_button(t)),
@@ -458,7 +458,7 @@ impl ChatList {
                     });
                 return row![
                     input,
-                    button(text("OK").size(12)).on_press(Message::List(ListMsg::RenameEnd(true))).padding([4, 8]).style(theme::secondary_button(t)),
+                    button(text(crate::i18n::tr("OK", &[])).size(12)).on_press(Message::List(ListMsg::RenameEnd(true))).padding([4, 8]).style(theme::secondary_button(t)),
                     button(text("×").size(14)).on_press(Message::List(ListMsg::RenameEnd(false))).padding([2, 8]).style(theme::ghost_button(t)),
                 ]
                 .spacing(4)
@@ -531,7 +531,7 @@ impl ChatList {
                         .spacing(4)
                         .wrap()
                         .vertical_spacing(4),
-                        row![button(text("Delete").size(12))
+                        row![button(text(crate::i18n::tr("Delete", &[])).size(12))
                             .on_press_maybe(can_act.then_some(Message::List(ListMsg::Delete(c.id))))
                             .padding([3, 8])
                             .style(move |_, status| {

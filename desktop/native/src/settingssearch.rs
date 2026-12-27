@@ -267,7 +267,7 @@ pub fn search_box<'a>(t: Tokens, query: &'a str, showing_empty: bool) -> Element
     .spacing(6);
     if showing_empty {
         // `settings-search-empty` of the page, which is no longer hidden
-        body = body.push(text("No setting matches.").size(13).color(t.muted));
+        body = body.push(text(crate::i18n::tr("No setting matches.", &[])).size(13).color(t.muted));
     }
     body.into()
 }

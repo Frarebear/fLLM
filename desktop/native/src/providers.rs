@@ -469,7 +469,7 @@ fn list_card<'a>(t: Tokens, v: ProvidersView<'a>) -> Element<'a, Message> {
     let mut rows = column![].spacing(10);
     if v.list.providers.is_empty() {
         rows = rows.push(
-            text("No providers yet. Choose a service below, paste its key and test the connection.")
+            text(crate::i18n::tr("No providers yet. Choose a service below, paste its key and test the connection.", &[]))
                 .size(13)
                 .color(t.muted),
         );
@@ -490,15 +490,15 @@ fn list_card<'a>(t: Tokens, v: ProvidersView<'a>) -> Element<'a, Message> {
                         ("Off", !p.enabled, Message::ProvToggle(p.id.clone(), false)),
                     ],
                 ),
-                button(text("Test and refresh models").size(12))
+                button(text(crate::i18n::tr("Test and refresh models", &[])).size(12))
                     .on_press(Message::ProvTest(p.id.clone()))
                     .padding([3, 8])
                     .style(theme::ghost_button(t)),
-                button(text("Edit").size(12))
+                button(text(crate::i18n::tr("Edit", &[])).size(12))
                     .on_press(Message::ProvEdit(p.id.clone()))
                     .padding([3, 8])
                     .style(theme::ghost_button(t)),
-                button(text("Remove").size(12))
+                button(text(crate::i18n::tr("Remove", &[])).size(12))
                     .on_press(Message::ProvRemove(p.id.clone()))
                     .padding([3, 8])
                     .style(theme::ghost_button(t)),
@@ -516,7 +516,7 @@ fn list_card<'a>(t: Tokens, v: ProvidersView<'a>) -> Element<'a, Message> {
     body = body.push(rows);
 
     body = body.push(
-        button(text("Refresh all model lists").size(12))
+        button(text(crate::i18n::tr("Refresh all model lists", &[])).size(12))
             .on_press(Message::ProvRefreshAll)
             .padding([5, 10])
             .style(theme::ghost_button(t)),
@@ -532,7 +532,7 @@ fn form_card<'a>(t: Tokens, v: ProvidersView<'a>) -> Element<'a, Message> {
     let mut body = column![].spacing(12);
 
     // the templates in two groups, the network one behind its own line (`<details>` of the Studio)
-    let mut presets = column![text("Choose a service").size(13).font(bold())].spacing(6);
+    let mut presets = column![text(crate::i18n::tr("Choose a service", &[])).size(13).font(bold())].spacing(6);
     let groups = provider_preset_groups(&v.list.presets);
     let cloud = groups.first().cloned().unwrap_or_default();
     let net = groups.get(1).cloned().unwrap_or_default();
@@ -572,7 +572,7 @@ fn form_card<'a>(t: Tokens, v: ProvidersView<'a>) -> Element<'a, Message> {
             "This server runs on this computer or network",
             column![
                 local_control,
-                text("Needed for Ollama, LM Studio and other servers you run yourself. Without it, addresses on this computer or a private network are refused.")
+                text(crate::i18n::tr("Needed for Ollama, LM Studio and other servers you run yourself. Without it, addresses on this computer or a private network are refused.", &[]))
                     .size(12)
                     .color(t.muted),
             ]
@@ -583,15 +583,15 @@ fn form_card<'a>(t: Tokens, v: ProvidersView<'a>) -> Element<'a, Message> {
 
     body = body.push(
         row![
-            button(text("Save").size(13))
+            button(text(crate::i18n::tr("Save", &[])).size(13))
                 .on_press(Message::ProvSave)
                 .padding([6, 14])
                 .style(theme::primary_button(t)),
-            button(text("Test connection").size(13))
+            button(text(crate::i18n::tr("Test connection", &[])).size(13))
                 .on_press(Message::ProvTestForm)
                 .padding([6, 14])
                 .style(theme::ghost_button(t)),
-            button(text("Clear").size(13))
+            button(text(crate::i18n::tr("Clear", &[])).size(13))
                 .on_press(Message::ProvClear)
                 .padding([6, 14])
                 .style(theme::ghost_button(t)),
@@ -706,7 +706,7 @@ fn key_box<'a>(t: Tokens, form: &'a Form, v: ProvidersView<'a>) -> Element<'a, M
                         ("Off", !form.clear_key, Message::ProvClearKey(false)),
                     ],
                 ),
-                text("Remove the saved key").size(12).color(t.muted),
+                text(crate::i18n::tr("Remove the saved key", &[])).size(12).color(t.muted),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -771,14 +771,14 @@ pub fn remove_window<'a>(t: Tokens) -> Element<'a, Message> {
     let window = container(
         column![
             // the question of `confirmDialog`, alone — the Studio's dialog has no second line
-            text("Remove this provider and its saved key?").size(16).font(bold()),
+            text(crate::i18n::tr("Remove this provider and its saved key?", &[])).size(16).font(bold()),
             row![
                 Space::new().width(Length::Fill),
-                button(text("Cancel").size(13))
+                button(text(crate::i18n::tr("Cancel", &[])).size(13))
                     .on_press(Message::ProvRemoveCancel)
                     .padding([6, 12])
                     .style(theme::ghost_button(t)),
-                button(text("Remove").size(13))
+                button(text(crate::i18n::tr("Remove", &[])).size(13))
                     .on_press(Message::ProvRemoveOk)
                     .padding([6, 12])
                     .style(move |_, status| {

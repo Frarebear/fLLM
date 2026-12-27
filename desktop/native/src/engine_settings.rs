@@ -429,7 +429,7 @@ fn group<'a>(t: Tokens, fields: &'static [Field], s: &'a EngineState) -> Element
         if i > 0 {
             list = list.push(rule(t));
         }
-        let help: Element<'a, Message> = if s.locked(f.key) { text("Fixed by the environment of the server.").size(12).color(t.muted).into() } else { Space::new().height(0).into() };
+        let help: Element<'a, Message> = if s.locked(f.key) { text(crate::i18n::tr("Fixed by the environment of the server.", &[])).size(12).color(t.muted).into() } else { Space::new().height(0).into() };
         list = list.push(column![setting(t, f.title, f.help, control(t, f, s)), help].spacing(2));
     }
     list.into()
@@ -476,8 +476,8 @@ pub fn ask_window<'a>(t: Tokens, ask: Ask) -> Element<'a, Message> {
             text(ask.text()).size(14),
             row![
                 Space::new().width(Length::Fill),
-                button(text("Cancel").size(13)).on_press(Message::EngineAskCancel).padding([6, 12]).style(crate::theme::ghost_button(t)),
-                button(text("OK").size(13)).on_press(Message::EngineAskOk).padding([6, 14]).style(crate::theme::primary_button(t)),
+                button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(Message::EngineAskCancel).padding([6, 12]).style(crate::theme::ghost_button(t)),
+                button(text(crate::i18n::tr("OK", &[])).size(13)).on_press(Message::EngineAskOk).padding([6, 14]).style(crate::theme::primary_button(t)),
             ]
             .spacing(8),
         ]
@@ -491,7 +491,7 @@ pub fn ask_window<'a>(t: Tokens, ask: Ask) -> Element<'a, Message> {
 
 pub fn view<'a>(t: Tokens, s: &'a EngineState, connected: bool) -> Element<'a, Message> {
     if !connected {
-        return card(t, "Server", text("Settings of the server appear when it is running.").size(13).color(t.muted).into());
+        return card(t, "Server", text(crate::i18n::tr("Settings of the server appear when it is running.", &[])).size(13).color(t.muted).into());
     }
     if !s.loaded {
         return card(t, "Server", text(s.error.as_deref().unwrap_or("Looking…")).size(13).color(if s.error.is_some() { t.danger } else { t.muted }).into());
@@ -507,7 +507,7 @@ pub fn view<'a>(t: Tokens, s: &'a EngineState, connected: bool) -> Element<'a, M
     .spacing(8);
     let telemetry = column![group(t, TELEMETRY, s), stats(t, &live.otel)].spacing(8);
     let admin = column![
-        setting(t, ADMIN.0, ADMIN.1, text("Keys: Server and API").size(12).color(t.muted).into()),
+        setting(t, ADMIN.0, ADMIN.1, text(crate::i18n::tr("Keys: Server and API", &[])).size(12).color(t.muted).into()),
         rule(t),
         setting(
             t,
@@ -535,7 +535,7 @@ pub fn view<'a>(t: Tokens, s: &'a EngineState, connected: bool) -> Element<'a, M
                 value: t.fg,
                 selection: t.primary_soft,
             }),
-            text("minutes").size(12).color(t.muted).width(60)
+            text(crate::i18n::tr("minutes", &[])).size(12).color(t.muted).width(60)
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -547,16 +547,16 @@ pub fn view<'a>(t: Tokens, s: &'a EngineState, connected: bool) -> Element<'a, M
     if let Some(e) = &s.error {
         footer = footer.push(text(e.as_str()).size(13).color(t.danger).width(Length::Fill));
     } else if s.restarting {
-        footer = footer.push(text("Restarting the server…").size(13).color(t.muted).width(Length::Fill));
+        footer = footer.push(text(crate::i18n::tr("Restarting the server…", &[])).size(13).color(t.muted).width(Length::Fill));
     } else if s.restart_needed {
-        footer = footer.push(text("Saved. The changes take effect when the server restarts.").size(13).color(t.fg_soft).width(Length::Fill));
-        footer = footer.push(button(text("Restart the server now").size(13)).on_press(Message::RestartServer).padding([5, 14]).style(crate::theme::primary_button(t)));
+        footer = footer.push(text(crate::i18n::tr("Saved. The changes take effect when the server restarts.", &[])).size(13).color(t.fg_soft).width(Length::Fill));
+        footer = footer.push(button(text(crate::i18n::tr("Restart the server now", &[])).size(13)).on_press(Message::RestartServer).padding([5, 14]).style(crate::theme::primary_button(t)));
     } else if !locked.is_empty() {
         footer = footer.push(text(format!("Set by the environment of the server and not changeable here: {}.", locked.join(", "))).size(12).color(t.muted).width(Length::Fill));
     } else {
         footer = footer.push(Space::new().width(Length::Fill));
     }
-    footer = footer.push(button(text("Back to the defaults").size(13)).on_press(Message::EngineAsk(Ask::Reset)).padding([5, 14]).style(crate::theme::secondary_button(t)));
+    footer = footer.push(button(text(crate::i18n::tr("Back to the defaults", &[])).size(13)).on_press(Message::EngineAsk(Ask::Reset)).padding([5, 14]).style(crate::theme::secondary_button(t)));
 
     column![
         card(t, "Answers that were given before", answers.into()),

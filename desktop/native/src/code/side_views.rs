@@ -31,7 +31,7 @@ pub fn tasks_block<'a>(s: &'a CodeState, t: Tokens) -> Element<'a, Message> {
     let done = s.todos.iter().filter(|x| x.status == TodoStatus::Completed).count();
     let mut b = column![head("Tasks", (!s.todos.is_empty()).then(|| format!("{done}/{}", s.todos.len())), t)].spacing(6);
     if s.todos.is_empty() {
-        b = b.push(text("For bigger jobs the agent keeps a task list here.").size(12).color(t.muted));
+        b = b.push(text(crate::i18n::tr("For bigger jobs the agent keeps a task list here.", &[])).size(12).color(t.muted));
     }
     for todo in &s.todos {
         let mark = match todo.status {
@@ -57,7 +57,7 @@ pub fn changes_block<'a>(s: &'a CodeState, t: Tokens) -> Element<'a, Message> {
     }
     let mut b = column![head("Changed files", (!unique.is_empty()).then(|| unique.len().to_string()), t)].spacing(4);
     if unique.is_empty() {
-        return b.push(text("Nothing changed yet.").size(12).color(t.muted)).into();
+        return b.push(text(crate::i18n::tr("Nothing changed yet.", &[])).size(12).color(t.muted)).into();
     }
     let skip = unique.len().saturating_sub(30);
     for (path, kind) in unique.into_iter().skip(skip) {
@@ -104,8 +104,8 @@ pub fn sessions_block<'a>(s: &'a CodeState, t: Tokens) -> Element<'a, Message> {
         if s.confirm_delete.as_deref() == Some(rec.id.as_str()) {
             b = b.push(
                 column![
-                    text("Delete this session?").size(12).font(semibold()),
-                    text("The conversation is removed from this computer. File changes stay as they are.").size(11).color(t.muted),
+                    text(crate::i18n::tr("Delete this session?", &[])).size(12).font(semibold()),
+                    text(crate::i18n::tr("The conversation is removed from this computer. File changes stay as they are.", &[])).size(11).color(t.muted),
                     row![small("Delete", Some(sess(SessMsg::DeleteOk)), t), small("Cancel", Some(sess(SessMsg::DeleteCancel)), t)].spacing(4),
                 ]
                 .spacing(3),
@@ -153,11 +153,11 @@ pub fn memory_block<'a>(s: &'a CodeState, t: Tokens) -> Element<'a, Message> {
         return b.into();
     }
     b = b.push(text(MEMORY_TEXT).size(12).color(t.muted));
-    b = b.push(text("This workspace (.fllm/memory.md)").size(12));
+    b = b.push(text(crate::i18n::tr("This workspace (.fllm/memory.md)", &[])).size(12));
     b = b.push(editor(&s.mem_ws, "Tests run with: npm test", 5.0, SessMsg::MemEditWs, t));
-    b = b.push(text("Everywhere (this user)").size(12));
+    b = b.push(text(crate::i18n::tr("Everywhere (this user)", &[])).size(12));
     b = b.push(editor(&s.mem_gl, "Prefers short answers", 4.0, SessMsg::MemEditGl, t));
-    let mut r = row![button(text("Save memory").size(12)).on_press(sess(SessMsg::MemSave)).padding([4, 10]).style(theme::secondary_button(t))].spacing(6);
+    let mut r = row![button(text(crate::i18n::tr("Save memory", &[])).size(12)).on_press(sess(SessMsg::MemSave)).padding([4, 10]).style(theme::secondary_button(t))].spacing(6);
     if s.mem_dirty.0 || s.mem_dirty.1 {
         r = r.push(small("Discard changes", Some(sess(SessMsg::MemReset)), t));
     }
@@ -171,13 +171,13 @@ pub fn permissions_block<'a>(s: &'a CodeState, t: Tokens) -> Element<'a, Message
     if !s.perms_open {
         return b.into();
     }
-    b = b.push(text("What each agent may do without asking. Pattern rules below refine this: deny beats everything, an allow rule skips the question.").size(12).color(t.muted));
+    b = b.push(text(crate::i18n::tr("What each agent may do without asking. Pattern rules below refine this: deny beats everything, an allow rule skips the question.", &[])).size(12).color(t.muted));
     b = b.push(text(RULES_TEXT).size(12).color(t.muted));
-    b = b.push(text("Always allow").size(12));
+    b = b.push(text(crate::i18n::tr("Always allow", &[])).size(12));
     b = b.push(editor(&s.rules_allow, "bash: npm test*\nedit: src/**\nnetwork: *", 4.0, SessMsg::RulesEditAllow, t));
-    b = b.push(text("Always deny").size(12));
+    b = b.push(text(crate::i18n::tr("Always deny", &[])).size(12));
     b = b.push(editor(&s.rules_deny, "bash: rm *\nedit: .env", 3.0, SessMsg::RulesEditDeny, t));
-    b.push(button(text("Save rules").size(12)).on_press(sess(SessMsg::RulesSave)).padding([4, 10]).style(theme::secondary_button(t))).into()
+    b.push(button(text(crate::i18n::tr("Save rules", &[])).size(12)).on_press(sess(SessMsg::RulesSave)).padding([4, 10]).style(theme::secondary_button(t))).into()
 }
 
 /// The *Style of the agent* row of the Settings block.
@@ -185,9 +185,9 @@ pub fn style_row<'a>(s: &'a CodeState, t: Tokens) -> Element<'a, Message> {
     let labels: Vec<&'static str> = crate::commands::PERSONALITIES.iter().map(|(_, label, _)| *label).collect();
     let current = crate::commands::PERSONALITIES.iter().find(|(k, _, _)| *k == s.personality).map(|(_, l, _)| *l);
     column![
-        text("Style of the agent").size(12),
+        text(crate::i18n::tr("Style of the agent", &[])).size(12),
         pick_list(labels, current, |label: &'static str| sess(SessMsg::Personality(label.to_string()))).text_size(13),
-        text("Only changes how the agent talks, not what it may do. /personality name does the same.").size(12).color(t.muted),
+        text(crate::i18n::tr("Only changes how the agent talks, not what it may do. /personality name does the same.", &[])).size(12).color(t.muted),
     ]
     .spacing(4)
     .into()
@@ -361,11 +361,11 @@ impl CodeState {
                 ("This folder only", draft.workspace, sess(SessMsg::SkillScope(true))),
             ],
         );
-        let scope = if self.workspace.is_some() { scope } else { text("This folder only is not possible without a folder.").size(11).color(t.muted).into() };
+        let scope = if self.workspace.is_some() { scope } else { text(crate::i18n::tr("This folder only is not possible without a folder.", &[])).size(11).color(t.muted).into() };
         let window = container(
             column![
-                text("Save this as a skill?").size(16).font(semibold()),
-                text("The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.").size(12).color(t.muted),
+                text(crate::i18n::tr("Save this as a skill?", &[])).size(16).font(semibold()),
+                text(crate::i18n::tr("The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.", &[])).size(12).color(t.muted),
                 row![
                     iced::widget::text_input("name", &draft.name).on_input(move |s| Message::Code(CodeMsg::Sess(SessMsg::SkillName(s)))).font(iced::Font::MONOSPACE).size(13).padding([6, 10]),
                     scope,
@@ -375,7 +375,7 @@ impl CodeState {
                 iced::widget::text_editor(&draft.editor).on_action(move |a| Message::Code(CodeMsg::Sess(SessMsg::SkillEdit(a)))).font(iced::Font::MONOSPACE).size(12).height(Length::Fixed(300.0)).style(crate::skills::editor_style(t)),
                 row![
                     Space::new().width(Length::Fill),
-                    button(text("Discard").size(13)).on_press(sess(SessMsg::SkillDiscard)).padding([6, 12]).style(crate::theme::ghost_button(t)),
+                    button(text(crate::i18n::tr("Discard", &[])).size(13)).on_press(sess(SessMsg::SkillDiscard)).padding([6, 12]).style(crate::theme::ghost_button(t)),
                     button(text(if draft.busy { "Saving…" } else { "Save skill" }).size(13)).on_press_maybe((!draft.busy).then(|| sess(SessMsg::SkillSave))).padding([6, 14]).style(crate::theme::primary_button(t)),
                 ]
                 .spacing(8),

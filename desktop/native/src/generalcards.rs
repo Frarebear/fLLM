@@ -62,7 +62,7 @@ fn action<'a>(t: Tokens, label: &'a str, msg: Message, danger: bool) -> Element<
 fn code_card<'a>(t: Tokens, language: &'a str, body: String, toast: &'static str) -> Element<'a, Message> {
     let copy = Message::CopyWithToast(body.clone(), toast);
     column![
-        row![text(language).size(12).color(t.muted), Space::new().width(Length::Fill), button(text("Copy").size(12)).on_press(copy).padding([2, 8]).style(theme::ghost_button(t))].align_y(Alignment::Center),
+        row![text(language).size(12).color(t.muted), Space::new().width(Length::Fill), button(text(crate::i18n::tr("Copy", &[])).size(12)).on_press(copy).padding([2, 8]).style(theme::ghost_button(t))].align_y(Alignment::Center),
         container(text(body).size(12).font(Font::MONOSPACE)).padding(10).width(Length::Fill).style(move |_| container::Style {
             background: Some(iced::Background::Color(t.surface_2)),
             border: iced::Border { width: 1.0, color: t.separator, radius: 8.0.into() },
@@ -98,8 +98,8 @@ pub fn view<'a>(t: Tokens, v: &GeneralView<'a>) -> Vec<(&'static str, Element<'a
     .spacing(14);
     let (cli, toml) = snippets(&v.model);
     let terminal = column![
-        column![text("Command").size(14), text("Starts the server the way it runs now, without this app.").size(12).color(t.muted), code_card(t, "bash", cli, "Command copied")].spacing(6),
-        column![text("Settings file (fllm.toml)").size(14), code_card(t, "toml", toml, "fllm.toml copied")].spacing(6),
+        column![text(crate::i18n::tr("Command", &[])).size(14), text(crate::i18n::tr("Starts the server the way it runs now, without this app.", &[])).size(12).color(t.muted), code_card(t, "bash", cli, "Command copied")].spacing(6),
+        column![text(crate::i18n::tr("Settings file (fllm.toml)", &[])).size(14), code_card(t, "toml", toml, "fllm.toml copied")].spacing(6),
     ]
     .spacing(14);
     vec![("General", general.into()), ("Start it from a terminal", terminal.into())]
@@ -109,9 +109,9 @@ pub fn view<'a>(t: Tokens, v: &GeneralView<'a>) -> Vec<(&'static str, Element<'a
 pub fn delete_all_window<'a>(t: Tokens, chats: usize) -> Element<'a, Message> {
     let window = container(
         column![
-            text("Delete all chats?").size(16).font(Font { weight: iced::font::Weight::Bold, ..Font::default() }),
+            text(crate::i18n::tr("Delete all chats?", &[])).size(16).font(Font { weight: iced::font::Weight::Bold, ..Font::default() }),
             text(format!("{chats} chats will be deleted for good. Export them first if you want to keep them.")).size(13).color(t.fg_soft),
-            row![Space::new().width(Length::Fill), button(text("Cancel").size(13)).on_press(Message::ChatsDeleteCancel).padding([6, 12]).style(theme::ghost_button(t)), action(t, "Delete all", Message::ChatsDeleteOk, true)].spacing(8),
+            row![Space::new().width(Length::Fill), button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(Message::ChatsDeleteCancel).padding([6, 12]).style(theme::ghost_button(t)), action(t, "Delete all", Message::ChatsDeleteOk, true)].spacing(8),
         ]
         .spacing(10),
     )

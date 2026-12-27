@@ -273,7 +273,7 @@ fn code_card<'a>(t: Tokens, title: &str, body: &str, copy: Message) -> Element<'
     let head = row![
         text(title).size(13).color(t.muted).font(Font::MONOSPACE),
         Space::new().width(Length::Fill),
-        button(text("Copy").size(12))
+        button(text(crate::i18n::tr("Copy", &[])).size(12))
             .on_press(copy)
             .padding([3, 8])
             .style(theme::ghost_button(t)),
@@ -347,7 +347,7 @@ pub fn section<'a>(t: Tokens, v: ConnectView<'a>, copied: &Option<String>) -> El
             second = second.push(block_element(t, b, copied));
         }
     } else {
-        second = second.push(text("Reading the settings...").size(13).color(t.muted));
+        second = second.push(text(crate::i18n::tr("Reading the settings...", &[])).size(13).color(t.muted));
     }
     // the line about the key: always the placeholder sentence of the Studio's `statusLine`
     second = second.push(text(status_line(v.auth_required)).size(12).color(t.muted));

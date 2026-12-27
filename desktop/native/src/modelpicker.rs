@@ -393,8 +393,8 @@ fn entry_button<'a>(t: Tokens, marker: &'a str, name: String, extra: Element<'a,
 pub fn view<'a>(t: Tokens, p: &'a Picker) -> Element<'a, Message> {
     let mp = |m: MpMsg| Message::Mp(m);
     let mut body = column![
-        text("Choose a model").size(16).font(Font { weight: iced::font::Weight::Bold, ..Font::default() }),
-        text("A .gguf file (the first part of a split file is enough), a Hugging Face model folder with config.json and .safetensors files, or a Hugging Face name like owner/name or owner/name:Q4_K_M.").size(12).color(t.muted),
+        text(crate::i18n::tr("Choose a model", &[])).size(16).font(Font { weight: iced::font::Weight::Bold, ..Font::default() }),
+        text(crate::i18n::tr("A .gguf file (the first part of a split file is enough), a Hugging Face model folder with config.json and .safetensors files, or a Hugging Face name like owner/name or owner/name:Q4_K_M.", &[])).size(12).color(t.muted),
         row![
             text_input("Path, folder or owner/name", &p.path).on_input(move |s| Message::Mp(MpMsg::Edit(s))).on_submit(Message::Mp(MpMsg::Check)).font(Font::MONOSPACE).size(13).padding([8, 12]).style(field_style(t)),
             small_button(t, "Check", Some(mp(MpMsg::Check)), false),
@@ -404,7 +404,7 @@ pub fn view<'a>(t: Tokens, p: &'a Picker) -> Element<'a, Message> {
         row![
             small_button(t, "Choose a file…", Some(mp(MpMsg::Pick("model"))), false),
             small_button(t, "Choose a folder…", Some(mp(MpMsg::Pick("folder"))), false),
-            button(text("Look through folders").size(12)).on_press(mp(MpMsg::Browse)).padding([4, 8]).style(theme::ghost_button(t)),
+            button(text(crate::i18n::tr("Look through folders", &[])).size(12)).on_press(mp(MpMsg::Browse)).padding([4, 8]).style(theme::ghost_button(t)),
         ]
         .spacing(8),
     ]
@@ -426,7 +426,7 @@ pub fn view<'a>(t: Tokens, p: &'a Picker) -> Element<'a, Message> {
                 }
                 for e in &l.entries {
                     list = list.push(if e.folder {
-                        let chip: Element<Message> = if e.model_folder { text("model folder").size(11).color(t.primary).into() } else { Space::new().into() };
+                        let chip: Element<Message> = if e.model_folder { text(crate::i18n::tr("model folder", &[])).size(11).color(t.primary).into() } else { Space::new().into() };
                         entry_button(t, "/", e.name.clone(), chip, mp(MpMsg::Dir(e.path.clone())))
                     } else {
                         let info: Element<Message> = text(format!("{}, {}", e.format, format_bytes(e.size_bytes as f64))).size(11).color(t.muted).into();
@@ -434,10 +434,10 @@ pub fn view<'a>(t: Tokens, p: &'a Picker) -> Element<'a, Message> {
                     });
                 }
                 if l.entries.is_empty() {
-                    list = list.push(text("No folders or model files here.").size(12).color(t.muted));
+                    list = list.push(text(crate::i18n::tr("No folders or model files here.", &[])).size(12).color(t.muted));
                 }
                 if l.truncated {
-                    list = list.push(text("Only the first entries are shown.").size(12).color(t.muted));
+                    list = list.push(text(crate::i18n::tr("Only the first entries are shown.", &[])).size(12).color(t.muted));
                 }
                 list = list.push(small_button(t, "Use this folder", Some(mp(MpMsg::UseFolder)), false));
             }
@@ -451,7 +451,7 @@ pub fn view<'a>(t: Tokens, p: &'a Picker) -> Element<'a, Message> {
 
     // the result
     if p.busy {
-        body = body.push(text("Looking at it ...").size(12).color(t.muted));
+        body = body.push(text(crate::i18n::tr("Looking at it ...", &[])).size(12).color(t.muted));
     } else if let Some(f) = &p.facts {
         if !f.problem.is_empty() {
             let mut problem = column![text(f.problem.as_str()).size(13).color(t.danger).font(Font { weight: iced::font::Weight::Bold, ..Font::default() })].spacing(2);
@@ -480,11 +480,11 @@ pub fn view<'a>(t: Tokens, p: &'a Picker) -> Element<'a, Message> {
         }
         if f.kind == "repo" {
             let mut qcol = column![
-                text("Available GGUF quantizations").size(12).font(Font { weight: iced::font::Weight::Bold, ..Font::default() }),
+                text(crate::i18n::tr("Available GGUF quantizations", &[])).size(12).font(Font { weight: iced::font::Weight::Bold, ..Font::default() }),
             ]
             .spacing(4);
             if p.hf_files_busy {
-                qcol = qcol.push(text("Listing repository files…").size(12).color(t.muted));
+                qcol = qcol.push(text(crate::i18n::tr("Listing repository files…", &[])).size(12).color(t.muted));
             } else if !p.hf_files.is_empty() {
                 let mut list = column![].spacing(2);
                 for hf in &p.hf_files {
@@ -535,7 +535,7 @@ pub fn view<'a>(t: Tokens, p: &'a Picker) -> Element<'a, Message> {
 
     let actions = row![
         Space::new().width(Length::Fill),
-        button(text("Cancel").size(13)).on_press(mp(MpMsg::Cancel)).padding([6, 12]).style(theme::ghost_button(t)),
+        button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(mp(MpMsg::Cancel)).padding([6, 12]).style(theme::ghost_button(t)),
         small_button(t, "Add to my models", p.can_add().then(|| mp(MpMsg::Add)), false),
         small_button(t, p.load_label(), p.can_use().then(|| mp(MpMsg::Load)), true),
     ]

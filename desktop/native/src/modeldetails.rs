@@ -129,15 +129,15 @@ fn item<'a>(t: Tokens, title: &'static str, line: String, chip: Option<String>) 
 /// The two cards of the page: the facts with the other names, and the chat format.
 pub fn cards<'a>(t: Tokens, v: View<'a>) -> Element<'a, Message> {
     let s = v.state;
-    let mut body = column![text("Facts about the loaded model, other names apps can use for it, and the chat format it carries.").size(13).color(t.muted)].spacing(12);
+    let mut body = column![text(crate::i18n::tr("Facts about the loaded model, other names apps can use for it, and the chat format it carries.", &[])).size(13).color(t.muted)].spacing(12);
     let facts = match &s.facts {
         Some(Some(f)) => Some(f),
         _ => None,
     };
     match (&s.facts, &s.error) {
         (_, Some(e)) => body = body.push(text(format!("The details could not be read: {e}")).size(13).color(t.danger)),
-        (None, _) => body = body.push(text("Reading …").size(13).color(t.muted)),
-        (Some(None), _) => body = body.push(text("No model is loaded. Load one on the Models page.").size(13).color(t.muted)),
+        (None, _) => body = body.push(text(crate::i18n::tr("Reading …", &[])).size(13).color(t.muted)),
+        (Some(None), _) => body = body.push(text(crate::i18n::tr("No model is loaded. Load one on the Models page.", &[])).size(13).color(t.muted)),
         _ => {}
     }
     if let Some(f) = facts {
@@ -148,7 +148,7 @@ pub fn cards<'a>(t: Tokens, v: View<'a>) -> Element<'a, Message> {
     let can_add = facts.is_some() && !s.busy && !s.alias.trim().is_empty();
     body = body.push(
         row![
-            column![text("Other names").size(14), text("Apps that ask for a name like gpt-4o-mini get this model.").size(12).color(t.muted)].spacing(3).width(Length::Fill),
+            column![text(crate::i18n::tr("Other names", &[])).size(14), text(crate::i18n::tr("Apps that ask for a name like gpt-4o-mini get this model.", &[])).size(12).color(t.muted)].spacing(3).width(Length::Fill),
             text_input("e.g. claude-3-sonnet", &s.alias)
                 .on_input(|x| Message::Facts(FactsMsg::Alias(x)))
                 .on_submit_maybe(can_add.then_some(Message::Facts(FactsMsg::Add)))
@@ -164,7 +164,7 @@ pub fn cards<'a>(t: Tokens, v: View<'a>) -> Element<'a, Message> {
                     value: t.fg,
                     selection: t.primary_soft,
                 }),
-            button(text("Add name").size(13)).on_press_maybe(can_add.then_some(Message::Facts(FactsMsg::Add))).padding([6, 14]).style(theme::primary_button(t)),
+            button(text(crate::i18n::tr("Add name", &[])).size(13)).on_press_maybe(can_add.then_some(Message::Facts(FactsMsg::Add))).padding([6, 14]).style(theme::primary_button(t)),
         ]
         .spacing(8)
         .align_y(Alignment::Center),

@@ -443,7 +443,7 @@ fn engine_row<'a>(t: Tokens, e: &Engine, index: usize) -> Element<'a, Message> {
             text(title).size(12).color(t.fg),
             text(detail).size(11).font(Font::MONOSPACE).color(t.fg_soft),
             Space::new().width(Length::Fill),
-            button(text("Remove").size(12))
+            button(text(crate::i18n::tr("Remove", &[])).size(12))
                 .on_press(Message::EngRemove(index))
                 .padding([2, 8])
                 .style(theme::ghost_button(t)),
@@ -466,11 +466,11 @@ pub fn section<'a>(t: Tokens, v: SearchView<'a>) -> Element<'a, Message> {
     doc = doc.push(
         row![
             input(t, "http://127.0.0.1:8100", v.embed_url, Message::EmbedUrl),
-            button(text("Save").size(13))
+            button(text(crate::i18n::tr("Save", &[])).size(13))
                 .on_press(Message::EmbedSave)
                 .padding([6, 12])
                 .style(theme::secondary_button(t)),
-            button(text("Test").size(13))
+            button(text(crate::i18n::tr("Test", &[])).size(13))
                 .on_press(Message::EmbedTest)
                 .padding([6, 12])
                 .style(theme::ghost_button(t)),
@@ -489,7 +489,7 @@ pub fn section<'a>(t: Tokens, v: SearchView<'a>) -> Element<'a, Message> {
     let mut engines = column![].spacing(10);
     engines = engines.push(text(ENGINES_HELP).size(13).color(t.fg_soft));
     if v.engines.is_empty() {
-        engines = engines.push(text("No engine yet.").size(13).color(t.fg_soft));
+        engines = engines.push(text(crate::i18n::tr("No engine yet.", &[])).size(13).color(t.fg_soft));
     } else {
         let mut list = column![].spacing(0);
         for (i, engine) in v.engines.iter().enumerate() {
@@ -510,7 +510,7 @@ pub fn section<'a>(t: Tokens, v: SearchView<'a>) -> Element<'a, Message> {
             input(t, "name (optional)", v.name, Message::EngName),
             input(t, "http://127.0.0.1:8888", v.url, Message::EngUrl),
             input(t, "API key (Brave)", v.key, Message::EngKey),
-            button(text("Add").size(13))
+            button(text(crate::i18n::tr("Add", &[])).size(13))
                 .on_press(Message::EngAdd)
                 .padding([6, 12])
                 .style(theme::ghost_button(t)),
@@ -520,11 +520,11 @@ pub fn section<'a>(t: Tokens, v: SearchView<'a>) -> Element<'a, Message> {
     );
     engines = engines.push(
         row![
-            button(text("Save engines").size(13))
+            button(text(crate::i18n::tr("Save engines", &[])).size(13))
                 .on_press(Message::EngSave)
                 .padding([6, 12])
                 .style(theme::primary_button(t)),
-            button(text("Test a search").size(13))
+            button(text(crate::i18n::tr("Test a search", &[])).size(13))
                 .on_press(Message::EngTest)
                 .padding([6, 12])
                 .style(theme::secondary_button(t)),

@@ -348,7 +348,7 @@ pub fn card<'a>(t: Tokens, v: PastView<'a>) -> Element<'a, Message> {
     let mut body = column![
         text(HELP).size(12).color(t.muted),
         row![
-            column![text("Keep a searchable copy on this computer").size(14)].width(Length::Fill),
+            column![text(crate::i18n::tr("Keep a searchable copy on this computer", &[])).size(14)].width(Length::Fill),
             toggler(v.enabled).on_toggle(Message::PastIndexOn).size(22),
         ]
         .align_y(Alignment::Center),
@@ -359,7 +359,7 @@ pub fn card<'a>(t: Tokens, v: PastView<'a>) -> Element<'a, Message> {
         // nothing asked, nothing listed
     } else if v.hits.is_empty() {
         if v.answered {
-            body = body.push(text("Nothing found.").size(12).color(t.muted));
+            body = body.push(text(crate::i18n::tr("Nothing found.", &[])).size(12).color(t.muted));
         }
     } else {
         let mut list = column![].spacing(2);
@@ -383,8 +383,8 @@ pub fn card<'a>(t: Tokens, v: PastView<'a>) -> Element<'a, Message> {
     body = body.push(text(v.info).size(12).color(t.muted));
     body = body.push(
         row![
-            button(text("Copy everything now").size(12)).on_press(Message::PastNow).padding([4, 8]).style(theme::ghost_button(t)),
-            button(text("Delete the copy").size(12)).on_press(Message::PastClearAsk).padding([4, 8]).style(theme::ghost_button(t)),
+            button(text(crate::i18n::tr("Copy everything now", &[])).size(12)).on_press(Message::PastNow).padding([4, 8]).style(theme::ghost_button(t)),
+            button(text(crate::i18n::tr("Delete the copy", &[])).size(12)).on_press(Message::PastClearAsk).padding([4, 8]).style(theme::ghost_button(t)),
         ]
         .spacing(6),
     );
@@ -395,12 +395,12 @@ pub fn card<'a>(t: Tokens, v: PastView<'a>) -> Element<'a, Message> {
 pub fn clear_window<'a>(t: Tokens) -> Element<'a, Message> {
     let window = container(
         column![
-            text("Delete the copy?").size(16).font(Font { weight: iced::font::Weight::Bold, ..Font::default() }),
-            text("The text copy of your chats on this computer is deleted. The chats in this app stay.").size(13).color(t.fg_soft),
+            text(crate::i18n::tr("Delete the copy?", &[])).size(16).font(Font { weight: iced::font::Weight::Bold, ..Font::default() }),
+            text(crate::i18n::tr("The text copy of your chats on this computer is deleted. The chats in this app stay.", &[])).size(13).color(t.fg_soft),
             row![
                 Space::new().width(Length::Fill),
-                button(text("Cancel").size(13)).on_press(Message::PastClearCancel).padding([6, 12]).style(theme::ghost_button(t)),
-                button(text("Delete the copy").size(13)).on_press(Message::PastClearOk).padding([6, 12]).style(move |_, status| {
+                button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(Message::PastClearCancel).padding([6, 12]).style(theme::ghost_button(t)),
+                button(text(crate::i18n::tr("Delete the copy", &[])).size(13)).on_press(Message::PastClearOk).padding([6, 12]).style(move |_, status| {
                     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                     button::Style { background: Some(iced::Background::Color(if hovered { t.fill_hover } else { t.fill })), text_color: t.danger, border: iced::border::rounded(8), ..Default::default() }
                 }),

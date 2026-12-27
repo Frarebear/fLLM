@@ -1213,7 +1213,7 @@ pub fn page<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
     scrollable(
         column![
             row![
-                text("Studio Create & Workbench").size(22).font(Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT }).color(t.fg),
+                text(crate::i18n::tr("Studio Create & Workbench", &[])).size(22).font(Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT }).color(t.fg),
                 Space::new().width(Length::Fill),
                 text("100% Pure Rust · Zero Python").size(12).color(t.muted),
             ]
@@ -1260,14 +1260,14 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         ]
         .spacing(6);
         let mut controls = column![
-            text("Prompt").size(12).color(t.muted),
+            text(crate::i18n::tr("Prompt", &[])).size(12).color(t.muted),
             input_field(t, "Describe the video scene and motion…", &state.prompt, CreateMsg::Prompt),
             presets,
-            text("Negative Prompt & Wan Checkpoint (local dir, HF repo id, or owner/repo:file.gguf)").size(12).color(t.muted),
+            text(crate::i18n::tr("Negative Prompt & Wan Checkpoint (local dir, HF repo id, or owner/repo:file.gguf)", &[])).size(12).color(t.muted),
             row![
                 input_field(t, "Negative prompt (optional)", &state.negative_prompt, CreateMsg::NegativePrompt),
                 input_field(t, "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", &state.checkpoint_path, CreateMsg::CheckpointPath),
-                button(text("Browse…").size(12).color(t.fg_soft))
+                button(text(crate::i18n::tr("Browse…", &[])).size(12).color(t.fg_soft))
                     .on_press(Message::Create(CreateMsg::PickCheckpoint))
                     .padding([8, 12])
                     .style(theme::secondary_button(t)),
@@ -1275,24 +1275,24 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
             .spacing(10)
             .align_y(Alignment::Center),
             row![
-                column![text("Size").size(11).color(t.muted), input_field(t, "832x480", &state.size, CreateMsg::Size)].spacing(4).width(Length::Fill),
-                column![text("Frames").size(11).color(t.muted), input_field(t, "17", &state.frames, CreateMsg::Frames)].spacing(4).width(74),
-                column![text("FPS").size(11).color(t.muted), input_field(t, "16", &state.fps, CreateMsg::Fps)].spacing(4).width(64),
-                column![text("Steps").size(11).color(t.muted), input_field(t, "20", &state.steps, CreateMsg::Steps)].spacing(4).width(68),
-                column![text("Guidance").size(11).color(t.muted), input_field(t, "5.0", &state.cfg_scale, CreateMsg::Cfg)].spacing(4).width(74),
-                column![text("Seed").size(11).color(t.muted), input_field(t, "random", &state.seed, CreateMsg::Seed)].spacing(4).width(100),
+                column![text(crate::i18n::tr("Size", &[])).size(11).color(t.muted), input_field(t, "832x480", &state.size, CreateMsg::Size)].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Frames", &[])).size(11).color(t.muted), input_field(t, "17", &state.frames, CreateMsg::Frames)].spacing(4).width(74),
+                column![text(crate::i18n::tr("FPS", &[])).size(11).color(t.muted), input_field(t, "16", &state.fps, CreateMsg::Fps)].spacing(4).width(64),
+                column![text(crate::i18n::tr("Steps", &[])).size(11).color(t.muted), input_field(t, "20", &state.steps, CreateMsg::Steps)].spacing(4).width(68),
+                column![text(crate::i18n::tr("Guidance", &[])).size(11).color(t.muted), input_field(t, "5.0", &state.cfg_scale, CreateMsg::Cfg)].spacing(4).width(74),
+                column![text(crate::i18n::tr("Seed", &[])).size(11).color(t.muted), input_field(t, "random", &state.seed, CreateMsg::Seed)].spacing(4).width(100),
             ]
             .spacing(10),
             row![
-                column![text("Quant (auto/q4_k/q8_0/bf16/f32)").size(11).color(t.muted), input_field(t, "auto", &state.video_quant, CreateMsg::VideoQuant)].spacing(4).width(Length::Fill),
-                column![text("Format (apng / avi)").size(11).color(t.muted), input_field(t, "apng", &state.video_format, CreateMsg::VideoFormat)].spacing(4).width(120),
-                column![text("Step cache").size(11).color(t.muted), input_field(t, "off", &state.step_cache, CreateMsg::StepCache)].spacing(4).width(96),
+                column![text(crate::i18n::tr("Quant (auto/q4_k/q8_0/bf16/f32)", &[])).size(11).color(t.muted), input_field(t, "auto", &state.video_quant, CreateMsg::VideoQuant)].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Format (apng / avi)", &[])).size(11).color(t.muted), input_field(t, "apng", &state.video_format, CreateMsg::VideoFormat)].spacing(4).width(120),
+                column![text(crate::i18n::tr("Step cache", &[])).size(11).color(t.muted), input_field(t, "off", &state.step_cache, CreateMsg::StepCache)].spacing(4).width(96),
             ]
             .spacing(10),
             row![
                 input_field(t, "Second file (Wan2.2 A14B low noise, optional)", &state.video_low_noise, CreateMsg::VideoLowNoise),
                 input_field(t, "Optional start image path (PNG/JPEG/WebP for Wan2.2-TI2V I2V)", &state.video_start_image, CreateMsg::VideoStartImage),
-                button(text("Pick Image…").size(12).color(t.fg_soft))
+                button(text(crate::i18n::tr("Pick Image…", &[])).size(12).color(t.fg_soft))
                     .on_press(Message::Create(CreateMsg::PickVideoStartImage))
                     .padding([8, 12])
                     .style(theme::secondary_button(t)),
@@ -1309,7 +1309,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         let mut actions = row![go_btn].spacing(10).align_y(Alignment::Center);
         if state.busy {
             actions = actions.push(
-                button(text("Cancel").size(13).color(t.fg_soft))
+                button(text(crate::i18n::tr("Cancel", &[])).size(13).color(t.fg_soft))
                     .on_press(Message::Create(CreateMsg::CancelVideo))
                     .padding([10, 14])
                     .style(theme::secondary_button(t)),
@@ -1338,7 +1338,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
                     img_widget(handle.clone()).width(Length::Fixed(440.0)),
                     row![
                         text(info).size(12).color(t.muted).width(Length::Fill),
-                        button(text("Save / Export").size(12).color(t.fg_soft))
+                        button(text(crate::i18n::tr("Save / Export", &[])).size(12).color(t.fg_soft))
                             .on_press(Message::Create(CreateMsg::ExportPreview))
                             .padding([6, 12])
                             .style(theme::secondary_button(t)),
@@ -1380,14 +1380,14 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
     ]
     .spacing(6);
     let mut controls = column![
-        text("Prompt").size(12).color(t.muted),
+        text(crate::i18n::tr("Prompt", &[])).size(12).color(t.muted),
         input_field(t, "Describe what to generate…", &state.prompt, CreateMsg::Prompt),
         presets,
-        text("Negative Prompt & Diffusers Checkpoint (required local directory or HF repo id, e.g. Tongyi-MAI/Z-Image-Turbo)").size(12).color(t.muted),
+        text(crate::i18n::tr("Negative Prompt & Diffusers Checkpoint (required local directory or HF repo id, e.g. Tongyi-MAI/Z-Image-Turbo)", &[])).size(12).color(t.muted),
         row![
             input_field(t, "Negative prompt (optional; ignored at CFG 0)", &state.negative_prompt, CreateMsg::NegativePrompt),
             input_field(t, "Diffusers directory or Tongyi-MAI/Z-Image-Turbo", &state.checkpoint_path, CreateMsg::CheckpointPath),
-            button(text("Browse…").size(12).color(t.fg_soft))
+            button(text(crate::i18n::tr("Browse…", &[])).size(12).color(t.fg_soft))
                 .on_press(Message::Create(CreateMsg::PickCheckpoint))
                 .padding([8, 12])
                 .style(theme::secondary_button(t)),
@@ -1395,14 +1395,14 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         .spacing(10)
         .align_y(Alignment::Center),
         row![
-            column![text("Size").size(11).color(t.muted), input_field(t, "1024x1024", &state.size, CreateMsg::Size)].spacing(4).width(Length::Fill),
-            column![text("Steps").size(11).color(t.muted), input_field(t, "8", &state.steps, CreateMsg::Steps)].spacing(4).width(80),
+            column![text(crate::i18n::tr("Size", &[])).size(11).color(t.muted), input_field(t, "1024x1024", &state.size, CreateMsg::Size)].spacing(4).width(Length::Fill),
+            column![text(crate::i18n::tr("Steps", &[])).size(11).color(t.muted), input_field(t, "8", &state.steps, CreateMsg::Steps)].spacing(4).width(80),
             column![text("CFG").size(11).color(t.muted), input_field(t, "0.0", &state.cfg_scale, CreateMsg::Cfg)].spacing(4).width(80),
-            column![text("Step cache").size(11).color(t.muted), input_field(t, "off", &state.step_cache, CreateMsg::StepCache)].spacing(4).width(80),
-            column![text("Seed").size(11).color(t.muted), input_field(t, "random", &state.seed, CreateMsg::Seed)].spacing(4).width(120),
+            column![text(crate::i18n::tr("Step cache", &[])).size(11).color(t.muted), input_field(t, "off", &state.step_cache, CreateMsg::StepCache)].spacing(4).width(80),
+            column![text(crate::i18n::tr("Seed", &[])).size(11).color(t.muted), input_field(t, "random", &state.seed, CreateMsg::Seed)].spacing(4).width(120),
         ]
         .spacing(10),
-        text("Optional Component Overrides & LoRA (leave blank for ungated defaults)").size(11).color(t.muted),
+        text(crate::i18n::tr("Optional Component Overrides & LoRA (leave blank for ungated defaults)", &[])).size(11).color(t.muted),
         row![
             input_field(t, "text_encoder (Qwen3-4B / clip_l)", &state.text_encoder, CreateMsg::TextEncoder),
             input_field(t, "text_encoder_2 (T5-XXL for FLUX)", &state.text_encoder_2, CreateMsg::TextEncoder2),
@@ -1447,7 +1447,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         }
         if state.preview_bytes.is_some() {
             inner = inner.push(
-                button(text("Save PNG to Downloads").size(12).color(t.fg_soft))
+                button(text(crate::i18n::tr("Save PNG to Downloads", &[])).size(12).color(t.fg_soft))
                     .on_press(Message::Create(CreateMsg::ExportPreview))
                     .padding([6, 12])
                     .style(theme::secondary_button(t)),
@@ -1458,7 +1458,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         card(
             t,
             "Preview",
-            text("Generated image or video keyframe preview appears here. Works standalone or with local GGUF/Safetensors DiT checkpoints (Z-Image, FLUX, Qwen-Image, LTX-2.5, Wan2).")
+            text(crate::i18n::tr("Generated image or video keyframe preview appears here. Works standalone or with local GGUF/Safetensors DiT checkpoints (Z-Image, FLUX, Qwen-Image, LTX-2.5, Wan2).", &[]))
                 .size(13)
                 .color(t.muted)
                 .into(),
@@ -1466,7 +1466,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
     };
 
     let gallery_rows: Element<'_, Message> = if state.gallery.is_empty() {
-        text("No generated images or videos yet.").size(12).color(t.muted).into()
+        text(crate::i18n::tr("No generated images or videos yet.", &[])).size(12).color(t.muted).into()
     } else {
         state
             .gallery
@@ -1485,7 +1485,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
                 let mut btns = row![].spacing(6).align_y(Alignment::Center);
                 if !g.file.is_empty() {
                     btns = btns.push(
-                        button(text("Save").size(11).color(t.fg_soft))
+                        button(text(crate::i18n::tr("Save", &[])).size(11).color(t.fg_soft))
                             .on_press(Message::Create(CreateMsg::ExportMedia(g.file.clone())))
                             .padding([4, 8])
                             .style(theme::secondary_button(t)),
@@ -1494,7 +1494,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
                 if !g.avi_url.is_empty() {
                     if let Some(avi_file) = g.avi_url.rsplit('/').next().filter(|s| !s.is_empty()) {
                         btns = btns.push(
-                            button(text("Save AVI").size(11).color(t.fg_soft))
+                            button(text(crate::i18n::tr("Save AVI", &[])).size(11).color(t.fg_soft))
                                 .on_press(Message::Create(CreateMsg::ExportMedia(avi_file.to_owned())))
                                 .padding([4, 8])
                                 .style(theme::secondary_button(t)),
@@ -1502,7 +1502,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
                     }
                 }
                 btns = btns.push(
-                    button(text("Delete").size(11).color(t.danger))
+                    button(text(crate::i18n::tr("Delete", &[])).size(11).color(t.danger))
                         .on_press(Message::Create(CreateMsg::DeleteMedia(g.file.clone())))
                         .padding([4, 8])
                         .style(theme::secondary_button(t)),
@@ -1572,17 +1572,17 @@ fn arena_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
             input_field(t, "Enter prompt to race Side A vs Side B…", &state.arena_prompt, CreateMsg::ArenaPrompt),
             row![
                 column![
-                    text("Side A Model ('default', local id, or provider:id:model)").size(11).color(t.muted),
+                    text(crate::i18n::tr("Side A Model ('default', local id, or provider:id:model)", &[])).size(11).color(t.muted),
                     input_field(t, "default", &state.arena_model_a, CreateMsg::ArenaModelA),
-                    text("Temp A").size(11).color(t.muted),
+                    text(crate::i18n::tr("Temp A", &[])).size(11).color(t.muted),
                     input_field(t, "0.2", &state.arena_temp_a, CreateMsg::ArenaTempA),
                 ]
                 .spacing(6)
                 .width(Length::Fill),
                 column![
-                    text("Side B Model ('default', local id, or provider:id:model)").size(11).color(t.muted),
+                    text(crate::i18n::tr("Side B Model ('default', local id, or provider:id:model)", &[])).size(11).color(t.muted),
                     input_field(t, "default", &state.arena_model_b, CreateMsg::ArenaModelB),
-                    text("Temp B").size(11).color(t.muted),
+                    text(crate::i18n::tr("Temp B", &[])).size(11).color(t.muted),
                     input_field(t, "0.9", &state.arena_temp_b, CreateMsg::ArenaTempB),
                 ]
                 .spacing(6)
@@ -1663,7 +1663,7 @@ fn arena_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
 fn recipe_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
     let path_row = row![
         input_field(t, "/path/to/notes.pdf", &state.recipe_path, CreateMsg::RecipePath),
-        button(text("Browse…").size(12).color(t.fg_soft))
+        button(text(crate::i18n::tr("Browse…", &[])).size(12).color(t.fg_soft))
             .on_press(Message::Create(CreateMsg::PickRecipeFile))
             .padding([8, 12])
             .style(theme::secondary_button(t)),
@@ -1677,13 +1677,13 @@ fn recipe_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
 
     let mut form_col = column![
         row![
-            column![text("Format (chatml | alpaca | sharegpt)").size(11).color(t.muted), input_field(t, "chatml", &state.recipe_format, CreateMsg::RecipeFormat)].spacing(4).width(Length::Fill),
-            column![text("Save JSONL Name").size(11).color(t.muted), input_field(t, "custom_dataset.jsonl", &state.recipe_save_as, CreateMsg::RecipeSaveAs)].spacing(4).width(Length::Fill),
+            column![text(crate::i18n::tr("Format (chatml | alpaca | sharegpt)", &[])).size(11).color(t.muted), input_field(t, "chatml", &state.recipe_format, CreateMsg::RecipeFormat)].spacing(4).width(Length::Fill),
+            column![text(crate::i18n::tr("Save JSONL Name", &[])).size(11).color(t.muted), input_field(t, "custom_dataset.jsonl", &state.recipe_save_as, CreateMsg::RecipeSaveAs)].spacing(4).width(Length::Fill),
         ]
         .spacing(10),
-        text("Optional System Prompt").size(11).color(t.muted),
+        text(crate::i18n::tr("Optional System Prompt", &[])).size(11).color(t.muted),
         input_field(t, "You are a helpful assistant.", &state.recipe_system, CreateMsg::RecipeSystem),
-        text("Optional Input File Path (.pdf, .docx, .md, .txt, .json — click Extract text to inspect or leave blank to use text below)").size(11).color(t.muted),
+        text(crate::i18n::tr("Optional Input File Path (.pdf, .docx, .md, .txt, .json — click Extract text to inspect or leave blank to use text below)", &[])).size(11).color(t.muted),
         path_row,
     ]
     .spacing(10);
@@ -1691,7 +1691,7 @@ fn recipe_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         form_col = form_col.push(text(status.as_str()).size(12).color(t.ok));
     }
     form_col = form_col
-        .push(text("Source Q&A / TAB Pairs / Knowledge Blocks (blank line separates examples)").size(11).color(t.muted))
+        .push(text(crate::i18n::tr("Source Q&A / TAB Pairs / Knowledge Blocks (blank line separates examples)", &[])).size(11).color(t.muted))
         .push(input_field(t, "Q: ... / A: ... or prompt<TAB>completion (blank line separates blocks)", &state.recipe_text, CreateMsg::RecipeText))
         .push(
             button(text(if state.recipe_busy { "Building Dataset…" } else { "Build .jsonl Dataset Recipe" }).size(14).color(t.on_primary))
@@ -1717,12 +1717,12 @@ fn recipe_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         card(
             t,
             "Generated Recipe",
-            text("Convert local markdown, notes, PDFs, or Q&A text into clean ChatML / Alpaca / ShareGPT .jsonl datasets without Python.").size(13).color(t.muted).into(),
+            text(crate::i18n::tr("Convert local markdown, notes, PDFs, or Q&A text into clean ChatML / Alpaca / ShareGPT .jsonl datasets without Python.", &[])).size(13).color(t.muted).into(),
         )
     };
 
     let datasets_list: Element<'_, Message> = if state.datasets.is_empty() {
-        text("No saved .jsonl datasets yet. Build a recipe above to save one.").size(12).color(t.muted).into()
+        text(crate::i18n::tr("No saved .jsonl datasets yet. Build a recipe above to save one.", &[])).size(12).color(t.muted).into()
     } else {
         state.datasets.iter().fold(column![].spacing(6), |col, d| {
             col.push(
@@ -1731,11 +1731,11 @@ fn recipe_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
                         .size(12)
                         .color(t.fg_soft)
                         .width(Length::Fill),
-                    button(text("Preview").size(11).color(t.fg_soft))
+                    button(text(crate::i18n::tr("Preview", &[])).size(11).color(t.fg_soft))
                         .on_press(Message::Create(CreateMsg::LoadDataset(d.name.clone())))
                         .padding([4, 8])
                         .style(theme::secondary_button(t)),
-                    button(text("Delete").size(11).color(t.danger))
+                    button(text(crate::i18n::tr("Delete", &[])).size(11).color(t.danger))
                         .on_press(Message::Create(CreateMsg::DeleteDataset(d.name.clone())))
                         .padding([4, 8])
                         .style(theme::secondary_button(t)),
