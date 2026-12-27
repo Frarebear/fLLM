@@ -13,12 +13,18 @@ use iced::{Alignment, Element, Length, Padding};
 
 /// Two or three choices side by side; the selected one is filled.
 pub fn segmented<'a>(t: Tokens, options: Vec<(&'a str, bool, Message)>) -> Element<'a, Message> {
+    segmented_owned(t, options.into_iter().map(|(label, selected, message)| (label.to_string(), selected, message)).collect())
+}
+
+/// [`segmented`] with labels built for this draw (the translated On/Off of the appearance card).
+pub fn segmented_owned<'a>(t: Tokens, options: Vec<(String, bool, Message)>) -> Element<'a, Message> {
     let mut r = row![].spacing(2);
     for (label, selected, message) in options {
+        let width = (label.chars().count() as f32 * 7.6 + 28.0).max(80.0);
         r = r.push(
             button(text(label).size(13).width(Length::Fill).align_x(Alignment::Center))
                 .on_press(message)
-                .width((label.chars().count() as f32 * 7.6 + 28.0).max(80.0))
+                .width(width)
                 .padding([5, 10])
                 .style(move |_, status| {
                     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -254,8 +260,8 @@ pub fn setting<'a>(t: Tokens, title: &'a str, help: &'a str, control: Element<'a
         .into()
 }
 
-/// [`setting`] with a help text built for this draw (the language row appends the font note).
-pub fn setting_owned<'a>(t: Tokens, title: &'a str, help: String, control: Element<'a, Message>) -> Element<'a, Message> {
+/// [`setting`] with a title and help text built for this draw (the language row appends the font note).
+pub fn setting_owned<'a>(t: Tokens, title: String, help: String, control: Element<'a, Message>) -> Element<'a, Message> {
     row![column![text(title).size(14), text(help).size(12).color(t.muted)].spacing(3).width(Length::Fill), container(control).width(280).align_x(iced::alignment::Horizontal::Right)]
         .spacing(20)
         .align_y(Alignment::Center)
@@ -860,10 +866,10 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
     slots_card = slots_card.push(text("Chats answered at the same time").size(15).font(bold()));
     if !view.slots.is_empty() {
         let mut head = row![].spacing(12);
-        head = head.push(cell(String::from("Slot"), 80.0, t.muted));
-        head = head.push(cell(String::from("State"), 200.0, t.muted));
-        head = head.push(cell(String::from("Max Context"), 140.0, t.muted));
-        head = head.push(cell(String::from("Task"), 140.0, t.muted));
+        head = head.push(cell("Slot".to_string(), 80.0, t.muted));
+        head = head.push(cell("State".to_string(), 200.0, t.muted));
+        head = head.push(cell("Max Context".to_string(), 140.0, t.muted));
+        head = head.push(cell("Task".to_string(), 140.0, t.muted));
         slots_card = slots_card.push(head);
         for slot in view.slots {
             let mut line = row![].spacing(12);
@@ -888,11 +894,11 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
         check = check.push(text("Processor check").size(15).font(bold()));
         check = check.push(text(report.title.clone()).size(13).color(t.fg_soft));
         let mut head = row![].spacing(12);
-        head = head.push(cell(String::from("Feature level"), 170.0, t.muted));
-        head = head.push(cell(String::from("Checks"), 70.0, t.muted));
-        head = head.push(cell(String::from("Passed"), 70.0, t.muted));
-        head = head.push(cell(String::from("Failed"), 70.0, t.muted));
-        head = head.push(cell(String::from("Result"), 70.0, t.muted));
+        head = head.push(cell("Feature level".to_string(), 170.0, t.muted));
+        head = head.push(cell("Checks".to_string(), 70.0, t.muted));
+        head = head.push(cell("Passed".to_string(), 70.0, t.muted));
+        head = head.push(cell("Failed".to_string(), 70.0, t.muted));
+        head = head.push(cell("Result".to_string(), 70.0, t.muted));
         check = check.push(head);
         for row_data in &report.rows {
             let mut line = row![].spacing(12);
@@ -952,7 +958,7 @@ fn appearance_card<'a>(t: Tokens, look: LookView<'a>) -> Element<'a, Message> {
     })
     .padding([6, 10])
     .style(select_style(t));
-    body = body.push(setting(t, "Theme", "By default the page follows the light or dark setting of your system.", theme_control.into()));
+    body = body.push(setting_owned(t, crate::i18n::tr("Theme", &[]), crate::i18n::tr("By default the page follows the light or dark setting of your system.", &[]), theme_control.into()));
 
     // Accent color: the eight of the Studio, the chosen one ringed like `.accent-swatch.active`
     let mut swatches = row![].spacing(8).align_y(Alignment::Center);
@@ -980,7 +986,7 @@ fn appearance_card<'a>(t: Tokens, look: LookView<'a>) -> Element<'a, Message> {
                 }),
         );
     }
-    body = body.push(setting(t, "Accent color", "Colors the sidebar and the controls.", swatches.wrap().vertical_spacing(6).into()));
+    body = body.push(setting_owned(t, crate::i18n::tr("Accent color", &[]), crate::i18n::tr("Colors the sidebar and the controls.", &[]), swatches.wrap().vertical_spacing(6).into()));
 
     // Font size: the base the whole interface draws with
     let size_now = look.font_size;
@@ -1001,22 +1007,22 @@ fn appearance_card<'a>(t: Tokens, look: LookView<'a>) -> Element<'a, Message> {
     })
     .padding([6, 10])
     .style(select_style(t));
-    body = body.push(setting(t, "Font size", "Base size of the text in the whole interface.", size_control.into()));
+    body = body.push(setting_owned(t, crate::i18n::tr("Font size", &[]), crate::i18n::tr("Base size of the text in the whole interface.", &[]), size_control.into()));
 
     // Tint your messages: the bubble of the accent, or the Studio's secondary
-    body = body.push(setting(
+    body = body.push(setting_owned(
         t,
-        "Tint your messages",
-        "Tints your messages in the accent color.",
-        segmented(t, vec![("On", look.tint, Message::LookTint(true)), ("Off", !look.tint, Message::LookTint(false))]),
+        crate::i18n::tr("Tint your messages", &[]),
+        crate::i18n::tr("Tints your messages in the accent color.", &[]),
+        segmented_owned(t, vec![(crate::i18n::tr("On", &[]), look.tint, Message::LookTint(true)), (crate::i18n::tr("Off", &[]), !look.tint, Message::LookTint(false))]),
     ));
 
     // Show generation speed: the line under every answer
-    body = body.push(setting(
+    body = body.push(setting_owned(
         t,
-        "Show generation speed",
-        "Shows tokens per second and the time to the first token below every answer.",
-        segmented(t, vec![("On", look.speed, Message::LookSpeed(true)), ("Off", !look.speed, Message::LookSpeed(false))]),
+        crate::i18n::tr("Show generation speed", &[]),
+        crate::i18n::tr("Shows tokens per second and the time to the first token below every answer.", &[]),
+        segmented_owned(t, vec![(crate::i18n::tr("On", &[]), look.speed, Message::LookSpeed(true)), (crate::i18n::tr("Off", &[]), !look.speed, Message::LookSpeed(false))]),
     ));
 
     // Language: takes effect at once, without a restart; the model is never told.
@@ -1035,7 +1041,7 @@ fn appearance_card<'a>(t: Tokens, look: LookView<'a>) -> Element<'a, Message> {
     } else {
         format!("Language of the interface. The model still answers as it did; this only changes what the app shows. {font_note}")
     };
-    body = body.push(setting_owned(t, "Language", lang_help, lang_control.into()));
+    body = body.push(setting_owned(t, crate::i18n::tr("Language", &[]), lang_help, lang_control.into()));
 
     body.into()
 }
@@ -1050,7 +1056,7 @@ fn secondary_ring(t: Tokens) -> iced::Color {
 fn usage_card<'a>(t: Tokens, view: UsageView<'a>) -> Element<'a, Message> {
     let mut body = column![].spacing(12);
     body = body.push(
-        text("Tokens are counted from the usage block of every answer. A local model costs nothing; for a model behind a provider, add its price below and the cost appears here and in /cost.")
+        text(crate::i18n::tr("Tokens are counted from the usage block of every answer. A local model costs nothing; for a model behind a provider, add its price below and the cost appears here and in /cost.", &[]))
             .size(13)
             .color(t.muted),
     );
@@ -1058,7 +1064,7 @@ fn usage_card<'a>(t: Tokens, view: UsageView<'a>) -> Element<'a, Message> {
     // the table: model, answers, input, output, cost, and the row of everything together
     if view.data.by_model.is_empty() {
         body = body.push(
-            text("Nothing counted yet in this browser. Ask something in Chat or run the Code agent.")
+            text(crate::i18n::tr("Nothing counted yet in this browser. Ask something in Chat or run the Code agent.", &[]))
                 .size(13)
                 .color(t.muted),
         );
@@ -1066,11 +1072,11 @@ fn usage_card<'a>(t: Tokens, view: UsageView<'a>) -> Element<'a, Message> {
         let mut table = column![].spacing(4);
         table = table.push(
             row![
-                text("Model").size(12).color(t.muted).width(240),
-                text("Answers").size(12).color(t.muted).width(80),
-                text("Input").size(12).color(t.muted).width(90),
-                text("Output").size(12).color(t.muted).width(90),
-                text("Cost").size(12).color(t.muted).width(90),
+                text(crate::i18n::tr("Model", &[])).size(12).color(t.muted).width(240),
+                text(crate::i18n::tr("Answers", &[])).size(12).color(t.muted).width(80),
+                text(crate::i18n::tr("Input", &[])).size(12).color(t.muted).width(90),
+                text(crate::i18n::tr("Output", &[])).size(12).color(t.muted).width(90),
+                text(crate::i18n::tr("Cost", &[])).size(12).color(t.muted).width(90),
             ]
             .spacing(8),
         );
@@ -1090,7 +1096,7 @@ fn usage_card<'a>(t: Tokens, view: UsageView<'a>) -> Element<'a, Message> {
         let all = crate::usage::totals(view.data, view.prices);
         table = table.push(
             row![
-                text("All").size(13).font(bold()).width(240),
+                text(crate::i18n::tr("Total", &[])).size(13).font(bold()).width(240),
                 text(all.calls.to_string()).size(13).font(bold()).width(80),
                 text(crate::usage::fmt_tokens(all.prompt)).size(13).font(bold()).width(90),
                 text(crate::usage::fmt_tokens(all.completion)).size(13).font(bold()).width(90),

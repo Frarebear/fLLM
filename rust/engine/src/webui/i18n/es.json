@@ -240,5 +240,11 @@
   "How does a language model write text?": "¿Cómo escribe texto un modelo de lenguaje?",
   "Write a dot product in Rust": "Escribir un producto punto en Rust",
   "Create an API key": "Crear una clave API",
-  "Manage models": "Gestionar modelos"
+  "Manage models": "Gestionar modelos",
+  "Switch to light": "Cambiar a claro",
+  "Switch to dark": "Cambiar a oscuro",
+  "Connecting…": "Conectando…",
+  "Connected": "Conectado",
+  "No model loaded": "Sin modelo cargado",
+  "No server": "Sin servidor"
 }

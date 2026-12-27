@@ -254,5 +254,11 @@
   "How does a language model write text?": "Как языковая модель пишет текст?",
   "Write a dot product in Rust": "Написать скалярное произведение на Rust",
   "Create an API key": "Создать API-ключ",
-  "Manage models": "Управлять моделями"
+  "Manage models": "Управлять моделями",
+  "Switch to light": "Светлая тема",
+  "Switch to dark": "Тёмная тема",
+  "Connecting…": "Подключение…",
+  "Connected": "Подключено",
+  "No model loaded": "Модель не загружена",
+  "No server": "Нет сервера"
 }

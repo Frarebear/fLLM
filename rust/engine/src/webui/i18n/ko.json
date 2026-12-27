@@ -240,5 +240,11 @@
   "How does a language model write text?": "언어 모델은 어떻게 텍스트를 쓸까요?",
   "Write a dot product in Rust": "Rust로 닷 프로덕트 쓰기",
   "Create an API key": "API 키 만들기",
-  "Manage models": "모델 관리"
+  "Manage models": "모델 관리",
+  "Switch to light": "밝은 모드로 전환",
+  "Switch to dark": "어두운 모드로 전환",
+  "Connecting…": "연결 중…",
+  "Connected": "연결됨",
+  "No model loaded": "로드된 모델 없음",
+  "No server": "서버 없음"
 }

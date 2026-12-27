@@ -254,5 +254,11 @@
   "How does a language model write text?": "איך מודל שפה כותב טקסט?",
   "Write a dot product in Rust": "כתוב מכפלה סקלרית ב־Rust",
   "Create an API key": "צור מפתח API",
-  "Manage models": "נהל מודלים"
+  "Manage models": "נהל מודלים",
+  "Switch to light": "עבור לבהיר",
+  "Switch to dark": "עבור לכהה",
+  "Connecting…": "מתחבר…",
+  "Connected": "מחובר",
+  "No model loaded": "לא נטען מודל",
+  "No server": "אין שרת"
 }

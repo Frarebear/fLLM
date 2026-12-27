@@ -240,5 +240,11 @@
   "How does a language model write text?": "语言模型如何写文本？",
   "Write a dot product in Rust": "用 Rust 写点积",
   "Create an API key": "创建 API 密钥",
-  "Manage models": "管理模型"
+  "Manage models": "管理模型",
+  "Switch to light": "切换到浅色",
+  "Switch to dark": "切换到深色",
+  "Connecting…": "正在连接…",
+  "Connected": "已连接",
+  "No model loaded": "未加载模型",
+  "No server": "无服务器"
 }

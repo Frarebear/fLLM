@@ -8431,7 +8431,7 @@ impl App {
         if let Some(line) = &self.toast {
             main = main.push(
                 container(
-                    button(row![text(line.as_str()).size(13).color(t.fg_soft).width(Length::Fill), text("Dismiss").size(12).color(t.muted)].spacing(12).align_y(Alignment::Center))
+                    button(row![text(line.as_str()).size(13).color(t.fg_soft).width(Length::Fill), text(crate::i18n::tr("Dismiss", &[])).size(12).color(t.muted)].spacing(12).align_y(Alignment::Center))
                         .on_press(Message::DismissToast)
                         .padding([8, 14])
                         .width(Length::Fill)
@@ -8444,8 +8444,8 @@ impl App {
             main = main.push(
                 container(
                     row![
-                        text(format!("Rewound: {hidden} message(s) after this one are hidden.")).size(13).color(t.fg_soft),
-                        button(text("Undo").size(12)).on_press(Message::RewindUndo).padding([2, 8]).style(theme::ghost_button(t)),
+                        text(crate::i18n::tr("Rewound: {0} message(s) after this one are hidden.", &[hidden.to_string()])).size(13).color(t.fg_soft),
+                        button(text(crate::i18n::tr("Undo", &[])).size(12)).on_press(Message::RewindUndo).padding([2, 8]).style(theme::ghost_button(t)),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
@@ -8676,7 +8676,7 @@ impl App {
         .spacing(8)
         .align_y(Alignment::Center);
 
-        let new_chat = button(row![svg(icon(ICON_PLUS)).width(16).height(16).style(accent_svg(t)), text("New chat").size(14)].spacing(10).align_y(Alignment::Center))
+        let new_chat = button(row![svg(icon(ICON_PLUS)).width(16).height(16).style(accent_svg(t)), text(crate::i18n::tr("New chat", &[])).size(14)].spacing(10).align_y(Alignment::Center))
             .on_press_maybe(self.live.is_none().then_some(Message::NewChat))
             .padding([7, 10])
             .width(Length::Fill)
@@ -8693,7 +8693,7 @@ impl App {
                 }),
                 Space::new().width(8),
                 text(self.status_line()).size(12).color(t.muted).width(Length::Fill),
-                button(text(if self.dark() { "Switch to light" } else { "Switch to dark" }).size(12))
+                button(text(crate::i18n::tr(if self.dark() { "Switch to light" } else { "Switch to dark" }, &[])).size(12))
                     .on_press(Message::ToggleTheme)
                     .padding([3, 8])
                     .style(theme::ghost_button(t)),
@@ -8706,11 +8706,11 @@ impl App {
 
         let online = !matches!(self.server, Server::Down(_));
         let nav = column![
-            nav_item(t, ICON_CHAT, "Chat", self.page == View::Chat, Some(Message::Go(View::Chat))),
-            nav_item(t, ICON_CREATE, "Create", self.page == View::Create, online.then_some(Message::Go(View::Create))),
-            nav_item(t, ICON_CODE, "Code", self.page == View::Code, online.then_some(Message::Go(View::Code))),
-            nav_item(t, ICON_CUBE, "Models", self.page == View::Models, online.then_some(Message::Go(View::Models))),
-            nav_item(t, ICON_SETTINGS, "Settings", self.page == View::Settings, Some(Message::Go(View::Settings))),
+            nav_item(t, ICON_CHAT, crate::i18n::tr("Chat", &[]), self.page == View::Chat, Some(Message::Go(View::Chat))),
+            nav_item(t, ICON_CREATE, crate::i18n::tr("Create", &[]), self.page == View::Create, online.then_some(Message::Go(View::Create))),
+            nav_item(t, ICON_CODE, crate::i18n::tr("Code", &[]), self.page == View::Code, online.then_some(Message::Go(View::Code))),
+            nav_item(t, ICON_CUBE, crate::i18n::tr("Models", &[]), self.page == View::Models, online.then_some(Message::Go(View::Models))),
+            nav_item(t, ICON_SETTINGS, crate::i18n::tr("Settings", &[]), self.page == View::Settings, Some(Message::Go(View::Settings))),
         ]
         .spacing(2);
 
@@ -8720,7 +8720,7 @@ impl App {
                 new_chat,
                 nav,
                 projects,
-                container(text("Chats").size(12).font(bold()).color(t.muted)).padding(Padding { top: 16.0, right: 10.0, bottom: 4.0, left: 10.0 }),
+                container(text(crate::i18n::tr("Chats", &[])).size(12).font(bold()).color(t.muted)).padding(Padding { top: 16.0, right: 10.0, bottom: 4.0, left: 10.0 }),
                 chats,
                 footer,
             ]
@@ -8735,10 +8735,10 @@ impl App {
 
     fn status_line(&self) -> String {
         match &self.server {
-            Server::Connecting => "Connecting…".into(),
-            Server::Ready(_) => "Connected".into(),
-            Server::NoModel => "No model loaded".into(),
-            Server::Down(_) => "No server".into(),
+            Server::Connecting => crate::i18n::tr("Connecting…", &[]),
+            Server::Ready(_) => crate::i18n::tr("Connected", &[]),
+            Server::NoModel => crate::i18n::tr("No model loaded", &[]),
+            Server::Down(_) => crate::i18n::tr("No server", &[]),
         }
     }
 
@@ -12315,7 +12315,7 @@ impl App {
                     .spacing(8)
                     .align_y(Alignment::Center);
                     if card.change.is_some() && !card.undone {
-                        line = line.push(button(text("Undo").size(12)).on_press(Message::MemoryUndo(i, ci)).padding([2, 6]).style(theme::ghost_button(t)));
+                        line = line.push(button(text(crate::i18n::tr("Undo", &[])).size(12)).on_press(Message::MemoryUndo(i, ci)).padding([2, 6]).style(theme::ghost_button(t)));
                     }
                     col = col.push(container(line).padding([4, 10]).style(theme::inset(t)));
                 }
@@ -12983,7 +12983,7 @@ fn accent_svg(t: Tokens) -> impl Fn(&Theme, svg::Status) -> svg::Style {
     move |_, _| svg::Style { color: Some(t.primary) }
 }
 
-fn nav_item<'a>(t: Tokens, bytes: &'static [u8], label: &'a str, selected: bool, on_press: Option<Message>) -> Element<'a, Message> {
+fn nav_item<'a>(t: Tokens, bytes: &'static [u8], label: String, selected: bool, on_press: Option<Message>) -> Element<'a, Message> {
     button(row![svg(icon(bytes)).width(16).height(16).style(muted_svg(t)), text(label).size(14)].spacing(10).align_y(Alignment::Center))
         .on_press_maybe(on_press)
         .padding([7, 10])

@@ -240,5 +240,11 @@
   "How does a language model write text?": "言語モデルはどうやってテキストを書くの？",
   "Write a dot product in Rust": "Rustでドット積を書く",
   "Create an API key": "APIキーを作成",
-  "Manage models": "モデルを管理"
+  "Manage models": "モデルを管理",
+  "Switch to light": "ライトに切り替え",
+  "Switch to dark": "ダークに切り替え",
+  "Connecting…": "接続中…",
+  "Connected": "接続済み",
+  "No model loaded": "モデル未読み込み",
+  "No server": "サーバーなし"
 }
