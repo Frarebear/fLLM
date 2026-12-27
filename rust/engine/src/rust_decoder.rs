@@ -1075,6 +1075,36 @@ fn gpu_expert_slots(layers: usize) -> Option<usize> {
         .map(|(_, slots)| slots)
 }
 
+/// The helper slot plan of the next device load (`(layers, helper slots, device
+/// spec)`), set beside [`set_gpu_expert_slots`] by serve: the second device holds
+/// the returned number of experts disjoint from the primary pool. Only applied to
+/// a decoder with exactly that many layers, like the primary plan.
+static GPU_EXPERT_HELPER_SLOTS: std::sync::Mutex<Option<(usize, usize, String)>> = std::sync::Mutex::new(None);
+
+/// Forget the helper slot plan (a new model load).
+pub fn clear_gpu_expert_helper() {
+    if let Ok(mut slot) = GPU_EXPERT_HELPER_SLOTS.lock() {
+        *slot = None;
+    }
+}
+
+/// Set the helper slot plan of the next device load.
+pub fn set_gpu_expert_helper(layers: usize, slots: usize, device: &str) {
+    if let Ok(mut slot) = GPU_EXPERT_HELPER_SLOTS.lock() {
+        *slot = Some((layers, slots, device.to_string()));
+    }
+}
+
+fn gpu_expert_helper(layers: usize) -> Option<(usize, String)> {
+    let guard = GPU_EXPERT_HELPER_SLOTS.lock().ok()?;
+    let (n, slots, device) = guard.as_ref()?;
+    if *n == layers {
+        Some((*slots, device.clone()))
+    } else {
+        None
+    }
+}
+
 /// One expert of a mixture-of-experts layer whose weights live on the device.
 pub struct DeviceExpert {
     pub gate: Option<crate::backend::DeviceWeight>,

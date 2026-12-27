@@ -102,7 +102,7 @@ fn usage(error: &str) -> ! {
     if !error.is_empty() {
         eprintln!("{error}");
     }
-    eprintln!("usage: fllm-rs [serve] --model MODEL [--quant TYPE] [--outtype preserve|f16|f32] [--device auto|cpu|cuda|hip|metal|vulkan|dx12|sycl|npu|tpu|BACKEND:N|DEV,DEV,...] [--gpu-memory-utilization 0.90] [--gpu-layers auto|N] [--strict-device] [--expert-cache-mb auto|SIZE|off] [--gpu-expert-cache auto|SIZE|off] [--moe-cpu-share auto|off|0..1] [--kv-resident auto|off|N] [--kv-cache-type TYPE | --kv-cache-dtype TYPE] [--cache-type-k TYPE] [--cache-type-v TYPE] [--speculative off|ngram|draft|dspine|dflash|mtp|medusa|eagle|eagle3|suffix|N] [--speculative-lookup N] [--speculative-window W] [--pin-cores N] [--pool-cores LIST] [--aux-cpus LIST] [--table-io auto|cached|direct|ram] [--expert-io auto|faults|direct|sequential] [--warm-start] [--speculative-model PATH_OR_HF] [--tts-model DIR_OR_HF] [--tts-quant f32|bf16|q8_0] [--num-speculative-tokens N] [--host 127.0.0.1] [--port 8000] [--ctx auto|N] [--max-seqs 16] [--max-batched-tokens 512] [--threads auto|N] [--tensor-parallel N|auto | --tensor-parallel-size N | -tp N] [--tensor-split 3,1] [--pipeline-parallel-size N | -pp N] [--expert-parallel] [--devices 0,1,..] [--distributed-backend nccl|p2p|local] [--nnodes N --node-rank R --master-addr HOST --master-port P] [--api-key KEY] [--model-name NAME[,ALIAS...]] [--tool-parser auto|ID] [--reasoning-parser auto|ID] [--no-repack] [--no-jump-forward] [--diffusion-mode autoregressive|diffusion|self_speculation] [--diffusion-max-passes N] [--diffusion-threshold F] [--temp T] [--top-p P] [--top-k K]");
+    eprintln!("usage: fllm-rs [serve] --model MODEL [--quant TYPE] [--outtype preserve|f16|f32] [--device auto|cpu|cuda|hip|metal|vulkan|dx12|sycl|npu|tpu|BACKEND:N|DEV,DEV,...] [--gpu-memory-utilization 0.90] [--gpu-layers auto|N] [--strict-device] [--expert-cache-mb auto|SIZE|off] [--gpu-expert-cache auto|SIZE|off] [--moe-cpu-share auto|off|0..1] [--moe-expert-helper auto|off|on|DEVICE|N] [--kv-resident auto|off|N] [--kv-cache-type TYPE | --kv-cache-dtype TYPE] [--cache-type-k TYPE] [--cache-type-v TYPE] [--speculative off|ngram|draft|dspine|dflash|mtp|medusa|eagle|eagle3|suffix|N] [--speculative-lookup N] [--speculative-window W] [--pin-cores N] [--pool-cores LIST] [--aux-cpus LIST] [--table-io auto|cached|direct|ram] [--expert-io auto|faults|direct|sequential] [--warm-start] [--speculative-model PATH_OR_HF] [--tts-model DIR_OR_HF] [--tts-quant f32|bf16|q8_0] [--num-speculative-tokens N] [--host 127.0.0.1] [--port 8000] [--ctx auto|N] [--max-seqs 16] [--max-batched-tokens 512] [--threads auto|N] [--tensor-parallel N|auto | --tensor-parallel-size N | -tp N] [--tensor-split 3,1] [--pipeline-parallel-size N | -pp N] [--expert-parallel] [--devices 0,1,..] [--distributed-backend nccl|p2p|local] [--nnodes N --node-rank R --master-addr HOST --master-port P] [--api-key KEY] [--model-name NAME[,ALIAS...]] [--tool-parser auto|ID] [--reasoning-parser auto|ID] [--no-repack] [--no-jump-forward] [--diffusion-mode autoregressive|diffusion|self_speculation] [--diffusion-max-passes N] [--diffusion-threshold F] [--temp T] [--top-p P] [--top-k K]");
     eprintln!("       --multi-step N (alias --num-scheduler-steps): up to N decode rounds per scheduler round while the batch does not change; off by default, CPU backend only until verified elsewhere");
     eprintln!("       --device A,B,C (two or more devices of any backends, the CPU too): the model is split over them by layers in proportion to their free memory and speed (`fllm-rs devices --split MODEL --device A,B,C` shows the plan); --tensor-parallel N|auto groups N same-backend devices per stage, --tensor-split 3,1 sets the shares");
     eprintln!("       --device: BACKEND:N counts the devices of that backend from 0 (vulkan:1 = second Vulkan device; `fllm-rs devices` prints the value to use); auto = best GPU (CUDA > ROCm > Metal > Vulkan > DX12 > SYCL), else CPU");
@@ -962,6 +962,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let share = fllm_engine::moe_share::parse_switch(&value(&args, &mut i, &flag)).unwrap_or_else(|e| usage(&e));
                 fllm_engine::moe_share::configure(share);
             }
+            "--moe-expert-helper" => {
+                // a second device as an expert helper (docs/multi-gpu.md): off, auto (stays off
+                // until a card measurement shows a gain), on, a device such as cuda:1, or a slot
+                // count on the device next to the primary; FLLM_MOE_EXPERT_HELPER says the same
+                let flag = args[i].clone();
+                let helper = fllm_engine::parallel::helper::parse_switch(&value(&args, &mut i, &flag)).unwrap_or_else(|e| usage(&e));
+                fllm_engine::parallel::helper::configure(helper);
+            }
             "--generation-config" => {
                 generation_source = fllm_engine::server::gencfg::Source::parse(&value(&args, &mut i, "--generation-config"))
             }
@@ -1294,6 +1302,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     // `--device cuda:0,vulkan:1,cpu`: the model is split over these devices; `device` names the first one for everything that is not split
+    if fllm_engine::parallel::helper::switch().is_on() && fllm_engine::devices::is_list(&device) {
+        usage("--moe-expert-helper cannot be combined with a device list (--device a,b): the helper mode keeps every layer on the primary and splits only the experts; use one or the other");
+    }
     let multi_devices: Option<Vec<(String, usize)>> = if fllm_engine::devices::is_list(&device) {
         let list = fllm_engine::devices::parse_device_list(&device).unwrap_or_else(|e| usage(&e));
         parallel.apply_device_list(&list).unwrap_or_else(|e| usage(&e));
@@ -2176,7 +2187,53 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     plan.expert_total
                                 );
                             }
-                            fllm_engine::rust_decoder::set_gpu_expert_slots(plan.total_layers, plan.expert_slots);
+                            {
+                                // The expert helper (docs/multi-gpu.md): re-split the resident
+                                // set between the primary and the named helper device by their
+                                // free memory and measured speeds. An explicit helper that
+                                // cannot be planned is an error (never a silent fall-back);
+                                // a planned helper with zero slots is logged and stays off.
+                                let helper_switch = fllm_engine::parallel::helper::switch();
+                                let mut helper_slots = 0usize;
+                                let mut helper_device = String::new();
+                                if helper_switch.is_on() {
+                                    let avg_expert = if plan.expert_slots > 0 { plan.expert_slot_bytes / plan.expert_slots as u64 } else { 0 };
+                                    let primary_spec = format!("{selected_backend}:{selected_index}");
+                                    match fllm_engine::backend::memory::helper_plan(&primary_spec, &helper_switch, avg_expert, plan.expert_total, gpu_memory_utilization) {
+                                        Ok(Some(hp)) => {
+                                            let primary_speed = fllm_engine::devices::planning_device(&selected_backend, selected_index, gpu_memory_utilization).map(|d| d.speed_gbs).unwrap_or(0.0);
+                                            let (hs, hi) = fllm_engine::devices::parse_spec(&hp.device).map(|s| (s.kind, s.index.unwrap_or(0))).unwrap_or_default();
+                                            let helper_speed = fllm_engine::devices::planning_device(&hs, hi, gpu_memory_utilization).map(|d| d.speed_gbs).unwrap_or(0.0);
+                                            let (prim, help) = fllm_engine::backend::memory::helper_resplit(&plan, &hp, primary_speed, helper_speed);
+                                            helper_slots = help;
+                                            helper_device = hp.device.clone();
+                                            tracing::info!(
+                                                "expert helper: {} slots on {primary_spec}, {} slots ({:.2} GiB) on {} (the split follows free memory and speed; one expert lives on one device)",
+                                                prim,
+                                                help,
+                                                hp.bytes as f64 / (1u64 << 30) as f64,
+                                                hp.device
+                                            );
+                                            fllm_engine::rust_decoder::set_gpu_expert_slots(plan.total_layers, prim);
+                                            fllm_engine::rust_decoder::set_gpu_expert_helper(plan.total_layers, helper_slots, &helper_device);
+                                        }
+                                        Ok(None) => {
+                                            tracing::info!(
+                                                "expert helper off: the helper device does not pay at its measured speed ({} GB/s known or below the processor read rate); the primary cache runs alone",
+                                                fllm_engine::parallel::helper::CPU_EXPERT_READ_GBS
+                                            );
+                                            fllm_engine::rust_decoder::set_gpu_expert_slots(plan.total_layers, plan.expert_slots);
+                                        }
+                                        Err(e) => return Err(e.into()),
+                                    }
+                                } else {
+                                    if matches!(helper_switch, fllm_engine::parallel::helper::HelperSwitch::Auto) {
+                                        tracing::info!("expert helper: {}", fllm_engine::parallel::helper::HelperSwitch::auto_note());
+                                    }
+                                    fllm_engine::rust_decoder::set_gpu_expert_slots(plan.total_layers, plan.expert_slots);
+                                }
+                                let _ = (helper_slots, helper_device);
+                            }
                             #[cfg(feature = "cuda")]
                             fllm_engine::backend::cuda::set_pin_model_bytes(plan.estimated_model_bytes);
                         } else {
