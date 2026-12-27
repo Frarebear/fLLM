@@ -814,7 +814,8 @@ fn is_checkpoint_file(path: &Path) -> bool {
 fn local_checkpoint_root(path: &Path) -> Option<(PathBuf, PathBuf)> {
     if path.is_file() && is_checkpoint_file(path) {
         let root = path.parent()?.to_path_buf();
-        return (root.join("config.json").is_file() || root.join("params.json").is_file()).then(|| (root, path.to_path_buf()));
+        let rwkv_ok = fllm_checkpoint::read_checkpoint_config(&root).map(|c| c.get("model_type").and_then(|v| v.as_str()).is_some_and(|m| m == "rwkv6" || m == "rwkv7")).unwrap_or(false);
+        return (root.join("config.json").is_file() || root.join("params.json").is_file() || rwkv_ok).then(|| (root, path.to_path_buf()));
     }
     if !path.is_dir() {
         return None;
@@ -825,9 +826,11 @@ fn local_checkpoint_root(path: &Path) -> Option<(PathBuf, PathBuf)> {
     });
     let has_weights = entries.iter().any(|e| {
         let n = e.file_name().to_string_lossy().into_owned();
-        n.ends_with(".safetensors") || n.ends_with(".safetensors.index.json") || n == "pytorch_model.bin" || n == "pytorch_model.bin.index.json"
+        n.ends_with(".safetensors") || n.ends_with(".safetensors.index.json") || n == "pytorch_model.bin" || n == "pytorch_model.bin.index.json" || n.ends_with(".pth")
     });
-    (!has_gguf && has_weights && (path.join("config.json").is_file() || path.join("params.json").is_file())).then(|| (path.to_path_buf(), path.to_path_buf()))
+    // Original-layout RWKV weights (.pth without config.json) derive their configuration from the tensors.
+    let rwkv_ok = has_weights && fllm_checkpoint::read_checkpoint_config(path).map(|c| c.get("model_type").and_then(|v| v.as_str()).is_some_and(|m| m == "rwkv6" || m == "rwkv7")).unwrap_or(false);
+    (!has_gguf && has_weights && (path.join("config.json").is_file() || path.join("params.json").is_file() || rwkv_ok)).then(|| (path.to_path_buf(), path.to_path_buf()))
 }
 
 /// Size and modification time of the files that decide what a local conversion contains.

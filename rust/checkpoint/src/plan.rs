@@ -692,6 +692,92 @@ impl Plan {
         })
     }
 
+    /// Authors' original per-layer names (`blocks.N.…`, BlinkDL .pth files) for RWKV-6 and RWKV-7.
+    /// `None` when the name is not in that layout. Projections come back transposed: the files store
+    /// them [in, out] and the convert step transposes them into this program's layout.
+    fn map_rwkv_authors(&self, n: &str) -> Option<Result<Mapped, String>> {
+        let rest = n.strip_prefix("blocks.")?;
+        let (i, suf) = rest.split_once('.')?;
+        if i.parse::<u64>().map_or(true, |i| i >= self.layers) {
+            return Some(Err(format!("tensor {n:?} refers to an invalid layer")));
+        }
+        let plain = |name: &str| Ok(Mapped::Tensor { name: format!("blk.{i}.{name}"), add: 0.0 });
+        let transposed = |name: &str| Ok(Mapped::Transposed { name: format!("blk.{i}.{name}") });
+        let v7 = self.arch == "rwkv7";
+        let mapped: Result<Mapped, String> = (|| {
+            if suf == "ln0.weight" || suf == "ln0.bias" {
+                let kind = suf.rsplit('.').next().unwrap();
+                return Ok(Mapped::Tensor { name: format!("token_embd_norm.{kind}"), add: 0.0 });
+            }
+            if let Some(kind) = suf.strip_prefix("ln1.") {
+                return plain(&format!("attn_norm.{kind}"));
+            }
+            if let Some(kind) = suf.strip_prefix("ln2.") {
+                return plain(&format!("attn_norm_2.{kind}"));
+            }
+            if v7 {
+                return match suf {
+                    s if s.starts_with("att.ln_x.") => plain(&format!("time_mix_ln.{}", s.rsplit('.').next().unwrap())),
+                    "att.key.weight" => plain("time_mix_key.weight"),
+                    "att.value.weight" => plain("time_mix_value.weight"),
+                    "att.receptance.weight" => plain("time_mix_receptance.weight"),
+                    "att.output.weight" => plain("time_mix_output.weight"),
+                    "att.w0" => plain("time_mix_w0.weight"),
+                    "att.w1" => transposed("time_mix_w1.weight"),
+                    "att.w2" => transposed("time_mix_w2.weight"),
+                    "att.a0" => plain("time_mix_a0.weight"),
+                    "att.a1" => transposed("time_mix_a1.weight"),
+                    "att.a2" => transposed("time_mix_a2.weight"),
+                    "att.v0" => plain("time_mix_v0.weight"),
+                    "att.v1" => transposed("time_mix_v1.weight"),
+                    "att.v2" => transposed("time_mix_v2.weight"),
+                    "att.g1" => transposed("time_mix_g1.weight"),
+                    "att.g2" => transposed("time_mix_g2.weight"),
+                    "att.x_r" => plain("time_mix_lerp_r.weight"),
+                    "att.x_w" => plain("time_mix_lerp_w.weight"),
+                    "att.x_k" => plain("time_mix_lerp_k.weight"),
+                    "att.x_v" => plain("time_mix_lerp_v.weight"),
+                    "att.x_a" => plain("time_mix_lerp_a.weight"),
+                    "att.x_g" => plain("time_mix_lerp_g.weight"),
+                    "att.k_k" => plain("time_mix_k_k.weight"),
+                    "att.k_a" => plain("time_mix_k_a.weight"),
+                    "att.r_k" => plain("time_mix_r_k.weight"),
+                    "ffn.key.weight" => plain("channel_mix_key.weight"),
+                    "ffn.value.weight" => plain("channel_mix_value.weight"),
+                    "ffn.x_k" => plain("channel_mix_lerp_k.weight"),
+                    _ => Err(format!("unsupported forward-affecting layer tensor {n:?}")),
+                };
+            }
+            match suf {
+                s if s.starts_with("att.ln_x.") => plain(&format!("time_mix_ln.{}", s.rsplit('.').next().unwrap())),
+                "att.key.weight" => transposed("time_mix_key.weight"),
+                "att.value.weight" => transposed("time_mix_value.weight"),
+                "att.receptance.weight" => transposed("time_mix_receptance.weight"),
+                "att.gate.weight" => transposed("time_mix_gate.weight"),
+                "att.output.weight" => transposed("time_mix_output.weight"),
+                "att.time_maa_x" => plain("time_mix_lerp_x.weight"),
+                "att.time_maa_w" => plain("time_mix_lerp_w.weight"),
+                "att.time_maa_k" => plain("time_mix_lerp_k.weight"),
+                "att.time_maa_v" => plain("time_mix_lerp_v.weight"),
+                "att.time_maa_r" => plain("time_mix_lerp_r.weight"),
+                "att.time_maa_g" => plain("time_mix_lerp_g.weight"),
+                "att.time_maa_w1" => transposed("time_mix_w1.weight"),
+                "att.time_maa_w2" => transposed("time_mix_w2.weight"),
+                "att.time_decay" => plain("time_mix_decay.weight"),
+                "att.time_decay_w1" => transposed("time_mix_decay_w1.weight"),
+                "att.time_decay_w2" => transposed("time_mix_decay_w2.weight"),
+                "att.time_first" => plain("time_mix_first.weight"),
+                "ffn.key.weight" => transposed("channel_mix_key.weight"),
+                "ffn.receptance.weight" => transposed("channel_mix_receptance.weight"),
+                "ffn.value.weight" => transposed("channel_mix_value.weight"),
+                "ffn.time_mix_k" => plain("channel_mix_lerp_k.weight"),
+                "ffn.time_mix_r" => plain("channel_mix_lerp_r.weight"),
+                _ => Err(format!("unsupported forward-affecting layer tensor {n:?}")),
+            }
+        })();
+        Some(mapped)
+    }
+
     /// Tensor names of an RWKV-7 (flash-linear-attention layout) or RWKV-6 (`Rwkv6ForCausalLM` layout) checkpoint.
     fn map_rwkv(&self, n: &str) -> Result<Mapped, String> {
         let plain = |name: String| Ok(Mapped::Tensor { name, add: 0.0 });
@@ -702,18 +788,27 @@ impl Plan {
         } else {
             ("rwkv.embeddings.weight", "rwkv.ln_out", "head.weight", "rwkv.blocks.0.pre_ln")
         };
-        if n == emb {
+        if n == emb || n == "emb.weight" {
             return plain("token_embd.weight".into());
         }
         if n == head {
             return plain("output.weight".into());
         }
-        for (prefix, target) in [(out_norm, "output_norm"), (pre, "token_embd_norm")] {
+        // Authors' original layout (BlinkDL .pth repos): ln_out is the final norm, head.weight the head.
+        if n == "head.weight" {
+            return plain("output.weight".into());
+        }
+        for (prefix, target) in [(out_norm, "output_norm"), (pre, "token_embd_norm"), ("ln_out", "output_norm")] {
             if let Some(kind) = n.strip_prefix(prefix).and_then(|r| r.strip_prefix('.')) {
                 if matches!(kind, "weight" | "bias") {
                     return plain(format!("{target}.{kind}"));
                 }
             }
+        }
+        // Authors' per-layer names (`blocks.N.…`) for both generations; projections are stored
+        // transposed ([in, out]) and the convert step transposes them back.
+        if let Some(authors) = self.map_rwkv_authors(n) {
+            return authors;
         }
         let rest = n
             .strip_prefix(if v7 { "model.layers." } else { "rwkv.blocks." })
@@ -3916,6 +4011,41 @@ mod tests {
         assert_eq!(v6.map("rwkv.blocks.1.attention.time_maa_w2").unwrap(), Mapped::Transposed { name: "blk.1.time_mix_w2.weight".into() });
         assert_eq!(v6.map("rwkv.blocks.1.feed_forward.receptance.weight").unwrap(), t("blk.1.channel_mix_receptance.weight"));
         assert_eq!(v6.map("head.weight").unwrap(), t("output.weight"));
+        // Authors' original .pth layout (BlinkDL repos, no config.json): same GGUF names.
+        let v7p = Plan::from_config(&json!({"model_type": "rwkv7", "hidden_size": 768, "num_hidden_layers": 12, "head_dim": 64, "intermediate_size": 3072})).unwrap();
+        for (hf, gguf) in [
+            ("emb.weight", "token_embd.weight"),
+            ("ln_out.weight", "output_norm.weight"),
+            ("head.weight", "output.weight"),
+            ("blocks.0.ln0.weight", "token_embd_norm.weight"),
+            ("blocks.1.ln1.bias", "blk.1.attn_norm.bias"),
+            ("blocks.1.ln2.weight", "blk.1.attn_norm_2.weight"),
+            ("blocks.1.att.ln_x.weight", "blk.1.time_mix_ln.weight"),
+            ("blocks.1.att.w0", "blk.1.time_mix_w0.weight"),
+            ("blocks.1.att.x_r", "blk.1.time_mix_lerp_r.weight"),
+            ("blocks.1.att.r_k", "blk.1.time_mix_r_k.weight"),
+            ("blocks.1.ffn.x_k", "blk.1.channel_mix_lerp_k.weight"),
+        ] {
+            assert_eq!(v7p.map(hf).unwrap(), t(gguf), "{hf}");
+        }
+        // authors projections are stored transposed ([in, out]); the convert step transposes them back
+        assert_eq!(v7p.map("blocks.1.att.w1").unwrap(), Mapped::Transposed { name: "blk.1.time_mix_w1.weight".into() });
+        assert_eq!(v7p.map("blocks.1.att.key.weight").unwrap(), t("blk.1.time_mix_key.weight"));
+        assert_eq!(v7p.map("blocks.1.att.output.weight").unwrap(), t("blk.1.time_mix_output.weight"));
+        assert_eq!(v7p.map("blocks.1.ffn.key.weight").unwrap(), t("blk.1.channel_mix_key.weight"));
+        assert_eq!(v7p.map("blocks.1.ffn.value.weight").unwrap(), t("blk.1.channel_mix_value.weight"));
+        let v6p = Plan::from_config(&json!({"model_type": "rwkv6", "hidden_size": 2048, "num_hidden_layers": 24, "head_size": 64, "rescale_every": 6})).unwrap();
+        for (hf, gguf) in [
+            ("emb.weight", "token_embd.weight"),
+            ("blocks.0.ln0.weight", "token_embd_norm.weight"),
+            ("blocks.1.ln1.weight", "blk.1.attn_norm.weight"),
+            ("blocks.1.att.time_maa_r", "blk.1.time_mix_lerp_r.weight"),
+            ("blocks.1.att.time_decay", "blk.1.time_mix_decay.weight"),
+            ("blocks.1.att.time_first", "blk.1.time_mix_first.weight"),
+            ("blocks.1.ffn.time_mix_k", "blk.1.channel_mix_lerp_k.weight"),
+        ] {
+            assert_eq!(v6p.map(hf).unwrap(), t(gguf), "{hf}");
+        }
         // (k) values, not names: the released RWKV-6 configs decide these.
         let u32_of = |plan: &Plan, k: &str| match plan.meta.iter().find(|(n, _)| n == k).map(|(_, v)| v) {
             Some(Meta::U32(v)) => Some(*v),
