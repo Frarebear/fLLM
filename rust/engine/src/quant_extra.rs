@@ -370,6 +370,60 @@ mod tests {
         assert!(values[16..].iter().all(|&x| x == 0.0));
     }
 
+
+    /// The ternary decoders of `common.cuh` (`decode16` for KIND_TQ1_0 / KIND_TQ2_0), written
+    /// out one value at a time from the block layouts, checked against the reference
+    /// dequantizer over whole blocks: every value of a block, both ternary formats, several
+    /// scales and code patterns (including the TQ1_0 regions past value 160 and 240, which a
+    /// single-block test with zeros cannot distinguish).
+    #[test]
+    fn ternary_block_loops_match_the_reference_decoders() {
+        // TQ2_0, one block of 256 values, 66 bytes: [qs[64]][f16 d];
+        // value v = ((qs[32 * (v / 128) + v % 32] >> 2 * ((v % 128) / 32)) & 3) - 1, times d.
+        let mut tq2 = vec![0u8; 66];
+        for (i, byte) in tq2[..64].iter_mut().enumerate() {
+            *byte = (i.wrapping_mul(37) as u8) ^ 0xA5;
+        }
+        tq2[64..].copy_from_slice(&half::f16::from_f32(0.5).to_le_bytes());
+        let got = dequantize_extra(&tq2, 35, 256).unwrap();
+        let d = half::f16::from_f32(0.5).to_f32();
+        for v in 0..256 {
+            let code = ((tq2[32 * (v / 128) + v % 32] >> (2 * ((v % 128) / 32))) & 3) as i32 - 1;
+            assert_eq!(got[v], d * code as f32, "TQ2_0 value {v}");
+        }
+        // TQ1_0, one block of 256 values, 54 bytes: [qs[48]][qh[4]][f16 d]; five base-3
+        // digits per byte of qs for values 0..239, four per byte of qh for 240..255;
+        // digit n of a byte x is ((x * 3^n mod 256) * 3) >> 8, value (digit - 1) * d.
+        let mut tq1 = vec![0u8; 54];
+        for (i, byte) in tq1[..52].iter_mut().enumerate() {
+            *byte = (i.wrapping_mul(53) as u8) ^ 0x3C;
+        }
+        tq1[52..].copy_from_slice(&half::f16::from_f32(2.0).to_le_bytes());
+        let got = dequantize_extra(&tq1, 34, 256).unwrap();
+        let d = half::f16::from_f32(2.0).to_f32();
+        for v in 0..256 {
+            let (x, n) = if v < 160 {
+                (tq1[v & 31], v >> 5)
+            } else if v < 240 {
+                (tq1[32 + ((v - 160) & 15)], (v - 160) >> 4)
+            } else {
+                (tq1[48 + ((v - 240) & 3)], (v - 240) >> 2)
+            };
+            let m = 3u32.pow(n as u32);
+            let digit = (((x as u32 * m) & 255) * 3) >> 8;
+            assert_eq!(got[v], d * (digit as i32 - 1) as f32, "TQ1_0 value {v}");
+        }
+        // Two blocks back to back: the second block starts at its own 54/66-byte offset.
+        let mut two = tq1.clone();
+        two.extend_from_slice(&tq1);
+        let got = dequantize_extra(&two, 34, 512).unwrap();
+        assert_eq!(&got[..256], &got[256..], "TQ1_0 second block equals the first");
+        let mut two2 = tq2.clone();
+        two2.extend_from_slice(&tq2);
+        let got = dequantize_extra(&two2, 35, 512).unwrap();
+        assert_eq!(&got[..256], &got[256..], "TQ2_0 second block equals the first");
+    }
+
     #[test]
     fn rejects_bad_block_counts_and_truncated_data() {
         assert!(dequantize_extra(&[0; 4], 9, 31).is_err());

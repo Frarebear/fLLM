@@ -1,22 +1,29 @@
 //! `fllm-rs bench-kernel`: time one kernel on synthetic data (no model needed): `--op marlin_gemv` is a GPU kernel,
-//! `--op cpu_iq` the CPU kernels of the lattice IQ formats against the row-decode path they replace.
+//! `--op cpu_iq` the CPU kernels of the lattice IQ formats against the row-decode path they replace,
+//! `--op moe_expert_price` times one real quantized MoE expert on the processor (the price the CPU
+//! prompt share and the promotion gate are fitted from; needs `--model`).
 //!
 //! `--op marlin_gemv` (CUDA builds): the Marlin 4-bit GEMM and the small-M GEMV of `cuda/marlin_vllm/fllm_marlin_gemv.cu` on random weights
 //! of one shape. Prints microseconds per call of the Marlin GEMM with and without its FP32 reduction scratch and of the GEMV, the
 //! bandwidth the GEMV reaches and the largest difference between the two results (random bytes are a valid weight matrix for both).
 
-pub const HELP: &str = "usage: fllm-rs bench-kernel --op marlin_gemv|cpu_iq [--m 1] [--n 2048] [--k 2048] [--iters 200] [--kind awq|gptq] [--group 128] [--device 0] [--iq all|ref|iq2_xxs|iq2_xs|iq3_xxs|iq3_s|iq2_s|q4_k|q3_k|iq4_xs]
+pub const HELP: &str = "usage: fllm-rs bench-kernel --op marlin_gemv|cpu_iq|moe_expert_price [--m 1] [--n 2048] [--k 2048] [--iters 200] [--kind awq|gptq] [--group 128] [--device 0] [--iq all|ref|iq2_xxs|iq2_xs|iq3_xxs|iq3_s|iq2_s|q4_k|q3_k|iq4_xs] [--model PATH] [--rows N] [--threads N]
   --op marlin_gemv  Marlin GEMM against the small-M GEMV (FLLM_MARLIN_SMALL_M) for an [m, k] x [k, n] product with 4-bit weights
   --op cpu_iq       CPU projection of --n rows by --k columns (a multiple of 256) for --m tokens in the lattice IQ formats (--iq; ref = Q4_K, Q3_K, IQ4_XS as a yardstick): the packed
                     integer kernels against the row-decode path (dequantize each row to f32, f32 dot). Prints rows/s, weight GB/s and the speed-up
+  --op moe_expert_price  One real quantized expert of --model on the processor at --rows routed rows and --threads threads, best of --iters:
+                    the processor price the MoE CPU prompt share is fitted from. Needs --model.
   --m / --n / --k   product shape (m 1 to 4; n a multiple of 64; k a multiple of 128)
   --iters N         timed launches per kernel (default 200), back to back on one stream
 Output: us per call of Marlin (FP32 reduce), Marlin (FP16 reduce, no scratch), the GEMV, GB/s of the GEMV over the weight bytes, and the largest
-difference of the results relative to the largest result.";
+difference of the results relative to the largest result; for moe_expert_price one line with the best seconds, the expert bytes and the total seconds per byte.";
 
 #[derive(Debug, PartialEq)]
 struct Args {
     op: String,
+    model: String,
+    rows: usize,
+    threads: i32,
     m: i32,
     n: i32,
     k: i32,
@@ -28,7 +35,7 @@ struct Args {
 }
 
 fn parse(args: &[String]) -> Result<Option<Args>, String> {
-    let mut a = Args { op: String::new(), m: 1, n: 2048, k: 2048, iters: 200, kind: 0, group: 128, device: 0, iq: "all".into() };
+    let mut a = Args { op: String::new(), model: String::new(), rows: 1, threads: 4, m: 1, n: 2048, k: 2048, iters: 200, kind: 0, group: 128, device: 0, iq: "all".into() };
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -39,6 +46,9 @@ fn parse(args: &[String]) -> Result<Option<Args>, String> {
         let number = |what: &str| value.parse::<i32>().map_err(|_| format!("{what} needs an integer, got '{value}'"));
         match flag {
             "--op" => a.op = value.clone(),
+            "--model" => a.model = value.clone(),
+            "--rows" => a.rows = value.parse().map_err(|_| format!("--rows needs a non-negative integer, got '{value}'"))?,
+            "--threads" => a.threads = number("--threads")?,
             "--m" => a.m = number("--m")?,
             "--n" => a.n = number("--n")?,
             "--k" => a.k = number("--k")?,
@@ -58,7 +68,7 @@ fn parse(args: &[String]) -> Result<Option<Args>, String> {
         i += 2;
     }
     if a.op.is_empty() {
-        return Err("--op is required (marlin_gemv or cpu_iq)".into());
+        return Err("--op is required (marlin_gemv, cpu_iq or moe_expert_price)".into());
     }
     Ok(Some(a))
 }
@@ -72,7 +82,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     match a.op.as_str() {
         "marlin_gemv" => marlin_gemv(&a),
         "cpu_iq" => cpu_iq(&a),
-        other => Err(format!("unknown --op {other} (marlin_gemv, cpu_iq)")),
+        "moe_expert_price" => moe_expert_price(&a),
+        other => Err(format!("unknown --op {other} (marlin_gemv, cpu_iq, moe_expert_price)")),
     }
 }
 
@@ -226,6 +237,32 @@ fn cpu_iq(a: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// `--op moe_expert_price`: time one real quantized expert of `--model` on the
+/// processor at `--rows` routed rows and `--threads` threads (best of `--iters`),
+/// the measurement behind the two-term processor price of docs/moe-prompt.md.
+fn moe_expert_price(a: &Args) -> Result<(), String> {
+    if a.model.is_empty() {
+        return Err("--op moe_expert_price needs --model PATH (a GGUF file with routed MoE layers)".into());
+    }
+    let model = crate::model::GgufModel::load(&a.model, 4096, 4, a.threads)?;
+    let dec = crate::rust_decoder::RustDecoder::load(&model, "cpu")?;
+    let (layer_idx, expert_idx, bytes, hidden) = dec.price_probe_expert().ok_or("no routed MoE layer in the model")?;
+    let input: Vec<f32> = (0..a.rows * hidden).map(|i| ((i % 97) as f32 - 48.0) * 0.01).collect();
+    let reps = a.iters.max(1) as usize;
+    let mut best = f64::INFINITY;
+    for _ in 0..reps {
+        let t = std::time::Instant::now();
+        let out = dec.expert_forward_probe(layer_idx, expert_idx, &input)?;
+        let dt = t.elapsed().as_secs_f64();
+        if dt < best {
+            best = dt;
+        }
+        std::hint::black_box(&out);
+    }
+    println!("RESULT rows={} threads={} secs={best:.6} bytes={bytes} s_per_byte_total={:.4e}", a.rows, a.threads, if bytes > 0 { best / bytes as f64 } else { 0.0 });
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,7 +276,7 @@ mod tests {
         let a = parse(&args(&["--op", "marlin_gemv", "--m", "2", "--n", "4096", "--k", "1024", "--iters", "10", "--kind", "gptq", "--group", "64"]))
             .unwrap()
             .unwrap();
-        assert_eq!(a, Args { op: "marlin_gemv".into(), m: 2, n: 4096, k: 1024, iters: 10, kind: 1, group: 64, device: 0, iq: "all".into() });
+        assert_eq!(a, Args { op: "marlin_gemv".into(), model: String::new(), rows: 1, threads: 4, m: 2, n: 4096, k: 1024, iters: 10, kind: 1, group: 64, device: 0, iq: "all".into() });
     }
 
     #[test]

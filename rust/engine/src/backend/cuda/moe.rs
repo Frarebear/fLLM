@@ -94,6 +94,23 @@ pub(super) fn moe_enabled() -> bool {
     *ON.get_or_init(|| !matches!(std::env::var("FLLM_CUDA_MOE").ok().as_deref().map(str::trim), Some("0" | "off" | "false" | "no")))
 }
 
+/// The ternary grouped kernels (TQ1_0 / TQ2_0, ids 34/35): the tensor-core grouped path
+/// decodes them through `decode16` of `common.cuh`, like the dense kernels do, but no card
+/// has run them yet, so the switch is off by default and `auto` keeps the per-expert path
+/// until the card plan (docs/moe-streaming.md) measures a gain beside the counters. Set
+/// `FLLM_MOE_GROUPED_TERNARY=1` to take them grouped (the job.py counters prove it ran).
+pub(super) fn ternary_grouped_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| matches!(std::env::var("FLLM_MOE_GROUPED_TERNARY").ok().as_deref().map(str::trim), Some("1" | "on" | "true" | "yes")))
+}
+
+static TERNARY_GROUPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counted grouped launches over ternary experts (the card-plan proof beside the time).
+pub fn ternary_grouped_launches() -> u64 {
+    TERNARY_GROUPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// GGUF type ids of the device layouts the grouped GEMM decodes: F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, IQ4_NL, MXFP4, Q4_K, Q5_K, Q6_K.
 /// The fLLM ranges are Q4Z32/64/128 (`0x8000_0010..=12`), Q8Z32/64/128 (`0x8000_0018..=1A`, the
 /// non-permuted 8-bit GPTQ formats), FP8 block (`0x8000_0021`) and the `Q4Z`-Marlin words
@@ -102,14 +119,14 @@ pub(super) fn moe_enabled() -> bool {
 pub(super) fn grouped_kind(kind: u32) -> bool {
     matches!(
         kind,
-        1 | 30 | 2 | 3 | 6 | 7 | 8 | 10..=14 | 16..=23 | 29 | 39 | 40 | 42 | 0x8000_0010..=0x8000_0012 | 0x8000_0018..=0x8000_001A | 0x8000_0021 | 0x8000_0110..=0x8000_0112
+        1 | 30 | 2 | 3 | 6 | 7 | 8 | 10..=14 | 16..=23 | 29 | 39 | 40 | 42 | 0x8000_0010..=0x8000_0012 | 0x8000_0018..=0x8000_001A | 0x8000_0021 | 0x8000_0110..=0x8000_0112 | 34 | 35
     )
 }
 
 /// Does the grouped GEMM run `quant_type` weights with `cols` inputs in tiles of `block` pairs on a device of compute capability `cc`?
 pub(super) fn grouped_supported(cc: u32, quant_type: QuantType, cols: usize, block: usize) -> bool {
     let kind = quant_type.to_gguf_type_id();
-    let width = if matches!(kind, 10..=14 | 16..=19 | 21 | 22 | 29) {
+    let width = if matches!(kind, 10..=14 | 16..=19 | 21 | 22 | 29 | 34 | 35) {
         256
     } else if matches!(kind, 1 | 30 | 0x8000_0021) {
         1
@@ -120,6 +137,9 @@ pub(super) fn grouped_supported(cc: u32, quant_type: QuantType, cols: usize, blo
     } else {
         quant_type.q4z_group().or_else(|| quant_type.q8z_group()).unwrap_or(32)
     };
+    if matches!(kind, 34 | 35) && !ternary_grouped_enabled() {
+        return false;
+    }
     cc >= 75 && grouped_kind(kind) && matches!(block, 16 | 64) && cols.is_multiple_of(16) && cols.is_multiple_of(width)
 }
 
@@ -228,6 +248,9 @@ pub(super) fn grouped(raw: *mut RawStream, cc: u32, act_dt: c_int, call: MoeGrou
     let pairs = sort.pairs;
     if x.size < pairs.div_ceil(x_div) * cols * 4 || out.size < pairs * rows * 4 || input_weights.is_some_and(|w| w.size < pairs * 4) {
         return Err(invalid("moe_grouped_linear: buffers too small"));
+    }
+    if matches!(quant_type.to_gguf_type_id(), 34 | 35) {
+        TERNARY_GROUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     if glu.is_some() != table_up.is_some() {
         return Err(invalid("moe_grouped_linear: a fused gate/up call needs both the second table and the activation"));

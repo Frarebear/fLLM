@@ -25,7 +25,7 @@ pub mod hopper_fp8;
 pub mod hopper_gemm;
 mod hopper_mla;
 pub use hopper_mla::latent_supported as mla_latent_supported;
-mod moe;
+pub(crate) mod moe;
 
 #[repr(C)]
 struct RawStream {
@@ -2828,7 +2828,7 @@ pub(crate) fn cuda_expert_host_part(
         if kind == 8 && cols.is_multiple_of(32) {
             return ok({ let mut v = q8_0_device_layout(raw_bytes, rows, cols); v.resize(v.len().max(1).div_ceil(256) * 256, 0); v }, quant_type);
         }
-        if kind == 12 {
+        if kind == 12 || kind == 34 || kind == 35 {
             // The slot holds the raw blocks only: the grouped and decode kernels of a slotted layer
             // read them, and the prompt Marlin shadow is a dense-only extra the slot path never
             // reads. Staging the shadow would only waste host time and uploads.
@@ -3786,7 +3786,7 @@ impl Backend for CudaBackend {
                 self.upload_sync(&arena, &packed)?;
                 (arena, stride, stride, quant_type)
             }
-        } else if matches!(kind, 0 | 1 | 2 | 3 | 6 | 7 | 8 | 10..=14 | 16..=22 | 29 | 30 | 39 | 40 | 42)
+        } else if matches!(kind, 0 | 1 | 2 | 3 | 6 | 7 | 8 | 10..=14 | 16..=22 | 29 | 30 | 34 | 35 | 39 | 40 | 42)
             && !(kind == 30 && self.cc < 80)
         {
             let (block, width) = (quant_type.block_size(), quant_type.block_bytes());
@@ -3889,7 +3889,7 @@ impl Backend for CudaBackend {
         if matches!(kind, 0x8000_0110..=0x8000_0112) {
             return !self.rocm && self.cc >= 75 && cols.is_multiple_of(128);
         }
-        let k_quant = matches!(kind, 10..=14 | 16..=19 | 21 | 22);
+        let k_quant = matches!(kind, 10..=14 | 16..=19 | 21 | 22 | 34 | 35);
         if let Some(group) = quant_type.q4z_group() {
             return !quant_type.is_q4zp() && cols.is_multiple_of(group);
         }

@@ -78,6 +78,7 @@ pub mod draft;
 pub mod dspine;
 pub mod expert_cache;
 pub mod gpu_expert_cache;
+pub mod moe_share;
 pub mod direct_read;
 pub mod table_read;
 pub mod load_progress;

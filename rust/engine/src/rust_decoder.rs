@@ -3953,6 +3953,29 @@ impl RustDecoder {
         self.gpu_experts.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Probe accessors for `fllm-rs bench-kernel --op moe_expert_price`: the
+    /// first routed layer and one expert's host forward, timed by the caller.
+    pub fn price_probe_expert(&self) -> Option<(usize, usize, u64, usize)> {
+        for (li, layer) in self.layers.iter().enumerate() {
+            if let Ffn::Moe(moe) = &layer.ffn {
+                if let Some(e) = moe.experts.first() {
+                    // hidden of the layer input is the config hidden size
+                    return Some((li, 0, expert_bytes_of(e), self.cfg.hidden));
+                }
+            }
+        }
+        None
+    }
+
+    /// One host expert forward for the bench-kernel price probe (`expert_forward`
+    /// over `rows` input rows).
+    pub fn expert_forward_probe(&self, layer_idx: usize, expert_idx: usize, input: &[f32]) -> Result<Vec<f32>, String> {
+        let Ffn::Moe(moe) = &self.layers[layer_idx].ffn else { return Err("layer is not MoE".into()) };
+        let expert = moe.experts.get(expert_idx).ok_or("expert index out of range")?;
+        let mut workspace = compute::ProjectionGroupWorkspace::default();
+        self.expert_forward(expert, input, &mut workspace)
+    }
+
 
     /// Identity of this model file for the saved profile: the architecture and a fingerprint of its
     /// tensor index (names, shapes and file length). Two files of the same model share a profile; a
@@ -4481,6 +4504,56 @@ impl RustDecoder {
         self.moe_device(stream, scratch, layer_idx, dm, fast, dev, x, rows, None)
     }
 
+    /// Prices of the prompt split, from the hot-expert policy of the model: its measured
+    /// host price (read and per-row terms) and its staging price over the bus. The
+    /// prices belong to the policy, never to one layer: a model whose first layers are
+    /// dense (DeepSeek, GLM, Ling, Kimi) has no policy position at layer 0, and its
+    /// routed layers still carry the model-wide prices. Both start from the policy
+    /// defaults measured on a T4 host; in the unit tests the policy prices are zeroed
+    /// (`decoder_policy_config`), so `auto` there learns from the share's own timings
+    /// instead (`crate::moe_share::prices_with_fallback`). `auto` arms only past
+    /// `MIN_SAMPLES` measured processor timings (`crate::moe_share::ready`).
+    fn share_prices(&self) -> (crate::moe_share::Prices, bool) {
+        let mut p = crate::moe_share::Prices::unknown();
+        if let Some(shared) = self.gpu_experts() {
+            let policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
+            let (cpu_read, cpu_row, bus) = policy.cpu_price();
+            p.cpu = crate::moe_share::CpuPrice::terms(cpu_read, cpu_row);
+            p.bus_s_per_byte = bus;
+        }
+        crate::moe_share::prices_with_fallback(p)
+    }
+
+    /// The missing experts of one slotted prompt layer that the processor takes (the CPU
+    /// prompt share), from the measured prices: experts few tokens route to, whose streamed
+    /// price beats their processor price. Empty when the switch is off or nothing pays.
+    fn share_plan(&self, moe: &Moe, routed: &[Vec<(usize, f32)>], missing: &[usize], rows: usize) -> Vec<usize> {
+        let switch = crate::moe_share::switch();
+        if switch == crate::moe_share::ShareSwitch::Off || missing.is_empty() {
+            return Vec::new();
+        }
+        let candidates: Vec<crate::moe_share::ShareExpert> = missing
+            .iter()
+            .map(|&e| crate::moe_share::ShareExpert {
+                expert: e,
+                rows: routed.get(e).map_or(0, |a| a.len()),
+                bytes: moe.experts.get(e).map_or(0, expert_bytes_of),
+            })
+            .filter(|c| c.rows > 0 && c.bytes > 0)
+            .collect();
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let (prices, ready) = self.share_prices();
+        let (chosen, split) = if switch == crate::moe_share::ShareSwitch::Auto && !ready {
+            (Vec::new(), crate::moe_share::Split { missing: candidates.len(), missing_rows: candidates.iter().map(|c| c.rows as u64).sum(), ..Default::default() })
+        } else {
+            crate::moe_share::plan_split(switch, rows, &candidates, prices)
+        };
+        crate::moe_share::note_split(&split);
+        chosen
+    }
+
     /// Host-routing split used by prompts and by layers without device routing: route on the host
     /// from `host_in`, run the resident experts on the device (grouped where the layer qualifies,
     /// per-expert gated runs otherwise) and the missing ones on the processor (decode-size batches)
@@ -4526,9 +4599,83 @@ impl RustDecoder {
             shared_included = acc.is_some() && slots.grouped;
         }
         if any_missing {
-            if self.gpu_expert_cpu_wants(layer_idx, moe, rows, &chosen) {
-                let missing: Vec<usize> = chosen.iter().copied().filter(|&e| !resident_expert(e)).collect();
-                let host_out = self.moe_slots_host(layer_idx, moe, &routed, &missing, host_in, rows, !shared_included)?;
+            // The CPU prompt share (docs/moe-prompt.md): for a prompt piece the split is
+            // decided per layer from the measured prices. The experts the processor takes run
+            // in a scoped thread while the streamed part is launched below; their weights
+            // never travel over the bus. Decode-size pieces (below the stream threshold)
+            // run everything missing on the processor, nothing streamed.
+            let missing_all: Vec<usize> = chosen.iter().copied().filter(|&e| !resident_expert(e)).collect();
+            let decode_cpu = self.gpu_expert_cpu_wants(layer_idx, moe, rows, &chosen);
+            let shared_experts: Vec<usize> = if decode_cpu {
+                missing_all.clone()
+            } else {
+                crate::moe_share::note_piece();
+                self.share_plan(moe, &routed, &missing_all, rows)
+            };
+            let stream_missing: std::collections::BTreeSet<usize> = missing_all
+                .iter()
+                .copied()
+                .filter(|e| !shared_experts.contains(e))
+                .collect();
+            let with_shared_cpu = !shared_included;
+            let cpu_bytes: u64 = shared_experts.iter().filter_map(|&e| moe.experts.get(e)).map(expert_bytes_of).sum();
+            // One scope for both sides: the scoped thread computes the shared experts from
+            // the host hidden states (`moe_slots_host_inner`, the same kernels and sum order
+            // as the serial host part) while this thread streams the rest. The thread borrows
+            // only the routed table, the input and this decoder; the stream and the scratch
+            // pool stay with this thread. A panic in the thread joins as an error, never as
+            // a silent empty sum.
+            type ShareScopeOut = (Option<crate::backend::DeviceBuffer>, Option<Result<Vec<f32>, String>>);
+            let (streamed, cpu_out): ShareScopeOut = std::thread::scope(|scope| -> Result<ShareScopeOut, String> {
+                let handle = if shared_experts.is_empty() {
+                    None
+                } else {
+                    let started = std::time::Instant::now();
+                    let h = scope.spawn(|| self.moe_slots_host_inner(layer_idx, moe, &routed, &shared_experts, host_in, rows, with_shared_cpu));
+                    Some((started, h))
+                };
+                // Stream only the missing experts the processor did not take. The streamed
+                // part carries the shared expert exactly when no CPU part ran; where the
+                // backend cannot stream this layer's formats, the rest runs on the processor.
+                let mut streamed = if stream_missing.is_empty() {
+                    None
+                } else {
+                    self.moe_on_device_missing(stream, scratch, layer_idx, moe, dm, x, host_in, rows, &stream_missing, handle.is_none() && !shared_included)?
+                };
+                if streamed.is_none() && !stream_missing.is_empty() {
+                    let rest: Vec<usize> = stream_missing.iter().copied().collect();
+                    let with_shared_rest = handle.is_none() && !shared_included;
+                    let host_out = self.moe_slots_host(layer_idx, moe, &routed, &rest, host_in, rows, with_shared_rest)?;
+                    let mut buf = scratch.acquire(rows * hidden * 4).map_err(err)?;
+                    stream.upload(&mut buf, cast_f32_to_u8(&host_out)).map_err(err)?;
+                    streamed = Some(buf);
+                }
+                let cpu_out = match handle {
+                    Some((started, h)) => {
+                        let out = h.join().map_err(|_| "the CPU prompt share thread panicked".to_string());
+                        let secs = started.elapsed().as_secs_f64();
+                        let shared_rows: usize = shared_experts.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
+                        crate::moe_share::note_cpu_time(cpu_bytes, shared_rows, secs);
+                        if out.is_ok() {
+                            if let Some(shared) = self.gpu_experts() {
+                                let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
+                                policy.note_miss(cpu_bytes, shared_rows, secs);
+                            }
+                        }
+                        Some(out?)
+                    }
+                    None => None,
+                };
+                Ok((streamed, cpu_out))
+            })?;
+            // The shared expert is included exactly once: the CPU part ran with it when the
+            // grouped resident run did not join it, the streamed part otherwise (see above);
+            // when both ran, the streamed part was launched without it.
+            let mut host_parts: Vec<Vec<f32>> = Vec::new();
+            if let Some(out) = cpu_out {
+                host_parts.push(out?);
+            }
+            for host_out in host_parts {
                 let mut buf = scratch.acquire(rows * hidden * 4).map_err(err)?;
                 stream.upload(&mut buf, cast_f32_to_u8(&host_out)).map_err(err)?;
                 match acc.as_mut() {
@@ -4538,34 +4685,17 @@ impl RustDecoder {
                     }
                     None => acc = Some(buf),
                 }
-                if !shared_included {
-                    shared_included = true;
-                }
-            } else {
-                // Prompt batches: stream ONLY the missing experts over PCIe. Where the backend
-                // cannot stream this layer's formats (the CPU backend has no host-linear for the
-                // tiny F32 experts), the missing part runs on the processor instead -- same sum,
-                // only the placement differs. Never stream the resident ones again (that was the
-                // double count of the first version).
-                let missing_set: std::collections::BTreeSet<usize> = chosen.iter().copied().filter(|&e| !resident_expert(e)).collect();
-                let mut streamed = self.moe_on_device_missing(stream, scratch, layer_idx, moe, dm, x, host_in, rows, &missing_set, !shared_included)?;
-                if streamed.is_none() {
-                    let missing: Vec<usize> = missing_set.into_iter().collect();
-                    let host_out = self.moe_slots_host(layer_idx, moe, &routed, &missing, host_in, rows, !shared_included)?;
-                    let mut buf = scratch.acquire(rows * hidden * 4).map_err(err)?;
-                    stream.upload(&mut buf, cast_f32_to_u8(&host_out)).map_err(err)?;
-                    streamed = Some(buf);
+                shared_included = true;
+            }
+            if let Some(missing_part) = streamed {
+                match acc.as_mut() {
+                    Some(device_part) => {
+                        stream.residual_add(device_part, &missing_part, 1.0).map_err(err)?;
+                        scratch.recycle(missing_part);
+                    }
+                    None => acc = Some(missing_part),
                 }
                 shared_included = true;
-                match (acc.take(), streamed) {
-                    (Some(mut b), Some(missing_part)) => {
-                        stream.residual_add(&mut b, &missing_part, 1.0).map_err(err)?;
-                        scratch.recycle(missing_part);
-                        acc = Some(b);
-                    }
-                    (Some(b), None) => acc = Some(b),
-                    (None, some) => acc = some,
-                }
             }
         }
         if !shared_included {
@@ -5028,7 +5158,7 @@ impl RustDecoder {
     /// whole layer (the same kernels, per expert, over the union of the batch).
     #[allow(clippy::too_many_arguments)]
     /// `moe_slots_host` with the wall time of the missing-expert pass reported to the policy
-    /// price gate (bytes of the missing experts over the pass time). The work itself is
+    /// price gate, and to the prompt share's own price fit. The work itself is
     /// `moe_slots_host_inner`.
     fn moe_slots_host(
         &self,
@@ -5052,8 +5182,12 @@ impl RustDecoder {
                 }
                 if bytes > 0 {
                     let host_secs = started.elapsed().as_secs_f64();
-                    let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
-                    policy.note_miss(bytes, host_secs);
+                    let routed_rows: usize = missing.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
+                    {
+                        let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
+                        policy.note_miss(bytes, routed_rows, host_secs);
+                    }
+                    crate::moe_share::note_cpu_price(bytes, routed_rows, host_secs);
                 }
             }
         }

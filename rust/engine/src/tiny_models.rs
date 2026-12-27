@@ -2149,6 +2149,116 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+
+    /// The CPU prompt share: with an artificial slot budget the slotted prompt must give the
+    /// host logits at every share (off, a fixed share, auto), and the counters must show the
+    /// share ran. The prompt is longer than the stream threshold, so the split takes the
+    /// prompt path (streamed rest on this backend, shared experts on the processor).
+    #[test]
+    fn moe_cpu_share_logits_do_not_depend_on_the_share() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        use crate::backend::cpu::CpuBackend;
+        let dir = scratch("moe-cpu-share");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5eed_0001u64);
+        let model = GgufModel::load(gguf.to_str().unwrap(), 128, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total_experts = layers * EXPERTS;
+        let prompt: Vec<i64> = (0..48i64).map(|i| 1 + (i * 7) % 100).collect();
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &prompt, 6, None).unwrap();
+        let scale = reference.logits.iter().flatten().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(scale > 1e-3 && reference.logits.iter().flatten().all(|v| v.is_finite()), "degenerate host logits");
+
+        let run = |share: crate::moe_share::ShareSwitch, slots: usize, label: &str| {
+            crate::rust_decoder::set_gpu_expert_slots(layers, slots);
+            crate::gpu_expert_cache::set_adapt_for_test(false);
+            crate::moe_share::set_for_test(share);
+            let before = crate::moe_share::snapshot();
+            let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+            dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+            let got = decode(&dec, &model, &prompt, 6, Some(&reference.tokens)).unwrap();
+            let after = crate::moe_share::snapshot();
+            crate::rust_decoder::clear_gpu_expert_slots();
+            crate::gpu_expert_cache::set_adapt_for_test(true);
+            crate::moe_share::set_for_test(crate::moe_share::ShareSwitch::Auto);
+            let worst = got
+                .logits
+                .iter()
+                .zip(&reference.logits)
+                .map(|(g, w)| relative_difference(g, w).0)
+                .fold(0f32, f32::max);
+            assert!(worst < 1e-4, "{label}: logits differ by {worst:.3e}");
+            assert_eq!(got.tokens, reference.tokens, "{label}: forced tokens differ");
+            (before, after)
+        };
+
+        // Off: the previous behaviour (streamed part, here the host fallback of this backend).
+        let (b, a) = run(crate::moe_share::ShareSwitch::Off, total_experts / 2, "off");
+        assert_eq!(a.experts, b.experts, "off must not share an expert");
+        // A fixed share takes experts on the processor and must still give the same logits.
+        let (b, a) = run(crate::moe_share::ShareSwitch::Fixed(0.5), total_experts / 2, "fixed 0.5");
+        assert!(a.experts > b.experts, "fixed share took no expert ({} -> {})", b.experts, a.experts);
+        assert!(a.bytes_saved > b.bytes_saved, "fixed share saved no streamed bytes");
+        assert!(a.samples > b.samples, "fixed share measured no processor time");
+        // Auto with its defaults (policy prices are zero in the tests, the share's own
+        // fallback may or may not arm): the logits must hold either way, and a second fixed
+        // run at a different slot budget must too.
+        let _ = run(crate::moe_share::ShareSwitch::Auto, total_experts / 4, "auto");
+        let _ = run(crate::moe_share::ShareSwitch::Fixed(1.0), 1, "fixed 1.0, one slot");
+        let _ = run(crate::moe_share::ShareSwitch::Fixed(0.25), total_experts, "fixed 0.25, all resident");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `auto` with given prices on a model whose first layer is dense (DeepSeek:
+    /// layer 0 has no policy position): the planner must take experts on the
+    /// decoder, not only in `plan_split`, and the logits must stay the host logits.
+    /// Prices are armed through the share's own timings (the test policy prices
+    /// are zeroed), a cheap read term against the bus staging default, past the
+    /// sample gate, so `auto` really arms and pays; the counter proves it.
+    #[test]
+    fn moe_cpu_share_auto_takes_experts_on_a_dense_first_layer() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        use crate::backend::cpu::CpuBackend;
+        let dir = scratch("moe-cpu-share-auto-dense");
+        let gguf = build_gguf(&dir, Arch::Deepseek, Encoding::F32, 0x5eed_0002u64);
+        let model = GgufModel::load(gguf.to_str().unwrap(), 128, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let prompt: Vec<i64> = (0..48i64).map(|i| 1 + (i * 7) % 100).collect();
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &prompt, 6, None).unwrap();
+
+        crate::moe_share::set_for_test(crate::moe_share::ShareSwitch::Auto);
+        // Pin a cheap two-term price and a ready sample count: the process-wide
+        // fit otherwise carries whatever other tests measured.
+        crate::moe_share::set_cpu_price_for_test(
+            crate::moe_share::CpuPrice::terms(1e-10, 0.0),
+            crate::moe_share::MIN_SAMPLES,
+        );
+        crate::rust_decoder::set_gpu_expert_slots(layers, 1);
+        crate::gpu_expert_cache::set_adapt_for_test(false);
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        assert!(dec.gpu_experts().is_some(), "dense-first-layer model built no hot-expert policy");
+        let before = crate::moe_share::snapshot();
+        let got = decode(&dec, &model, &prompt, 6, Some(&reference.tokens)).unwrap();
+        let after = crate::moe_share::snapshot();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::moe_share::set_for_test(crate::moe_share::ShareSwitch::Auto);
+        let worst = got
+            .logits
+            .iter()
+            .zip(&reference.logits)
+            .map(|(g, w)| relative_difference(g, w).0)
+            .fold(0f32, f32::max);
+        assert!(worst < 1e-4, "dense-first-layer auto: logits differ by {worst:.3e}");
+        assert_eq!(got.tokens, reference.tokens, "dense-first-layer auto: forced tokens differ");
+        assert!(after.pieces > before.pieces || after.layers > before.layers, "auto never reached the split on the dense-first-layer model (pieces {} -> {}, layers {} -> {})", before.pieces, after.pieces, before.layers, after.layers);
+        assert!(after.experts > before.experts, "auto took no expert on the dense-first-layer model ({} -> {})", before.experts, after.experts);
+        assert!(after.bytes_saved > before.bytes_saved, "auto saved no streamed bytes");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// Qwen2-MoE shared gate: the shared expert is scaled by sigmoid(g . x) in every split branch
     /// (device combination, host sum, streamed sum), so the logits must match the host run at every
     /// slot budget. The gate vector is non-trivial (random), so dropping or doubling it shows.

@@ -102,7 +102,7 @@ fn usage(error: &str) -> ! {
     if !error.is_empty() {
         eprintln!("{error}");
     }
-    eprintln!("usage: fllm-rs [serve] --model MODEL [--quant TYPE] [--outtype preserve|f16|f32] [--device auto|cpu|cuda|hip|metal|vulkan|dx12|sycl|npu|tpu|BACKEND:N|DEV,DEV,...] [--gpu-memory-utilization 0.90] [--gpu-layers auto|N] [--strict-device] [--expert-cache-mb auto|SIZE|off] [--gpu-expert-cache auto|SIZE|off] [--kv-resident auto|off|N] [--kv-cache-type TYPE | --kv-cache-dtype TYPE] [--cache-type-k TYPE] [--cache-type-v TYPE] [--speculative off|ngram|draft|dspine|dflash|mtp|medusa|eagle|eagle3|suffix|N] [--speculative-lookup N] [--speculative-window W] [--pin-cores N] [--pool-cores LIST] [--aux-cpus LIST] [--table-io auto|cached|direct|ram] [--expert-io auto|faults|direct|sequential] [--warm-start] [--speculative-model PATH_OR_HF] [--tts-model DIR_OR_HF] [--tts-quant f32|bf16|q8_0] [--num-speculative-tokens N] [--host 127.0.0.1] [--port 8000] [--ctx auto|N] [--max-seqs 16] [--max-batched-tokens 512] [--threads auto|N] [--tensor-parallel N|auto | --tensor-parallel-size N | -tp N] [--tensor-split 3,1] [--pipeline-parallel-size N | -pp N] [--expert-parallel] [--devices 0,1,..] [--distributed-backend nccl|p2p|local] [--nnodes N --node-rank R --master-addr HOST --master-port P] [--api-key KEY] [--model-name NAME[,ALIAS...]] [--tool-parser auto|ID] [--reasoning-parser auto|ID] [--no-repack] [--no-jump-forward] [--diffusion-mode autoregressive|diffusion|self_speculation] [--diffusion-max-passes N] [--diffusion-threshold F] [--temp T] [--top-p P] [--top-k K]");
+    eprintln!("usage: fllm-rs [serve] --model MODEL [--quant TYPE] [--outtype preserve|f16|f32] [--device auto|cpu|cuda|hip|metal|vulkan|dx12|sycl|npu|tpu|BACKEND:N|DEV,DEV,...] [--gpu-memory-utilization 0.90] [--gpu-layers auto|N] [--strict-device] [--expert-cache-mb auto|SIZE|off] [--gpu-expert-cache auto|SIZE|off] [--moe-cpu-share auto|off|0..1] [--kv-resident auto|off|N] [--kv-cache-type TYPE | --kv-cache-dtype TYPE] [--cache-type-k TYPE] [--cache-type-v TYPE] [--speculative off|ngram|draft|dspine|dflash|mtp|medusa|eagle|eagle3|suffix|N] [--speculative-lookup N] [--speculative-window W] [--pin-cores N] [--pool-cores LIST] [--aux-cpus LIST] [--table-io auto|cached|direct|ram] [--expert-io auto|faults|direct|sequential] [--warm-start] [--speculative-model PATH_OR_HF] [--tts-model DIR_OR_HF] [--tts-quant f32|bf16|q8_0] [--num-speculative-tokens N] [--host 127.0.0.1] [--port 8000] [--ctx auto|N] [--max-seqs 16] [--max-batched-tokens 512] [--threads auto|N] [--tensor-parallel N|auto | --tensor-parallel-size N | -tp N] [--tensor-split 3,1] [--pipeline-parallel-size N | -pp N] [--expert-parallel] [--devices 0,1,..] [--distributed-backend nccl|p2p|local] [--nnodes N --node-rank R --master-addr HOST --master-port P] [--api-key KEY] [--model-name NAME[,ALIAS...]] [--tool-parser auto|ID] [--reasoning-parser auto|ID] [--no-repack] [--no-jump-forward] [--diffusion-mode autoregressive|diffusion|self_speculation] [--diffusion-max-passes N] [--diffusion-threshold F] [--temp T] [--top-p P] [--top-k K]");
     eprintln!("       --multi-step N (alias --num-scheduler-steps): up to N decode rounds per scheduler round while the batch does not change; off by default, CPU backend only until verified elsewhere");
     eprintln!("       --device A,B,C (two or more devices of any backends, the CPU too): the model is split over them by layers in proportion to their free memory and speed (`fllm-rs devices --split MODEL --device A,B,C` shows the plan); --tensor-parallel N|auto groups N same-backend devices per stage, --tensor-split 3,1 sets the shares");
     eprintln!("       --device: BACKEND:N counts the devices of that backend from 0 (vulkan:1 = second Vulkan device; `fllm-rs devices` prints the value to use); auto = best GPU (CUDA > ROCm > Metal > Vulkan > DX12 > SYCL), else CPU");
@@ -115,7 +115,7 @@ fn usage(error: &str) -> ! {
     eprintln!("       fllm-rs npu-setup [--remove]   (downloads the OpenVINO runtime for the Intel NPU into ~/.fllm/openvino; --remove deletes it)");
     eprintln!("       fllm-rs npu-bench [--n 2048] [--k 2048] [--batches 32,64,128] [--variants q4_0:g128,...] [--cache DIR]   (times the Intel NPU against the CPU on one projection; --help)");
     eprintln!("       fllm-rs selftest-cpu [--tier TIER] | selftest-gpu [--device auto|vulkan|metal|hip|...] [--only GROUPS] [--quants LIST] [--json FILE] [--list]");
-    eprintln!("       fllm-rs bench-kernel --op marlin_gemv [--m 1] [--n 2048] [--k 2048] [--iters 200] (CUDA builds; --help)");
+    eprintln!("       fllm-rs bench-kernel --op marlin_gemv [--m 1] [--n 2048] [--k 2048] [--iters 200] | --op cpu_iq | --op moe_expert_price --model PATH [--rows 1] [--threads 4] [--iters 3] (moe_expert_price times one quantized expert on the processor; --help)");
     eprintln!("       fllm-rs convert CHECKPOINT OUTPUT.gguf [--outtype preserve|f16|f32]");
     eprintln!("       fllm-rs chat | bench --url http://127.0.0.1:8000 [--model MODEL_ID]");
     eprintln!("       fllm-rs gateway telegram --chat ID [--allow-edit] [--yes] [--once]   (token in FLLM_TELEGRAM_TOKEN)");
@@ -953,6 +953,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let flag = args[i].clone();
                 let switch = fllm_engine::gpu_expert_cache::parse_switch(&value(&args, &mut i, &flag)).unwrap_or_else(|e| usage(&e));
                 fllm_engine::gpu_expert_cache::configure(switch);
+            }
+            "--moe-cpu-share" => {
+                // the processor's share of a prompt piece (docs/moe-prompt.md): auto (measured
+                // prices decide per layer), off (no share; missing experts stream or run afterwards), or a fixed share 0..1 of
+                // the missing experts; the environment variable FLLM_MOE_CPU_SHARE says the same
+                let flag = args[i].clone();
+                let share = fllm_engine::moe_share::parse_switch(&value(&args, &mut i, &flag)).unwrap_or_else(|e| usage(&e));
+                fllm_engine::moe_share::configure(share);
             }
             "--generation-config" => {
                 generation_source = fllm_engine::server::gencfg::Source::parse(&value(&args, &mut i, "--generation-config"))
@@ -1803,6 +1811,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let draft_reserve = draft_reserve + asr_reserve;
     let mut single_device_plan: Option<fllm_engine::backend::memory::MemoryPlan> = None;
+    // Piece in force before the automatic planner raised it (0 = the planner
+    // raised nothing this start): handed to the runtime below, where it arms
+    // and floors the busy cap.
+    let mut piece_floor_for_runtime = 0usize;
     if let Some(list) = &multi_devices {
         // `--tensor-parallel auto`: with the model known, choose tensor / pipeline / expert parallelism for a node of identical large GPUs
         if parallel.tp_auto {
@@ -2063,6 +2075,55 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         first
                     };
+                    // Large prompt pieces (docs/moe-prompt.md): when the model streams experts
+                    // (whole-layer split or slot pool), a bigger piece spreads each copy over more
+                    // tokens. The planner raises the piece only with memory that is free after
+                    // weights and KV, never lowers the slot count, and the scheduler cap bounds
+                    // the gap of a running stream. An explicit --max-batched-tokens is untouched.
+                    // The piece in force before this raise is remembered below
+                    // (`piece_before_raise`): the busy cap never narrows a piece
+                    // below it, and arms only when this raise happened.
+                    let piece_before_raise = max_batched_tokens;
+                    let plan = if !batch_explicit && !unified && fllm_engine::backend::memory::uses_slots_or_offloaded(&plan) && max_batched_tokens < fllm_engine::backend::memory::PIECE_CEILING {
+                        let budget = ((device_free.saturating_sub(draft_reserve) as f64) * gpu_memory_utilization.clamp(0.01, 1.0)) as u64;
+                        let chosen = fllm_engine::backend::memory::planned_piece(&fllm_engine::backend::memory::PiecePlan {
+                            current: max_batched_tokens,
+                            budget_bytes: budget,
+                            dense_bytes: plan.non_layer_bytes + plan.total_layers as u64 * plan.bytes_per_layer - plan.expert_slot_bytes.min(plan.expert_bytes_total),
+                            kv_bytes: plan.kv_cache_bytes,
+                            overhead_bytes: plan.overhead_bytes,
+                            hidden: model.hidden_size(),
+                            ff: model.config().ff.max(model.hidden_size()),
+                            vocab: model.vocab_size(),
+                            avg_expert_bytes: if plan.expert_total > 0 { plan.expert_slot_bytes / plan.expert_slots.max(1) as u64 } else { 0 },
+                            total_experts: plan.expert_total,
+                        });
+                        if chosen > max_batched_tokens {
+                            // The raised piece and its plan must move together: a plan
+                            // made for the small piece (its scratch, its slot count)
+                            // never pairs with the wide piece. The wide plan is taken
+                            // only when it exists and keeps at least the expert slots
+                            // of the plan before the raise (the planner's guard,
+                            // checked again on the two real plans); otherwise the
+                            // old piece and the old plan stay.
+                            match plan_for(&model, chosen) {
+                                Ok(wide_plan) if wide_plan.expert_slots >= plan.expert_slots => {
+                                    tracing::info!(
+                                        "prompt pieces: {} tokens (the free memory after weights and KV pays for the wider scratch; a running stream is capped by the gap budget)",
+                                        chosen
+                                    );
+                                    piece_floor_for_runtime = piece_before_raise;
+                                    max_batched_tokens = chosen;
+                                    wide_plan
+                                }
+                                _ => plan,
+                            }
+                        } else {
+                            plan
+                        }
+                    } else {
+                        plan
+                    };
                     if fllm_engine::backend::memory::serve_plan_decision(&plan, model.table_stride(), model.pool_blocks(), kv_window_blocks.is_some(), context_request.is_none()).cut_pool {
                         tracing::info!(
                             "KV pool limited to {} of {} blocks to fit the device ({} tokens)",
@@ -2176,6 +2237,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         speculative_window,
     )?;
     runtime.set_kv_resident(kv_resident_request, kv_complete_fits_for_runtime);
+    // Arm the stream-gap cap only when the planner raised the piece above
+    // `piece_floor_for_runtime`; 0 leaves every piece at its chosen size.
+    if piece_floor_for_runtime > 0 {
+        runtime.set_piece_floor(piece_floor_for_runtime);
+    }
     {
         // the blocks on the KV tiers are valid for these weights only: the model file, and the adapters applied on top of it
         let mut weights = facts.digest.clone();
