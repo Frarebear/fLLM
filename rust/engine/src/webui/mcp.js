@@ -63,7 +63,7 @@
       mcpEditing = null;
       ['mcpName', 'mcpUrl', 'mcpCommand', 'mcpArgs', 'mcpEnv', 'mcpHeaders'].forEach((id) => { $(id).value = ''; });
       $('mcpName').disabled = false;
-      $('mcpFormTitle').textContent = 'Add a server';
+      $('mcpFormTitle').textContent = tr("Add a server");
       $('mcpEnvHint').textContent = '';
     }
 
@@ -145,7 +145,7 @@
         if (btn && btn.dataset.mcpAct === 'resources') {
           const box = row.querySelector('[data-mcp-resources]');
           if (box) {
-            box.textContent = 'Reading the resources ...';
+            box.textContent = tr("Reading the resources ...");
             try {
               const data = await mcpRequest('POST', '/api/studio/mcp/resources', { server: name });
               const items = data.resources || [];

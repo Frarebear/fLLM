@@ -427,8 +427,8 @@
         } catch { sawDown = true; }
         $('switchText').textContent = sawDown ? waiting : 'Stopping the old server ...';
       }
-      $('switchTitle').textContent = 'The server did not come back';
-      $('switchText').textContent = 'Check the terminal where fLLM runs. If it stopped, start it again, then reload this page.';
+      $('switchTitle').textContent = tr("The server did not come back");
+      $('switchText').textContent = tr("Check the terminal where fLLM runs. If it stopped, start it again, then reload this page.");
     }
 
     /** What the server found out about a model on this computer (format, size, heads for multi-token prediction); `null` for a download. */
@@ -448,7 +448,7 @@
       const box = $('loadFacts');
       const mtpOption = [...$('optSpeculative').options].find((o) => o.value === 'mtp');
       mtpOption.disabled = false;
-      mtpOption.textContent = 'Multi-token prediction (models with built-in heads)';
+      mtpOption.textContent = tr("Multi-token prediction (models with built-in heads)");
       if (!facts || !facts.ok) { box.style.display = 'none'; box.innerHTML = ''; return; }
       const rows = factRows(facts).map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join('');
       const usable = facts.mtp === true && !facts.speculation_blocked;
@@ -457,7 +457,7 @@
       box.style.display = '';
       if (facts.mtp === false || facts.speculation_blocked) {
         mtpOption.disabled = true;
-        mtpOption.textContent = 'Multi-token prediction (not available for this model)';
+        mtpOption.textContent = tr("Multi-token prediction (not available for this model)");
       }
       const use = $('btnUseMtp');
       if (use) use.addEventListener('click', () => { $('loadAdvanced').open = true; $('optSpeculative').value = 'mtp'; syncSpeculative(); $('optSpeculative').focus(); });
@@ -519,8 +519,8 @@
       $('loadAdvanced').open = Object.values(saved).some((v) => v !== null && v !== undefined);
       await fillDeviceChoices(saved.device);
       syncNpuMode();
-      $('loadOptionsTitle').textContent = 'Load this model?';
-      $('loadOptionsText').textContent = `The server restarts with ${label || reference}. This takes a few seconds; your chats stay in this browser.`;
+      $('loadOptionsTitle').textContent = tr("Load this model?");
+      $('loadOptionsText').textContent = tr("The server restarts with {0}. This takes a few seconds; your chats stay in this browser.", label || reference);
       $('loadOptionsError').style.display = 'none';
       $('loadOptionsModal').classList.add('open');
       const before = state.status?.model?.name;
@@ -545,8 +545,8 @@
         $('loadOptionsOk').textContent = 'Load';
         $('loadOptionsModal').classList.remove('open');
       }
-      $('switchTitle').textContent = 'Switching model';
-      $('switchText').textContent = 'The server restarts with the new model ...';
+      $('switchTitle').textContent = tr("Switching model");
+      $('switchText').textContent = tr("The server restarts with the new model ...");
       $('switchOverlay').classList.add('open');
       await waitForRestart((d) => d.model?.name !== before, 'Loading the model ...');
     }
@@ -559,8 +559,8 @@
       const reference = state.status?.last_model || startPlan(state.modelsHub, '').primary?.ref;
       if (!reference) return false;
       sessionStorage.setItem('fllm.pendingSend', JSON.stringify({ text, surface }));
-      $('switchTitle').textContent = 'Loading the model';
-      $('switchText').textContent = `${baseName(reference)} loads now. Your message is sent when it is ready ...`;
+      $('switchTitle').textContent = tr("Loading the model");
+      $('switchText').textContent = tr("{0} loads now. Your message is sent when it is ready ...", baseName(reference));
       $('switchOverlay').classList.add('open');
       const res = await apiFetch('/api/studio/models/load', { method: 'POST', body: { model: reference } });
       if (!res.ok) {
@@ -576,8 +576,8 @@
 
     /** Loads a model that is on this computer with its saved options (one click from the start screen). */
     window.fllmLoadModelNow = async (reference, title) => {
-      $('switchTitle').textContent = 'Loading the model';
-      $('switchText').textContent = `${title || baseName(reference)} loads now. This takes a few seconds ...`;
+      $('switchTitle').textContent = tr("Loading the model");
+      $('switchText').textContent = tr("{0} loads now. This takes a few seconds ...", title || baseName(reference));
       $('switchOverlay').classList.add('open');
       const res = await apiFetch('/api/studio/models/load', { method: 'POST', body: { model: reference } });
       if (!res.ok) {
@@ -594,8 +594,8 @@
       if (!ok) return;
       const res = await apiFetch('/api/studio/models/unload', { method: 'POST' });
       if (!res.ok) { toast((await res.json().catch(() => ({}))).error?.message || 'The model could not be unloaded.'); return; }
-      $('switchTitle').textContent = 'Unloading the model';
-      $('switchText').textContent = 'The server restarts without a model ...';
+      $('switchTitle').textContent = tr("Unloading the model");
+      $('switchText').textContent = tr("The server restarts without a model ...");
       $('switchOverlay').classList.add('open');
       await waitForRestart((d) => Boolean(d.setup), 'Almost done ...');
     }
@@ -608,7 +608,7 @@
           ? `Signed in as ${d.name}${d.source === 'environment' ? ' (token from the environment)' : ''}.`
           : (d.error ? `The saved token does not work: ${d.error}` : 'Not signed in. Public models need no account.');
         $('btnHfSignOut').style.display = d.signed_in && d.source === 'saved' ? '' : 'none';
-      } catch { $('hfAccountText').textContent = 'The account could not be checked.'; }
+      } catch { $('hfAccountText').textContent = tr("The account could not be checked."); }
     }
 
     // ---- updates -------------------------------------------------------------------------------------------------
@@ -619,7 +619,7 @@
         const canInstall = Boolean(d.installer);
         $('updateCard').style.display = d.newer ? '' : 'none';
         if (d.newer) {
-          $('updateText').textContent = `Version ${d.latest} is available (you have ${d.current}).${canInstall ? '' : ' There is no installer for this system yet; open the release page.'}`;
+          $('updateText').textContent = tr("Version {0} is available (you have {1}).{2}", d.latest, d.current, canInstall ? '' : ' There is no installer for this system yet; open the release page.');
           $('btnUpdateInstall').style.display = canInstall ? '' : 'none';
         }
         const i = d.install || {};
@@ -657,8 +657,8 @@
         $('inpModelsDir').value = d.models_dir || '';
         $('inpIdleMinutes').value = d.idle_unload_minutes || 0;
         $('chkLoadOnStart').checked = Boolean(d.load_on_start);
-        $('modelsDirActive').textContent = `Models in use now: ${d.models_dir_active}`;
-        if ($('dataDirActive')) $('dataDirActive').textContent = `Settings, plugins and notes: ${d.data_dir}`;
+        $('modelsDirActive').textContent = tr("Models in use now: {0}", d.models_dir_active);
+        if ($('dataDirActive')) $('dataDirActive').textContent = tr("Settings, plugins and notes: {0}", d.data_dir);
         $('inpModelsDir').placeholder = d.models_dir_default ? `Default: ${d.models_dir_default}` : 'Default folder';
       } catch { /* the server is restarting */ }
     }
@@ -685,7 +685,7 @@
         const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
         box.textContent = (d.lines || []).join('\n') || 'Nothing has been logged yet.';
         if (atEnd) box.scrollTop = box.scrollHeight;
-      } catch { $('preLogs').textContent = 'The logs could not be read.'; }
+      } catch { $('preLogs').textContent = tr("The logs could not be read."); }
     }
     $('btnRefreshLogs').addEventListener('click', refreshLogs);
     $('btnCopyLogs').addEventListener('click', () => { navigator.clipboard.writeText($('preLogs').textContent).then(() => toast('Copied')); });
@@ -700,7 +700,7 @@
       const button = $('btnSpeedTest');
       const out = $('speedTestResult');
       button.disabled = true;
-      out.textContent = 'Testing, this takes a few seconds ...';
+      out.textContent = tr("Testing, this takes a few seconds ...");
       try {
         const text = 'The quick brown fox jumps over the lazy dog. '.repeat(24);
         const res = await apiFetch('/v1/chat/completions', { method: 'POST', body: {
@@ -716,9 +716,9 @@
         const deviceName = device === 'auto' ? (hw?.devices || []).find((x) => x.id === hw.auto_choice)?.name : device;
         const rate = (value) => (Number(value) > 0 ? `${Number(value).toFixed(1)} tok/s` : 'n/a');
         const ttft = Number(t.prompt_ms) > 0 ? `${Math.round(t.prompt_ms)} ms TTFT · ` : '';
-        out.textContent = `${ttft}Prompt: ${rate(t.prompt_per_second)} (${nf(t.prompt_n)} tok) · Decode: ${rate(t.predicted_per_second)} (${nf(t.predicted_n)} tok) · Device: ${deviceName || device}.`;
+        out.textContent = tr("{0}Prompt: {1} ({2} tok) · Decode: {3} ({4} tok) · Device: {5}.", ttft, rate(t.prompt_per_second), nf(t.prompt_n), rate(t.predicted_per_second), nf(t.predicted_n), deviceName || device);
       } catch (e) {
-        out.textContent = `The speed test failed: ${e.message}`;
+        out.textContent = tr("The speed test failed: {0}", e.message);
       } finally { button.disabled = false; }
     });
     $('btnBrowseConvSrc')?.addEventListener('click', async () => {
@@ -755,7 +755,7 @@
       const output = $('convOutputInput')?.value.trim() || undefined;
       const spec_head = $('convSpecHeadSel')?.value || undefined;
       $('btnStartConvert').disabled = true;
-      if ($('convStatusText')) $('convStatusText').textContent = 'Starting pure-Rust conversion / quantization ...';
+      if ($('convStatusText')) $('convStatusText').textContent = tr("Starting pure-Rust conversion / quantization ...");
       try {
         const res = await apiFetch('/api/studio/models/convert', { method: 'POST', body: { source, quant, output, spec_head } });
         const d = await res.json().catch(() => ({}));

@@ -93,7 +93,7 @@
           if (!res.ok) throw new Error(String(res.status));
           const data = await res.json();
           const cache = data.output_cache || {};
-          el('engCacheStats').textContent = `now: ${cache.entries ?? 0} saved answers, ${formatBytes(cache.bytes || 0)} · answered from the cache ${cache.hits ?? 0} times, computed ${cache.misses ?? 0} times, ${cache.saved_prompt_tokens ?? 0} prompt tokens saved` +
+          el('engCacheStats').textContent = tr("now: {0} saved answers, {1} · answered from the cache {2} times, computed {3} times, {4} prompt tokens saved", cache.entries ?? 0, formatBytes(cache.bytes || 0), cache.hits ?? 0, cache.misses ?? 0, cache.saved_prompt_tokens ?? 0) +
             (data.coalescing ? ` · identical requests shared: ${data.coalescing.followers ?? 0}` : '');
           const t = data.telemetry || {};
           el('engOtelStats').textContent = t.enabled ? `sending traces · ${t.sent ?? 0} batches sent, ${t.dropped ?? 0} dropped` : 'telemetry is off';
@@ -101,7 +101,7 @@
           el('engCacheClear').disabled = false;
           el('engDrain').disabled = false;
         } catch {
-          el('engCacheStats').textContent = 'Load a model to see the live numbers of the cache.';
+          el('engCacheStats').textContent = tr("Load a model to see the live numbers of the cache.");
           el('engOtelStats').textContent = '';
           el('engCacheClear').disabled = true;
           el('engDrain').disabled = true;
@@ -126,7 +126,7 @@
               : `now: ${st.entries ?? 0} copies, ${formatBytes(st.bytes || 0)}${st.budget_bytes ? ` of ${formatBytes(st.budget_bytes)}` : ''}${ratioLabel}${tierLabel} · ${st.hits ?? 0} hits`;
           } catch { el('engStateStats').textContent = ''; }
         } catch {
-          el('engKvStats').textContent = 'Load a model to see the live numbers.';
+          el('engKvStats').textContent = tr("Load a model to see the live numbers.");
           el('engKvClear').disabled = true;
           el('engPrefixClear').disabled = true;
         }
@@ -172,7 +172,7 @@
       });
       el('engRestart').addEventListener('click', async () => {
         $('switchTitle').textContent = 'Restarting';
-        $('switchText').textContent = 'The server starts again with the new options ...';
+        $('switchText').textContent = tr("The server starts again with the new options ...");
         $('switchOverlay').classList.add('open');
         const res = await apiFetch('/api/studio/restart', { method: 'POST' });
         if (!res.ok) { $('switchOverlay').classList.remove('open'); say('The server could not be restarted.'); return; }

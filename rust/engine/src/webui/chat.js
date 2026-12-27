@@ -1098,7 +1098,7 @@
     function rewindNotice(t, hidden) {
       const el = document.createElement('div');
       el.className = 'toast-card';
-      el.textContent = `Rewound: ${hidden} message(s) after this one are hidden. `;
+      el.textContent = tr("Rewound: {0} message(s) after this one are hidden. ", hidden);
       const undo = document.createElement('button');
       undo.className = 'btn btn-xs btn-ghost';
       undo.textContent = 'Undo';
@@ -1136,13 +1136,13 @@
       el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
       clearTimeout(tokTimer);
       tokTimer = setTimeout(async () => {
-        if (window.fllmRemoteSelected && window.fllmRemoteSelected()) { $('liveTokenCounter').textContent = `about ${estimateTokens(el.value)} tokens`; return; } // providers hook
+        if (window.fllmRemoteSelected && window.fllmRemoteSelected()) { $('liveTokenCounter').textContent = tr("about {0} tokens", estimateTokens(el.value)); return; } // providers hook
         const max = state.status?.model?.max_context || 4096;
         if (!el.value.trim()) { $('liveTokenCounter').textContent = ''; return; }
         try {
           const r = await apiFetch('/tokenize', { method: 'POST', body: { content: el.value } });
           if (r.ok) $('liveTokenCounter').textContent = `${((await r.json()).tokens || []).length} / ${max} tokens`;
-        } catch { $('liveTokenCounter').textContent = `about ${estimateTokens(el.value)} / ${max} tokens`; }
+        } catch { $('liveTokenCounter').textContent = tr("about {0} / {1} tokens", estimateTokens(el.value), max); }
       }, 250);
     });
     $('chatTextarea').addEventListener('keydown', (e) => {

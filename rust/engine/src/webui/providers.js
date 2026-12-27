@@ -161,7 +161,7 @@
       }
       if (remote) {
         $('welcomeHeading').textContent = modelLabel(state.selectedModel, provState.models);
-        $('welcomeSub').textContent = 'The answers come from another server; what you type is sent there.';
+        $('welcomeSub').textContent = tr("The answers come from another server; what you type is sent there.");
       }
     };
 
@@ -224,7 +224,7 @@
       const link = providerKeyLink(preset);
       const a = $('provKeyLink');
       a.style.display = link ? '' : 'none';
-      if (link) { a.href = link.url; a.textContent = `Get a key at ${link.host}`; }
+      if (link) { a.href = link.url; a.textContent = tr("Get a key at {0}", link.host); }
     }
 
     async function provRefresh() {
@@ -247,8 +247,8 @@
       $('provLocal').checked = false;
       $('provClearKey').checked = false;
       $('provClearKeyRow').style.display = 'none';
-      $('provKey').placeholder = 'Paste the key here';
-      $('provFormTitle').textContent = 'Add a provider';
+      $('provKey').placeholder = tr("Paste the key here");
+      $('provFormTitle').textContent = tr("Add a provider");
       provShowKeyLink(null);
     }
 

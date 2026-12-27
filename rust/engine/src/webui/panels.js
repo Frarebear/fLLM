@@ -101,10 +101,10 @@
           button.textContent = 'Downloading ...';
           try {
             const ok = await window.fllmDownloadModel(rec.id, quant, true);
-            if (!ok) { button.disabled = false; button.textContent = 'Download and start'; }
+            if (!ok) { button.disabled = false; button.textContent = tr("Download and start"); }
           } catch (e) {
             button.disabled = false;
-            button.textContent = 'Download and start';
+            button.textContent = tr("Download and start");
             if (typeof toast === 'function') toast((e && e.message) || 'The download failed.');
           }
         });
@@ -125,7 +125,7 @@
       const size = params >= 1e9 ? `${nf(params / 1e9)} billion parameters` : params > 0 ? `${nf(params / 1e6, 0)} million parameters` : '';
       const facts = [size, m.quantization, m.max_context ? `${nf(m.max_context, 0)} tokens of context` : ''].filter(Boolean);
       if (data.setup) {
-        $('welcomeHeading').textContent = 'No model loaded';
+        $('welcomeHeading').textContent = tr("No model loaded");
         const plan = startPlan(state.modelsHub, data.last_model);
         $('welcomeSub').textContent = !state.modelsHub ? 'Looking for models on this computer ...'
           : plan.mode === 'load' ? 'A model on this computer is ready. Nothing to download.'
@@ -133,7 +133,7 @@
         renderHeroStart();
       } else {
         $('welcomeHeading').textContent = state.selectedModel || m.name || 'Ready';
-        $('welcomeSub').textContent = `Running locally on this computer${facts.length ? ': ' + facts.join(', ') : ''}.`;
+        $('welcomeSub').textContent = tr("Running locally on this computer{0}.", facts.length ? ': ' + facts.join(', ') : '');
       }
 
       // tokens per second from the counters of the server (its own clock, so a slow poll does not skew it)
@@ -177,12 +177,12 @@
         state.setup = Boolean(data.setup);
         $('setupBanner').style.display = state.setup ? '' : 'none';
         $('setupError').style.display = data.setup_error ? '' : 'none';
-        if (data.setup_error) $('setupError').textContent = `The model could not be loaded: ${data.setup_error}`;
+        if (data.setup_error) $('setupError').textContent = tr("The model could not be loaded: {0}", data.setup_error);
         $('loadedModelCard').style.display = state.setup ? 'none' : '';
         // without a model the page opens on the model list, unless the last model loads with the first message
         if (state.setup && wasSetup === undefined && !data.last_model) switchSurface('hub');
         if (data.last_model && $('setupText')) {
-          $('setupText').textContent = 'No model is loaded. The last model loads when you send your first message, or load another one below.';
+          $('setupText').textContent = tr("No model is loaded. The last model loads when you send your first message, or load another one below.");
         }
         updateHero(data);
         renderFallbackNotice(data.device_fallbacks); // amber notice when a part of the model runs on the CPU although a GPU was chosen (gpucheck.js)
@@ -383,7 +383,7 @@
       if (!res.ok) return;
       const data = await res.json();
       const tokens = data.tokens || [];
-      $('tokStatsLabel').textContent = `${tokens.length} tokens · ${new Blob([content]).size} bytes`;
+      $('tokStatsLabel').textContent = tr("{0} tokens · {1} bytes", tokens.length, new Blob([content]).size);
       const hues = [145, 200, 265, 25, 330, 175];
       $('tokVisualWall').innerHTML = tokens.map((tok, i) => {
         const id = typeof tok === 'object' ? tok.id : tok;
@@ -413,7 +413,7 @@
         const data = await res.json();
         $('jinjaOutputPre').textContent = data.prompt || JSON.stringify(data, null, 2);
       } catch (e) {
-        $('jinjaOutputPre').textContent = 'Invalid JSON: ' + e.message;
+        $('jinjaOutputPre').textContent = tr("Invalid JSON: ") + e.message;
       }
     }
 

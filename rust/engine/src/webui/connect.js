@@ -43,7 +43,7 @@
         copy.className = 'btn btn-xs btn-ghost';
         copy.textContent = 'Copy';
         copy.addEventListener('click', async () => {
-          try { await navigator.clipboard.writeText(text); copy.textContent = 'Copied'; } catch (e) { copy.textContent = 'Copy failed'; }
+          try { await navigator.clipboard.writeText(text); copy.textContent = 'Copied'; } catch (e) { copy.textContent = tr("Copy failed"); }
           setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
         });
         head.appendChild(label);
@@ -73,7 +73,7 @@
         if (loaded.snippet) out.appendChild(block(loaded.snippet.title, loaded.snippet.text));
         if ((loaded.start || []).length) out.appendChild(block('Start', loaded.start.join('\n')));
         const hasKey = typeof state !== 'undefined' && state && state.apiKeyRequired;
-        status.textContent = 'The key "fllm" is a placeholder' + (hasKey ? '; this server wants a real key, put yours in its place.' : ': this server accepts any value.');
+        status.textContent = tr("The key \"fllm\" is a placeholder") + (hasKey ? '; this server wants a real key, put yours in its place.' : ': this server accepts any value.');
       }
 
       async function load() {
@@ -91,7 +91,7 @@
           }
           render();
         } catch (e) {
-          status.textContent = 'Could not read the settings: ' + ((e && e.message) || e);
+          status.textContent = tr("Could not read the settings: ") + ((e && e.message) || e);
         }
       }
 

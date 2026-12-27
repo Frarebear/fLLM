@@ -371,7 +371,7 @@
         // so the page itself never needs 'unsafe-eval'.
         worker = new Worker('/studio/runner.js');
       } catch (e) {
-        status.textContent = `The runner could not start: ${e.message}`;
+        status.textContent = tr("The runner could not start: {0}", e.message);
         status.classList.add('is-warn');
         return;
       }

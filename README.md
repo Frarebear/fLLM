@@ -20,6 +20,8 @@ CUTLASS and FlashInfer, see [THIRD_PARTY.md](THIRD_PARTY.md). The binary does no
 
 fLLM is young. Read [Status](#status) for what has actually run on which hardware.
 
+The desktop app and the web Studio speak ten languages (en, de, fr, es, pt, ru, zh, ja, ko, he); the first start follows your system language and offers a picker before any download, and Settings changes it at once. The interface language never changes what the model gets. See [docs/user/localization.md](docs/user/localization.md) and [README.de.md](README.de.md).
+
 ## Quick start
 
 **1. Desktop app** (Windows, Linux, macOS on Apple silicon): download the `fllm-desktop-<system>` archive from the

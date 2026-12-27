@@ -469,7 +469,7 @@
       const a = cur ? asstById(cur) : null;
       $('presetLabel').textContent = a ? a.name : 'Custom';
       $('presetBadge').innerHTML = asstBadge(a || { icon: 'pen', color: 'patina' });
-      $('btnPresets').title = `Assistant: ${a ? a.name : 'custom instructions'}. Click to choose another.`;
+      $('btnPresets').title = tr("Assistant: {0}. Click to choose another.", a ? a.name : 'custom instructions');
       $('presetItems').innerHTML = asstAll().map((x) => `
         <div class="as-row ${x.id === cur ? 'active' : ''}" data-preset="${escapeHtml(x.id)}" title="${escapeHtml(x.system || 'No instructions')}">
           ${asstBadge(x)}
@@ -727,7 +727,7 @@
       $('prjTitle').textContent = p.name;
       if (document.activeElement !== $('prjInstr')) $('prjInstr').value = p.instructions;
       const used = prjUsed(p);
-      $('prjUsage').textContent = `${uiFormatNumber(used)} of ${uiFormatNumber(PRJ_LIMITS.project)} characters used. Only the extracted text is stored, in this browser.`;
+      $('prjUsage').textContent = tr("{0} of {1} characters used. Only the extracted text is stored, in this browser.", uiFormatNumber(used), uiFormatNumber(PRJ_LIMITS.project));
       $('prjDocs').innerHTML = p.docs.length ? p.docs.map((d) => `
         <div class="prj-doc">${prjIcon('<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5z"/><path d="M14 2v6h6"/>')}
           <span class="prj-doc-name" title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</span>
@@ -1037,7 +1037,7 @@
         const b = document.createElement('button');
         b.className = 'btn-icon btn-icon-xs';
         b.dataset.prjRemember = '1';
-        b.title = 'Remember something from this message';
+        b.title = tr("Remember something from this message");
         b.innerHTML = prjIcon(PRJ_SVG.bookmark);
         const stats = bar.querySelector('.msg-stats');
         bar.insertBefore(b, stats);

@@ -201,7 +201,7 @@
       const el = $('ssInfo');
       if (!el) return;
       $('chkSessionIndex').checked = ssEnabled();
-      el.textContent = `${ssLocalDocs().length} chats and code sessions in this browser, ${Object.keys(ssSent()).length} copied to the computer. ${ssEnabled() ? '' : 'The copy is switched off.'}`;
+      el.textContent = tr("{0} chats and code sessions in this browser, {1} copied to the computer. {2}", ssLocalDocs().length, Object.keys(ssSent()).length, ssEnabled() ? '' : 'The copy is switched off.');
     };
 
     // ---- the pane: a search box and the switch --------------------------------------------------------------

@@ -12,7 +12,7 @@
       const button = document.createElement('button');
       button.className = 'btn btn-xs btn-ghost';
       button.id = 'btnInbox';
-      button.title = 'Notes from other sessions';
+      button.title = tr("Notes from other sessions");
       button.style.cssText = 'display:none;margin-left:6px;';
       button.textContent = 'Inbox';
       headerRight.insertBefore(button, headerRight.firstChild);

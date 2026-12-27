@@ -150,7 +150,7 @@
       }
       if (Recognition) {
         micButton.style.display = '';
-        micButton.title = 'Dictate with the microphone (the speech service of your browser does the recognition)';
+        micButton.title = tr("Dictate with the microphone (the speech service of your browser does the recognition)");
         micButton.addEventListener('click', () => { if (recognition) stopDictation(false); else startDictation(); });
         // sending ends the dictation, or a late result would bring the sent text back
         $('chatTextarea').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) stopDictation(true); }, true);

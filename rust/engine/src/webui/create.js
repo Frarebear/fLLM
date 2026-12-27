@@ -154,7 +154,7 @@
             if (st.stage === 'denoise' && st.total_steps > 0) {
               const pct = Math.min(100, Math.round((st.step / st.total_steps) * 100));
               if (progBar) progBar.style.width = `${pct}%`;
-              progTxt.textContent = `Denoising step ${st.step}/${st.total_steps} (${pct}%)`;
+              progTxt.textContent = tr("Denoising step {0}/{1} ({2}%)", st.step, st.total_steps, pct);
             } else if (st.stage) {
               progTxt.textContent = `Stage: ${st.stage}`;
             }
@@ -208,12 +208,12 @@
         `;
         refreshCreateGallery();
       } catch (e) {
-        if (progTxt) progTxt.textContent = 'Stopped / failed';
+        if (progTxt) progTxt.textContent = tr("Stopped / failed");
         out.innerHTML = `<div class="app-item-desc" style="color:var(--destructive);">${escapeHtml(e.message || 'Video generation failed')}</div>`;
       } finally {
         stopVideoPoll();
         btn.disabled = false;
-        btn.textContent = 'Generate Video';
+        btn.textContent = tr("Generate Video");
         if (cancelBtn) cancelBtn.style.display = 'none';
       }
     }
@@ -293,7 +293,7 @@
         out.innerHTML = `<div class="app-item-desc" style="color:var(--destructive);">${escapeHtml(e.message || 'Generation failed')}</div>`;
       } finally {
         btn.disabled = false;
-        btn.textContent = 'Generate Image';
+        btn.textContent = tr("Generate Image");
       }
     }
 
@@ -362,7 +362,7 @@
             : `${v.model} (T=${v.temperature}) · ${timingBits.join(' · ')}`;
           setArenaSideOutput(side, v.msg);
         } else {
-          $(`arenaMeta${side}`).textContent = `Side ${side} error`;
+          $(`arenaMeta${side}`).textContent = tr("Side {0} error", side);
           $(`arenaOut${side}`).textContent = r.reason?.message || 'Request failed';
         }
       }
@@ -417,7 +417,7 @@
         const jsonl = data.jsonl || '';
         createState.lastRecipeJsonl = jsonl;
         createState.lastRecipeFile = (save_as || `dataset-${format}.jsonl`).replace(/\.jsonl$/i, '') + '.jsonl';
-        $('recipeMetaText').textContent = `Built ${count} ${format} records${data.saved_path ? ` · saved to ${data.saved_path}` : ''}`;
+        $('recipeMetaText').textContent = tr("Built {0} {1} records", count, format) + (data.saved_path ? tr(" · saved to {0}", data.saved_path) : '');
         $('recipeOutputPre').textContent = jsonl || (data.preview || []).map((x) => JSON.stringify(x)).join('\n');
         if ($('recipeDownloadBtn')) $('recipeDownloadBtn').style.display = jsonl ? '' : 'none';
         refreshDatasets();
@@ -454,7 +454,7 @@
         const reader = new FileReader();
         reader.onload = () => {
           createState.videoStartImage = typeof reader.result === 'string' ? reader.result : null;
-          if ($('vidStartImgName')) $('vidStartImgName').textContent = `Start image: ${file.name}`;
+          if ($('vidStartImgName')) $('vidStartImgName').textContent = tr("Start image: {0}", file.name);
           if ($('vidStartImgMeta')) $('vidStartImgMeta').style.display = 'flex';
         };
         reader.readAsDataURL(file);
@@ -472,13 +472,13 @@
       $('arenaRunBtn')?.addEventListener('click', runCreateArena);
       $('arenaResetBtn')?.addEventListener('click', () => {
         createState.votes = { A: 0, tie: 0, B: 0 };
-        $('arenaScoreLabel').textContent = 'Votes — A: 0 · Tie: 0 · B: 0';
+        $('arenaScoreLabel').textContent = tr("Votes — A: 0 · Tie: 0 · B: 0");
       });
       document.querySelectorAll('[data-arena-vote]').forEach((b) => {
         b.addEventListener('click', () => {
           const v = b.dataset.arenaVote;
           createState.votes[v] = (createState.votes[v] || 0) + 1;
-          $('arenaScoreLabel').textContent = `Votes — A: ${createState.votes.A} · Tie: ${createState.votes.tie} · B: ${createState.votes.B}`;
+          $('arenaScoreLabel').textContent = tr("Votes — A: {0} · Tie: {1} · B: {2}", createState.votes.A, createState.votes.tie, createState.votes.B);
         });
       });
       $('btnRecipeImport')?.addEventListener('click', () => $('recipeImportInput')?.click());

@@ -88,8 +88,7 @@
         if (!pane) return;
         const t = totals();
         const rows = Object.entries(usage.byModel).sort((a, b) => (b[1].prompt + b[1].completion) - (a[1].prompt + a[1].completion));
-        pane.querySelector('#usageTotals').textContent =
-          `${fmtTokens(t.prompt)} in / ${fmtTokens(t.completion)} out in ${t.calls} answer(s)` +
+        pane.querySelector('#usageTotals').textContent = tr("{0} in / {1} out in {2} answer(s)", fmtTokens(t.prompt), fmtTokens(t.completion), t.calls) +
           (t.priced ? ` · about ${fmtMoney(t.cost)}` : ' · no prices entered, so no dollar amount');
         pane.querySelector('#usageTable').innerHTML = rows.length
           ? '<table class="tabular" style="width:100%;"><thead><tr><th>Model</th><th>Answers</th><th>Input</th><th>Output</th><th>Cost</th></tr></thead><tbody>' +
