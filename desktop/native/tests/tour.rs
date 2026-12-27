@@ -215,7 +215,7 @@ fn every_step_says_what_the_studio_says() {
                 "the keys of the tour: {}",
                 tips[0].rest
             );
-            assert_eq!(tips[1].lead, "Code mode.");
+            assert_eq!(tips[1].lead, "Programming with an agent.");
             assert_eq!(tips[2].lead, "Documents.");
         }
         other => panic!("the last step is the tips: {other:?}"),

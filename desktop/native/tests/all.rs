@@ -13,14 +13,6 @@ mod artifacts;
 mod assistants;
 #[path = "attachments.rs"]
 mod attachments;
-#[path = "autoapprove_window.rs"]
-mod autoapprove_window;
-#[path = "code_page.rs"]
-mod code_page;
-#[path = "commands_fixtures.rs"]
-mod commands_fixtures;
-#[path = "commands_window.rs"]
-mod commands_window;
 #[path = "connect_window.rs"]
 mod connect_window;
 #[path = "desktop_window.rs"]
@@ -41,14 +33,8 @@ mod hardware_window;
 mod hero_window;
 #[path = "hf_account.rs"]
 mod hf_account;
-#[path = "hooks_window.rs"]
-mod hooks_window;
 #[path = "inbox_window.rs"]
 mod inbox_window;
-#[path = "jobs_fixtures.rs"]
-mod jobs_fixtures;
-#[path = "jobs_window.rs"]
-mod jobs_window;
 #[path = "diagnostics_window.rs"]
 mod diagnostics_window;
 #[path = "logs_window.rs"]
@@ -57,8 +43,6 @@ mod logs_window;
 mod look_window;
 #[path = "math_window.rs"]
 mod math_window;
-#[path = "mcp_media_window.rs"]
-mod mcp_media_window;
 #[path = "mcp_window.rs"]
 mod mcp_window;
 #[path = "model_details.rs"]
@@ -83,20 +67,12 @@ mod pastsearch;
 mod personalization;
 #[path = "picker.rs"]
 mod picker;
-#[path = "plugins_window.rs"]
-mod plugins_window;
 #[path = "projects.rs"]
 mod projects;
 #[path = "promptlib.rs"]
 mod promptlib;
 #[path = "providers_window.rs"]
 mod providers_window;
-#[path = "queue_window.rs"]
-mod queue_window;
-#[path = "review_fixtures.rs"]
-mod review_fixtures;
-#[path = "review_window.rs"]
-mod review_window;
 #[path = "runtime_window.rs"]
 mod runtime_window;
 #[path = "search_window.rs"]
@@ -113,24 +89,12 @@ mod settingssearch_window;
 mod shortcuts;
 #[path = "shortcuts_window.rs"]
 mod shortcuts_window;
-#[path = "skillpropose.rs"]
-mod skillpropose;
 #[path = "skills_window.rs"]
 mod skills_window;
-#[path = "specs_server.rs"]
-mod specs_server;
-#[path = "specs_window.rs"]
-mod specs_window;
 #[path = "stream.rs"]
 mod stream;
 #[path = "style.rs"]
 mod style;
-#[path = "subagent_fixtures.rs"]
-mod subagent_fixtures;
-#[path = "subagents_server.rs"]
-mod subagents_server;
-#[path = "subagents_window.rs"]
-mod subagents_window;
 #[path = "switch_live.rs"]
 mod switch_live;
 #[path = "switch_wait.rs"]
@@ -143,8 +107,6 @@ mod tex;
 mod thinking_chat;
 #[path = "tokenizer_window.rs"]
 mod tokenizer_window;
-#[path = "toolcard_fixtures.rs"]
-mod toolcard_fixtures;
 #[path = "tour.rs"]
 mod tour;
 #[path = "tour_once.rs"]
@@ -163,8 +125,6 @@ mod web;
 mod window_research;
 #[path = "window_state.rs"]
 mod window_state;
-#[path = "worktree_window.rs"]
-mod worktree_window;
 
 /// The files with a program of their own, see above.
 const OWN_PROGRAM: [&str; 3] = ["chatlist", "rich_blocks", "sessions_window"];

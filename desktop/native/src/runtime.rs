@@ -307,6 +307,23 @@ pub fn confirm_window<'a>(t: Tokens, kind: Confirm) -> Element<'a, Message> {
     container(iced::widget::opaque(window)).center_x(Length::Fill).center_y(Length::Fill).width(Length::Fill).height(Length::Fill).padding(24).into()
 }
 
+
+/// The notice when the turbo switch changes (`/turbo` of the Code page; the settings page says
+/// the same when its switch is saved).
+pub fn turbo_notice(on: bool) -> &'static str {
+    if on {
+        "Turbo is on: every tool call runs, nothing asks, sandbox off."
+    } else {
+        "Turbo is off: the usual permission questions are back."
+    }
+}
+
+/// The notice when the sandbox mode was saved.
+pub fn sandbox_saved_notice(mode: &str, available: bool) -> String {
+    let note = if available { "" } else { " — but the sandbox does not work here, so commands run unwrapped" };
+    format!("Sandbox: {mode}{note}.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -406,28 +406,9 @@ fn auto_approve_on() -> bool {
     true
 }
 
-/// The personality of `/personality`, before one was ever chosen.
-fn default_personality() -> String {
-    "default".into()
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Prefs {
-    /// Whether harmless commands of the Code page run without a question (the switch of
-    /// `/autoapprove`; the page keeps it in its localStorage under `fllm.studio.autoapprove`).
-    #[serde(default = "auto_approve_on")]
-    pub auto_approve: bool,
-    /// `Review my work before it counts as done` (`code.autoReview` of the page, saved in
-    /// `fllm.studio.codesettings.v1`, default off).
-    #[serde(default)]
-    pub auto_review: bool,
-    /// `Check my edits automatically` (`code.autoCheck` of the page, same file, default off).
-    #[serde(default)]
-    pub auto_check: bool,
-    /// The allow/deny rules of the Code page, one block per folder — the page keys them the same
-    /// way in `fllm.studio.coderules.v1`.
-    #[serde(default)]
-    pub code_rules: std::collections::BTreeMap<String, crate::commands::Rules>,
     /// *Name new chats automatically* of Settings > General (`state.autoTitle`, on by default).
     #[serde(default = "auto_approve_on")]
     pub auto_title: bool,
@@ -441,9 +422,6 @@ pub struct Prefs {
     /// What was sent to that copy and when it was last changed (`fllm.studio.sessionIndexed.v1`).
     #[serde(default)]
     pub session_sent: std::collections::BTreeMap<String, f64>,
-    /// How the agent talks in the Code page (`/personality`, its `PERSONALITIES` table).
-    #[serde(default = "default_personality")]
-    pub code_personality: String,
     /// What of yours the model is told (about me, remembered facts).
     #[serde(default)]
     pub personal: Personal,
@@ -480,9 +458,6 @@ pub struct Prefs {
     /// The longest answer in tokens; 0 lets the server decide.
     #[serde(default)]
     pub max_tokens: u32,
-    /// The folders Code mode opened last, newest first.
-    #[serde(default)]
-    pub recent_folders: Vec<String>,
     /// With a custom system prompt: false replaces the automatic prompt, true is added after it.
     #[serde(default)]
     pub system_append: bool,
@@ -672,20 +647,12 @@ fn default_top_p() -> f32 {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { auto_approve: true, auto_review: false, auto_check: false, code_rules: std::collections::BTreeMap::new(), auto_title: true, rich_answers: true, session_index: true, session_sent: std::collections::BTreeMap::new(), code_personality: default_personality(), personal: Personal::default(), personal_loaded: false, tour_seen: false, shortcut_overrides: std::collections::HashMap::new(), voice: VoicePrefs::default(), saved_prompts: Vec::new(), manual_sampling: false, temperature: default_temperature(), top_p: default_top_p(), custom_system: false, system_prompt: String::new(), max_tokens: 0, recent_folders: Vec::new(), system_append: false, prompt_length: crate::prompts::Length::Full, sampling: Sampling::default(), thinking_level: String::new(), assistant: String::new() }
+        Prefs { auto_title: true, rich_answers: true, session_index: true, session_sent: std::collections::BTreeMap::new(), personal: Personal::default(), personal_loaded: false, tour_seen: false, shortcut_overrides: std::collections::HashMap::new(), voice: VoicePrefs::default(), saved_prompts: Vec::new(), manual_sampling: false, temperature: default_temperature(), top_p: default_top_p(), custom_system: false, system_prompt: String::new(), max_tokens: 0, system_append: false, prompt_length: crate::prompts::Length::Full, sampling: Sampling::default(), thinking_level: String::new(), assistant: String::new() }
     }
 }
 
-/// How many folders Code mode remembers.
-pub const RECENT_FOLDERS: usize = 6;
 
 impl Prefs {
-    /// Puts `folder` first in the list of recent folders (once), keeping the newest few.
-    pub fn remember_folder(&mut self, folder: &str) {
-        self.recent_folders.retain(|f| f != folder);
-        self.recent_folders.insert(0, folder.to_string());
-        self.recent_folders.truncate(RECENT_FOLDERS);
-    }
 
     /// How your own prompt is applied to the automatic one.
     pub fn system_mode(&self) -> crate::prompts::Mode {
@@ -877,13 +844,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_store_with_the_removed_learning_key_still_loads() {
-        // what an older build wrote: the Code page settings carried `learn` (on by default).
-        // The key is gone now; the file must load with the other settings intact.
-        let p: Prefs = serde_json::from_str(r#"{"learn": false, "auto_review": true, "auto_approve": false}"#).unwrap();
-        assert!(p.auto_review && !p.auto_approve, "the neighbouring settings survive");
-        let s: Store = serde_json::from_str(r#"{"chats": [], "prefs": {"learn": true}}"#).unwrap();
-        assert_eq!(s.prefs, Prefs::default(), "a store that only carried the removed key loads as the default");
+    fn a_store_with_the_removed_keys_still_loads() {
+        // what an older build wrote: the learning key, the Code page switches, its per-folder
+        // rules, its personality and its recent folders. All are gone now; the file must load
+        // with the other settings intact.
+        let p: Prefs = serde_json::from_str(r#"{"learn": false, "auto_review": true, "auto_approve": false, "auto_check": true, "code_rules": {"/work": {"allow": "bash:ls"}}, "code_personality": "terse", "recent_folders": ["/work"], "rich_answers": false}"#).unwrap();
+        assert!(!p.rich_answers, "a neighbouring setting survives");
+        let s: Store = serde_json::from_str(r#"{"chats": [], "prefs": {"learn": true, "auto_approve": true, "recent_folders": ["/work"]}}"#).unwrap();
+        assert_eq!(s.prefs, Prefs::default(), "a store that only carried the removed keys loads as the default");
     }
 
     #[test]

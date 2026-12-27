@@ -183,7 +183,7 @@ fn the_tasks_and_their_answers_are_drawn_the_way_the_page_draws_them() {
     ui.find("telegram").expect("the chip of where it also sends to");
     // the line under the task is drawn as one text, so it is found whole
     let runs = format!(
-        "Next run: {}. Last run: {} (failed; delivery 401). Folder: /home/m/proj",
+        "Next run: {}. Last run: {} (failed; delivery 401).",
         fllm_app::skills::when(1700000000),
         fllm_app::skills::when(1699990000)
     );
@@ -241,7 +241,6 @@ fn the_tasks_and_their_answers_are_drawn_the_way_the_page_draws_them() {
     let _ = app.update(Message::ScAction("edit".into(), "t1".into()));
     assert_eq!(app.sc_name, "morning");
     assert_eq!(app.sc_mode, "agent");
-    assert_eq!(app.sc_folder, "/home/m/proj");
     let mut ui = sim(&app);
     ui.find("Edit the task").expect("the title of the form while a task is edited");
     drop(ui);

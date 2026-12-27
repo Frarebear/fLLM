@@ -2,7 +2,7 @@
 //! functions (`tests/fixtures/sessions_fixtures.js` runs them in a vm).
 
 use fllm_app::api::WireMessage;
-use fllm_app::code::Saved;
+use fllm_app::sessions::Saved;
 use fllm_app::sessions::*;
 use serde_json::Value;
 

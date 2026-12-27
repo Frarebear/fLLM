@@ -72,16 +72,12 @@ fn back_to_automatic_keeps_what_is_no_answer_setting() {
     let path = dir.path().join("chats.json");
     let mut store = Store::default();
     store.prefs.tour_seen = true;
-    store.prefs.auto_approve = true;
     store.prefs.manual_sampling = true;
     store.prefs.temperature = 1.4;
-    store.prefs.recent_folders = vec!["/work".into()];
     store.save(&path).unwrap();
     let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path);
     let _ = app.update(Message::ResetPrefs);
     let p = app.prefs();
     assert!(!p.manual_sampling && (p.temperature - Store::default().prefs.temperature).abs() < 1e-6, "the answer settings are back");
     assert!(p.tour_seen, "the tour stays seen (it came again after the reset)");
-    assert!(p.auto_approve, "the settings of the code page stay");
-    assert_eq!(p.recent_folders, vec!["/work".to_string()]);
 }

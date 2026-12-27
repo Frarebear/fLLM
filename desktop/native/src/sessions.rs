@@ -9,7 +9,6 @@
 //! sessions_fixtures.js`) and compares the port with them case by case.
 
 use crate::api::WireMessage;
-use crate::code::Saved;
 use crate::jsvalues::slice_units;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,6 +26,64 @@ pub const COMPACT_RATIO: f64 = 0.7;
 pub struct SavedTodo {
     pub content: String,
     pub status: String,
+}
+
+/// A picture or file an MCP tool answered with, by reference only (the cache of the server
+/// holds the bytes). Kept with the saved sessions so an old Code session file still loads.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MediaItem {
+    pub kind: String,
+    pub mime: String,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub width: u64,
+    #[serde(default)]
+    pub height: u64,
+    pub url: String,
+    #[serde(default)]
+    pub sha256: String,
+}
+
+/// An item of a saved Code session as it is kept on disk. The Code page is gone, but its session
+/// files stay where the user left them and the search index still reads their words, so the
+/// shape stays exactly as it was written.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Saved {
+    User {
+        text: String,
+        /// Kept with the session like the messages of the page are kept separately from its view.
+        #[serde(default)]
+        sent: Option<String>,
+    },
+    Assistant { text: String },
+    Call {
+        id: String,
+        name: String,
+        args: String,
+        permission: String,
+        ok: bool,
+        output: String,
+        #[serde(default)]
+        sent: Option<String>,
+        /// A `task` card keeps the conversation of its sub-agent and its type.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        children: Vec<Saved>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        /// A computer card whose screenshot was not kept (`c.gone` of the page).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        gone: bool,
+        /// The media of an MCP answer, by reference only (the cache of the server holds the bytes).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media: Vec<MediaItem>,
+    },
+    Note { text: String },
+    /// Kept with the session like the messages of the page are, so the review rounds survive it.
+    ReviewFeedback { text: String },
+    /// The same for the message of a blocked stop hook.
+    StopHook { text: String },
 }
 
 /// What the window remembers of the moment a message of yours was sent (the page's `msgIndex`,

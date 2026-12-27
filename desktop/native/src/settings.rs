@@ -1208,9 +1208,6 @@ pub fn page<'a>(
     search: crate::search::SearchView<'a>,
     mcp: crate::mcp::McpView<'a>,
     skills: crate::skills::SkillsView<'a>,
-    plugins: crate::plugins::PluginsView<'a>,
-    hooks: crate::hooks::HooksView<'a>,
-    agents: crate::agents::AgentsView<'a>,
     query: &'a str,
     showing_empty: bool,
     hit: Option<&'static str>,
@@ -1889,27 +1886,6 @@ pub fn page<'a>(
             content = content.push(crate::settingssearch::marker(t));
         }
         content = content.push(crate::skills::section(t, skills, past_card));
-    }
-        // Settings > Plugins, where the table has this row
-    if crate::settingssearch::keep("plugins", query) {
-        if hit == Some("plugins") {
-            content = content.push(crate::settingssearch::marker(t));
-        }
-        content = content.push(crate::plugins::section(t, plugins));
-    }
-        // Settings > Hooks, where the table has this row
-    if crate::settingssearch::keep("hooks", query) {
-        if hit == Some("hooks") {
-            content = content.push(crate::settingssearch::marker(t));
-        }
-        content = content.push(crate::hooks::section(t, hooks));
-    }
-        // Settings > Sub-agents, where the table has this row
-    if crate::settingssearch::keep("agents", query) {
-        if hit == Some("agents") {
-            content = content.push(crate::settingssearch::marker(t));
-        }
-        content = content.push(crate::agents::section(t, agents));
     }
     if crate::settingssearch::keep("desktop", query) {
         content = content.push(desktop_cards);

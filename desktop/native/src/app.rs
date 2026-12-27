@@ -16,7 +16,6 @@ use crate::store::{self, Record, Role, Stats, Store};
 use crate::chatlist::{self, ChatList, ListMsg};
 use crate::md;
 use crate::prompts;
-use crate::code::{self, CodeState};
 use crate::create::{self, CreateState};
 use crate::engine_settings::{self, EngineState};
 use crate::sessions;
@@ -54,7 +53,6 @@ pub const CHAT_WINDOW: usize = 60;
 
 pub(crate) const ICON_MORE: &[u8] = include_bytes!("../icons/more.svg");
 pub(crate) const ICON_PIN: &[u8] = include_bytes!("../icons/pin.svg");
-const ICON_CODE: &[u8] = include_bytes!("../icons/code.svg");
 pub(crate) const ICON_CHEVRON: &[u8] = include_bytes!("../icons/chevron-down.svg");
 const ICON_LINES: &[u8] = include_bytes!("../icons/lines.svg");
 const ICON_GHOST: &[u8] = include_bytes!("../icons/ghost.svg");
@@ -151,7 +149,6 @@ pub enum View {
     Create,
     Models,
     Settings,
-    Code,
     /// The page of one project (the Studio's project window).
     Project,
 }
@@ -162,7 +159,6 @@ pub enum PaletteAction {
     NewChat,
     GoChat,
     GoCreate,
-    GoCode,
     GoModels,
     GoSettings,
     ToggleTheme,
@@ -184,7 +180,6 @@ impl PaletteAction {
             PaletteAction::NewChat => Message::NewChat,
             PaletteAction::GoChat => Message::Go(View::Chat),
             PaletteAction::GoCreate => Message::Go(View::Create),
-            PaletteAction::GoCode => Message::Go(View::Code),
             PaletteAction::GoModels => Message::Go(View::Models),
             PaletteAction::GoSettings => Message::Go(View::Settings),
             PaletteAction::FindSetting(text) => Message::SettingsSearch(text.clone()),
@@ -374,8 +369,6 @@ pub struct App {
     /// The question before computer use or turbo goes on.
     pub runtime_confirm: Option<crate::runtime::Confirm>,
     /// That the runtime was asked by a command of the Code page, which wants the answer as a
-    /// note there (`codeNotice` after `POST /api/studio/runtime`).
-    runtime_notice: Option<RuntimeNotice>,
     /// Settings > Providers: the list of the server, the templates and the form of the second
     /// card (`provState` of `providers.js`).
     pub providers: crate::providers::ProviderList,
@@ -481,7 +474,6 @@ pub struct App {
     pub sc_preview: String,
     pub sc_preview_err: bool,
     pub sc_mode: String,
-    pub sc_folder: String,
     pub sc_deliver: String,
     pub sc_notify: bool,
     pub sc_enabled: bool,
@@ -495,35 +487,6 @@ pub struct App {
     pub lib_status: String,
     pub lib_url: String,
     pub lib_loaded: bool,
-    // Settings > Plugins (`pluginsSettings` of `plugins.js`): the list, the two install rows and
-    // the two status lines; the page reads the list once when its pane is built
-    pub plugins: Vec<crate::plugins::Plugin>,
-    pub plugins_folder: String,
-    pub plugins_status: String,
-    pub plugin_path: String,
-    pub plugin_url: String,
-    pub plugin_ref: String,
-    pub plugins_loaded: bool,
-    pub plugin_remove: Option<String>,
-    // Settings > Hooks (`hooksSettings` of `hooks.js`): one vector of rows per event of the
-    // loop, the file they live in, the status line and the hooks the plugins bring; the page
-    // reads the list when its pane is built and again on **Reload**
-    pub hooks_rows: Vec<Vec<crate::hooks::HookRow>>,
-    pub hooks_file: String,
-    pub hooks_status: String,
-    pub hooks_plugins: Vec<crate::hooks::PluginHook>,
-    pub hooks_loaded: bool,
-    // Settings > Sub-agents (`agentsSettings` of `agents.js`): the list, the folder it writes
-    // to, the note over it, the two tool groups of the form, the form while it is open and the
-    // question before a delete
-    pub agents: Vec<crate::agents::Agent>,
-    pub agents_folder: String,
-    pub agents_notice: String,
-    pub agent_groups: (Vec<crate::agents::Tool>, Vec<crate::agents::Tool>),
-    pub agent_editing: Option<crate::agents::AgentEdit>,
-    /// The edit that waits for the tools the form names (`startEdit` awaits `loadTools()`).
-    pub agent_pending: Option<(crate::agents::Agent, bool)>,
-    pub agent_delete: Option<(String, String)>,
     // Settings search (`settingssearch.js`): the question in the box over the column, and the
     // card Enter marked — the page leaves its class for 3200 ms, so does this window
     pub settings_query: String,
@@ -589,9 +552,6 @@ pub struct App {
     /// Whether the window is in front (the alerts of `voice.js` stay silent while it is: the
     /// `announce` of `voice.js` returns when the document has focus and is not hidden).
     pub window_focused: bool,
-    /// When the agent of Code mode began its run, so a long one can be announced when it ends
-    /// (the `watchRun('btnCodeSend')` of `voice.js`, five seconds there).
-    pub code_started: Option<std::time::Instant>,
     /// The voices of this computer, for the select of the settings (empty until it was asked for
     /// or when no speech program is installed).
     pub voice_names: Vec<String>,
@@ -634,7 +594,6 @@ pub struct App {
     mem_syncing: bool,
     /// How many rounds of tool calls the answer of this question has already done.
     tool_round: u8,
-    code: CodeState,
     /// How many of the newest messages the conversation draws: laying out hundreds of messages on every frame of a stream would stall the window.
     window: usize,
     list: ChatList,
@@ -663,12 +622,6 @@ pub struct App {
     tour_pending: bool,
 }
 
-/// What the Code page asked of the runtime, so its answer can be noted there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RuntimeNotice {
-    Turbo,
-    Sandbox,
-}
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -1151,51 +1104,6 @@ pub enum Message {
     /// The engines: their list, the four fields over Add, and the two buttons (`seKind`, `seName`,
     /// `seUrl`, `seKey`, `seAdd`, `seSave`, `seTest`, and the Remove of every row).
     EngLoaded(Result<crate::search::EngineAnswer, String>),
-    PluginsLoaded(Result<crate::plugins::PluginsAnswer, String>),
-    PluginPath(String),
-    PluginUrl(String),
-    PluginRef(String),
-    PluginInstall,
-    PluginInstalled(Result<serde_json::Value, String>),
-    PluginClone,
-    PluginCloned(Result<serde_json::Value, String>),
-    PluginRemoveAsk(String),
-    PluginRemoveOk,
-    PluginRemoveCancel,
-    PluginRemoved(String, Result<serde_json::Value, String>),
-    HooksLoaded(Result<crate::hooks::HooksAnswer, String>),
-    HookField(usize, usize, crate::hooks::HookField, String),
-    HookEnabled(usize, usize, bool),
-    HookAdd(usize),
-    HookRemove(usize, usize),
-    HookTest(usize, usize),
-    HookTested(Result<serde_json::Value, String>),
-    HooksSave,
-    HooksSaved(Result<serde_json::Value, String>),
-    HooksReload,
-    AgentsLoaded(Result<crate::agents::AgentsAnswer, String>),
-    AgentNew,
-    AgentEdit(String, String),
-    AgentToolsLoaded(Result<Vec<crate::agents::Tool>, String>),
-    AgentName(String),
-    AgentDescription(String),
-    AgentBody(Action),
-    AgentModel(String),
-    AgentSteps(String),
-    AgentToolToggle(String, bool),
-    AgentScope(bool),
-    AgentTryOpen,
-    AgentTryJob(Action),
-    AgentTryRun,
-    AgentTried(Result<String, String>),
-    AgentCancel,
-    AgentSave,
-    AgentSaved(String, bool, Result<serde_json::Value, String>),
-    AgentDeleteAsk(String, String),
-    AgentDeleteOk,
-    AgentDeleteCancel,
-    AgentDeleted(String, Result<serde_json::Value, String>),
-    AgentPathCopy,
     SettingsQuery(String),
     SettingsEnter,
     SettingsHitClear(&'static str),
@@ -1236,7 +1144,6 @@ pub enum Message {
     ScWhen(String),
     ScPreset(&'static str),
     ScMode(String),
-    ScFolder(String),
     ScDeliver(String),
     ScNotify(bool),
     ScEnabled(bool),
@@ -1443,7 +1350,6 @@ pub enum Message {
     /// The row `i` runs (`run` of `palette.js`: the window closes and the row does its work).
     PaletteRun(usize),
     Create(create::CreateMsg),
-    Code(code::CodeMsg),
 }
 
 /// What the web tools of one round gave back, in the order of the calls (the memory calls of the
@@ -1492,26 +1398,6 @@ impl App {
         let dk = crate::desktopcards::DesktopPane::load(&data_file.with_file_name("desktop.json"));
         let system_dark = std::env::var("FLLM_THEME").map(|v| v == "dark").unwrap_or(false);
         let mut app = App {
-            plugins: Vec::new(),
-            plugins_folder: String::new(),
-            plugins_status: String::new(),
-            plugin_path: String::new(),
-            plugin_url: String::new(),
-            plugin_ref: String::new(),
-            plugins_loaded: false,
-            plugin_remove: None,
-            hooks_rows: vec![Vec::new(); crate::hooks::EVENTS.len()],
-            hooks_file: String::new(),
-            hooks_status: String::new(),
-            hooks_plugins: Vec::new(),
-            hooks_loaded: false,
-            agents: Vec::new(),
-            agents_folder: String::new(),
-            agents_notice: String::new(),
-            agent_groups: (Vec::new(), Vec::new()),
-            agent_editing: None,
-            agent_pending: None,
-            agent_delete: None,
             settings_query: String::new(),
             settings_hit: None,
             base: base.clone(),
@@ -1595,7 +1481,6 @@ impl App {
             runtime_loaded: false,
             runtime_say: String::new(),
             runtime_confirm: None,
-            runtime_notice: None,
             providers: crate::providers::ProviderList::default(),
             prov_models: crate::providers::ModelList::default(),
             prov_form: crate::providers::Form::default(),
@@ -1682,7 +1567,6 @@ impl App {
             sc_preview: String::new(),
             sc_preview_err: false,
             sc_mode: "chat".into(),
-            sc_folder: String::new(),
             sc_deliver: String::new(),
             sc_notify: false,
             sc_enabled: true,
@@ -1711,7 +1595,6 @@ impl App {
             sc_capture: None,
             sc_message: String::new(),
             window_focused: false,
-            code_started: None,
             voice_names: Vec::new(),
             voice_can_notify: true,
             palette_open: false,
@@ -1734,7 +1617,6 @@ impl App {
             mem_sync_off: false,
             mem_syncing: false,
             tool_round: 0,
-            code: CodeState::default(),
             window: CHAT_WINDOW,
             list: ChatList::default(),
             toast: None,
@@ -1756,13 +1638,6 @@ impl App {
         app.personal_about = Content::with_text(&app.store.prefs.personal.about);
         app.sampling_text = settings::SamplingTexts::from(&app.store.prefs.sampling);
         app.max_tokens_text = if app.store.prefs.max_tokens > 0 { app.store.prefs.max_tokens.to_string() } else { String::new() };
-        // the switch of `/autoapprove` comes from the saved preference, as the page reads it
-        // from its localStorage when it builds the state
-        app.code.auto_approve = app.store.prefs.auto_approve;
-        app.code.auto_review = app.store.prefs.auto_review;
-        app.code.auto_check = app.store.prefs.auto_check;
-        app.code.personality = app.store.prefs.code_personality.clone();
-        app.code.rich_answers = app.store.prefs.rich_answers;
         if let Some(first) = app.store.chats.first().map(|c| c.id) {
             app.open(first);
         }
@@ -2165,150 +2040,6 @@ impl App {
                 Task::none()
             }
             Message::Create(msg) => create::update(&mut self.create, &self.base, msg),
-            Message::Code(msg) => {
-                if let code::CodeMsg::Opened(Ok(w)) = &msg {
-                    self.store.prefs.remember_folder(&w.root);
-                    self.save();
-                }
-                let was_running = self.code.running;
-                let ends_session = matches!(msg, code::CodeMsg::NewSession);
-                let opened = if let code::CodeMsg::Opened(Ok(w)) = &msg { Some(w.root.clone()) } else { None };
-                let model = if let Server::Ready(m) = &self.server { Some(m.id.clone()) } else { None };
-                let extra = (self.store.prefs.custom_system && !self.store.prefs.system_prompt.trim().is_empty()).then(|| self.store.prefs.system_prompt.clone());
-                let base = self.base.clone();
-                let usage = crate::usage::summary_text(&self.store.usage, &self.prices);
-                let sandbox = (!self.runtime.sandbox.is_empty()).then(|| self.runtime.sandbox.clone());
-                let session_file = self.data_file.with_file_name("code-sessions.json");
-                let model_names: Vec<String> = self.models.overview.installed.iter().map(|m| m.name.clone()).collect();
-                let env = code::Env {
-                    models: &model_names,
-                    base: &base,
-                    model: model.as_deref(),
-                    params: self.chat_params(),
-                    extra: extra.as_deref(),
-                    turbo: self.runtime.turbo,
-                    sandbox: sandbox.as_deref(),
-                    sandbox_available: self.runtime.sandbox_available,
-                    usage: Some(usage.as_str()),
-                    session_file: &session_file,
-                    ctx_max: self.model_info().max_context as usize,
-                    vision: self.model_info().vision,
-                    hooks: code::HookGates {
-                        submit: self.code.hook_events.iter().any(|e| e == "user_prompt_submit"),
-                        stop: self.code.hook_events.iter().any(|e| e == "stop"),
-                        notification: self.code.hook_events.iter().any(|e| e == "notification"),
-                    },
-                };
-                let was_running_before = was_running;
-                let task = self.code.update(msg, &env);
-                // the switch of `/autoapprove` goes with the store, as the page keeps its own
-                // copy when the command sets it — read after the update, which is where the
-                // command leaves it
-                if let Some(on) = self.code.pending_auto_approve.take() {
-                    if self.store.prefs.auto_approve != on {
-                        self.store.prefs.auto_approve = on;
-                        self.save();
-                    }
-                }
-                // the two checkboxes of the side keep their copy the same way
-                if let Some(on) = self.code.pending_auto_review.take() {
-                    if self.store.prefs.auto_review != on {
-                        self.store.prefs.auto_review = on;
-                        self.save();
-                    }
-                }
-                if let Some(on) = self.code.pending_auto_check.take() {
-                    if self.store.prefs.auto_check != on {
-                        self.store.prefs.auto_check = on;
-                        self.save();
-                    }
-                }
-                // the same for the rules of the folder and the style (`saveCodeSettings` and the
-                // rules write of the page, which both go into its own storage at once)
-                if let Some(pending) = self.code.pending_prefs.take() {
-                    let mut wrote = false;
-                    if let Some(personality) = pending.personality {
-                        if self.store.prefs.code_personality != personality {
-                            self.store.prefs.code_personality = personality;
-                            wrote = true;
-                        }
-                    }
-                    if let Some(rules) = pending.rules {
-                        if let Some(w) = &self.code.workspace {
-                            if self.store.prefs.code_rules.get(&w.root) != Some(&rules) {
-                                self.store.prefs.code_rules.insert(w.root.clone(), rules);
-                                wrote = true;
-                            }
-                        }
-                    }
-                    if wrote {
-                        self.save();
-                    }
-                }
-                // `toast(...)` of the page: only `/agent` while it runs, and a memory that could
-                // not be saved
-                if let Some(text) = self.code.pending_toast.take() {
-                    self.toast = Some(text);
-                }
-                // `/turbo` and `/sandbox` are asked of the runtime here: the same post the
-                // switches of Settings > Runtime send, and the answer is noted on the Code page
-                let mut posts: Vec<Task<Message>> = Vec::new();
-                if let Some(next) = self.code.pending_turbo.take() {
-                    self.runtime_notice = Some(RuntimeNotice::Turbo);
-                    if next {
-                        // the very question the switches ask (`confirmDialog` of runtime.js)
-                        self.runtime_confirm = Some(crate::runtime::Confirm::Turbo);
-                    } else {
-                        posts.push(Task::perform(
-                            models::post_runtime(self.base.clone(), serde_json::json!({ "turbo": false })),
-                            Message::RuntimeSaved,
-                        ));
-                    }
-                }
-                if let Some(mode) = self.code.pending_sandbox.take() {
-                    self.runtime_notice = Some(RuntimeNotice::Sandbox);
-                    posts.push(Task::perform(
-                        models::post_runtime(self.base.clone(), serde_json::json!({ "sandbox": mode })),
-                        Message::RuntimeSaved,
-                    ));
-                }
-                if !was_running_before && self.code.running {
-                    // the run began (the `started` of watchRun in voice.js)
-                    self.code_started = Some(std::time::Instant::now());
-                } else if was_running_before && !self.code.running {
-                    // the run ended: five seconds or more say so (watchRun of voice.js)
-                    if let Some(at) = self.code_started.take() {
-                        let ms = at.elapsed().as_millis() as u64;
-                        if ms >= 5_000 {
-                            self.announce(String::from("The agent has finished."));
-                        }
-                    }
-                }
-                // the conversation of a folder is kept: it comes back when the folder is opened again
-                let file = self.data_file.with_file_name("code-sessions.json");
-                if let Some(root) = opened {
-                    self.code.open_sessions(&file, &root);
-                    // the allow/deny rules of this folder (`loadRules` of `code.js` reads its own
-                    // storage per workspace root)
-                    self.code.rules = self.store.prefs.code_rules.get(&root).cloned().unwrap_or_default();
-                    self.code.sync_rule_editors();
-                } else if ends_session || (was_running && !self.code.running) || std::mem::take(&mut self.code.wants_save) {
-                    self.code.persist(&file);
-                }
-                // the model names the session after its first answer; `/model` picks the model of the agent
-                let title_task = if was_running && !self.code.running { self.code.title_task(&env) } else { Task::none() };
-                let model_task = match self.code.pending_model.take() {
-                    Some(name) => self.switch_model_of(&name),
-                    None => Task::none(),
-                };
-                let task = Task::batch([task, title_task, model_task]);
-                if posts.is_empty() {
-                    task
-                } else {
-                    posts.push(task);
-                    Task::batch(posts)
-                }
-            }
             Message::Regenerate(i) => {
                 if self.live.is_some() || !self.messages.get(i).is_some_and(|m| m.role == Role::Assistant) {
                     return Task::none();
@@ -3240,7 +2971,6 @@ impl App {
             }
             Message::RichAnswers(on) => {
                 self.store.prefs.rich_answers = on;
-                self.code.rich_answers = on;
                 self.save();
                 Task::none()
             }
@@ -4083,36 +3813,17 @@ impl App {
             },
             Message::RuntimeConfirmCancel => {
                 self.runtime_confirm = None;
-                // nothing was asked of the runtime after all
-                self.runtime_notice = None;
                 Task::none()
             }
             Message::RuntimeSaved(Ok(status)) => {
                 self.fill_runtime(status);
                 // `save()` of `runtime.js` says `Saved.` after the answer was drawn
                 self.runtime_say = "Saved.".into();
-                // the note the command of the Code page waits for (`codeNotice` after the post)
-                if let Some(kind) = self.runtime_notice.take() {
-                    let note = match kind {
-                        RuntimeNotice::Turbo => crate::commands::turbo_notice(self.runtime.turbo).to_string(),
-                        RuntimeNotice::Sandbox => {
-                            crate::commands::sandbox_saved_notice(&self.runtime.sandbox, self.runtime.sandbox_available)
-                        }
-                    };
-                    self.code.items.push(crate::code::Item::Note(note));
-                }
                 Task::none()
             }
             Message::RuntimeSaved(Err(e)) => {
                 // the message of the server, or `Could not save it.` when it sent none
                 self.runtime_say = e.clone();
-                if let Some(kind) = self.runtime_notice.take() {
-                    let note = match kind {
-                        RuntimeNotice::Turbo => format!("The runtime could not be changed: {e}"),
-                        RuntimeNotice::Sandbox => format!("The sandbox mode could not be changed: {e}"),
-                    };
-                    self.code.items.push(crate::code::Item::Note(note));
-                }
                 Task::none()
             }
             Message::RouteSelect(value) => {
@@ -4352,501 +4063,6 @@ impl App {
             Message::EngLoaded(Err(e)) => {
                 self.engine.error = Some(e);
                 Task::none()
-            }
-            Message::PluginsLoaded(Ok(answer)) => {
-                // the page leaves the status line as it stands when the list arrives —
-                // `refresh()` says nothing on success
-                self.plugins = answer.plugins;
-                self.plugins_folder = answer.folder;
-                Task::none()
-            }
-            Message::PluginsLoaded(Err(e)) => {
-                // the catch of `refresh()`
-                self.plugins_status = format!("Could not read the plugins: {e}");
-                Task::none()
-            }
-            Message::PluginPath(v) => {
-                self.plugin_path = v;
-                Task::none()
-            }
-            Message::PluginUrl(v) => {
-                self.plugin_url = v;
-                Task::none()
-            }
-            Message::PluginRef(v) => {
-                self.plugin_ref = v;
-                Task::none()
-            }
-            Message::PluginInstall => {
-                let path = self.plugin_path.trim().to_string();
-                if path.is_empty() {
-                    self.plugins_status = "Give the absolute path of the plugin folder.".into();
-                    return Task::none();
-                }
-                self.plugins_status = "Installing ...".into();
-                Task::perform(
-                    models::post_plugins(self.base.clone(), serde_json::json!({ "path": path }), "Could not install it."),
-                    Message::PluginInstalled,
-                )
-            }
-            Message::PluginInstalled(Ok(_)) => {
-                self.plugin_path.clear();
-                self.plugins_status =
-                    "Installed. Its skills, agents, commands and hooks are available now.".into();
-                Task::perform(models::fetch_plugins(self.base.clone()), Message::PluginsLoaded)
-            }
-            Message::PluginInstalled(Err(e)) => {
-                self.plugins_status = e;
-                Task::none()
-            }
-            Message::PluginClone => {
-                let url = self.plugin_url.trim().to_string();
-                if url.is_empty() {
-                    self.plugins_status = "Give the address of a repository with a plugin.json.".into();
-                    return Task::none();
-                }
-                self.plugins_status = "Cloning ...".into();
-                Task::perform(
-                    models::post_plugins(
-                        self.base.clone(),
-                        serde_json::json!({ "url": url, "ref": self.plugin_ref.trim() }),
-                        "Could not install it.",
-                    ),
-                    Message::PluginCloned,
-                )
-            }
-            Message::PluginCloned(Ok(_)) => {
-                self.plugin_url.clear();
-                self.plugin_ref.clear();
-                self.plugins_status =
-                    "Installed from the repository. Its skills, agents, commands and hooks are available now."
-                        .into();
-                Task::perform(models::fetch_plugins(self.base.clone()), Message::PluginsLoaded)
-            }
-            Message::PluginCloned(Err(e)) => {
-                self.plugins_status = e;
-                Task::none()
-            }
-            Message::PluginRemoveAsk(name) => {
-                self.plugin_remove = Some(name);
-                Task::none()
-            }
-            Message::PluginRemoveCancel => {
-                self.plugin_remove = None;
-                Task::none()
-            }
-            Message::PluginRemoveOk => {
-                let Some(name) = self.plugin_remove.take() else { return Task::none() };
-                Task::perform(models::delete_plugins(self.base.clone(), name.clone()), move |answer| {
-                    Message::PluginRemoved(name, answer)
-                })
-            }
-            Message::PluginRemoved(name, Ok(_)) => {
-                self.plugins_status = format!("Removed {name}.");
-                Task::perform(models::fetch_plugins(self.base.clone()), Message::PluginsLoaded)
-            }
-            Message::PluginRemoved(_, Err(e)) => {
-                self.plugins_status = e;
-                Task::none()
-            }
-            Message::HooksLoaded(Ok(answer)) => {
-                self.hooks_rows = crate::hooks::rows_of(&answer.hooks);
-                // the events of the hooks themselves and the ones the plugins bring: the Code
-                // page reads them off this list before it asks a hook for one event
-                self.code.hook_events = answer
-                    .hooks
-                    .keys()
-                    .cloned()
-                    .chain(answer.from_plugins.iter().map(|h| h.event.clone()))
-                    .collect();
-                // the map of the answer has no order of its own; the list stays readable
-                self.code.hook_events.sort();
-                self.hooks_file = answer.file;
-                self.hooks_plugins = answer.from_plugins;
-                // `say('')` of `load()`: the status line is empty after a load that worked
-                self.hooks_status.clear();
-                Task::none()
-            }
-            Message::HooksLoaded(Err(e)) => {
-                self.hooks_status = format!("Could not load the hooks: {e}");
-                Task::none()
-            }
-            Message::HookField(event, index, field, value) => {
-                if let Some(row) = self.hooks_rows.get_mut(event).and_then(|rows| rows.get_mut(index)) {
-                    match field {
-                        crate::hooks::HookField::Matcher => row.matcher = value,
-                        crate::hooks::HookField::Command => row.command = value,
-                        crate::hooks::HookField::Prompt => row.prompt = value,
-                        crate::hooks::HookField::On => row.on = value,
-                        crate::hooks::HookField::Timeout => row.timeout = value,
-                    }
-                }
-                Task::none()
-            }
-            Message::HookEnabled(event, index, on) => {
-                if let Some(row) = self.hooks_rows.get_mut(event).and_then(|rows| rows.get_mut(index)) {
-                    row.enabled = on;
-                }
-                Task::none()
-            }
-            Message::HookAdd(event) => {
-                // the page gathers the rows before it appends one (`collect()` first)
-                self.collect_hooks();
-                if let Some(rows) = self.hooks_rows.get_mut(event) {
-                    rows.push(crate::hooks::HookRow::new());
-                }
-                Task::none()
-            }
-            Message::HookRemove(event, index) => {
-                self.collect_hooks();
-                if let Some(rows) = self.hooks_rows.get_mut(event) {
-                    // the page splices at the index the rows stand at after `collect()`: a
-                    // splice past the end of the list does nothing there, and does not throw
-                    if index < rows.len() {
-                        rows.remove(index);
-                    }
-                }
-                self.hooks_status = "Removed. Press Save to write it.".into();
-                Task::none()
-            }
-            Message::HookTest(event, index) => {
-                self.collect_hooks();
-                let (name, arguments) = crate::hooks::sample_for(crate::hooks::EVENTS[event].0);
-                let Some(hook) = self
-                    .hooks_rows
-                    .get(event)
-                    .and_then(|rows| rows.get(index))
-                    .cloned()
-                else {
-                    // `if (!hook) return;`
-                    return Task::none();
-                };
-                let typed = if hook.command.trim().is_empty() {
-                    hook.prompt.trim().to_string()
-                } else {
-                    hook.command.trim().to_string()
-                };
-                self.hooks_status = format!("Running {typed} ...");
-                Task::perform(
-                    models::hooks_test(
-                        self.base.clone(),
-                        crate::hooks::payload(&self.hooks_rows),
-                        serde_json::json!({
-                            "event": crate::hooks::EVENTS[event].0,
-                            "tool": name,
-                            "arguments": arguments,
-                        }),
-                    ),
-                    Message::HookTested,
-                )
-            }
-            Message::HookTested(Ok(answer)) => {
-                self.hooks_status = crate::hooks::test_line(&answer);
-                Task::none()
-            }
-            Message::HookTested(Err(e)) => {
-                self.hooks_status = format!("The test failed: {e}");
-                Task::none()
-            }
-            Message::HooksSave => {
-                self.collect_hooks();
-                Task::perform(
-                    models::save_hooks(self.base.clone(), crate::hooks::payload(&self.hooks_rows)),
-                    Message::HooksSaved,
-                )
-            }
-            Message::HooksSaved(Ok(answer)) => {
-                // the page takes the list the server wrote (`draft = data.hooks || {}`) and says
-                // what it says
-                let map = answer
-                    .get("hooks")
-                    .filter(|value| value.is_object())
-                    .and_then(|value| serde_json::from_value::<std::collections::HashMap<String, Vec<crate::hooks::Hook>>>(value.clone()).ok())
-                    .unwrap_or_default();
-                self.hooks_rows = crate::hooks::rows_of(&map);
-                self.hooks_status = "Saved. The next tool call runs them.".into();
-                Task::none()
-            }
-            Message::HooksSaved(Err(e)) => {
-                self.hooks_status = e;
-                Task::none()
-            }
-            Message::HooksReload => Task::perform(models::fetch_hooks(self.base.clone()), Message::HooksLoaded),
-            Message::AgentsLoaded(Ok(answer)) => {
-                self.agents = answer.agents;
-                self.agents_folder = answer.folders.user;
-                Task::none()
-            }
-            Message::AgentsLoaded(Err(e)) => {
-                // the catch of `load()`
-                self.agents_notice = format!("The sub-agents could not be loaded: {e}");
-                Task::none()
-            }
-            Message::AgentNew => {
-                // `startEdit({}, true)`: the note over the list goes away, the form waits for
-                // the tools, then opens
-                self.agents_notice.clear();
-                self.agent_pending = Some((crate::agents::Agent::default(), true));
-                self.agent_tools_task()
-            }
-            Message::AgentEdit(name, scope) => {
-                self.agents_notice.clear();
-                // the list is read by name and scope, the two the buttons carry
-                let Some(agent) = self
-                    .agents
-                    .iter()
-                    .find(|agent| agent.name == name && agent.scope == scope)
-                    .cloned()
-                else {
-                    return Task::none();
-                };
-                self.agent_pending = Some((agent, false));
-                self.agent_tools_task()
-            }
-            Message::AgentToolsLoaded(Ok(tools)) => {
-                self.agent_groups = crate::agents::tool_groups(&tools);
-                if let Some((agent, is_new)) = self.agent_pending.take() {
-                    let edit = if is_new {
-                        let mut edit = crate::agents::AgentEdit::new();
-                        edit.checked = crate::agents::checked_tools(None, &self.agent_groups.0);
-                        edit
-                    } else {
-                        crate::agents::AgentEdit::open(&agent, &self.agent_groups)
-                    };
-                    self.agent_editing = Some(edit);
-                }
-                Task::none()
-            }
-            Message::AgentToolsLoaded(Err(_)) => {
-                // `loadTools` says nothing when its route could not be read — the form then
-                // lists no tools, and the agent keeps its saved list
-                if let Some((agent, is_new)) = self.agent_pending.take() {
-                    let edit = if is_new {
-                        let mut edit = crate::agents::AgentEdit::new();
-                        edit.checked = crate::agents::checked_tools(None, &self.agent_groups.0);
-                        edit
-                    } else {
-                        crate::agents::AgentEdit::open(&agent, &self.agent_groups)
-                    };
-                    self.agent_editing = Some(edit);
-                }
-                Task::none()
-            }
-            Message::AgentName(value) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.name = value;
-                }
-                Task::none()
-            }
-            Message::AgentDescription(value) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.description = value;
-                }
-                Task::none()
-            }
-            Message::AgentBody(action) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.body.perform(action);
-                }
-                Task::none()
-            }
-            Message::AgentModel(value) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.model = value;
-                }
-                Task::none()
-            }
-            Message::AgentSteps(value) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.max_steps = value;
-                }
-                Task::none()
-            }
-            Message::AgentToolToggle(name, on) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.toggle(&name, on);
-                }
-                Task::none()
-            }
-            Message::AgentScope(workspace) => {
-                // the radio of the page is disabled without a folder, so its click does nothing
-                if workspace && self.sk_workspace.is_empty() {
-                    return Task::none();
-                }
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.workspace_scope = workspace;
-                }
-                Task::none()
-            }
-            Message::AgentTryOpen => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.try_open = !edit.try_open;
-                }
-                Task::none()
-            }
-            Message::AgentTryJob(action) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.try_job.perform(action);
-                }
-                Task::none()
-            }
-            Message::AgentTryRun => {
-                let Some(edit) = self.agent_editing.as_mut() else { return Task::none() };
-                let system = edit.body.text();
-                let job = edit.try_job.text().trim().to_string();
-                if system.trim().is_empty() {
-                    edit.status = "Write the instructions first.".into();
-                    return Task::none();
-                }
-                if job.is_empty() {
-                    edit.status = "Describe a sample job to try.".into();
-                    return Task::none();
-                }
-                // the page asks whether a model is loaded first (`state.setup`); this window has
-                // no setup — without a model the request goes out and the answer says what the
-                // server said, as the page says it then too
-                let named = edit.model.trim().to_string();
-                let model = if named.is_empty() {
-                    match &self.server {
-                        Server::Ready(model) => model.detail.name.clone(),
-                        _ => String::new(),
-                    }
-                } else {
-                    named
-                };
-                let system = system.to_string();
-                edit.try_out = Some("Working ...".into());
-                Task::perform(
-                    models::agent_try(self.base.clone(), model, system, job),
-                    Message::AgentTried,
-                )
-            }
-            Message::AgentTried(Ok(answer)) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.try_out = Some(answer);
-                }
-                Task::none()
-            }
-            Message::AgentTried(Err(e)) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.try_out = Some(format!("The sample could not run: {e}"));
-                }
-                Task::none()
-            }
-            Message::AgentCancel => {
-                self.agent_editing = None;
-                Task::none()
-            }
-            Message::AgentSave => {
-                let Some(edit) = self.agent_editing.as_ref() else { return Task::none() };
-                // the box of the name is disabled for an agent that exists, so its name stands
-                let (name, is_new) = if edit.is_new {
-                    (edit.name.clone(), true)
-                } else {
-                    (edit.original.clone(), false)
-                };
-                let description = edit.description.clone();
-                let system = edit.body.text().to_string();
-                let model = edit.model.clone();
-                let max_steps = edit.max_steps.clone();
-                let workspace_scope = edit.workspace_scope;
-                // the tools are the boxes in the order they stand: what only reads, what
-                // changes things, then the ones this build does not list
-                let mut tools: Vec<String> = Vec::new();
-                for tool in self.agent_groups.0.iter().chain(self.agent_groups.1.iter()) {
-                    if edit.is_checked(&tool.name) {
-                        tools.push(tool.name.clone());
-                    }
-                }
-                let known: Vec<&str> = self
-                    .agent_groups
-                    .0
-                    .iter()
-                    .chain(self.agent_groups.1.iter())
-                    .map(|tool| tool.name.as_str())
-                    .collect();
-                for checked in &edit.checked {
-                    if !known.contains(&checked.as_str()) {
-                        tools.push(checked.clone());
-                    }
-                }
-                let existing: Vec<String> = self.agents.iter().map(|agent| agent.name.clone()).collect();
-                let workspace = if self.sk_workspace.is_empty() {
-                    None
-                } else {
-                    Some(self.sk_workspace.as_str())
-                };
-                match crate::agents::payload(
-                    &name,
-                    &description,
-                    &system,
-                    &tools,
-                    &model,
-                    &max_steps,
-                    workspace_scope,
-                    workspace,
-                    is_new,
-                    &existing,
-                ) {
-                    Ok(body) => Task::perform(
-                        models::post_agent(self.base.clone(), body),
-                        move |answer| Message::AgentSaved(name, is_new, answer),
-                    ),
-                    Err(message) => {
-                        if let Some(edit) = self.agent_editing.as_mut() {
-                            edit.status = message;
-                        }
-                        Task::none()
-                    }
-                }
-            }
-            Message::AgentSaved(name, is_new, Ok(_)) => {
-                self.agents_notice = if is_new {
-                    format!("Created \"{name}\". The coding agent can use it from its next run.")
-                } else {
-                    format!("Saved \"{name}\".")
-                };
-                self.agent_editing = None;
-                // `load()`, then `fllmReloadAgents()`: the Code page offers it at once
-                Task::batch([self.agents_refresh(), self.code.reload_agents(&self.base)])
-            }
-            Message::AgentSaved(_, _, Err(e)) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.status = e;
-                }
-                Task::none()
-            }
-            Message::AgentDeleteAsk(name, scope) => {
-                self.agent_delete = Some((name, scope));
-                Task::none()
-            }
-            Message::AgentDeleteCancel => {
-                self.agent_delete = None;
-                Task::none()
-            }
-            Message::AgentDeleteOk => {
-                let Some((name, scope)) = self.agent_delete.take() else { return Task::none() };
-                // an agent whose file does not name a scope is a `user` one in the question
-                let scope = if scope.is_empty() { "user".to_string() } else { scope };
-                Task::perform(
-                    models::delete_agent(self.base.clone(), name.clone(), scope, self.sk_workspace.clone()),
-                    move |answer| Message::AgentDeleted(name, answer),
-                )
-            }
-            Message::AgentDeleted(name, Ok(_)) => {
-                self.agents_notice = format!("Deleted \"{name}\".");
-                if self.agent_editing.as_ref().is_some_and(|edit| edit.original == name) {
-                    self.agent_editing = None;
-                }
-                Task::batch([self.agents_refresh(), self.code.reload_agents(&self.base)])
-            }
-            Message::AgentDeleted(_, Err(e)) => {
-                self.agents_notice = e;
-                Task::none()
-            }
-            Message::AgentPathCopy => {
-                self.agents_notice = "Path copied.".into();
-                iced::clipboard::write(self.agents_folder.clone())
             }
             Message::SettingsQuery(value) => {
                 self.settings_query = value;
@@ -5473,10 +4689,6 @@ impl App {
                 self.sc_mode = mode;
                 Task::none()
             }
-            Message::ScFolder(folder) => {
-                self.sc_folder = folder;
-                Task::none()
-            }
             Message::ScDeliver(deliver) => {
                 self.sc_deliver = deliver;
                 Task::none()
@@ -5499,7 +4711,6 @@ impl App {
                     "prompt": self.sc_prompt.text(),
                     "when": self.sc_when,
                     "mode": self.sc_mode,
-                    "folder": self.sc_folder,
                     "notify": self.sc_notify,
                     "enabled": self.sc_enabled,
                     "deliver": self.sc_deliver.trim(),
@@ -6290,11 +5501,6 @@ impl App {
                     self.inbox_open = false;
                     return Task::none();
                 };
-                if self.code.workspace.is_none() {
-                    self.inbox = Vec::new();
-                    self.inbox_open = false;
-                    return Task::none();
-                }
                 let base = self.base.clone();
                 Task::perform(
                     async move { models::fetch_notes(base, id.to_string()).await },
@@ -6633,7 +5839,6 @@ impl App {
                     "newChat" => return self.update(Message::NewChat),
                     "stop" => return self.update(Message::Stop),
                     "surfaceChat" => return self.update(Message::Go(View::Chat)),
-                    "surfaceCode" => return self.update(Message::Go(View::Code)),
                     "openModels" => return self.update(Message::Go(View::Models)),
                     "openSettings" => return self.update(Message::Go(View::Settings)),
                     "regenerate" => return self.update(Message::Retry),
@@ -6641,7 +5846,7 @@ impl App {
                     "search" => return self.update(Message::PaletteOpen),
                     "nextChat" => return self.update(Message::ChatStep(1)),
                     "prevChat" => return self.update(Message::ChatStep(-1)),
-                    // search, focusComposer, toggleSidebar, codeAgent and codeSessions have no
+                    // search, focusComposer and toggleSidebar have no surface of their own here yet;
                     // surface of their own here yet; the list shows them like the Studio does
                     _ => {}
                 }
@@ -6945,13 +6150,6 @@ impl App {
                 if page == View::Models {
                     return self.refresh_models();
                 }
-                if page == View::Code && !self.hooks_loaded {
-                    // the hooks are read once before the page asks them for anything (`load()`
-                    // of hooks.js reads them when the pane is built; the Code page needs the
-                    // list first and shares the guard with it)
-                    self.hooks_loaded = true;
-                    return Task::perform(models::fetch_hooks(self.base.clone()), Message::HooksLoaded);
-                }
                 if page == View::Settings {
                     // the settings of voice.js fill their selects with what the machine has
                     // (fillVoices and notifyNote run once when the pane opens)
@@ -7041,25 +6239,6 @@ impl App {
                             Task::perform(models::fetch_engines(self.base.clone()), Message::EngLoaded),
                         ])
                     };
-                    // the plugins are read once, when their pane is built (`refresh()` at the
-                    // end of `plugins.js`)
-                    let plugins = if self.plugins_loaded {
-                        Task::none()
-                    } else {
-                        self.plugins_loaded = true;
-                        Task::perform(models::fetch_plugins(self.base.clone()), Message::PluginsLoaded)
-                    };
-                    // the sub-agents are read on every click of the menu entry — the page
-                    // reads its list again whenever its pane becomes the one that is shown
-                    let agents = self.agents_refresh();
-                    // the hooks are read once as well (`load()` at the end of `hooks.js`); the
-                    // card has its own Reload button for the times after that
-                    let hooks = if self.hooks_loaded {
-                        Task::none()
-                    } else {
-                        self.hooks_loaded = true;
-                        Task::perform(models::fetch_hooks(self.base.clone()), Message::HooksLoaded)
-                    };
                     // the facts of the model come with the pane (`providerModelFacts` is filled by every status read)
                     let facts = Task::perform(modeldetails::fetch(self.base.clone()), |r| Message::Facts(modeldetails::FactsMsg::Loaded(r)));
                     if !matches!(self.server, Server::Down(_)) {
@@ -7075,9 +6254,6 @@ impl App {
                             prov,
                             connect,
                             search,
-                            plugins,
-                            hooks,
-                            agents,
                             mcp,
                             sk,
                             sc,
@@ -7988,7 +7164,7 @@ impl App {
             Subscription::none()
         };
         // the mailbox follows this chat: the badge has to show what waits in the workspace
-        let inbox = if self.current.is_some() && self.code.workspace.is_some() {
+        let inbox = if self.current.is_some() {
             time::every(Duration::from_secs(4)).map(|_| Message::InboxRefresh)
         } else {
             Subscription::none()
@@ -8140,9 +7316,6 @@ impl App {
                 .push(backdrop(Message::PrjDeleteCancel))
                 .push(self.prj_delete_window(t));
         }
-        if let Some(window) = self.code.skill_window(t) {
-            layers = layers.push(backdrop(Message::Code(crate::code::CodeMsg::Sess(crate::code::SessMsg::SkillDiscard)))).push(window);
-        }
         if let Some(ask) = self.engine.ask {
             layers = layers.push(backdrop(Message::EngineAskCancel)).push(engine_settings::ask_window(t, ask));
         }
@@ -8220,24 +7393,6 @@ impl App {
                 Message::SkDeleteCancel,
             ));
         }
-        if let Some((name, _)) = self.agent_delete.as_ref() {
-            // `confirmDialog` of `agents.js`: Cancel left, OK right
-            layers = layers.push(backdrop(Message::AgentDeleteCancel)).push(models::confirm_window(
-                t,
-                format!("Delete the sub-agent \"{name}\"? Its file is removed."),
-                Message::AgentDeleteOk,
-                Message::AgentDeleteCancel,
-            ));
-        }
-        if let Some(name) = self.plugin_remove.as_ref() {
-            // `confirmDialog` of `plugins.js`: Cancel left, OK right
-            layers = layers.push(backdrop(Message::PluginRemoveCancel)).push(models::confirm_window(
-                t,
-                format!("Remove the plugin \"{name}\" and everything it contributes?"),
-                Message::PluginRemoveOk,
-                Message::PluginRemoveCancel,
-            ));
-        }
         if let Some((_, name)) = self.sc_remove.as_ref() {
             // the `askDialog` of `skills.js` before a task is deleted
             layers = layers.push(backdrop(Message::ScDeleteCancel)).push(crate::skills::delete_window(
@@ -8308,7 +7463,6 @@ impl App {
         let nav = column![
             nav_item(t, ICON_CHAT, "Chat", self.page == View::Chat, Some(Message::Go(View::Chat))),
             nav_item(t, ICON_CREATE, "Create", self.page == View::Create, online.then_some(Message::Go(View::Create))),
-            nav_item(t, ICON_CODE, "Code", self.page == View::Code, online.then_some(Message::Go(View::Code))),
             nav_item(t, ICON_CUBE, "Models", self.page == View::Models, online.then_some(Message::Go(View::Models))),
             nav_item(t, ICON_SETTINGS, "Settings", self.page == View::Settings, Some(Message::Go(View::Settings))),
         ]
@@ -8350,16 +7504,6 @@ impl App {
         }
         if self.page == View::Create && up_or_switching {
             return create::page(&self.create, t);
-        }
-        if self.page == View::Code && up_or_switching {
-            return code::page(
-            &self.code,
-            t,
-            &self.theme(),
-            matches!(self.server, Server::Ready(_)),
-            &self.store.prefs.recent_folders,
-            self.store.colored_bubble,
-        );
         }
         let page: Element<'_, Message> = if self.page == View::Settings {
             // the dialogs of this page (forget everything) open over it: it joins the stack below
@@ -8535,7 +7679,6 @@ impl App {
                     task_when: &self.sc_when,
                     task_preview: &self.sc_preview,
                     task_mode: &self.sc_mode,
-                    task_folder: &self.sc_folder,
                     task_deliver: &self.sc_deliver,
                     task_notify: self.sc_notify,
                     task_enabled: self.sc_enabled,
@@ -8551,28 +7694,6 @@ impl App {
                     directory_q: &self.dir_q,
                     dir_view: &self.dir_view,
                     dir_token: &self.dir_token,
-                },
-                crate::plugins::PluginsView {
-                    plugins: &self.plugins,
-                    folder: &self.plugins_folder,
-                    status: &self.plugins_status,
-                    path: &self.plugin_path,
-                    url: &self.plugin_url,
-                    ref_: &self.plugin_ref,
-                },
-                crate::hooks::HooksView {
-                    rows: &self.hooks_rows,
-                    file: &self.hooks_file,
-                    status: &self.hooks_status,
-                    from_plugins: &self.hooks_plugins,
-                },
-                crate::agents::AgentsView {
-                    agents: &self.agents,
-                    folders_user: &self.agents_folder,
-                    notice: &self.agents_notice,
-                    groups: (&self.agent_groups.0, &self.agent_groups.1),
-                    editing: self.agent_editing.as_ref(),
-                    workspace: &self.sk_workspace,
                 },
                 &self.settings_query,
                 crate::settingssearch::shows_empty(&self.settings_query),
@@ -11332,12 +10453,6 @@ impl App {
             PaletteAction::GoChat,
         ));
         items.push((
-            PaletteItem::new("code", Kind::Command, "Go to Code")
-                .keywords("coding agent folder")
-                .hint(hint("surfaceCode")),
-            PaletteAction::GoCode,
-        ));
-        items.push((
             PaletteItem::new("models", Kind::Command, "Open Models")
                 .keywords("download hugging face gguf catalog load")
                 .hint(hint("openModels")),
@@ -11518,10 +10633,6 @@ impl App {
         self.toast.as_deref()
     }
 
-    /// The state of Code mode.
-    pub fn code(&self) -> &CodeState {
-        &self.code
-    }
 
     /// The engine and server settings as the page shows them.
     pub fn engine(&self) -> &EngineState {
@@ -11551,33 +10662,6 @@ impl App {
 
 
     /// The list of tasks again (`scRefreshPane` of `skills.js`).
-    /// The rows as the page gathers them before it changes or sends them (`collect()` of
-    /// `hooks.js`): a row that holds neither a command nor a prompt is not part of the list.
-    fn collect_hooks(&mut self) {
-        for rows in &mut self.hooks_rows {
-            rows.retain(crate::hooks::HookRow::is_kept);
-        }
-    }
-
-    /// The tools the form may name: the server names them when it has answered a status
-    /// (`agentRoutesUp` of `core.js` is a status and not the setup; without one the page uses
-    /// the list it keeps itself, which is `TOOL_DEFS` of `code.js` here).
-    fn agent_tools_task(&self) -> Task<Message> {
-        if matches!(self.server, Server::Down(_) | Server::Connecting) {
-            let tools = crate::agents::builtin_tools();
-            return Task::perform(async move { Ok(tools) }, Message::AgentToolsLoaded);
-        }
-        Task::perform(models::fetch_agent_tools(self.base.clone()), Message::AgentToolsLoaded)
-    }
-
-    /// The list read again, as the page reads it when its pane becomes the one that is shown.
-    fn agents_refresh(&self) -> Task<Message> {
-        Task::perform(
-            models::fetch_agents(self.base.clone(), self.sk_workspace.clone()),
-            Message::AgentsLoaded,
-        )
-    }
-
     fn sc_refresh(&self) -> Task<Message> {
         Task::perform(models::fetch_schedule(self.base.clone()), Message::ScLoaded)
     }
@@ -11591,7 +10675,6 @@ impl App {
         self.sc_preview.clear();
         self.sc_preview_err = false;
         self.sc_mode = "chat".into();
-        self.sc_folder.clear();
         self.sc_notify = false;
         self.sc_deliver.clear();
         self.sc_enabled = true;
@@ -11607,7 +10690,6 @@ impl App {
                     iced::widget::text_editor::Content::with_text(&task.prompt);
                 self.sc_when = task.when.clone();
                 self.sc_mode = task.mode.clone();
-                self.sc_folder = task.folder.clone();
                 self.sc_notify = task.notify;
                 self.sc_deliver = task.deliver.clone();
                 self.sc_enabled = task.enabled;
@@ -12821,3 +11903,4 @@ mod tests {
         assert_eq!(estimate_tokens(&[]), 0);
     }
 }
+

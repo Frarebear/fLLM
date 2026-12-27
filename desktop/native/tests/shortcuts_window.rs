@@ -81,10 +81,10 @@ fn the_overview_lists_the_shortcuts_and_the_fixed_rows() {
     ui.find("Keyboard shortcuts").expect("the title of the helpModal");
     ui.find("Choose Change, then press the new keys. A combination that is already in use is refused.")
         .expect("the sentence of the Studio");
-    ui.find("New chat (new session in Code)").expect("the first row says what it does");
+    ui.find("New chat").expect("the first row says what it does");
     let label = mod_label("N");
     ui.find(label.as_str()).expect("its keys, as people see them");
-    ui.find("Stop the answer or the agent, close a window").expect("the stop row");
+    ui.find("Stop the answer, close a window").expect("the stop row");
     ui.find("Go to Chat").expect("a row of the surfaces");
     ui.find("Send").expect("the fixed row of Enter");
     ui.find("New line").expect("the fixed row of Shift+Enter");
@@ -222,8 +222,6 @@ fn the_keys_do_the_work_of_the_studio() {
     let _ = app.update(Message::Key(key, modifiers));
     assert_eq!(app.page(), View::Models, "Alt+3 opens Models");
 
-    let _ = app.update(Message::Key(Key::Character("2".into()), Modifiers::ALT));
-    assert_eq!(app.page(), View::Code, "Alt+2 goes to Code");
     let _ = app.update(Message::Key(Key::Character("1".into()), Modifiers::ALT));
     assert_eq!(app.page(), View::Chat, "Alt+1 goes to Chat");
 

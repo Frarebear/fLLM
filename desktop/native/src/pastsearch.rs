@@ -80,8 +80,8 @@ pub fn code_doc(s: &sessions::Record, root: &str) -> Doc {
         .items
         .iter()
         .filter_map(|i| match i {
-            crate::code::Saved::User { text, sent } => Some(sent.clone().unwrap_or_else(|| text.clone())),
-            crate::code::Saved::Assistant { text } => Some(text.clone()),
+            sessions::Saved::User { text, sent } => Some(sent.clone().unwrap_or_else(|| text.clone())),
+            sessions::Saved::Assistant { text } => Some(text.clone()),
             _ => None,
         })
         .filter(|t| !t.is_empty())

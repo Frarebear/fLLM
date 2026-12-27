@@ -3,7 +3,7 @@
 
 use fllm_app::api::ModelInfo;
 use fllm_app::app::{App, Message, View};
-use fllm_app::code::Saved;
+use fllm_app::sessions::Saved;
 use fllm_app::pastsearch::{self, build_index, chat_doc, code_doc, merge, parse_remote, push_plan, search, snippet, tokenize, Doc, Hit, Kind};
 use fllm_app::sessions::Record as CodeRecord;
 use fllm_app::store::{ChatRecord, Record, Role, Store};

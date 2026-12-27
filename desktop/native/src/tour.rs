@@ -567,9 +567,9 @@ pub fn body(
                 ),
             },
             Tip {
-                lead: "Code mode.",
+                lead: "Programming with an agent.",
                 rest: String::from(
-                    "Switch to Code in the sidebar: an agent that reads and edits the files of a folder you choose and runs commands, asking you first.",
+                    "fLLM is a server with this app to talk to models. For programming with an agent use PrimeCortex or another agent (Claude Code, OpenCode) with this server (http://127.0.0.1:8000/v1).",
                 ),
             },
             Tip {

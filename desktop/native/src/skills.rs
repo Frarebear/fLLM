@@ -292,10 +292,7 @@ pub fn when(epoch: i64) -> String {
 }
 
 /// The kinds of task the form offers (`#scMode`): the name in the request and the label.
-pub const MODES: [(&str, &str); 2] = [
-    ("chat", "Chat answer"),
-    ("agent", "Agent run in a folder (read-only)"),
-];
+pub const MODES: [(&str, &str); 1] = [("chat", "Chat answer")];
 
 /// The label of a kind of task.
 pub fn mode_label(mode: &str) -> Option<&'static str> {
@@ -531,7 +528,6 @@ pub struct SkillsView<'a> {
     pub task_when: &'a str,
     pub task_preview: &'a str,
     pub task_mode: &'a str,
-    pub task_folder: &'a str,
     pub task_deliver: &'a str,
     pub task_notify: bool,
     pub task_enabled: bool,
@@ -602,13 +598,13 @@ pub(crate) fn editor_style<'a>(t: Tokens) -> impl Fn(&iced::Theme, text_editor::
 }
 
 /// The description of *Scheduled tasks*, with the sentence the page writes in `<strong>`.
-pub const TASKS_HELP: &str = "A task runs a prompt on a schedule and keeps the last results here. Tasks run only while the app is running; a run that was missed while it was closed is not made up. An agent task may read and search one folder and look things up on the web, but cannot change anything.";
+pub const TASKS_HELP: &str = "A task runs a prompt on a schedule and keeps the last results here. Tasks run only while the app is running; a run that was missed while it was closed is not made up.";
 
 fn tasks_help_spans() -> Vec<Span<'static, String>> {
     vec![
         Span::new("A task runs a prompt on a schedule and keeps the last results here. "),
         Span::new("Tasks run only while the app is running").font(Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT }),
-        Span::new("; a run that was missed while it was closed is not made up. An agent task may read and search one folder and look things up on the web, but cannot change anything."),
+        Span::new("; a run that was missed while it was closed is not made up."),
     ]
 }
 
@@ -803,10 +799,7 @@ fn task_row<'a>(
     head = head.push(small_button(t, "Edit", Message::ScAction("edit".into(), task.id.clone())));
     head = head.push(small_button(t, "Delete", Message::ScAction("remove".into(), task.id.clone())));
 
-    let mut description = task_runs_line(task);
-    if task.mode == "agent" {
-        description.push_str(&format!(" Folder: {}", task.folder));
-    }
+    let description = task_runs_line(task);
     let mut body = column![head, text(description).size(12).color(t.fg_soft)].spacing(4);
 
     // the answers of the task, in the box the Results button toggles
@@ -947,9 +940,6 @@ fn task_form_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
         .padding([6, 10])
         .into(),
     ));
-    if v.task_mode == "agent" {
-        body = body.push(field(t, "Folder", input(t, "Absolute path", v.task_folder, Message::ScFolder)));
-    }
     body = body.push(field(
         t,
         "Also send the result to",
