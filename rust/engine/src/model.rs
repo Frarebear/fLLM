@@ -158,6 +158,11 @@ const SUPPORTED_ARCHITECTURES: &[&str] = &[
 const ARCHITECTURE_ALIASES: &[(&str, &str)] = &[
     ("exaone", "llama"),
     ("ernie4_5-moe", "ernie4_5moe"),
+    // llama.cpp's spellings of two layouts implemented here under fLLM's own names
+    ("cohere2moe", "cohere2_moe"),
+    ("xverse", "llama"),
+    // llama.cpp's name for the Ministral-3 layout this program implements as `ministral3`
+    ("mistral3", "ministral3"),
     ("phi2", "phi"),
     // vision-language GGUFs of llama.cpp: the language model has the tensors of Qwen3 / Qwen3-MoE / Qwen2 and an M-RoPE section list;
     // without images all three position axes are equal, which is plain rotary embedding (the vision tower is not read)
@@ -871,6 +876,43 @@ mod tests {
             assert!(!SUPPORTED_ARCHITECTURES.contains(name) && reason.len() > 40, "{name}");
         }
         assert!(UNSUPPORTED_ARCHITECTURES.is_empty());
+    }
+
+    /// Every supported architecture names its rotary pairs in llama.cpp files and carries a proof
+    /// (a committed fixture or the reason none exists): a new architecture cannot be added to the
+    /// supported list without saying how llama.cpp writes its Q/K rows.
+    #[test]
+    fn every_supported_architecture_has_a_layout_row() {
+        use fllm_checkpoint::gguf_layout::{rotary_pairs_of, ARCH_LAYOUTS};
+        let mut seen = std::collections::HashSet::new();
+        for row in ARCH_LAYOUTS {
+            assert!(seen.insert(row.name), "duplicate layout row for {}", row.name);
+            assert!(!row.proof.trim().is_empty(), "{}: layout row without a proof", row.name);
+        }
+        for name in SUPPORTED_ARCHITECTURES {
+            assert!(
+                rotary_pairs_of(name).is_some(),
+                "{name}: supported architecture without a row in gguf_layout::ARCH_LAYOUTS (name, rotary pairs in llama.cpp files, fixture or reason)"
+            );
+        }
+        for (from, _) in ARCHITECTURE_ALIASES {
+            assert!(
+                rotary_pairs_of(from).is_some(),
+                "{from}: aliased spelling without a layout row (its files take the rotary decision under this name)"
+            );
+        }
+        // a `fixture:X` proof names a committed file `fixtures/llama-cpp/X-f32.gguf`
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/llama-cpp");
+        for row in ARCH_LAYOUTS {
+            if let Some(fixture) = row.proof.strip_prefix("fixture:") {
+                assert!(
+                    dir.join(format!("{fixture}-f32.gguf")).is_file(),
+                    "{}: proof names fixture {fixture} but {}.json/fixtures do not carry it - commit the file or fix the proof",
+                    row.name,
+                    fixture
+                );
+            }
+        }
     }
 
     /// The alias must keep how Qwen3-VL lays out the position axes: with contiguous sections the model reads pictures but places

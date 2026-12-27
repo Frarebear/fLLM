@@ -331,7 +331,7 @@ impl RustDecoder {
         }
         scratch.recycle(y_norm);
         let mut act = scratch.acquire(rows * cfg.ff * 4).map_err(err)?;
-        match cfg.activation {
+        match cfg.activation.on_device() {
             Activation::GeluTanh => stream.geglu(&mut act, &gate, &up).map_err(err)?,
             Activation::Silu => stream.swiglu(&mut act, &gate, &up).map_err(err)?,
             other => stream.activation_glu(&mut act, &gate, &up, act_code(other)).map_err(err)?,

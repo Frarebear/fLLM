@@ -499,6 +499,26 @@ impl TokenizerBundle {
         Ok(output)
     }
 
+    /// Decodes a completion (not a chat reply): like `decode(ids, true)`, but a SentencePiece
+    /// answer keeps the leading space of its first piece. llama.cpp detokenizes every piece
+    /// literally (`▁Aurora` becomes ` Aurora`), and vLLM's incremental detokenizer does the same;
+    /// the `tokenizers` decoder used here drops that first space, which would glue the answer to
+    /// the prompt in a completion. Chat replies are decoded the other way and stay unchanged.
+    pub fn decode_completion(&self, ids: &[u32]) -> Result<String, String> {
+        let text = self.decode(ids, true)?;
+        if self.sentencepiece.is_none() || text.starts_with(' ') {
+            return Ok(text);
+        }
+        let first = ids
+            .iter()
+            .copied()
+            .find(|id| !self.skipped_special_ids.contains(id));
+        let leading = first
+            .and_then(|id| self.tokenizer.id_to_token(id))
+            .is_some_and(|piece| piece.starts_with('▁'));
+        Ok(if leading { format!(" {text}") } else { text })
+    }
+
     pub fn decode(&self, ids: &[u32], skip_special: bool) -> Result<String, String> {
         if let Some(rwkv) = &self.rwkv {
             let kept: Vec<u32> = ids.iter().copied().filter(|id| !(skip_special && self.skipped_special_ids.contains(id))).collect();
@@ -1782,6 +1802,23 @@ mod tests {
         let ids = tokenizer.encode("é", false).unwrap().get_ids().to_vec();
         assert_eq!(ids, vec![1u32 + 0xc3, 1u32 + 0xa9]);
         assert_eq!(tokenizer.decode(&ids, false).unwrap(), "é");
+    }
+
+    #[test]
+    fn gguf_unigram_decode_prefix() {
+        // a SentencePiece completion keeps the leading space of its first piece (llama.cpp
+        // detokenizes literally); the plain decode drops it, as chat replies expect
+        let tokens = ["<unk>", "▁Aurora", "▁hi", "x"].into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let mut metadata = unigram_metadata(&tokens, vec![0.0; tokens.len()]);
+        metadata.insert("tokenizer.ggml.tokens".into(), json!(tokens));
+        metadata.insert("tokenizer.ggml.model".into(), json!("llama"));
+        metadata.insert("tokenizer.ggml.add_space_prefix".into(), Value::Bool(true));
+        let bundle = TokenizerBundle::from_metadata_for_test(&metadata).unwrap();
+        assert_eq!(bundle.decode(&[1], true).unwrap(), "Aurora");
+        assert_eq!(bundle.decode_completion(&[1]).unwrap(), " Aurora");
+        assert_eq!(bundle.decode_completion(&[1, 3]).unwrap(), " Aurorax");
+        assert_eq!(bundle.decode_completion(&[3]).unwrap(), "x");
+        assert_eq!(bundle.decode_completion(&[]).unwrap(), "");
     }
 
     #[test]

@@ -4831,9 +4831,10 @@ async fn openai_generate_pp(
             let tokenizer = state.tokenizer.clone();
             let reasoning = reasoning.clone();
             let stops = stop_strings.clone();
+            let completion = !is_chat;
             params.stop_check = Some(Arc::new(move |tokens: &[i64]| {
                 let ids: Vec<u32> = tokens.iter().map(|id| *id as u32).collect();
-                decode_chat_text(&tokenizer, &ids, reasoning.as_ref())
+                decode_reply_text(&tokenizer, &ids, reasoning.as_ref(), completion)
                     .is_ok_and(|text| StopFilter::new(stops.clone()).update(&text, false).matched)
             }));
         }
@@ -4953,7 +4954,7 @@ async fn openai_generate_pp(
                         if !replayed {
                             state2.metrics.generated_tokens.fetch_add(1, Ordering::Relaxed);
                         }
-                        let full = match decode_chat_text(&state2.tokenizer, &choice_states[choice_index].ids, reasoning.as_ref()) {
+                        let full = match decode_reply_text(&state2.tokenizer, &choice_states[choice_index].ids, reasoning.as_ref(), !is_chat) {
                             Ok(full) => full,
                             Err(error) => {
                                 yield Ok::<Event, Infallible>(Event::default().event("error").data(json!({"error":error}).to_string()));
@@ -5111,7 +5112,7 @@ async fn openai_generate_pp(
                 .generated_tokens
                 .fetch_add(1, Ordering::Relaxed);
             let visible_ids = &current.ids;
-            let full = match decode_chat_text(&state.tokenizer, visible_ids, reasoning.as_ref()) {
+            let full = match decode_reply_text(&state.tokenizer, visible_ids, reasoning.as_ref(), !is_chat) {
                 Ok(full) => full,
                 Err(error) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &error),
             };
@@ -5341,8 +5342,20 @@ fn decode_chat_text(
     ids: &[u32],
     spec: Option<&ReasoningSpec>,
 ) -> Result<String, String> {
+    decode_reply_text(tokenizer, ids, spec, false)
+}
+
+/// Completion variant of [`decode_chat_text`]: a plain completion keeps the leading space of a
+/// SentencePiece answer (see `TokenizerBundle::decode_completion`); chat replies pass `false`.
+fn decode_reply_text(
+    tokenizer: &TokenizerBundle,
+    ids: &[u32],
+    spec: Option<&ReasoningSpec>,
+    completion: bool,
+) -> Result<String, String> {
     match spec {
         Some(spec) if !spec.keep.is_empty() => tokenizer.decode_keeping(ids, &spec.keep),
+        _ if completion => tokenizer.decode_completion(ids),
         _ => tokenizer.decode(ids, true),
     }
 }
@@ -6547,6 +6560,25 @@ mod stop_filter_tests {
     }
 
     #[test]
+    fn stop_at_the_current_end_matches_and_holds_nothing_back() {
+        // a stop completed exactly at the end of the text so far matches even
+        // though streaming would hold a possible stop prefix back
+        let mut filter = StopFilter::new(vec!["!!".into()]);
+        let first = filter.update("a!", false);
+        assert_eq!(first.delta, "a");
+        assert!(!first.matched);
+        let second = filter.update("a!!", false);
+        assert_eq!(second.delta, "");
+        assert_eq!(filter.text(), "a");
+        assert!(second.matched);
+        // and a stop at the very start leaves no visible text
+        let mut filter = StopFilter::new(vec!["!!".into()]);
+        let update = filter.update("!!", false);
+        assert_eq!(filter.text(), "");
+        assert!(update.matched);
+    }
+
+    #[test]
     fn final_chunk_flushes_a_partial_stop_prefix() {
         let mut filter = StopFilter::new(vec!["<END>".into()]);
         let first = filter.update("answer <EN", false);
@@ -6884,6 +6916,17 @@ mod openai_field_tests {
         // hidden text that shares a token with the answer stays hidden
         let mut p = VisibleLogprobs { raw: b"xOK".to_vec(), records: vec![(0, 3, entry("xOK"), false)] };
         assert_eq!(p.take("OK", false, 0)["tokens"], json!([]));
+        // the same token in a completion, where the leading space IS shown: the records
+        // carry the literal SentencePiece bytes and the visible text keeps the space, so
+        // offsets count from the space and nothing is dropped or doubled
+        let mut p = VisibleLogprobs {
+            raw: b" Once upon".to_vec(),
+            records: vec![(0, 5, entry(" Once"), false), (5, 10, entry(" upon"), false)],
+        };
+        let first = p.take(" Once", false, 0);
+        assert_eq!((&first["tokens"], &first["text_offset"]), (&json!([" Once"]), &json!([0])));
+        let rest = p.take(" Once upon", false, 0);
+        assert_eq!((&rest["tokens"], &rest["text_offset"]), (&json!([" upon"]), &json!([5])));
     }
     #[test]
     fn completion_offsets_follow_unicode_characters_and_include_sampled_token() {

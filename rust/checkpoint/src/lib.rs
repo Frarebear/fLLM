@@ -2,6 +2,7 @@
 mod bert;
 mod bitnet_packed;
 mod classic;
+pub use classic::alibi_slopes;
 mod diffusion_lm;
 mod convert;
 mod dequant;

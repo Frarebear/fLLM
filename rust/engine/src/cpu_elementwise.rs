@@ -139,6 +139,37 @@ pub(crate) fn gelu_tanh(values: &mut [f32]) {
     });
 }
 
+/// Tanh-form GELU as llama.cpp's CPU kernel computes it (`GGML_GELU_FP16` in
+/// ggml-cpu/vec.h): the input is rounded to F16, mapped through a table of the exact
+/// GELU at every F16 value, and the entry is read back as F32; outside [-10, 10] the
+/// kernel returns 0 or the input unchanged. The table is built once from the scalar
+/// form, the same values the C table is filled with at startup.
+pub(crate) fn gelu_tanh_table(values: &mut [f32]) {
+    static TABLE: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    // Table built with ggml's expression association (SQRT_2_OVER_PI*x*(1+a*x*x) in
+    // ggml-cpu/vec.h ggml_gelu_f32): last-bit differences against that association flip
+    // individual F16 entries, which llama.cpp's own table (ggml-cpu.c fill) does not have.
+    let table = TABLE.get_or_init(|| {
+        (0u32..=u16::MAX as u32)
+            .map(|bits| {
+                let x = half::f16::from_bits(bits as u16).to_f32();
+                let y = 0.5 * x * (1.0 + (0.797_884_6 * x * (1.0 + 0.044_715 * x * x)).tanh());
+                half::f16::from_f32(y).to_f32()
+            })
+            .collect()
+    });
+    for v in values.iter_mut() {
+        let x = *v;
+        *v = if x <= -10.0 {
+            0.0
+        } else if x >= 10.0 {
+            x
+        } else {
+            table[half::f16::from_f32(x).to_bits() as usize]
+        };
+    }
+}
+
 pub(crate) fn exp_shifted(scores: &mut [f32], maximum: f32) -> f32 {
     #[cfg(target_arch = "x86_64")]
     if crate::cpu_kernels::avx512().is_some() {
@@ -644,6 +675,18 @@ mod tests {
                 a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
                 "n={n}"
             );
+        }
+    }
+
+    #[test]
+    fn gelu_table_matches_the_f16_lookup_values() {
+        // Values of llama.cpp's F16 GELU table path at known inputs (input rounded to
+        // F16, exact tanh GELU, result rounded to F16; 0 and identity outside [-10, 10]).
+        let mut values = vec![-11.0f32, -10.0, -1.725_643, 0.0, 0.321_222, 0.549_936, 1.0, 2.5, 10.0, 11.0];
+        super::gelu_tanh_table(&mut values);
+        let want = [0.0f32, 0.0, -0.072_937_01, 0.0, 0.201_171_88, 0.389_648_44, 0.841_308_6, 2.484_375, 10.0, 11.0];
+        for (got, want) in values.iter().zip(&want) {
+            assert_eq!(got.to_bits(), want.to_bits(), "{got} != {want}");
         }
     }
 

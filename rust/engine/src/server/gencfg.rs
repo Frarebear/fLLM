@@ -106,6 +106,15 @@ impl GenerationDefaults {
     /// Recommended sampling defaults for model architectures whose third-party GGUFs often
     /// omit `general.sampling.*` and `generation_config.json`.
     pub fn for_arch(arch: &str) -> Self {
+        // llama.cpp names of layouts this program implements under its own name (the alias table in
+        // `model.rs`): the defaults follow the layout, not the spelling in the file
+        let arch = match arch {
+            "qwen3vl" => "qwen3",
+            "qwen3vlmoe" => "qwen3moe",
+            "qwen2vl" => "qwen2",
+            "qwen4exp" | "qwen4moe" => "qwen4",
+            other => other,
+        };
         match arch {
             "qwen35" | "qwen35moe" => Self {
                 temperature: Some(0.7),
