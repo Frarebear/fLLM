@@ -49,6 +49,13 @@ pub(crate) fn from_env() -> Arc<ResponseCache> {
     Arc::new(ResponseCache::new(bytes, Duration::from_secs(ttl), scope))
 }
 
+/// The cache switched off for this server (the test harness and any in-process
+/// caller that must not touch the process-wide environment): the same cache the
+/// `off` switch builds (scope off, never enabled).
+pub(crate) fn off_cache() -> Arc<ResponseCache> {
+    Arc::new(ResponseCache::new(0, Duration::ZERO, Scope::Off))
+}
+
 /// A stable identity of the loaded model and its templates: any change to either makes old answers uninteresting.
 pub(crate) fn identity(model: &str, arch: &str, chat_template: &str, tool_template: &str) -> String {
     use sha2::{Digest, Sha256};
