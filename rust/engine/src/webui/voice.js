@@ -301,8 +301,8 @@
       const STEPS = ['Welcome to fLLM', 'Your computer', 'Pick a model', 'Three tips'];
       function tourBody() {
         if (tour.step === 0) {
-          return '<p>fLLM runs language models on your own computer, on the processor or on any graphics card. Your chats, files and models stay on this machine.</p>' +
-            '<p>It is a chat, a coding agent and a model manager in one program, and it speaks the same API as the big services, so other tools can use it too.</p>';
+          return '<p>' + tr('fLLM runs language models on your own computer, on the processor or on any graphics card. Your chats, files and models stay on this machine.') + '</p>' +
+            '<p>' + tr('It is a chat, a coding agent and a model manager in one program, and it speaks the same API as the big services, so other tools can use it too.') + '</p>';
         }
         if (tour.step === 1) {
           if (state.hardware) {
@@ -310,22 +310,22 @@
             return `<p class="tour-box">${escapeHtml(describeComputer(state.hardware, state.modelsHub))}</p>` +
               `<p>${usable ? tr("This is the memory a model can use. Bigger models are smarter but need more memory and are slower; the Models page tells you which ones fit.") : tr("The Models page tells you which models fit.")}</p>`;
           }
-          if (state.hardwareError) return `<p class="tour-box">${escapeHtml(describeComputer(null, null))}</p><p>You can still pick a model on the Models page.</p>`;
-          return '<p>Looking at your computer ...</p>';
+          if (state.hardwareError) return `<p class="tour-box">${escapeHtml(describeComputer(null, null))}</p><p>' + tr('You can still pick a model on the Models page.') + '</p>`;
+          return '<p>' + tr('Looking at your computer ...') + '</p>';
         }
         if (tour.step === 2) {
           const loaded = state.status?.model?.name;
           const byId = new Map((state.modelsHub?.catalog || []).map((e) => [e.id, e]));
           const names = (state.modelsHub?.recommended || []).map((id) => byId.get(id)?.display_name).filter(Boolean).slice(0, 4);
-          return (loaded ? `<p>A model is already loaded: <strong>${escapeHtml(loaded)}</strong>. You can start chatting, or look for another one.</p>`
-            : '<p>You need a model before the first answer. The Models page suggests ones that run well on this computer and downloads them with one click.</p>') +
-            (names.length ? `<p class="tour-box">Suggested: ${names.map(escapeHtml).join(', ')}</p>` : '') +
-            '<p><button class="btn btn-secondary" id="tourOpenModels">Open Models</button></p>';
+          return (loaded ? `<p>${escapeHtml(tr('A model is already loaded: '))}<strong>${escapeHtml(loaded)}</strong>${escapeHtml(tr('. You can start chatting, or look for another one.'))}</p>`
+            : '<p>' + tr('You need a model before the first answer. The Models page suggests ones that run well on this computer and downloads them with one click.') + '</p>') +
+            (names.length ? `<p class="tour-box">${escapeHtml(tr('Suggested: '))}${names.map(escapeHtml).join(', ')}</p>` : '') +
+            '<p><button class="btn btn-secondary" id="tourOpenModels">' + tr('Open Models') + '</button></p>';
         }
         return '<ul class="tour-tips">' +
-          `<li><strong>Shortcuts.</strong> Press ${escapeHtml(shortcutLabel('shortcuts'))} or ? to see all keys and change them. ${escapeHtml(shortcutLabel('search'))} searches, ${escapeHtml(shortcutLabel('newChat'))} starts a new chat.</li>` +
-          '<li><strong>Code mode.</strong> Switch to Code in the sidebar: an agent that reads and edits the files of a folder you choose and runs commands, asking you first.</li>' +
-          '<li><strong>Documents.</strong> Attach a PDF, Word, Excel or text file with the plus button, or drop it into the chat, and ask about it.</li></ul>';
+          `<li><strong>${escapeHtml(tr('Shortcuts.'))}</strong> ${escapeHtml(tr('Press {0} or ? to see all keys and change them. {1} searches, {2} starts a new chat.', shortcutLabel('shortcuts'), shortcutLabel('search'), shortcutLabel('newChat')))}</li>` +
+          '<li><strong>' + escapeHtml(tr('Code mode.')) + '</strong> ' + escapeHtml(tr('Switch to Code in the sidebar: an agent that reads and edits the files of a folder you choose and runs commands, asking you first.')) + '</li>' +
+          '<li><strong>' + escapeHtml(tr('Documents.')) + '</strong> ' + escapeHtml(tr('Attach a PDF, Word, Excel or text file with the plus button, or drop it into the chat, and ask about it.')) + '</li></ul>';
       }
       function renderTour() {
         clearTimeout(tour.timer);

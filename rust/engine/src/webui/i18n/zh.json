@@ -1409,5 +1409,14 @@
   "The speed is measured at the first reply and remembered for this model.": "速度在第一次回复时测量，并为此模型记住。",
   "This computer read the last prompt of {0} at {1} tokens/s. {2}{3}": "此电脑以每秒 {1} 个标记的速度读取了 {0} 的最后一个提示词。{2}{3}",
   "No instructions": "无说明",
-  "undone": "已撤销"
+  "undone": "已撤销",
+  "The model runs on the processor.": "模型在处理器上运行。",
+  "{0}: the automatic choice ({1}); layers that do not fit run on the processor.": "{0}：自动选择（{1}）；放不进的层在处理器上运行。",
+  "{0}: chosen in the load options ({1}).": "{0}：在加载选项中选择（{1}）。",
+  "fLLM runs language models on your own computer, on the processor or on any graphics card. Your chats, files and models stay on this machine.": "fLLM 在你自己的电脑上运行语言模型，在处理器或任何显卡上。你的对话、文件和模型都留在这台机器上。",
+  "It is a chat, a coding agent and a model manager in one program, and it speaks the same API as the big services, so other tools can use it too.": "它是一个聊天、编程智能体和模型管理器合一的程序，说着和大服务相同的 API，其他工具也能用。",
+  "Suggested: ": "建议：",
+  "Shortcuts.": "快捷键。",
+  "Code mode.": "代码模式。",
+  "Documents.": "文档。"
 }

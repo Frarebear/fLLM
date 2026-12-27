@@ -1409,5 +1409,14 @@
   "The speed is measured at the first reply and remembered for this model.": "The speed is measured at the first reply and remembered for this model.",
   "This computer read the last prompt of {0} at {1} tokens/s. {2}{3}": "This computer read the last prompt of {0} at {1} tokens/s. {2}{3}",
   "No instructions": "No instructions",
-  "undone": "undone"
+  "undone": "undone",
+  "The model runs on the processor.": "The model runs on the processor.",
+  "{0}: the automatic choice ({1}); layers that do not fit run on the processor.": "{0}: the automatic choice ({1}); layers that do not fit run on the processor.",
+  "{0}: chosen in the load options ({1}).": "{0}: chosen in the load options ({1}).",
+  "fLLM runs language models on your own computer, on the processor or on any graphics card. Your chats, files and models stay on this machine.": "fLLM runs language models on your own computer, on the processor or on any graphics card. Your chats, files and models stay on this machine.",
+  "It is a chat, a coding agent and a model manager in one program, and it speaks the same API as the big services, so other tools can use it too.": "It is a chat, a coding agent and a model manager in one program, and it speaks the same API as the big services, so other tools can use it too.",
+  "Suggested: ": "Suggested: ",
+  "Shortcuts.": "Shortcuts.",
+  "Code mode.": "Code mode.",
+  "Documents.": "Documents."
 }

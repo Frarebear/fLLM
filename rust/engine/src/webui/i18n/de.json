@@ -1409,5 +1409,14 @@
   "The speed is measured at the first reply and remembered for this model.": "Das Tempo wird bei der ersten Antwort gemessen und für dieses Modell gemerkt.",
   "This computer read the last prompt of {0} at {1} tokens/s. {2}{3}": "Dieser Computer las den letzten Prompt von {0} mit {1} Token/s. {2}{3}",
   "No instructions": "Keine Anweisungen",
-  "undone": "rückgängig gemacht"
+  "undone": "rückgängig gemacht",
+  "The model runs on the processor.": "Das Modell läuft auf dem Prozessor.",
+  "{0}: the automatic choice ({1}); layers that do not fit run on the processor.": "{0}: die automatische Wahl ({1}); Schichten, die nicht passen, laufen auf dem Prozessor.",
+  "{0}: chosen in the load options ({1}).": "{0}: in den Ladeoptionen gewählt ({1}).",
+  "fLLM runs language models on your own computer, on the processor or on any graphics card. Your chats, files and models stay on this machine.": "fLLM führt Sprachmodelle auf deinem eigenen Computer aus, auf dem Prozessor oder auf jeder Grafikkarte. Deine Unterhaltungen, Dateien und Modelle bleiben auf dieser Maschine.",
+  "It is a chat, a coding agent and a model manager in one program, and it speaks the same API as the big services, so other tools can use it too.": "Es ist Chat, Coding-Agent und Modellverwaltung in einem Programm und spricht dieselbe API wie die großen Dienste, sodass andere Werkzeuge es auch nutzen können.",
+  "Suggested: ": "Vorgeschlagen: ",
+  "Shortcuts.": "Tastenkürzel.",
+  "Code mode.": "Code-Modus.",
+  "Documents.": "Dokumente."
 }

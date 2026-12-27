@@ -1409,5 +1409,14 @@
   "The speed is measured at the first reply and remembered for this model.": "속도는 첫 답변에서 측정되어 이 모델에 대해 기억됩니다.",
   "This computer read the last prompt of {0} at {1} tokens/s. {2}{3}": "이 컴퓨터는 {0}의 마지막 프롬프트를 초당 {1}토큰으로 읽었습니다. {2}{3}",
   "No instructions": "지침 없음",
-  "undone": "실행 취소됨"
+  "undone": "실행 취소됨",
+  "The model runs on the processor.": "모델은 프로세서에서 실행됩니다.",
+  "{0}: the automatic choice ({1}); layers that do not fit run on the processor.": "{0}: 자동 선택 ({1}); 맞지 않는 레이어는 프로세서에서 실행됩니다.",
+  "{0}: chosen in the load options ({1}).": "{0}: 로드 옵션에서 선택됨 ({1}).",
+  "fLLM runs language models on your own computer, on the processor or on any graphics card. Your chats, files and models stay on this machine.": "fLLM은 본인의 컴퓨터에서 프로세서나 어떤 그래픽카드로든 언어 모델을 실행합니다. 채팅, 파일, 모델은 이 머신에 그대로 있습니다.",
+  "It is a chat, a coding agent and a model manager in one program, and it speaks the same API as the big services, so other tools can use it too.": "채팅, 코딩 에이전트, 모델 관리자가 하나로 합쳐진 프로그램이며, 대형 서비스와 같은 API를 사용해 다른 도구도 쓸 수 있습니다.",
+  "Suggested: ": "추천: ",
+  "Shortcuts.": "단축키.",
+  "Code mode.": "코드 모드.",
+  "Documents.": "문서."
 }
