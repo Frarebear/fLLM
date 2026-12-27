@@ -2210,7 +2210,20 @@ impl Plan {
                 }
             }
             "nanochat" => {
-                if let Some(cap) = flt(cfg, "final_logit_softcapping") {
+                // transformers NanoChatConfig defaults the final logit soft cap to 15.0;
+                // released checkpoints spell it `final_logit_softcapping` or
+                // `logits_soft_cap`, or omit it. An explicit null in either spelling means
+                // no cap; the transformers spelling wins when both name a value.
+                let cap = match cfg.get("final_logit_softcapping") {
+                    Some(Value::Null) => None,
+                    Some(v) => v.as_f64(),
+                    None => match cfg.get("logits_soft_cap") {
+                        Some(Value::Null) => None,
+                        Some(v) => v.as_f64(),
+                        None => Some(15.0),
+                    },
+                };
+                if let Some(cap) = cap {
                     f!("final_logit_softcapping", cap);
                 }
                 meta.push((
@@ -3483,6 +3496,34 @@ mod tests {
     fn base(model_type: &str) -> Value {
         json!({"model_type": model_type, "hidden_size": 32, "num_attention_heads": 4,
                "num_hidden_layers": 4, "intermediate_size": 64, "num_key_value_heads": 2})
+    }
+
+    #[test]
+    fn nanochat_softcap_defaults_to_15_and_reads_both_spellings() {
+        // transformers NanoChatConfig defaults final_logit_softcapping to 15.0; released
+        // checkpoints spell it `final_logit_softcapping` (Nekochu), `logits_soft_cap`
+        // (nanochat-students/d20) or omit it (dnakov/d20). Null means no cap.
+        let cap_of = |cfg: &Value| {
+            let plan = Plan::from_config(cfg).unwrap();
+            plan.meta
+                .iter()
+                .find(|(k, _)| k == "nanochat.final_logit_softcapping")
+                .map(|(_, v)| v.clone())
+        };
+        let mut missing = base("nanochat");
+        assert!(matches!(cap_of(&missing), Some(Meta::F32(v)) if v == 15.0), "absent key must default to 15.0");
+        missing["logits_soft_cap"] = json!(15.0);
+        assert!(matches!(cap_of(&missing), Some(Meta::F32(v)) if v == 15.0), "logits_soft_cap spelling");
+        let mut explicit = base("nanochat");
+        explicit["final_logit_softcapping"] = json!(30.0);
+        assert!(matches!(cap_of(&explicit), Some(Meta::F32(v)) if v == 30.0), "explicit value wins");
+        let mut none = base("nanochat");
+        none["final_logit_softcapping"] = Value::Null;
+        assert!(cap_of(&none).is_none(), "null means no cap");
+        let mut none2 = base("nanochat");
+        none2["logits_soft_cap"] = Value::Null;
+        none2["final_logit_softcapping"] = Value::Null;
+        assert!(cap_of(&none2).is_none(), "null in both spellings means no cap");
     }
 
     #[test]
