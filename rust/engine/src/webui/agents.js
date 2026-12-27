@@ -22,7 +22,7 @@
       const read = [];
       const act = [];
       for (const t of tools || []) {
-        if (!t || !t.name || AGENT_HIDDEN_TOOLS.has(t.name) || t.permission === 'computer') continue;
+        if (!t || !t.name || AGENT_HIDDEN_TOOLS.has(t.name)) continue;
         (t.permission === 'read' && !AGENT_ACTING_TOOLS.has(t.name) ? read : act).push({ name: t.name, description: String(t.description || '').split('\n')[0].slice(0, 140) });
       }
       const byName = (a, b) => a.name.localeCompare(b.name);

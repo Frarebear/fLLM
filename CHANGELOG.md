@@ -22,6 +22,15 @@ behaviour between versions).
   approval. `user-profile.md`, the `learn/` folder of the Studio and a project's `.fllm/learn.json` stay on disk but are not read
   any more. Old settings files with the removed keys load unchanged. For programming with an agent, use PrimeCortex or another
   agent (Claude Code, OpenCode) with fLLM as its server.
+- **Browser use and computer use are gone.** The coding agent no longer drives a browser of its own (Chrome/Chromium/
+  Edge/Brave over the DevTools protocol, with a live panel, comments, own profile and URL policy) and no longer looks at
+  your screen or moves mouse and keyboard: the `browser_*` and `computer_*` tools, the `/api/studio/agent/browser...` and
+  `/api/studio/agent/computer...` routes (unknown routes now), the Settings > Browser cards, the browser panel of the Code
+  page, the Settings > Runtime computer switch with its limits, the banner and panic keys, and the `computer-use` build
+  feature are removed. An old `runtime.json` with computer keys loads; the keys are ignored. `web_fetch` and `web_search`
+  stay: they are plain HTTP, refuse private addresses and work without the controlled browser. Image input, tools and
+  function calling, MCP, `/v1/responses` and realtime are untouched, so other programs can still use fLLM as their server.
+  For browser and computer work use PrimeCortex or another agent (Claude Code, OpenCode) with fLLM as its server.
 
 
 ### Added

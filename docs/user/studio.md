@@ -680,123 +680,14 @@ Settings > *Runtime* decides how freely the app may work, and the choice is kept
 
 The agent reads both from the server (`GET /api/studio/runtime`), so page and process cannot disagree.
 
-## Computer use
+## Computer use and the browser: removed
 
-With computer use the coding agent can **look at your screen and operate your computer**: it takes screenshots and moves the
-mouse, clicks, types, presses keys and scrolls, to get things done in desktop programs that have no command line and no API. It
-is the most dangerous thing the agent can do, so it is built to be off, visible and interruptible.
-
-**Warning.** While it is on, the agent sees everything that is open on the screen (private messages, other windows, a password
-you can read) and can do anything you could do with the mouse and keyboard in the programs that are open. A mistake of the
-model can send a message, delete a file or pay for something. Use it on a computer and with a model you trust, with nothing
-sensitive open, and watch what happens.
-
-How it works:
-
-- **Off until you switch it on**: Settings > *Runtime* > *Computer use* > "Let the agent see the screen and use mouse and
-  keyboard" (with a confirmation). While it is off, the tools are not offered to the model and the server refuses them. Two
-  limits are settings there: actions per minute (default 30) and actions per task (default 200). `FLLM_NO_COMPUTER_USE=1` on
-  the server forbids it for good.
-- **Ten tools**, one permission category `computer`: `computer_screenshot` (a display or a part of it, scaled to at most 1568
-  pixels on the long side), `computer_click`, `computer_move`, `computer_drag`, `computer_type`, `computer_key` (`ctrl+s`,
-  `enter`, `alt+left`, ...), `computer_scroll`, `computer_wait`, `computer_cursor`, `computer_displays`. Coordinates are pixels
-  of the *last screenshot* the model took; the server converts them to the real position (display scaling, several displays,
-  zoomed regions). Nothing is clicked before a screenshot exists.
-- **Every action asks you first.** The card shows the last screenshot with a red crosshair where the click, drag or scroll
-  will go, so you see what you approve. "Always" is offered only for screenshots, never for clicks, typing or keys: a mode of
-  *allow* or an allow rule does not lift that either; only **turbo** removes the questions (the banner then says so). Deny rules
-  win, the plan agent never gets these tools and sub-agents may not use them.
-- **A red banner** on the Code page shows while computer use is on, with a big **STOP** button. **Esc three times** on the page
-  or **Ctrl+Alt+Shift+Esc** anywhere (the server watches the keyboard itself) cancels the running action, ends the run and
-  switches computer use off. `POST /api/studio/agent/computer/stop` does the same.
-- **Never from another machine.** The tools, the status, the stop route and the settings are reachable from this computer only,
-  with or without an API key, and the scheduled tasks (which run without you) cannot use them.
-- **Screenshots stay in the conversation only while needed**: the last two go to the model, older ones are dropped, and none is
-  written to the saved session.
-- A few key chords that act on the whole computer are refused (Ctrl+Alt+Del, Ctrl+Shift+Esc, Alt+F4, Ctrl+Alt+F1..F12, locking
-  the screen, the Run dialog, Force Quit and logging out on macOS). This is a convenience against careless moments, **not a
-  security boundary**: your answer to the question on the card is.
-
-Honest limits:
-
-- **The model must be good at pictures.** It has to understand a screenshot and name the pixel of a button. Most small local
-  models are bad at that (they miss by dozens of pixels). Use a strong vision model, or a provider model. For web pages prefer a
-  browser tool that works on the structure of the page; it is faster and more reliable than clicking on pixels.
-- **Linux**: X11 only (Xorg, Xvfb, VNC desktops that run X). **Wayland cannot be controlled** without a desktop portal, so on a
-  Wayland session the setting says "not possible" and why; log in to an X11 session instead. Characters the keyboard layout cannot
-  produce are reported instead of typed. A remote X display (`DISPLAY=host:0`) is not supported.
-- **macOS** asks you to allow *Screen Recording* and *Accessibility* for the app that runs fLLM (fLLM.app, or the terminal the
-  server was started from); without them the setting explains what to switch on in System Settings > Privacy & Security.
-- **Windows**: programs that run as administrator and the UAC prompt do not accept input from a normal program; protected video
-  is captured black; the lock screen is out of reach.
-- A remote desktop session (RDP, VNC) works as far as the session has a real display; a server without a desktop has none.
-
-What has been verified: on Linux/X11 the whole chain runs against a real X server (Xvfb in Docker): a screenshot of the virtual
-screen, a click on a button of a Tk window, typing into an entry field, keys, scroll, drag, double click, the refused chords, the
-limits, the stop route and the panic chord (`scripts/computer-use-e2e`). The coordinate mapping (display scaling, several
-displays, zoomed regions), the key chords, the limits, the permission rules and the local-machine-only routes are unit tested.
-The Windows and macOS layers compile and pass the linter for their targets but have **not been run on a real machine**, and no
-real vision model has driven it yet.
-## The browser
-
-The Code agent can use a real web browser, the way a person does: open a page, read it, click, type, scroll, take a
-screenshot. You watch the same page live in the **Browser** panel of the Code page (the globe button in the header, closed by
-default), can click, type and scroll in it yourself, and can leave comments on elements that the agent then acts on.
-The main use is testing the app the agent is building: it starts the dev server, opens `http://localhost:3000`, clicks through
-it and reads the console errors and failed requests that come back with every result.
-
-**It is off until you switch it on:** Settings > *Browser* > *Let the agent use a browser*. Until then the tools do not even
-appear in the tool list.
-
-How it works: fLLM starts a Chromium-family browser that is already on the computer (Google Chrome, Chromium, Microsoft
-Edge or Brave; Edge is part of Windows) and drives it over the Chrome DevTools Protocol from the server, so it behaves the same
-in the desktop app, in the Studio in a browser tab and in Docker. Nothing is downloaded and no automation framework is
-used. If no browser is found, the tools and the panel say so and name what to install; nothing else is affected. To choose
-one yourself: the environment variable `FLLM_BROWSER` or Settings > *Browser* > *Browser program*.
-
-- **Own profile.** The browser runs with its own profile folder (`browser-profile` inside fLLM's data folder, see
-  [Where fLLM keeps its files](#where-fllm-keeps-its-files)), never with your own browser profile, without extensions and
-  without first-run screens. Cookies stay in that profile between sessions (switch *Keep logins and cookies* off for a
-  throw-away profile each time).
-- **Headless by default.** *Show the browser window* opens a real window instead, for example to log in to a site once; the
-  agent then works with that session. Do this only for sites you are willing to let the agent act on.
-- **The tools** (all in the permission category `network`: they ask first, "Always" allows them for the session, a rule such as
-  `network: localhost*` or `network: *.example.com*` allows or denies by the page the browser is on, deny rules win, turbo skips
-  the questions): `browser_open`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_select`, `browser_press`,
-  `browser_scroll`, `browser_back`, `browser_screenshot`, `browser_tabs`, `browser_close`.
-  `browser_snapshot` is what a model without vision uses: the page as compact text (title, URL, headings, links, buttons, fields)
-  with a number `[ref=N]` on everything that can be operated; a ref stays the same for the same element while the page stays on
-  the same document. A screenshot is shown in the tool card and, when the loaded model has vision, attached to the conversation
-  (only the newest one is kept); a model without vision gets the text description only.
-- **Waiting.** After opening a page or after a click the tool waits (up to 20 s and 8 s) until the page has loaded and the
-  network is quiet, then returns the new snapshot, console errors, uncaught exceptions, failed requests and HTTP errors.
-  JavaScript dialogs are answered by the server (alerts accepted, the rest dismissed) and reported.
-- **Safety.** Only `http` and `https` pages can be opened; `file:`, `chrome:`, `devtools:`, `view-source:`, `javascript:`,
-  `data:` and other schemes are refused, for navigations of the agent, of you, of links and of redirects. Link-local and
-  cloud-metadata addresses (169.254.x.x and the like) are never reachable. `localhost` is allowed while a workspace is open
-  (the default *local addresses* setting `auto`), the local network (10.x, 172.16-31.x, 192.168.x) only with the setting `all`,
-  and `none` forbids both. A name is resolved and every address it returns is checked, so a name that points to an internal
-  address is refused; because the browser resolves the name again itself, a server that changes its answer between the two
-  lookups is not fully excluded. Every request of a page is checked too: a page from the internet cannot load anything from
-  this machine or your network. Downloads are refused; camera, microphone, location and notification requests are denied.
-- **Only on this computer.** The panel and its controls (`/api/studio/agent/browser/*`) are refused from every other machine,
-  with or without an API key, like the other agent routes: the browser can hold logged-in sessions.
-- **It stops with the server.** The browser is closed when the agent session ends, after 20 minutes without use, when the
-  server stops, and when the server is killed (a process-group watchdog on Linux and macOS, a job object on Windows).
-
-**Taking over and comments.** In the panel you can type an address, go back and forward, reload, and use the page with the
-mouse (click, double click, wheel) and the keyboard (click the picture first; Tab and Enter go to the page, not to the
-Studio). The comment button switches on comment mode: click an element, write what should be done, and *Add comment*. The
-comments (element role, name, text, `ref` and your note) are put in front of your next message to the agent, or sent at once
-with *Send to the agent*.
-
-**What is verified.** Linux with Chromium 156 in Docker (Debian 13), headless and with a window on a virtual display (Xvfb): opening a local page, snapshot, typing into a
-field, choosing an option, clicking a button, the page changing, screenshots (PNG), tabs (a link that opens a new tab), going back, cookies kept across a restart of the browser, the refusals above, the
-panel routes, closing, and the browser disappearing when the server is killed. The URL policy, the CDP framing (against a fake
-server), the snapshot and the key mapping have unit tests. **Not verified:** Windows (Edge and Chrome, the job object; that code was not even compiled by the Linux build used for testing), macOS (its watchdog is the same shell script as on Linux),
-a window on a real desktop, and the panel in the desktop app. The panel itself was exercised in a real browser
-tab against a running server (clicks, typing and comment mode, on a wide and a narrow window); keyboard input into the preview from a physical keyboard and an IME was not.
-Only Chromium-family browsers work; Firefox and Safari are not supported.
+fLLM no longer drives a browser or your screen and keyboard. The agent's controlled browser, computer use with its
+Settings > Runtime switch, the browser panel and their routes (`/api/studio/agent/browser`, `/api/studio/agent/computer`)
+are gone; an old `runtime.json` with their keys still loads and the keys are ignored. For browser and computer work use
+[PrimeCortex](https://github.com/Marco-Lu2508/PrimeCortex) or another agent with fLLM as its server
+(`http://127.0.0.1:8000/v1`). Plain web reading stays: the agent's `web_fetch` and `web_search` tools are ordinary HTTP
+requests that refuse private addresses and need no browser, and the chat's own web search never used one.
 
 ## Web search that needs no server
 

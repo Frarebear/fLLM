@@ -22,13 +22,13 @@ Everything else is refused unless a flag allows it:
 | (always) | read | `list_dir`, `read_file`, `glob`, `grep`, `diagnostics`, `lsp`, `bash_output` ... |
 | `--allow-edit` | edit | `write_file`, `edit_file`, `multi_edit`, `patch`, `notebook_edit` |
 | `--allow-command` | command | `bash`, `bash_kill` |
-| `--allow-network` | network | `web_fetch`, `web_search`, the browser tools |
+| `--allow-network` | network | `web_fetch`, `web_search` |
 | `--allow-memory` | memory | the `memory` tool |
 | `--yes` | all four | |
 
-A refused call is **not run**: the model is told which flag would allow it and not to retry. Computer use (screen and mouse) is
-never offered to a headless run. The category of each tool comes from the server's catalog (`GET /api/studio/agent/tools`), so a
-tool added later is covered by the same rule; a tool without a known category is not offered.
+A refused call is **not run**: the model is told which flag would allow it and not to retry. The category of each tool comes from the server's catalog (`GET /api/studio/agent/tools`), so a
+tool added later is covered by the same rule; a tool without a known category is not offered. (The browser and computer tools are
+removed; `web_fetch` and `web_search` are plain HTTP and stay.)
 
 Other options: `--profile NAME`, `--ask`, `--url` (default `http://127.0.0.1:8000`), `--model`, `--api-key` (or `FLLM_API_KEY`), `--max-steps N` (default 30),
 `--max-tokens N` (limited to a quarter of the model's context), `--temperature`, `--system TEXT`, `--quiet`.

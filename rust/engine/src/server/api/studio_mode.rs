@@ -4,6 +4,9 @@
 //! `{"sandbox": "workspace", "turbo": false}`. The environment (`FLLM_SANDBOX`) still wins when it is set, because a
 //! service file is a harder promise than a click in the page.
 //!
+//! The file can carry the removed computer-use keys (`computer_use`, `computer_rate`, `computer_max_steps`) from an
+//! older installation: they are read by nobody and dropped on the next save; the file still loads either way.
+//!
 //! Turbo means: no permission questions at all (every tool call is allowed), and the sandbox is off — exactly what the
 //! user asks for when they say "just do it". It is a real switch with a real warning, not a hidden flag, and it stays off
 //! until somebody turns it on.
@@ -120,6 +123,18 @@ mod tests {
     #[test]
     fn the_default_mode_is_workspace_on_linux_and_off_elsewhere() {
         assert_eq!(super::super::agent_sandbox::DEFAULT_MODE, if cfg!(target_os = "linux") { "workspace" } else { "off" });
+    }
+
+    #[test]
+    fn a_runtime_file_with_the_removed_computer_keys_still_loads() {
+        // an old installation's runtime.json: the reads above take sandbox and turbo out of it and
+        // ignore the rest, so the server starts and the status answers without a word about them
+        let old = json!({ "sandbox": "strict", "turbo": true, "computer_use": true, "computer_rate": 30, "computer_max_steps": 200 });
+        assert_eq!(old.get("sandbox").and_then(Value::as_str), Some("strict"));
+        assert_eq!(old.get("turbo").and_then(Value::as_bool), Some(true));
+        let status = status();
+        assert!(status.get("computer").is_none(), "no computer block in the status any more");
+        assert!(status.get("computer_use").is_none());
     }
 
     #[test]

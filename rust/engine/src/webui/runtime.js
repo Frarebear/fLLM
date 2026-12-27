@@ -67,8 +67,6 @@
         document.body.dataset.turbo = data.turbo ? '1' : '0';
       }
 
-      /** Computer use: the switch, the two limits and what this machine can do. */
-
       async function load() {
         try {
           const res = await apiFetch('/api/studio/runtime');
