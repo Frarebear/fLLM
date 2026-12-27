@@ -775,7 +775,7 @@ pub fn candidates_for(key: &str, profile: Profile, serve_threads: usize, prefill
         "threads" => {
             let hi = live_default(key, live, serve_threads, prefill_threads).and_then(|t| t.parse().ok()).unwrap_or_else(|| serve_threads.max(1));
             let mut values = vec![Candidate { text: hi.to_string(), is_default: true }];
-            let mut push = |n: usize, values: &mut Vec<Candidate>| {
+            let push = |n: usize, values: &mut Vec<Candidate>| {
                 if n >= 1 && !values.iter().any(|v| v.text == n.to_string()) {
                     values.push(c(&n.to_string()));
                 }
@@ -798,7 +798,7 @@ pub fn candidates_for(key: &str, profile: Profile, serve_threads: usize, prefill
             let hi = live_default(key, live, serve_threads, prefill_threads).and_then(|t| t.parse().ok()).unwrap_or_else(|| prefill_threads.max(serve_threads).max(1));
             let topology = crate::cpu_topology::detect();
             let mut values = vec![Candidate { text: hi.to_string(), is_default: true }];
-            let mut push = |n: usize, values: &mut Vec<Candidate>| {
+            let push = |n: usize, values: &mut Vec<Candidate>| {
                 if n >= 1 && !values.iter().any(|v| v.text == n.to_string()) {
                     values.push(c(&n.to_string()));
                 }
@@ -1479,11 +1479,6 @@ impl ServeFarm {
         let server = FarmServer { child, base: base.clone(), client: client.clone(), served_id: served_id.clone(), last_used };
         self.servers.insert((args.to_vec(), slot), server);
         Ok((base, client, served_id))
-    }
-
-    /// Stop the server for `args` (if it is running).
-    fn stop_one(&mut self, args: &[String]) {
-        self.stop_one_on(args, 0);
     }
 
     /// Stop the `slot`-th server for `args` (if it is running).
