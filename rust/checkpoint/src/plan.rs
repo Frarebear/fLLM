@@ -1345,6 +1345,7 @@ impl Plan {
             _ if arch == "apertus" => &["xielu"],
             _ if arch == "phi" => &["gelu_new", "gelu_pytorch_tanh", "gelu_fast", "gelu"],
             _ if arch == "muse-glimmer" => &["silu"],
+            Family::Gemma if cfg.get("_recurrent_gemma_activation").is_some() => &["gelu_pytorch_tanh", "gelu_new", "gelu_fast", "gelu", "silu"],
             Family::Gemma => &["gelu_pytorch_tanh", "gelu_new", "gelu_fast", "gelu"],
             Family::Starcoder2 => &["gelu_pytorch_tanh", "gelu_new", "gelu_fast"],
             Family::Neox => &["gelu"],

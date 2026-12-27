@@ -12849,8 +12849,10 @@ impl RustDecoder {
             state.len += 1;
         }
         drop(store);
+        // The reference applies the configured activation to linear_y (GELU-tanh for released
+        // RecurrentGemma, SiLU for Griffin fine-tunes); cfg.activation carries the file's choice.
         for (o, y) in mixed.iter_mut().zip(&gate_y) {
-            *o *= activate(Activation::GeluTanh, *y);
+            *o *= activate(self.cfg.activation, *y);
         }
         projection.forward(&mixed)
     }

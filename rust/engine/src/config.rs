@@ -1459,7 +1459,19 @@ impl ModelConfig {
             rope,
             qk_norm,
             activation: match a {
-                _ if gemma || a == "recurrent_gemma" => {
+                _ if a == "recurrent_gemma" => {
+                    match mkey(mapping, a, "activation").and_then(Value::as_str) {
+                        Some("silu") => Activation::Silu,
+                        _ => {
+                            if fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta) {
+                                Activation::GeluTanhTable
+                            } else {
+                                Activation::GeluTanh
+                            }
+                        }
+                    }
+                }
+                _ if gemma => {
                     // llama.cpp's CPU GELU rounds through its F16 table (GGML_GELU_FP16 in
                     // ggml-cpu/vec.h); its converter's files get that rounding, this
                     // converter's files keep the exact tanh form.
