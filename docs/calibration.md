@@ -7,8 +7,12 @@ fingerprint. The next start applies it with one log line; `--no-calibration` ign
 `calibrate --undo` removes it, and options typed by the user always win.
 
 ```
-fllm-rs calibrate --model MODEL [--quick|--thorough] [--undo] [--device ...] [--ctx N]
+fllm-rs calibrate --model MODEL [--quick|--thorough] [--undo] [--device ...] [--ctx N] [-- SERVE_ARGS...]
 ```
+
+Serve flags after `--` are the user's own setup every candidate starts with (for
+example `-- --threads 1` measures against that unusual start, and a better value
+is confirmed against it and stored).
 
 ## What is measured
 
@@ -29,9 +33,13 @@ below are only the fallback when no server answered.
 Every measurement runs for at least one second (by time, not by token count: a fast machine
 finishes 24 tokens in about 10 ms, which is noise) and takes its rate from the server's own
 `timings` with the real token counts and `ignore_eos`. Each request carries a fresh prompt,
-so no cache answers a measurement. One server per candidate stays alive for its knob's
-rounds; knobs are measured in table order with the winners so far applied, and the whole
-accumulated set is confirmed against the untouched default at the end.
+so no cache answers a measurement. Rounds alternate between candidates one measurement at a
+time (`A B B A …`, the farm measures one round of one candidate per call), so machine drift
+lands on every value equally; during a confirmation the nominee's and the default's servers
+stay alive together when free memory allows a second one (checked before it starts; an idle
+server neither spins nor holds its threads busy), otherwise the farm restarts between rounds
+with a warm-up. Knobs are measured in table order with the winners so far applied, and the
+whole accumulated set is confirmed the same way against the untouched default at the end.
 
 A calibration never changes an answer: every candidate is a placement or scheduling choice
 whose results are identical by construction. Settings that round or skip are not candidates.

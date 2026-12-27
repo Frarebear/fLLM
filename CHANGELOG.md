@@ -18,14 +18,16 @@ behaviour between versions).
   at the next picture. Off by default. See [docs/vram-elastic.md](docs/vram-elastic.md).
 - **Calibration (`fllm-rs calibrate`):** measures the machine-dependent settings of one model
   (threads for decoding and for prompts, the prompt piece size, expert slots against KV,
-  speculation depth, KV residency) with real requests in interleaved rounds, by time from
-  the server's own timings; a setting is kept only when it beats the default again in
+  speculation depth, KV residency) with real requests in truly interleaved rounds (one round
+  of one candidate at a time, `A B B A …`, both confirmation servers alive when memory allows),
+  by time from the server's own timings; a setting is kept only when it beats the default again in
   fresh confirmation rounds by more than the default's own measured spread (identical
-  candidates store nothing). The result
+  candidates store nothing, also under a drifting machine). The result
   is stored per model file and hardware fingerprint (CPU model, counts, memory size) and
   applied at the next start (one log
   line); `--no-calibration` ignores it, `calibrate --undo` removes it, typed options always
-  win, and a stored `gpu-expert-cache` yields to a `--vram-elastic` start. `--prefill-threads`
+  win, serve flags after `--` are the user's setup every candidate starts with, and a stored
+  `gpu-expert-cache` yields to a `--vram-elastic` start. `--prefill-threads`
   is a serve flag of its own. `--quick`/`--thorough` size the sweep; `launch` offers a quick
   one before a first
   start. See [docs/calibration.md](docs/calibration.md).

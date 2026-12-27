@@ -68,6 +68,12 @@ call answers 200 with the kept segment named, never a half-released pool).
 A stored calibration `gpu-expert-cache` is not applied on a `--vram-elastic` start: the
 elastic pool resizes at runtime on top of the planner's leftover, so a share measured
 without elastic must not shrink it (a typed `--gpu-expert-cache` still wins over both).
+The prompt-piece planner (`planned_piece`) raises a piece only against a budget that
+pays for its scratch (`overhead_bytes` carries no piece scratch, so nothing is counted
+twice), and a calibrated `max-batched-tokens` counts as the user's decision there, like
+a typed one. An elastic shrink only grows the free figure, and a grow-back re-maps
+segments only within the live free memory beyond the reserve, so a raised piece's
+scratch stays paid for at every budget the resize can leave behind.
 
 ## The vision tower
 
@@ -76,12 +82,20 @@ the host; a wgpu build can take its projections). `--vision-idle-unload SECONDS`
 loaded tower after that idle time and reloads it at the next picture: not started at the
 first picture is wrong here (the tower is part of the model load), so the flag only governs
 the drop. Only the runtime's session slot holds the tower between requests (the HTTP
-state mirrors it weakly), so the drop really frees it: its device buffers and host weights
-go, and the next picture reloads it with the start's threads and device. While unloaded,
+state mirrors it weakly, and the start config carries only its source), so the drop
+really frees it — measured on an 801 MiB mmproj: the mmproj mapping and its ~800 MiB of
+file pages leave with the drop (total RSS falls by about 1 GiB on the unload, stable
+over repeated rounds), and for an in-model tower its tensor pages are paged out of the
+shared model mapping (`MADV_PAGEOUT` on `v.hf.*` ranges only); the freed heap is
+trimmed back to the OS, and while the flag is armed the allocator returns freed encoder
+buffers promptly (a 64 KiB trim threshold and a 128 KiB mmap threshold, glibc only). The
+next picture reloads it with the start's threads and device. While unloaded,
 the model's capabilities still answer vision (the ability belongs to the model, and a
 picture reloads the tower), and a reload that fails (a deleted or replaced mmproj) refuses
 that picture with the reason named, never a crash and never a silent no-picture answer.
-An encode in progress is not idle: the tower is not dropped under it. Off by default (0).
+An encode in progress is not idle: the tower is not dropped under it, and a picture that
+arrives while the drop is in flight keeps the tower it upgraded and answers; the next
+unload still frees it. Off by default (0).
 
 ## Speed note (the floor)
 
