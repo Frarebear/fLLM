@@ -14,6 +14,13 @@ fn flt(cfg: &Value, key: &str) -> Option<f64> {
 }
 
 pub(crate) fn config(cfg: &Value) -> Result<Value, String> {
+    // Authors'-code checkpoints (stefan-it/xlstm-german-wikipedia, PatrickHaller/lovecraft_xlstm)
+    // carry `_xlstm_config` and use `model.xlstm_block_stack.blocks.N.xlstm.*` tensors: fused
+    // projections, a depthwise conv1d and a learnable skip around an mLSTM/sLSTM cell. That is a
+    // different block than the transformers/NX-AI layout below and needs its own kernels.
+    if cfg.get("_xlstm_config").is_some() {
+        return Err("xLSTM checkpoints in the authors' original layout (_xlstm_config, xlstm_block_stack tensors with conv1d and learnable skip) are not supported; the NX-AI/transformers mLSTM layout is".into());
+    }
     // Released checkpoints (NX-AI/xLSTM-7b) omit `hidden_size` and carry `embedding_dim` and `head_dim`
     // instead; the configuration class defaults hidden_size to 4096. Follow the class: explicit
     // hidden_size, else embedding_dim, else head_dim * num_heads, else 4096.

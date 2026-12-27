@@ -1,12 +1,17 @@
 //! Permanent tiny-fixture checks for the recurrent families (rwkv6, rwkv7, recurrent_gemma,
-//! xlstm, zamba2, zaya). Each fixture in `testdata/<arch>_tiny/` holds an F32 GGUF written by
-//! this program's converter from the tiny random checkpoint of `scripts/hf_golden.py`
-//! (rwkv6/rwkv7 via `scripts/rwkv_reference.py`, the others via transformers), plus `ref.json`:
-//! for rwkv6/rwkv7/zaya the full-vocabulary logits recorded with the libllama probe on
-//! llama.cpp's own F32 file (rule 1), for the other three the transformers golden rows
-//! (rule 2). Batch and token-by-token decoding must both stay within 1e-4 by token id.
-//! Regenerate with the work-folder copies of `scripts/gguf_audit.py` / the probe; the
-//! generator shapes are documented in `docs/model-coverage.md`.
+//! xlstm, zamba2, zaya). Each fixture in `testdata/<arch>_tiny/` holds the tiny checkpoint folder
+//! exactly as users load it (`ckpt/config.json` + `ckpt/model.safetensors` + tokenizer), plus
+//! `ref.json` with the full-vocabulary logits recorded from the reference implementation
+//! (transformers for recurrent_gemma/xlstm/zamba2/zaya; `scripts/rwkv_reference.py`, the
+//! transcription of the authors' time-mix code, for rwkv6/rwkv7 — transformers has no RWKV-6/7
+//! class and the authors' package was verified against real files separately). The test converts
+//! the folder with this program's converter into a scratch GGUF (the direct-load path), loads it,
+//! and requires batch and token-by-token decoding to stay within 1e-4 by token id.
+//! Rule-1 checks against llama.cpp's own files live in `tests/llama_cpp_fixtures.rs`
+//! (`tests/fixtures/llama-cpp/`).
+//! Regenerate with the work-folder copies of `scripts/hf_golden.py` / `scripts/rwkv_reference.py`;
+//! the generator shapes are documented in `docs/model-coverage.md`.
+use fllm_checkpoint::{convert_checkpoint, ConvertOptions, OutputDType};
 use fllm_engine::kv_format::KvFormat;
 use fllm_engine::rust_decoder::RustDecoder;
 use fllm_engine::GgufModel;
@@ -27,10 +32,18 @@ fn fixture(arch: &str) -> (Vec<i64>, Vec<usize>, Vec<Vec<f32>>, usize) {
 
 fn check(arch: &str) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata").join(format!("{arch}_tiny"));
-    let file = dir.join("model.gguf");
-    assert!(file.is_file(), "missing fixture {}", file.display());
+    let ckpt = dir.join("ckpt");
+    assert!(ckpt.join("model.safetensors").is_file(), "missing checkpoint {}", ckpt.display());
     let (ids, lens, rows, vocab) = fixture(arch);
+    // Direct-load path: convert the checkpoint folder (as `serve --model <folder>` does), then load.
+    let scratch = std::env::temp_dir().join(format!("fllm-recurrent-{arch}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let file = scratch.join("model.gguf");
+    convert_checkpoint(&ckpt, &file, ConvertOptions { output_dtype: OutputDType::F32, overwrite: false, spec_head: None })
+        .unwrap_or_else(|e| panic!("{arch}: direct conversion of {} failed: {e}", ckpt.display()));
     let mut model = GgufModel::load(file.to_str().unwrap(), 256, 1, 2).unwrap();
+    let _ = std::fs::remove_dir_all(&scratch);
     model.set_kv_formats(KvFormat::F32, KvFormat::F32);
     assert_eq!(model.vocab_size(), vocab, "{arch}: fixture vocab");
     let dec = RustDecoder::load(&model, "cpu").unwrap();

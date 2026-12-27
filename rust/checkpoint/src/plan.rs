@@ -4047,7 +4047,7 @@ mod tests {
         ] {
             assert_eq!(v6p.map(hf).unwrap(), t(gguf), "{hf}");
         }
-        // (k) values, not names: the released RWKV-6 configs decide these.
+        // Values, not names: the released RWKV-6 configs decide these.
         let u32_of = |plan: &Plan, k: &str| match plan.meta.iter().find(|(n, _)| n == k).map(|(_, v)| v) {
             Some(Meta::U32(v)) => Some(*v),
             _ => None,
