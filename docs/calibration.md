@@ -47,7 +47,9 @@ stay alive together when free memory allows a second one (checked before it star
 server neither spins nor holds its threads busy), otherwise the farm restarts between rounds
 with a warm-up. The machine's own default is always among the candidates, and a confirmed
 winner is walked further in the same direction (each step freshly confirmed) until a step
-stops winning, bounded by the logical CPU count. Knobs are measured in table order with the
+stops winning. Thread candidates, the walk and the defaults are capped at what this process may use
+(logical CPUs, affinity and container quota, `cpu_topology::automatic_cap`); a piece walk is capped by
+8192 and by the measured prompt, a speculation-depth walk by the serve range. Knobs are measured in table order with the
 winners so far applied, and the whole accumulated set is confirmed against the untouched
 default in **both** kinds (decode and prompt): it is kept when at least one kind a kept
 knob belongs to wins by its margin and no kind loses by more; a win bought with a loss in

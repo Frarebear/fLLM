@@ -766,20 +766,34 @@ pub fn live_default(key: &str, live: &LiveDefaults, serve_threads: usize, prefil
     }
 }
 
+/// The thread counts this process may use: logical CPUs, affinity and the
+/// container quota folded by `cpu_topology::automatic_cap` — the one limit every
+/// worker count honours. Calibration never offers, walks to, or stores a thread
+/// count above it (a machine may report more processors than the slot this
+/// process runs in may use; the excess is not this process's to spend).
+pub fn thread_cap() -> usize {
+    let topology = crate::cpu_topology::detect();
+    let available = std::thread::available_parallelism().map_or(1, usize::from);
+    crate::cpu_topology::automatic_cap(topology, crate::cpu_topology::cgroup_cpu_quota(), available).max(1)
+}
+
 /// The candidate values of one knob for this machine/model (the default first is not
 /// required; the sweep interleaves, and the decision names the default explicitly).
 /// Candidates that cannot matter are left out: a piece larger than the measured
 /// prompt, kv-resident and gpu-expert-cache without a device, speculation where the
-/// server's default does not speculate.
+/// server's default does not speculate. Thread candidates never exceed
+/// [`thread_cap`] (logical CPUs, affinity and container quota of this process).
 #[allow(clippy::too_many_arguments)]
 pub fn candidates_for(key: &str, profile: Profile, serve_threads: usize, prefill_threads: usize, has_slots: bool, qualifies_kv: bool, live: &LiveDefaults, prompt_tokens: usize) -> Vec<Candidate> {
     let d = |text: &str| Candidate { text: text.to_string(), is_default: true };
     let c = |text: &str| Candidate { text: text.to_string(), is_default: false };
     match key {
         "threads" => {
-            let hi = live_default(key, live, serve_threads, prefill_threads).and_then(|t| t.parse().ok()).unwrap_or_else(|| serve_threads.max(1));
+            let cap = thread_cap();
+            let hi = live_default(key, live, serve_threads, prefill_threads).and_then(|t| t.parse().ok()).unwrap_or_else(|| serve_threads.max(1)).min(cap).max(1);
             let mut values = vec![Candidate { text: hi.to_string(), is_default: true }];
             let push = |n: usize, values: &mut Vec<Candidate>| {
+                let n = n.min(cap);
                 if n >= 1 && !values.iter().any(|v| v.text == n.to_string()) {
                     values.push(c(&n.to_string()));
                 }
@@ -799,10 +813,12 @@ pub fn candidates_for(key: &str, profile: Profile, serve_threads: usize, prefill
             values
         }
         "prefill-threads" => {
-            let hi = live_default(key, live, serve_threads, prefill_threads).and_then(|t| t.parse().ok()).unwrap_or_else(|| prefill_threads.max(serve_threads).max(1));
+            let cap = thread_cap();
+            let hi = live_default(key, live, serve_threads, prefill_threads).and_then(|t| t.parse().ok()).unwrap_or_else(|| prefill_threads.max(serve_threads).max(1)).min(cap).max(1);
             let topology = crate::cpu_topology::detect();
             let mut values = vec![Candidate { text: hi.to_string(), is_default: true }];
             let push = |n: usize, values: &mut Vec<Candidate>| {
+                let n = n.min(cap);
                 if n >= 1 && !values.iter().any(|v| v.text == n.to_string()) {
                     values.push(c(&n.to_string()));
                 }
@@ -1018,13 +1034,13 @@ pub fn sweep_knob(
     // Walk on from a confirmed winner: step further in the same direction
     // (away from the default) and confirm that step fresh against the value
     // kept so far (each step freshly interleaved, so drift cannot carry it),
-    // until a step stops winning. Bounded by the logical CPU count (inside
-    // `walk_next`) and by a step budget; every step is reported. Only integer
-    // knobs walk.
-    let logical_cap = crate::cpu_topology::detect().logical_count().max(1);
+    // until a step stops winning. The ceiling is the knob kind's own
+    // (`walk_next`: the process thread cap for threads, 8192 and the measured
+    // prompt for pieces, the serve range 1..=32 for speculation depth) and a
+    // step budget; every step is reported. Only integer knobs walk.
     let mut steps = 0usize;
     while kept != default && steps < 8 {
-        let Some((next, _direction)) = walk_next(&kept, &default, logical_cap) else { break };
+        let Some((next, _direction)) = walk_next(&kept, knob, &default, profile.prompt_tokens()) else { break };
         steps += 1;
         let next_args = args_for(base_args, knob, &next);
         let kept_args = args_for(base_args, knob, &kept);
@@ -1057,25 +1073,31 @@ pub fn sweep_knob(
     })
 }
 
-/// The next integer step away from `default` past `kept` (+1 for thread-like
-/// counts, +256/+1024 for piece sizes), for the winner-walk. `None` when the
-/// knob is not numeric, the step would not move, the result would go below 1,
-/// or it passes the cap (the machine's logical CPUs for thread knobs, bounded
-/// by the piece ceiling 8192 for counts at that scale).
-fn walk_next(kept: &str, default: &str, cap: usize) -> Option<(String, i64)> {
+/// The next integer step away from `default` past `kept`, for the winner-walk:
+/// +1 for thread and speculation counts, +256/+1024 for piece sizes. `None`
+/// when the knob is not a walked count (shares, windows, flags), the step would
+/// not move, the result would go below its floor, or it passes the knob kind's
+/// own ceiling: threads at [`thread_cap`] (what this process may use: logical
+/// CPUs, affinity, container quota — never a typed count the machine does not
+/// have), pieces at [`crate::backend::memory::PIECE_CEILING`] (8192) and below
+/// the measured prompt (a piece at or above the prompt is the same run as the
+/// prompt), speculation depth at the serve range 32 (`--num-speculative-tokens`
+/// accepts 1..=32).
+fn walk_next(kept: &str, knob: &Knob, default: &str, prompt_tokens: usize) -> Option<(String, i64)> {
+    let (step, ceiling): (i64, i64) = match knob.key {
+        "threads" | "prefill-threads" => (1, thread_cap() as i64),
+        "max-batched-tokens" => (if kept.parse::<i64>().unwrap_or(0).abs() >= 1024 { 1024 } else { 256 }, (crate::backend::memory::PIECE_CEILING as i64).min(prompt_tokens as i64)),
+        "num-speculative-tokens" => (1, 32),
+        _ => return None,
+    };
     let kept_n: i64 = kept.parse().ok()?;
     let default_n: i64 = default.parse().ok()?;
     if kept_n == default_n {
         return None;
     }
     let direction: i64 = if kept_n > default_n { 1 } else { -1 };
-    let step: i64 = if kept_n.abs() >= 1024 { 1024 } else if kept_n.abs() >= 256 { 256 } else { 1 };
     let next = kept_n + direction * step;
-    if next < 1 {
-        return None;
-    }
-    let ceiling = (cap as i64).clamp(64, 8192);
-    if next > ceiling {
+    if next < 1 || next > ceiling {
         return None;
     }
     Some((next.to_string(), direction))
@@ -2180,51 +2202,108 @@ mod tests {
         }
     }
 
-    /// Point 3: starting at 1 with a curve peaking at 8, the walk steps on from
-    /// each confirmed winner and ends at 8 (never stopping at the first
-    /// confirmed step). The sweep's nominee is 2 (the initial candidates are
-    /// 1 and 2 around the start); the walk climbs 3, 4, …, 8 and stops at 9.
+    /// Point 2: thread candidates and the winner-walk never exceed what this
+    /// process may use (`automatic_cap`: logical CPUs, affinity, container quota),
+    /// whatever the live default or the machine default says. The walk's ceiling
+    /// is per knob kind: threads at the CPU cap, pieces at 8192 and below the
+    /// measured prompt, speculation depth at its serve range (1..=32), and a
+    /// non-numeric knob (gpu-expert-cache shares) never walks.
     #[test]
-    fn walk_from_one_reaches_the_peak_at_eight() {
-        struct CurveFarm;
+    fn thread_candidates_and_walk_stay_within_this_process() {
+        let cap = thread_cap();
+        assert!(cap >= 1);
+        let mut live = live_cpu();
+        // A live default above the cap (a server started with an explicit large
+        // count) must not drag candidates the machine does not have.
+        live.threads = Some(cap * 4);
+        live.prefill_threads = Some(cap * 4);
+        let threads = candidates_for("threads", Profile::Default, cap * 2, cap * 2, false, false, &live, 4096);
+        for c in &threads {
+            let n: usize = c.text.parse().expect("thread candidate is numeric");
+            assert!(n >= 1 && n <= cap, "threads candidate {} exceeds the process cap {}", c.text, cap);
+        }
+        let prefill = candidates_for("prefill-threads", Profile::Default, cap * 2, cap * 2, false, false, &live, 4096);
+        for c in &prefill {
+            let n: usize = c.text.parse().expect("prefill candidate is numeric");
+            assert!(n >= 1 && n <= cap, "prefill candidate {} exceeds the process cap {}", c.text, cap);
+        }
+        // The machine's own defaults are capped the same way.
+        let threads = candidates_for("threads", Profile::Quick, cap * 3, cap * 3, false, false, &live_cpu(), 2048);
+        for c in &threads {
+            let n: usize = c.text.parse().expect("thread candidate is numeric");
+            assert!(n <= cap, "machine-default candidate {} exceeds the cap {}", c.text, cap);
+        }
+        // Walk ceilings per kind.
+        let prompt = 2048usize;
+        assert_eq!(walk_next(&format!("{cap}"), knob("threads"), "1", prompt), None, "threads at the cap do not walk past it");
+        assert_eq!(walk_next("2", knob("threads"), &format!("{}", cap + 1), prompt).map(|(t, _)| t), Some("1".to_string()), "threads step by one toward the default");
+        assert_eq!(walk_next("512", knob("max-batched-tokens"), "128", prompt).map(|(t, _)| t), Some("768".to_string()), "a piece below 1024 walks by 256");
+        assert_eq!(walk_next("1024", knob("max-batched-tokens"), "512", prompt).map(|(t, _)| t), Some("2048".to_string()), "a piece at 1024 walks by 1024");
+        assert_eq!(walk_next("1920", knob("max-batched-tokens"), "512", 4096).map(|(t, _)| t), Some("2944".to_string()));
+        assert_eq!(walk_next("2048", knob("max-batched-tokens"), "512", prompt), None, "a piece at the measured prompt does not walk");
+        assert_eq!(walk_next("7168", knob("max-batched-tokens"), "512", 16384).map(|(t, _)| t), Some("8192".to_string()), "a piece walk stops at the 8192 ceiling");
+        assert_eq!(walk_next("8192", knob("max-batched-tokens"), "512", 16384), None);
+        assert_eq!(walk_next("32", knob("num-speculative-tokens"), "0", prompt), None, "speculation depth stops at 32");
+        assert_eq!(walk_next("16", knob("num-speculative-tokens"), "0", prompt).map(|(t, _)| t), Some("17".to_string()));
+        assert_eq!(walk_next("16384", knob("kv-resident"), "off", prompt), None, "kv-resident does not walk (its values are windows, not counts)");
+        assert_eq!(walk_next("50%", knob("gpu-expert-cache"), "auto", prompt), None, "shares do not walk");
+    }
+
+    /// Point 3: starting at 1 with a curve peaking at this process's thread cap,
+    /// the walk steps on from each confirmed winner and ends at the peak (never
+    /// stopping at the first confirmed step, and never past the cap). The
+    /// sweep's nominee is 2 (the initial candidates are 1 and 2 around the
+    /// start); the walk climbs to the cap and stops at cap+1 in the curve.
+    #[test]
+    fn walk_from_one_reaches_the_peak_at_the_cap() {
+        struct CurveFarm {
+            peak: usize,
+        }
         impl EngineFarm for CurveFarm {
             fn measure_one(&mut self, args: &[String], _kind: KnobKind, _profile: Profile, _signal: &AtomicBool) -> Result<Measurement, String> {
                 let threads: usize = args.windows(2).find(|w| w[0] == "--threads").and_then(|w| w[1].parse().ok()).unwrap_or(1);
-                // Curve peaking at 8: 1->38, 2->72, 3->95, 4->120, 5->150, 6->175, 7->195, 8->210, 9->185, 12->150, 16->120.
-                let rate = match threads {
-                    1 => 38.0, 2 => 72.0, 3 => 95.0, 4 => 120.0, 5 => 150.0, 6 => 175.0, 7 => 195.0, 8 => 210.0, 9 => 185.0, 12 => 150.0, _ => 120.0,
+                // Curve peaking at the cap: strictly rising to it, falling past it.
+                let rate = if threads <= self.peak {
+                    30.0 + 20.0 * threads as f64
+                } else {
+                    30.0 + 20.0 * self.peak as f64 - 25.0 * (threads - self.peak) as f64
                 };
-                Ok(Measurement { tokens: 100, seconds: 100.0 / rate })
+                Ok(Measurement { tokens: 100, seconds: 100.0 / rate.max(1.0) })
             }
         }
-        // Machine default 8 is deliberately NOT passed as serve_threads here:
+        let cap = thread_cap();
+        assert!(cap >= 2, "the walk test needs a cap of at least 2, got {cap}");
+        // Machine default is deliberately NOT passed as serve_threads here:
         // the walk must reach the peak from the start candidates alone.
         let mut live = live_cpu();
         live.threads = Some(1);
         let candidates = candidates_for("threads", Profile::Quick, 1, 1, false, false, &live, 2048);
-        let mut farm = CurveFarm;
+        let mut farm = CurveFarm { peak: cap };
         let signal = AtomicBool::new(false);
         let mut lines: Vec<String> = Vec::new();
         let mut say = |s: &str| lines.push(s.to_string());
         let result = sweep_knob(&mut farm, knob("threads"), &candidates, &[], Profile::Quick, None, &signal, &mut say).unwrap();
-        assert_eq!(result.kept, "8", "the walk ends at the peak: {result:?}\n{}", lines.join("\n"));
+        assert_eq!(result.kept, cap.to_string(), "the walk ends at the peak (the cap): {result:?}\n{}", lines.join("\n"));
         assert!(result.measurements > 0, "the cost is reported: {result:?}");
     }
 
     /// Point 3: the machine's own default is always a candidate when the start
     /// differs, and prefill candidates include the physical and logical counts.
+    /// All of them are capped at what this process may use (point 2): a default
+    /// above the cap arrives capped, never above it.
     #[test]
     fn machine_defaults_are_always_candidates() {
+        let cap = thread_cap();
         let mut live = live_cpu();
         live.threads = Some(1);
         live.prefill_threads = Some(1);
         let topology = crate::cpu_topology::detect();
         let threads = candidates_for("threads", Profile::Quick, 8, 8, false, false, &live, 2048);
-        assert!(threads.iter().any(|c| c.text == "8"), "decode machine default: {:?}", threads.iter().map(|c| &c.text).collect::<Vec<_>>());
+        assert!(threads.iter().any(|c| c.text == cap.min(8).to_string()), "decode machine default (capped): {:?}", threads.iter().map(|c| &c.text).collect::<Vec<_>>());
         let prefill = candidates_for("prefill-threads", Profile::Quick, 8, 8, false, false, &live, 2048);
         let texts: Vec<String> = prefill.iter().map(|c| c.text.clone()).collect();
-        assert!(texts.contains(&topology.physical_cores().to_string()), "physical count: {texts:?}");
-        assert!(texts.contains(&topology.logical_count().to_string()), "logical count: {texts:?}");
+        assert!(texts.contains(&topology.physical_cores().min(cap).to_string()), "physical count (capped): {texts:?}");
+        assert!(texts.contains(&topology.logical_count().min(cap).to_string()), "logical count (capped): {texts:?}");
     }
 
     /// The median of an even count is the mean of the two middle values
@@ -2363,19 +2442,23 @@ mod tests {
     #[test]
     fn winners_are_applied_to_the_next_knob() {
         // threads wins at 3; the prefill sweep must start with --threads 3 applied.
+        // The prefill default is scripted at 2 (inside every cap) so the prefill
+        // knob has real candidates whatever this process's quota is.
         let mut script = HashMap::new();
         script.insert("--threads=6".to_string(), vec![100.0; 40]);
         script.insert("--threads=3".to_string(), vec![130.0; 40]);
+        script.insert("--prefill-threads=2".to_string(), vec![100.0; 40]);
         script.insert("--prefill-threads=6".to_string(), vec![100.0; 40]);
-        script.insert("--prefill-threads=12".to_string(), vec![100.0; 40]);
         let mut farm = FakeFarm::new(script);
         let signal = AtomicBool::new(false);
         let mut sink = |_: &str| {};
-        let (calibration, _) = sweep(&mut farm, &[], Profile::Quick, None, 6, 6, false, false, &live_cpu(), &signal, &mut sink).unwrap();
+        let mut live = live_cpu();
+        live.prefill_threads = Some(2);
+        let (calibration, _) = sweep(&mut farm, &[], Profile::Quick, None, 6, 6, false, false, &live, &signal, &mut sink).unwrap();
         assert_eq!(calibration.settings.get("threads").map(String::as_str), Some("3"), "{calibration:?}");
         let started = farm.started_args.lock().unwrap().clone();
         assert!(
-            started.iter().any(|args| args.windows(2).any(|w| w == ["--threads", "3"]) && args.windows(2).any(|w| w == ["--prefill-threads", "6"])),
+            started.iter().any(|args| args.windows(2).any(|w| w == ["--threads", "3"]) && args.windows(2).any(|w| w == ["--prefill-threads", "2"])),
             "the prefill sweep runs with the threads winner applied: {started:?}"
         );
     }
@@ -2383,18 +2466,23 @@ mod tests {
     /// Prompt-only gain: `prefill-threads` wins on the prompt rate, decode is
     /// level everywhere. The whole-set check measures both kinds, so the set is
     /// kept (before this fix the set was measured only at the first knob's kind —
-    /// decode — and a prompt-only gain was always thrown away).
+    /// decode — and a prompt-only gain was always thrown away). The scripted
+    /// default and winner are this process's cap and half of it, so the test
+    /// holds at every quota: a value above the cap is never offered.
     #[test]
     fn prompt_only_gain_is_kept_by_the_set_check() {
-        let live = LiveDefaults { threads: Some(8), prefill_threads: Some(8), speculates: false, on_device: false, ..live_cpu() };
+        let cap = thread_cap();
+        let hi = cap.max(2);
+        let lo = (hi / 2).max(1);
+        let live = LiveDefaults { threads: Some(hi), prefill_threads: Some(lo), speculates: false, on_device: false, ..live_cpu() };
         let mut farm = Farm2::new();
-        // prompt: default 8 -> 747, candidate 16 -> 830 (+11%); decode level 210.
-        farm.prompt.insert("--prefill-threads=8".into(), 747.0);
-        farm.prompt.insert("--prefill-threads=16".into(), 830.0);
+        // prompt: default lo -> 747, candidate hi -> 830 (+11%); decode level.
+        farm.prompt.insert(format!("--prefill-threads={lo}"), 747.0);
+        farm.prompt.insert(format!("--prefill-threads={hi}"), 830.0);
         let signal = AtomicBool::new(false);
         let mut sink = |_: &str| {};
-        let (calibration, _) = sweep(&mut farm, &[], Profile::Quick, None, 8, 8, false, false, &live, &signal, &mut sink).unwrap();
-        assert_eq!(calibration.settings.get("prefill-threads").map(String::as_str), Some("16"), "{calibration:?}");
+        let (calibration, _) = sweep(&mut farm, &[], Profile::Quick, None, hi, hi, false, false, &live, &signal, &mut sink).unwrap();
+        assert_eq!(calibration.settings.get("prefill-threads").map(String::as_str), Some(hi.to_string().as_str()), "{calibration:?}");
         let set = calibration.set.as_ref().expect("set measured");
         assert!(set.kept, "prompt-only gain must survive the set check: {set:?}");
     }
@@ -2404,22 +2492,26 @@ mod tests {
     /// (which does not lose) is salvaged instead of throwing everything away.
     #[test]
     fn a_prompt_gain_that_costs_decode_drops_only_the_prefill_knob() {
-        let live = LiveDefaults { threads: Some(8), prefill_threads: Some(8), speculates: false, on_device: false, ..live_cpu() };
+        let cap = thread_cap();
+        let hi = cap.max(2);
+        let mid = ((hi + 1) / 2).max(1);
+        let quarter = (hi / 4).max(1);
+        let live = LiveDefaults { threads: Some(hi), prefill_threads: Some(quarter), speculates: false, on_device: false, ..live_cpu() };
         let mut farm = Farm2::new();
-        // threads: 8 -> 210, 4 -> 221 (+5% decode, kept). prefill-threads: prompt
-        // 8 -> 747, 16 -> 840 (+12%, kept alone). But with BOTH applied (the set)
-        // decode falls to 190 (-9.5% vs the untouched default's 210): losing kind.
-        farm.decode.insert("--threads=8".into(), 210.0);
-        farm.decode.insert("--threads=4".into(), 221.0);
-        farm.prompt.insert("--prefill-threads=8".into(), 747.0);
-        farm.prompt.insert("--prefill-threads=16".into(), 840.0);
+        // threads: hi -> 210, mid -> 221 (+5% decode, kept). prefill-threads: prompt
+        // hi -> 747, quarter -> 840 (+12%, kept alone). But with BOTH applied (the set)
+        // decode falls to 190 (about -9.5% vs the untouched default's 210): losing kind.
+        farm.decode.insert(format!("--threads={hi}"), 210.0);
+        farm.decode.insert(format!("--threads={mid}"), 221.0);
+        farm.prompt.insert(format!("--prefill-threads={quarter}"), 747.0);
+        farm.prompt.insert(format!("--prefill-threads={hi}"), 840.0);
         farm.default_decode = 210.0;
         farm.default_prompt = 747.0;
         farm.set_decode = 190.0;
         let signal = AtomicBool::new(false);
         let mut sink = |_: &str| {};
-        let (calibration, _) = sweep(&mut farm, &[], Profile::Quick, None, 8, 8, false, false, &live, &signal, &mut sink).unwrap();
-        assert_eq!(calibration.settings.get("threads").map(String::as_str), Some("4"), "the decode knob survives: {calibration:?}");
+        let (calibration, _) = sweep(&mut farm, &[], Profile::Quick, None, hi, hi, false, false, &live, &signal, &mut sink).unwrap();
+        assert_eq!(calibration.settings.get("threads").map(String::as_str), Some(mid.to_string().as_str()), "the decode knob survives: {calibration:?}");
         assert!(!calibration.settings.contains_key("prefill-threads"), "the prefill knob is dropped: {:?}", calibration.settings);
     }
 
