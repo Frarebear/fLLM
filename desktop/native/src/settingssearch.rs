@@ -105,7 +105,7 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "skills",
         label: "Skills",
-        text: "skill improvements scheduled tasks new task library finder template workspace markdown learning consolidate",
+        text: "skill scheduled tasks new task library finder template workspace markdown",
     },
     Page {
         id: "usage",

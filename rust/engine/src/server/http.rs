@@ -955,9 +955,10 @@ mod studio_gate_tests {
         }
     }
 
-    /// Computer use controls the screen, the mouse and the keyboard of this machine: no other machine may reach any of its routes
-    /// (the switch, the status, the stop, a tool call), with or without an API key, with an admin key, as a read or a write, or
-    /// through a web page of another site in the owner's browser.
+    /// The web routes of the removed agent (`/api/studio/web/*`, the old `/api/studio/agent/*` change routes) stay on
+    /// this machine: no other machine may reach them, with or without an API key, with an admin key, as a read or a
+    /// write, or through a web page of another site in the owner's browser. The kept paths are named here on purpose:
+    /// the gate classifies by prefix, so a removed route is still refused before it 404s.
     #[test]
     fn web_and_change_routes_of_the_agent_stay_on_this_machine() {
         let remote = addr("192.168.1.20:5000");

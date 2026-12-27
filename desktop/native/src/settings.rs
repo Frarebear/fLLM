@@ -1896,7 +1896,7 @@ pub fn page<'a>(
         }
         content = content.push(card(t, "Usage and cost", usage_card(t, usage)));
     }
-        // Settings > Runtime: the three cards of `runtime.js` (the sandbox, computer use and
+        // Settings > Runtime: the two cards of `runtime.js` (the sandbox and
         // turbo), in the order the Studio's pane draws them
     if crate::settingssearch::keep("runtime", query) {
         if hit == Some("runtime") {

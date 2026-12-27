@@ -355,14 +355,14 @@ pub struct App {
     /// The dialog before the OpenVINO runtime goes away (the `confirmDialog` the Studio puts in
     /// front of *Remove the runtime*).
     pub npu_remove: bool,
-    /// Settings > Runtime: what the server says about the sandbox, computer use and turbo
+    /// Settings > Runtime: what the server says about the sandbox and turbo
     /// (`GET /api/studio/runtime`).
     runtime: crate::runtime::Status,
     runtime_loaded: bool,
     /// The line of `rtStatus`: `Saved.` or what went wrong.
     runtime_say: String,
     /// The two limit boxes, as typed.
-    /// The question before computer use or turbo goes on.
+    /// The question before turbo goes on.
     pub runtime_confirm: Option<crate::runtime::Confirm>,
     /// That the runtime was asked by a command of the Code page, which wants the answer as a
     /// Settings > Providers: the list of the server, the templates and the form of the second
