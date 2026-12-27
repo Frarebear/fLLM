@@ -130,7 +130,12 @@ function applyUiLanguage() {
   root.dir = uiIsRtl() ? 'rtl' : 'ltr';
   root.classList.toggle('rtl', uiIsRtl());
   document.title = tr('fLLM Studio');
-  document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = tr(el.getAttribute('data-i18n')); });
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    // A node with element children (an icon, a link) keeps its children: annotating it would erase
+    // them. The leaf-only rule is enforced by tests/i18n-shellparse.js; here we skip and report.
+    if (el.children.length > 0) { console.warn('[i18n] data-i18n on a non-leaf element, skipped:', el.tagName, el.getAttribute('data-i18n')); return; }
+    el.textContent = tr(el.getAttribute('data-i18n'));
+  });
   document.querySelectorAll('[data-i18n-title]').forEach((el) => { el.title = tr(el.getAttribute('data-i18n-title')); });
   document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => { el.placeholder = tr(el.getAttribute('data-i18n-placeholder')); });
   document.querySelectorAll('[data-i18n-aria-label]').forEach((el) => { el.setAttribute('aria-label', tr(el.getAttribute('data-i18n-aria-label'))); });

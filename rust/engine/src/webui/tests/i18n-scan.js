@@ -94,4 +94,37 @@ function pendingList() {
   return present;
 }
 
-module.exports = { scanWeb, scanShell, scanNative, pendingList, REMOVED_SOON_WEB, REMOVED_SOON_NATIVE, PENDING_NATIVE };
+const CODEISH = new Set(['${NAME}', '.gguf', '.jsonl', '.safetensors', '/metrics', '.fllm/memory.md', '0 selected', '0/8 busy', 'A', 'CPU', 'Down', 'Enter', 'Esc', 'F32']);
+
+function decodeEntities(s) {
+  return s.replace(/&amp;/g, '&').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+}
+
+/** Every catalogue key the code or the page actually uses (single source for the used-key test). */
+function usedKeys() {
+  const used = new Set();
+  const html = fs.readFileSync(path.join(webui, 'shell.html'), 'utf8');
+  for (const m of html.matchAll(/data-i18n(?:-[a-z]+)?="([^"]*)"/g)) {
+    const k = decodeEntities(m[1]);
+    if (!CODEISH.has(k)) used.add(k);
+  }
+  for (const file of listDir(webui, '.js')) {
+    const rel = path.relative(webui, file);
+    if (REMOVED_SOON_WEB.includes(rel) || rel === 'i18n.js' || rel.startsWith('tests')) continue;
+    const src = fs.readFileSync(file, 'utf8');
+    for (const m of src.matchAll(/\btr(?:Plural)?\s*\(\s*"((?:[^"\\]|\\.)*)"/g)) used.add(JSON.parse(`"${m[1]}"`));
+    for (const m of src.matchAll(/\btr(?:Plural)?\s*\(\s*'([^']*)'/g)) used.add(m[1]);
+  }
+  for (const file of listDir(nativeSrc, '.rs')) {
+    const base = path.basename(file);
+    if (REMOVED_SOON_NATIVE.includes(base) || PENDING_NATIVE.includes(base) || base === 'i18n.rs') continue;
+    const src = fs.readFileSync(file, 'utf8');
+    for (const m of src.matchAll(/\btr(?:_plural)?\s*\("((?:[^"\\]|\\.)*)"/g)) used.add(JSON.parse(`"${m[1]}"`));
+    for (const m of src.matchAll(/\btext_in\([^,]+,\s*"((?:[^"\\]|\\.)*)"/g)) used.add(JSON.parse(`"${m[1]}"`));
+  }
+  // infrastructure keys the picker and the tests use directly
+  used.add('catalogue.help');
+  return used;
+}
+
+module.exports = { scanWeb, scanShell, scanNative, pendingList, usedKeys, REMOVED_SOON_WEB, REMOVED_SOON_NATIVE, PENDING_NATIVE };

@@ -160,4 +160,53 @@ test('the source scan finds every bypass (allow list is the only exception)', ()
   assert.deepStrictEqual(web, [], 'web bypass');
 });
 
+test('shell.html annotates leaves only and keeps main\'s ids (point 1)', () => {
+  const parse = require(path.join(__dirname, 'i18n-shellparse.js'));
+  const html = fs.readFileSync(parse.shellPath, 'utf8');
+  const bad = parse.annotatedWithChildren(html);
+  assert.deepStrictEqual(bad, [], 'data-i18n on elements with element children erases them at start');
+  const main = parse.mainShell();
+  if (main) {
+    const want = parse.idsOf(main);
+    const have = parse.idsOf(html);
+    // the language picker host is the one deliberate addition
+    have.delete('uiLangPickerHost');
+    assert.deepStrictEqual([...have].sort(), [...want].sort(), 'shell ids differ from origin/main');
+  }
+});
+
+test('every catalogue key is used and every used key exists (point 2)', () => {
+  const scan = require(path.join(__dirname, 'i18n-scan.js'));
+  const used = scan.usedKeys();
+  const have = new Set(enKeys);
+  const unused = [...have].filter((k) => !used.has(k)).sort();
+  const missing = [...used].filter((k) => !have.has(k)).sort();
+  assert.deepStrictEqual(unused, [], `unused catalogue keys: ${unused.slice(0, 5).join('; ')}`);
+  assert.deepStrictEqual(missing, [], `keys used in code/page but missing: ${missing.slice(0, 5).join('; ')}`);
+});
+
+test('no multiword entry equals English unless allow-listed with a reason (point 3)', () => {
+  // Short reviewed list: product names, formats, units and terms that are the same word in the target.
+  const SAME = new Set([
+    'API keys', 'APNG (browser playback)', 'Arena', 'BF16', 'ChatML (messages)', 'Alpaca (instruction/output)',
+    'Claude Code CLI', 'Anthropic', 'D-Flash (GPU speculative drafter)', 'D-Spine (block-parallel draft spine)',
+    'F32', 'Q4_K', 'Q8_0', 'fLLM Studio', 'Ollama', 'OpenAI Python', 'OpenAI TypeScript', 'OpenAI-compatible',
+    'Side A', 'Side B', 'Tie', 'Top K', 'Top P', 'Min P', 'Top-k', 'Top-p', 'Typical P',
+  ]);
+  const decode = (s) => s.replace(/&amp;/g, '&').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+  for (const lang of LANGS.filter((l) => l !== 'en')) {
+    const cat = flat(cats[lang]);
+    const bad = [];
+    for (const key of enKeys) {
+      if (SAME.has(decode(key))) continue;
+      const ev = en[key];
+      const cv = cat[key];
+      const eTexts = textsOf(ev).filter((t) => typeof t === 'string' && t.split(/\s+/).filter(Boolean).length >= 2);
+      if (!eTexts.length) continue;
+      if (textsOf(cv).some((t) => eTexts.includes(t))) bad.push(key);
+    }
+    assert.deepStrictEqual(bad, [], `${lang}: ${bad.length} entries still English, e.g. ${bad.slice(0, 3).join('; ')}`);
+  }
+});
+
 console.log(`${n} tests passed`);
