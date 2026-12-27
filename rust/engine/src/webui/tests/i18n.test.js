@@ -218,6 +218,8 @@ test('no multiword entry equals English unless allow-listed with a reason (point
     'daily at 08:30', 'every 30 minutes', 'weekdays at 09:00', 'weekly on mon at 09:00',
     'C:\\Models\\model.gguf, a model folder, or owner/name', 'Blind A/B',
     'Prompt {0}', '{0} tok', 'Frames (4k+1: 5, 9, 17, 33, 49, 81, 121)',
+    // "tokens" and "bytes" are the same unit words in Spanish and Portuguese
+    '{0} tokens · {1} bytes',
   ]);
   const decode = (s) => s.replace(/&amp;/g, '&').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
   for (const lang of LANGS.filter((l) => l !== 'en')) {
