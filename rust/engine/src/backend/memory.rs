@@ -18,6 +18,13 @@ pub struct MemoryPlan {
     pub bytes_per_layer: u64,
     pub non_layer_bytes: u64,
     pub scratchpad_bytes: u64,
+    /// Scratchpad bytes of the piece this plan was made with (`max_tokens`): the wide planning steps of `plan_inner` in one number, read by the piece planner.
+    pub planned_scratch_bytes: u64,
+    /// Backend overhead of this plan (driver context and workspaces) WITHOUT
+    /// the piece scratch: the piece planner adds the scratch of each
+    /// candidate piece itself, so carrying the scratch inside this number
+    /// would count the piece in force twice.
+    pub overhead_bytes: u64,
     pub kv_cache_bytes: u64,
     /// Device KV blocks the plan budgets (the window when resident).
     pub kv_block_count: usize,
@@ -77,6 +84,95 @@ pub fn expert_slot_budget(budget_bytes: u64, dense_bytes: u64, kv_bytes: u64, sc
     }
     let slots = ((room / avg_expert_bytes) as usize).min(total_experts);
     (slots, slots as u64 * avg_expert_bytes)
+}
+
+/// Largest prompt piece the automatic planner may choose (rows). Bigger pieces spread each
+/// streamed expert copy over more tokens; the planner below only raises the piece when the
+/// free memory after weights and KV pays for the wider scratch, and never at the cost of
+/// expert slots.
+pub const PIECE_CEILING: usize = 8192;
+/// Pieces the planner may step through, smallest first.
+pub const PIECE_STEPS: [usize; 5] = [512, 1024, 2048, 4096, 8192];
+/// Longest gap (milliseconds of one piece) a running decode stream may be made to wait:
+/// the piece a long prompt runs in is bounded so another user's next token is never held
+/// behind a whole 8192 piece. 250 ms is the interactive budget (a decode step itself is
+/// single-digit milliseconds; a piece at a merely slow prompt rate still fits).
+pub const PIECE_GAP_MS: f64 = 250.0;
+
+/// Scratch bytes of one prompt piece of `rows` rows: the planner's own estimate,
+/// `(rows * (hidden * 36 + ff * 20) + vocab * 16) * 4` for pieces above 2048 rows (the
+/// host-streamed multipliers of `plan_inner`), so the planner and the plan agree.
+pub fn piece_scratch_bytes(rows: usize, hidden: usize, ff: usize, vocab: usize) -> u64 {
+    let (hid_mul, ff_mul) = if rows > 2048 { (36, 20) } else if rows > 512 { (28, 14) } else { (12, 6) };
+    (rows as u64 * (hidden as u64 * hid_mul + ff as u64 * ff_mul) + vocab as u64 * 16) * 4
+}
+
+/// Whether this plan streams experts (slot pool or whole-layer split): the models for
+/// which a larger prompt piece spreads each copy over more tokens.
+pub fn uses_slots_or_offloaded(plan: &MemoryPlan) -> bool {
+    plan.uses_slots || plan.offload_layers < plan.total_layers
+}
+
+/// Inputs of [`planned_piece`]: free memory, protected bytes, model shape, expert size.
+/// `overhead_bytes` is the plan's overhead WITHOUT any piece scratch (the
+/// driver/workspace reserve): the piece scratch is added separately per
+/// candidate row count, so a scratch that already rides inside the overhead
+/// would be counted twice.
+#[derive(Clone, Copy, Debug)]
+pub struct PiecePlan {
+    pub current: usize,
+    pub budget_bytes: u64,
+    pub dense_bytes: u64,
+    pub kv_bytes: u64,
+    pub overhead_bytes: u64,
+    pub hidden: usize,
+    pub ff: usize,
+    pub vocab: usize,
+    pub avg_expert_bytes: u64,
+    pub total_experts: usize,
+}
+
+/// The prompt piece the planner chooses for one device: the largest step whose
+/// scratch the free memory covers after weights, the protected KV pool and
+/// the overhead, and that never lowers the expert-slot count (the slot budget
+/// at the wider scratch must not fall below the budget at `current`). The
+/// result is never below `current`. An explicit user value is never passed
+/// here (it is honoured as typed). The stream-gap bound for a running stream
+/// is the scheduler's busy cap (`prefill_chunk_cap_busy`, see
+/// `runtime::PromptRate`), armed only for pieces this planner raised; the
+/// planner itself has no rate to bound by at start-up, when nothing was
+/// measured yet.
+pub fn planned_piece(p: &PiecePlan) -> usize {
+    let PiecePlan { current, budget_bytes, dense_bytes, kv_bytes, overhead_bytes, hidden, ff, vocab, avg_expert_bytes, total_experts } = *p;
+    let slots_at = |rows: usize| -> usize {
+        expert_slot_budget(
+            budget_bytes,
+            dense_bytes,
+            kv_bytes,
+            piece_scratch_bytes(rows, hidden, ff, vocab),
+            overhead_bytes,
+            avg_expert_bytes,
+            total_experts,
+        )
+        .0
+    };
+    let base_slots = slots_at(current);
+    let mut chosen = current.max(1);
+    for &rows in PIECE_STEPS.iter() {
+        if rows <= chosen || rows > PIECE_CEILING {
+            continue;
+        }
+        if slots_at(rows) < base_slots {
+            break;
+        }
+        let scratch = piece_scratch_bytes(rows, hidden, ff, vocab);
+        let fixed = dense_bytes.saturating_add(kv_bytes).saturating_add(scratch).saturating_add(overhead_bytes);
+        if fixed > budget_bytes {
+            break;
+        }
+        chosen = rows;
+    }
+    chosen
 }
 
 /// Whether the named backend implements every operation the slot path calls. The planner keeps the
@@ -591,6 +687,8 @@ impl MemoryPlan {
             bytes_per_layer,
             non_layer_bytes,
             scratchpad_bytes,
+            planned_scratch_bytes: scratchpad_bytes,
+            overhead_bytes,
             kv_cache_bytes,
             kv_block_count,
             kv_logical_blocks: model.pool_blocks(),
@@ -1202,6 +1300,89 @@ mod tests {
         assert!(d_plain_auto.lower_context, "speed_first lowers without a window (all-on-device ctx?): {d_plain_auto:?}");
         assert!(!d_plain_ctx.lower_context, "explicit --ctx keeps the long window: {d_plain_ctx:?}");
         assert!(!d_res.lower_context && !d_res.cut_pool, "resident must never lower the context it exists to keep: {d_res:?}");
+    }
+
+    #[test]
+    fn planned_piece_grows_only_when_the_memory_pays_and_never_costs_slots() {
+        let gib: u64 = 1 << 30;
+        let plan = |current: usize, budget: u64, avg: u64| PiecePlan {
+            current,
+            budget_bytes: budget,
+            dense_bytes: 4 * gib,
+            kv_bytes: 2 * gib,
+            overhead_bytes: gib,
+            hidden: 2560,
+            ff: 9728,
+            vocab: 151936,
+            avg_expert_bytes: avg,
+            total_experts: 24576,
+        };
+        // Roomy budget: the largest step fits.
+        let wide = planned_piece(&plan(512, 64 * gib, 1_000_000));
+        assert_eq!(wide, PIECE_CEILING, "roomy budget takes the ceiling piece");
+        // Tight budget: nothing above the scratch the fixed costs leave.
+        let tight = planned_piece(&plan(512, 8 * gib, 40_000_000));
+        assert_eq!(tight, 512, "a budget that cannot pay the wider scratch keeps the piece");
+        // Slot guard: the piece never lowers the slot count.
+        let slots_now = expert_slot_budget(11 * gib, 4 * gib, 2 * gib, piece_scratch_bytes(512, 2560, 9728, 151936), gib, 40_000_000, 24576).0;
+        let guarded = planned_piece(&plan(512, 11 * gib, 40_000_000));
+        assert_eq!(expert_slot_budget(11 * gib, 4 * gib, 2 * gib, piece_scratch_bytes(guarded, 2560, 9728, 151936), gib, 40_000_000, 24576).0, slots_now, "the piece never lowers the slot count");
+        // Never below the current piece, even with no budget at all.
+        assert_eq!(planned_piece(&PiecePlan { budget_bytes: 0, dense_bytes: 0, kv_bytes: 0, overhead_bytes: 0, ..plan(2048, 0, 40_000_000) }), 2048);
+        // The overhead carries no piece scratch: a budget that exactly covers
+        // dense + KV + overhead + the wide scratch takes the wide piece (with a
+        // zero expert size the slot guard is inert and only the fixed-cost
+        // check decides). One byte short keeps the next step down.
+        let wide_scratch = piece_scratch_bytes(PIECE_CEILING, 2560, 9728, 151936);
+        let exact = 4 * gib + 2 * gib + gib + wide_scratch;
+        assert_eq!(planned_piece(&plan(512, exact, 0)), PIECE_CEILING, "a budget that exactly pays the wide scratch once must take it");
+        assert_eq!(planned_piece(&plan(512, exact - 1, 0)), 4096, "one byte short of the wide scratch keeps the next step down");
+        // A real plan's overhead does not move with the piece it was planned
+        // for, while its scratch grows: the scratch is never inside it.
+        let m = model("llama-q4k");
+        let free = 16u64 << 30;
+        let small = MemoryPlan::plan_for_device(&m, free, free, 0.9, None, 512, "cuda").unwrap();
+        let wide = MemoryPlan::plan_for_device(&m, free, free, 0.9, None, PIECE_CEILING, "cuda").unwrap();
+        assert_eq!(small.overhead_bytes, wide.overhead_bytes, "plan overhead must not carry the piece scratch");
+        assert!(wide.scratchpad_bytes > small.scratchpad_bytes, "the wide piece plans more scratch");
+        // Scratch grows with the piece and crosses the planner's multiplier steps.
+        assert!(piece_scratch_bytes(8192, 2560, 9728, 151936) > piece_scratch_bytes(4096, 2560, 9728, 151936));
+        assert!(piece_scratch_bytes(1024, 2560, 9728, 151936) > piece_scratch_bytes(512, 2560, 9728, 151936));
+    }
+
+    /// A budget that shrinks after the piece was raised (the elastic pool giving
+    /// memory back does not shrink it — it grows the free figure — but a smaller
+    /// budget must never leave a raised piece whose scratch it no longer pays
+    /// for): re-planning the same model against the smaller budget never returns
+    /// a piece above what that budget pays for, and never below the piece in
+    /// force. This is the invariant an elastic shrink/grow-back round-trip
+    /// relies on: grow-back only re-maps within the live free figure, and the
+    /// piece in force was planned against a budget at least that large.
+    #[test]
+    fn a_shrunk_budget_never_leaves_an_unpaid_raised_piece() {
+        let gib: u64 = 1 << 30;
+        let base = |budget: u64| PiecePlan {
+            current: 512,
+            budget_bytes: budget,
+            dense_bytes: 4 * gib,
+            kv_bytes: 2 * gib,
+            overhead_bytes: gib,
+            hidden: 2560,
+            ff: 9728,
+            vocab: 151936,
+            avg_expert_bytes: 40_000_000,
+            total_experts: 24576,
+        };
+        for &budget in &[64 * gib, 32 * gib, 16 * gib, 12 * gib, 11 * gib, 10 * gib, 9 * gib, 8 * gib, gib] {
+            let piece = planned_piece(&base(budget));
+            assert!(piece >= 512, "never below the current piece (budget {budget})");
+            let fixed = 4 * gib + 2 * gib + gib + piece_scratch_bytes(piece, 2560, 9728, 151936);
+            assert!(fixed <= budget.max(4 * gib + 2 * gib + gib + piece_scratch_bytes(512, 2560, 9728, 151936)), "piece {piece} scratch unpaid at budget {budget}");
+            // Re-planning from the raised piece against the same (now smaller)
+            // budget keeps it only when the budget still pays for its scratch.
+            let again = planned_piece(&PiecePlan { current: piece, ..base(budget) });
+            assert_eq!(again, piece, "re-planning at budget {budget} must keep the paid piece");
+        }
     }
 
 }

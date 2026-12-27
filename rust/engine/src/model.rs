@@ -74,6 +74,7 @@ const SUPPORTED_ARCHITECTURES: &[&str] = &[
     "jamba",
     "zamba2",
     "kimi-linear",
+    "bailingmoe3",
     "mamba2",
     "rwkv6",
     "rwkv7",
@@ -120,6 +121,7 @@ const SUPPORTED_ARCHITECTURES: &[&str] = &[
     "k2",
     "g9v3",
     "bailing_moe",
+    "bailingmoe3",
     "ax",
     "deepseek_moe",
     "gigachat",
@@ -139,6 +141,7 @@ const SUPPORTED_ARCHITECTURES: &[&str] = &[
     "doge",
     "zaya",
     "xlstm",
+    "nemochonk",
     "dspine",
     "dflash",
     "nemotron_labs_diffusion",
@@ -671,6 +674,7 @@ impl GgufModel {
             || self.config.inkling.is_some()
             || self.config.inkling2.is_some()
             || self.config.minimax3.is_some()
+            || self.config.nemochonk.is_some()
             || self.config.mamba.is_some()
             || self.config.mamba1.is_some()
             || self.config.rwkv.is_some()

@@ -32,6 +32,7 @@ mod longcat;
 mod kimi_linear;
 mod modernbert;
 mod nomic;
+mod nemochonk;
 mod nvfp4;
 mod packed_quant;
 mod plan;

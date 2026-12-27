@@ -51,6 +51,7 @@ mod cpu_bnb;
 pub mod cpu_avx512;
 pub mod cpu_elementwise;
 pub(crate) mod cpu_delta;
+pub(crate) mod cpu_gdp;
 pub(crate) mod cpu_kda;
 pub(crate) mod cpu_rwkv;
 #[cfg(test)]
@@ -78,6 +79,7 @@ pub mod draft;
 pub mod dspine;
 pub mod expert_cache;
 pub mod gpu_expert_cache;
+pub mod moe_share;
 pub mod direct_read;
 pub mod table_read;
 pub mod load_progress;

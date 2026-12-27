@@ -229,6 +229,11 @@ pub struct SchedulerConfig {
     /// Reserve one token of every step's budget per decoding sequence before prompt chunks are scheduled, so a long prompt cannot
     /// starve the running sequences (inter-token latency); false = the prompt chunks come first.
     pub decode_first: bool,
+    /// Cap on one prompt piece (rows) while another sequence is decoding, so a long prompt
+    /// cannot hold a running stream behind a whole large piece: the piece shrinks to this
+    /// many rows whenever a decoder is running (0 = no cap). The value comes from the
+    /// stream-gap budget (backend::memory::PIECE_GAP_MS) and the measured prompt rate.
+    pub prefill_chunk_cap_busy: usize,
     /// Decode steps the runtime may run per scheduler round while the batch does not change (`--multi-step`, 1 = off).
     /// The scheduler itself ignores it; `InferenceRuntime::step` reads it.
     pub multi_step: usize,
@@ -278,6 +283,7 @@ impl Default for SchedulerConfig {
             max_long_partial_prefills: 1,
             swap_blocks: 0,
             decode_first: false,
+            prefill_chunk_cap_busy: 0,
             multi_step: 1,
             pin_max_percent: 50,
             state_checkpoints: false,
@@ -444,6 +450,12 @@ impl Scheduler {
                     continue;
                 }
                 let mut chunk = todo.min(prefill_budget);
+                // A running stream must not wait for a whole large piece: while a decoder is
+                // running, one prompt piece is capped (the stream-gap bound). The cap never
+                // applies to the prompt of the only sequence, and never below one row.
+                if self.cfg.prefill_chunk_cap_busy > 0 && decode_reserve > 0 {
+                    chunk = chunk.min(self.cfg.prefill_chunk_cap_busy).max(1);
+                }
                 // the state of a recurrent model can only be copied out between two chunks: end one exactly on the boundary that is worth keeping
                 if let Some(&(boundary, _)) = seq.ckpt_targets.iter().find(|(b, _)| *b > start) {
                     if start + chunk > boundary {
@@ -1705,6 +1717,88 @@ mod policy_tests {
             assert_eq!(chunk, expected_chunk, "decode_first = {decode_first}");
             assert_eq!(step.decode.len(), if decode_first { 2 } else { 0 });
         }
+    }
+
+
+    #[test]
+    fn a_busy_stream_caps_the_prompt_piece() {
+        // One sequence decoding, one long prompt behind it: with the busy cap the prompt
+        // piece is the cap, without it the whole budget. The decoder's token is reserved
+        // either way (decode_first), so the cap is the only difference.
+        let base = SchedulerConfig { max_num_seqs: 4, max_num_batched_tokens: 64, decode_first: true, ..cfg() };
+        for (cap, expected) in [(0usize, 63usize), (8, 8)] {
+            let mut s = scheduler(SchedulerConfig { prefill_chunk_cap_busy: cap, ..base.clone() }, 256);
+            request(&mut s, 1, 4, 0);
+            s.schedule().unwrap();
+            s.commit_chunk(1, 4).unwrap();
+            request(&mut s, 2, 100, 0);
+            let step = s.schedule().unwrap().unwrap();
+            let chunk = step.prefill.iter().find(|p| p.0 == 2).map(|p| p.2).unwrap();
+            assert_eq!(chunk, expected, "cap {cap}");
+            assert_eq!(step.decode.len(), 1, "the running decoder keeps its token (cap {cap})");
+        }
+        // No decoder running: the cap does not apply (a single prompt runs whole pieces).
+        let mut s = scheduler(SchedulerConfig { prefill_chunk_cap_busy: 8, ..base.clone() }, 256);
+        request(&mut s, 2, 100, 0);
+        let step = s.schedule().unwrap().unwrap();
+        let chunk = step.prefill.iter().find(|p| p.0 == 2).map(|p| p.2).unwrap();
+        assert_eq!(chunk, 64, "alone, the prompt piece is the whole budget");
+    }
+
+    #[test]
+    fn a_decoder_starting_beside_a_long_prompt_caps_the_next_piece() {
+        // The prompt starts alone and takes whole raised pieces. A decoder
+        // that starts while it is still running cannot interrupt the piece
+        // already in flight, but from the next piece on the busy cap applies:
+        // the piece scheduled once the decoder is running is the cap, and the
+        // decoder keeps its token in that same step. Steps are driven the way
+        // the runtime drives them (schedule, then commit the chunk).
+        fn drive(s: &mut Scheduler, want: i64) -> (usize, Vec<i64>, usize) {
+            // (chunk of `want`, decode list, chunk of sequence 1 in that step)
+            for _ in 0..16 {
+                let step = s.schedule().unwrap().unwrap();
+                let mut found = 0usize;
+                let mut one = 0usize;
+                for (sid, _, c) in &step.prefill {
+                    if *c > 0 {
+                        s.commit_chunk(*sid, *c).unwrap();
+                    }
+                    if *sid == want && *c > 0 {
+                        found = *c;
+                    }
+                    if *sid == 1 && *c > 0 {
+                        one = *c;
+                    }
+                }
+                if found > 0 {
+                    return (found, step.decode.clone(), one);
+                }
+            }
+            (0, Vec::new(), 0)
+        }
+        let base = SchedulerConfig { max_num_seqs: 4, max_num_batched_tokens: 8192, decode_first: true, policy: SchedulingPolicy::Priority, ..cfg() };
+        let mut s = Scheduler::new(
+            SchedulerConfig { prefill_chunk_cap_busy: 512, block_size: 4, ..base.clone() },
+            BlockManager::new(8192, 4).unwrap(),
+            None,
+            32768,
+        );
+        request(&mut s, 1, 30000, 0);
+        // Alone: a whole raised piece, cap notwithstanding.
+        let (first, _, _) = drive(&mut s, 1);
+        assert_eq!(first, 8192, "alone, the prompt runs whole pieces");
+        // A second request arrives while the prompt is in progress. The piece
+        // already in flight runs whole (the decoder is not running yet when
+        // it was scheduled); once the second request has prefilled and is
+        // decoding, the next piece of the long prompt is the busy cap.
+        // Priority policy: the newcomer is ordered first, as a chat request
+        // ahead of a batch prompt is.
+        request(&mut s, 2, 4, -1);
+        let (chunk2, _, _) = drive(&mut s, 2);
+        assert_eq!(chunk2, 4);
+        let (chunk1, decode, _) = drive(&mut s, 1);
+        assert_eq!(chunk1, 512, "the running decoder caps the next piece of the long prompt");
+        assert!(decode.contains(&2), "the decoder that started beside the prompt keeps its token: {decode:?}");
     }
 
     #[test]

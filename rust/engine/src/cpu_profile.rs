@@ -73,9 +73,18 @@ pub(crate) mod ops {
     pub(crate) const PROJ: usize = 10;
     /// the whole layer stack of a pass (Inkling-2), to see the time the other stages do not cover
     pub(crate) const LAYERS: usize = 11;
-    const COUNT: usize = 12;
+    /// activation packing of the prompt experts stream (inside the experts span); the stream is x86_64-only
+    #[allow(dead_code)]
+    pub(crate) const EXP_PREP: usize = 12;
+    /// gate/up panels of the prompt experts stream (inside the experts span)
+    #[allow(dead_code)]
+    pub(crate) const EXP_GU: usize = 13;
+    /// down panels of the prompt experts stream (inside the experts span)
+    #[allow(dead_code)]
+    pub(crate) const EXP_DOWN: usize = 14;
+    const COUNT: usize = 15;
     const LABELS: [&str; COUNT] =
-        ["embed", "ple", "hc_mix", "delta", "attention", "inject", "router", "experts", "shared", "lm_head", "proj", "layers"];
+        ["embed", "ple", "hc_mix", "delta", "attention", "inject", "router", "experts", "shared", "lm_head", "proj", "layers", "exp_prep", "exp_gu", "exp_down"];
     static TOTALS: [AtomicU64; COUNT] = [const { AtomicU64::new(0) }; COUNT];
 
     pub(crate) fn enabled() -> bool {

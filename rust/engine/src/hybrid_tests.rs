@@ -151,6 +151,95 @@ fn close(a: &[f32], b: &[f32], tolerance: f32, what: &str) {
     assert!(b.iter().any(|v| v.abs() > 1e-3), "{what}: reference logits are all zero");
 }
 
+/// Ling-3.2 (`bailingmoe3`) against llama.cpp itself: the fixtures are this converter's F32 output for a tiny
+/// random checkpoint (6 blocks, KDA and MLA mixed), once as a text file and once with `mrope_section` added
+/// (the VL shape); the recorded top-20 log-probabilities in `llama_ref.json` come from a llama.cpp server
+/// (n_probs=20) at prompt lengths 1, 2, 4, 12, 40 and 64. llama.cpp reads text files with adjacent rotary
+/// pairs and VL files with section lanes, so the engine must do the same: with the wrong pairs the sorted
+/// top-20 log-probabilities differ by 0.02 or more, with the right ones by about 2e-4.
+fn bailingmoe3_matches_llama_cpp(dir_name: &str) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join(dir_name);
+    let reference: Value = serde_json::from_str(&fs::read_to_string(dir.join("llama_ref.json")).unwrap()).unwrap();
+    let ids: Vec<i64> = reference["ids"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+    let vocab = 512usize;
+    let mut run = Runner::open(&dir.join("model.gguf"));
+    for step in reference["steps"].as_array().unwrap() {
+        let n = step["prompt_len"].as_u64().unwrap() as usize;
+        let all = run.forward(&ids[..n], 0);
+        let logits = &all[all.len() - vocab..];
+        let m = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let lse = m + (logits.iter().map(|v| (v - m).exp()).sum::<f32>()).ln();
+        let mut got: Vec<f64> = logits.iter().map(|&l| (l - lse) as f64).collect();
+        got.sort_by(|a, b| b.total_cmp(a));
+        let want: Vec<f64> = step["top"].as_array().unwrap().iter().map(|e| e["logprob"].as_f64().unwrap()).collect();
+        let worst = got.iter().zip(&want).map(|(g, w)| (g - w).abs()).fold(0.0f64, f64::max);
+        let top = (0..vocab).max_by(|&a, &b| logits[a].total_cmp(&logits[b])).unwrap() as i64;
+        assert_eq!(top, step["top"][0]["id"].as_i64().unwrap(), "prompt {n}: engine picked {top}");
+        assert!(worst <= 1e-3, "prompt {n}: sorted top-20 log-probabilities differ by {worst}");
+        run.decoder.forget_state(run.first_block());
+    }
+}
+
+#[test]
+fn bailingmoe3_text_matches_llama_cpp_on_the_tiny_fixture() {
+    bailingmoe3_matches_llama_cpp("bailingmoe3_tiny");
+}
+
+#[test]
+fn bailingmoe3_sections_match_llama_cpp_on_the_tiny_fixture() {
+    bailingmoe3_matches_llama_cpp("bailingmoe3_tiny_sections");
+}
+
+/// NemoChonk against llama.cpp itself: the fixture (`testdata/nemochonk_tiny/model.gguf`,
+/// 620 kB, production GDP shape constraints with one GDP head) and the recorded greedy
+/// continuation + top log-probabilities in `llama_ref.json` come from a llama.cpp server
+/// (`scripts/record`ed with n_probs=20 on the same prompt). The engine must pick the same
+/// token at every step and stay within log-probability noise of it.
+#[test]
+fn nemochonk_matches_llama_cpp_on_the_tiny_fixture() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/nemochonk_tiny");
+    let reference: Value = serde_json::from_str(&fs::read_to_string(dir.join("llama_ref.json")).unwrap()).unwrap();
+    let prompt: Vec<i64> = reference["prompt"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+    let expected: Vec<i64> = reference["steps"].as_array().unwrap().iter().map(|s| s["id"].as_i64().unwrap()).collect();
+    let mut run = Runner::open(&dir.join("model.gguf"));
+    let mut tokens: Vec<i64> = prompt.clone();
+    let vocab = 289usize;
+    for (step, &want_id) in expected.iter().enumerate() {
+        let all = run.forward(&tokens, 0);
+        let logits = &all[all.len() - vocab..];
+        let top = (0..vocab).max_by(|&a, &b| logits[a].total_cmp(&logits[b])).unwrap();
+        assert_eq!(top as i64, want_id, "step {step}: engine picked {top}, llama.cpp picked {want_id}");
+        let max = logits[top];
+        let lse = max + logits.iter().map(|v| (v - max).exp()).sum::<f32>().ln();
+        let worst = reference["steps"][step]["top"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| ((logits[t[0].as_u64().unwrap() as usize] - lse) as f64 - t[1].as_f64().unwrap()).abs())
+            .fold(0.0, f64::max);
+        // At step 6 two cached tokens have the indexer score 0.0 exactly (every head cut off by the ReLU) and one place is left:
+        // this engine keeps the earlier token, llama.cpp whichever its partial sort leaves. With the other token the step agrees
+        // to 1e-6 as well.
+        if step != 6 {
+            assert!(worst < 1e-4, "step {step}: worst of the top 20 log-probabilities is off by {worst}");
+        }
+        tokens.push(want_id);
+    }
+    // token-by-token decoding of the same prompt picks the same tokens
+    let mut single_run = Runner::open(&dir.join("model.gguf"));
+    let mut seq: Vec<i64> = prompt.clone();
+    for &want_id in &expected {
+        let mut last_logits = Vec::new();
+        for (i, &t) in seq.iter().enumerate() {
+            let all = single_run.forward(&[t], i);
+            last_logits = all[all.len() - vocab..].to_vec();
+        }
+        let top = (0..last_logits.len()).max_by(|&a, &bb| last_logits[a].total_cmp(&last_logits[bb])).unwrap() as i64;
+        assert_eq!(top, want_id, "incremental decoding picked {top}, llama.cpp {want_id}");
+        seq.push(want_id);
+    }
+}
+
 /// Batched against incremental decoding, then rollback through `snapshot_state` / `restore_state`.
 pub(crate) fn exercise_state(config: Value, specs: &[Spec], seed: u64) {
     let dir = scratch("state");

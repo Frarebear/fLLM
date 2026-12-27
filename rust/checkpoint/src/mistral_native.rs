@@ -45,6 +45,9 @@ fn float(params: &Value, key: &str) -> Option<f64> {
 
 /// Hugging Face `config.json` equivalent of a Mistral `params.json`.
 pub(crate) fn config_from_params(params: &Value) -> Result<Value, String> {
+    if let Some(cfg) = nemochonk_config(params)? {
+        return Ok(cfg);
+    }
     let need = |key: &str| uint(params, key).ok_or_else(|| format!("params.json has no {key}"));
     let dim = need("dim")?;
     let layers = need("n_layers")?;
@@ -145,6 +148,45 @@ pub(crate) fn config_from_params(params: &Value) -> Result<Value, String> {
     Ok(Value::Object(cfg))
 }
 
+/// NemoChonk (Mistral 5 Nano) `params.json` -> NemoChonk plan config. Detected by the GDP block.
+fn nemochonk_config(params: &Value) -> Result<Option<Value>, String> {
+    let Some(gdp) = params.get("gdp").filter(|v| v.is_object()) else {
+        return Ok(None);
+    };
+    let need = |key: &str| uint(params, key).ok_or_else(|| format!("params.json has no {key}"));
+    let mut cfg = Map::new();
+    cfg.insert("model_type".into(), json!("nemochonk"));
+    cfg.insert("architectures".into(), json!(["NemoChonkForCausalLM"]));
+    cfg.insert("hidden_size".into(), json!(need("dim")?));
+    cfg.insert("num_hidden_layers".into(), json!(need("n_layers")?));
+    cfg.insert("num_attention_heads".into(), json!(need("n_heads")?));
+    cfg.insert("num_key_value_heads".into(), json!(uint(params, "n_kv_heads").unwrap_or(1)));
+    cfg.insert("head_dim".into(), json!(uint(params, "head_dim").unwrap_or(256)));
+    cfg.insert("intermediate_size".into(), json!(uint(params, "hidden_dim").ok_or("params.json has no hidden_dim")?));
+    cfg.insert("rms_norm_eps".into(), json!(float(params, "norm_eps").unwrap_or(1e-5)));
+    cfg.insert("vocab_size".into(), json!(need("vocab_size")?));
+    cfg.insert("max_position_embeddings".into(), json!(uint(params, "max_position_embeddings").unwrap_or(1 << 20)));
+    cfg.insert("rope_theta".into(), json!(float(params, "rope_theta").unwrap_or(10_000.0)));
+    cfg.insert("tie_word_embeddings".into(), json!(params.get("tied_embeddings").and_then(Value::as_bool).unwrap_or(false)));
+    cfg.insert("hybrid_layer_pattern".into(), json!(params.get("hybrid_layer_pattern").and_then(Value::as_str).ok_or("params.json has no hybrid_layer_pattern")?));
+    cfg.insert("gdp".into(), gdp.clone());
+    if let Some(moe) = params.get("moe").cloned() {
+        cfg.insert("moe".into(), moe);
+    }
+    if let Some(dsa) = params.get("dsa").cloned() {
+        cfg.insert("dsa".into(), dsa);
+    }
+    if let Some(q) = params.get("quantization").filter(|v| v.is_object()) {
+        match q.get("qformat_weight").and_then(Value::as_str) {
+            Some("fp8_e4m3") => {
+                cfg.insert("quantization_config".into(), json!({"quant_method": "fp8", "activation_scheme": "static", "fmt": "e4m3"}));
+            }
+            other => return Err(format!("params.json declares weight quantization {other:?}; only fp8_e4m3 is supported for the native layout")),
+        }
+    }
+    Ok(Some(Value::Object(cfg)))
+}
+
 fn is_vision(name: &str) -> bool {
     ["vision_encoder.", "vision_language_adapter.", "patch_merger.", "pre_mm_projector_norm.", "audio_", "whisper_encoder."].iter().any(|p| name.starts_with(p))
 }
@@ -155,8 +197,13 @@ pub(crate) fn rename(name: &str) -> Result<Option<String>, String> {
         "tok_embeddings.weight" => return Ok(Some("model.embed_tokens.weight".into())),
         "norm.weight" => return Ok(Some("model.norm.weight".into())),
         "output.weight" => return Ok(Some("lm_head.weight".into())),
+        "wide_residual_readout.read_logit" => return Ok(Some("wide_residual_readout.read_logit.weight".into())),
         "rope.freqs" => return Ok(None),
         _ => {}
+    }
+    if name.starts_with("mtp_layers.") || name.starts_with("mtp_") {
+        // The MTP draft head is not converted by this plan (see nemochonk::map).
+        return Ok(None);
     }
     if is_vision(name) {
         return Ok(None);
@@ -175,6 +222,9 @@ pub(crate) fn rename(name: &str) -> Result<Option<String>, String> {
         }
     };
     let prefix = format!("model.layers.{layer}");
+    if let Some(hc) = nemochonk_rename(prefix.clone(), layer, tail) {
+        return Ok(Some(hc));
+    }
     match tail {
         "attention_norm.weight" => return Ok(Some(format!("{prefix}.input_layernorm.weight"))),
         "ffn_norm.weight" => return Ok(Some(format!("{prefix}.post_attention_layernorm.weight"))),
@@ -208,10 +258,78 @@ pub(crate) fn rename(name: &str) -> Result<Option<String>, String> {
     mapped.map(Some).ok_or_else(unsupported)
 }
 
+/// NemoChonk native names that differ from the Mistral dense/Mixtral ones (GDP, wide-residual
+/// hyper-connections, shortcut MoE). Returns the HF-glue name `nemochonk::map` reads.
+fn nemochonk_rename(prefix: String, _layer: &str, tail: &str) -> Option<String> {
+    let some = |s: String| Some(s);
+    match tail {
+        // attention_connection / ffn_connection glue
+        "attention_connection.reader.read_logit" => return some(format!("{prefix}.hc_attn_read.weight")),
+        "attention_connection.writer.write_logit" => return some(format!("{prefix}.hc_attn_write.weight")),
+        "attention_connection.writer.discount.retention_logit" => return some(format!("{prefix}.hc_attn_mix.weight")),
+        "ffn_connection.reader.read_logit" => return some(format!("{prefix}.hc_ffn_read.weight")),
+        "ffn_connection.writer.write_logit" => return some(format!("{prefix}.hc_ffn_write.weight")),
+        "ffn_connection.writer.discount.retention_logit" => return some(format!("{prefix}.hc_ffn_mix.weight")),
+        "shortcut_moe_reader.read_logit" => return some(format!("{prefix}.hc_moe_read.weight")),
+        "shortcut_moe_pre_norm.weight" => return some(format!("{prefix}.ffn_pre_exp_norm.weight")),
+        // GDP mixer
+        "attention.wo_gate.weight" => return some(format!("{prefix}.self_attn.wg.weight")),
+        "attention.q_conv1d.weight" => return some(format!("{prefix}.self_attn.conv_q.weight")),
+        "attention.k_conv1d.weight" => return some(format!("{prefix}.self_attn.conv_k.weight")),
+        "attention.v_conv1d.weight" => return some(format!("{prefix}.self_attn.conv_v.weight")),
+        "attention.w_decay.weight" => return some(format!("{prefix}.self_attn.alpha.weight")),
+        "attention.w_decay.qscale_weight" => return some(format!("{prefix}.self_attn.alpha.weight_scale")),
+        "attention.w_beta.weight" => return some(format!("{prefix}.self_attn.beta.weight")),
+        "attention.decay.A_log" => return some(format!("{prefix}.self_attn.ssm_a.weight")),
+        "attention.decay.dt_bias" => return some(format!("{prefix}.self_attn.dt_bias.bias")),
+        "attention.o_norm.weight" => return some(format!("{prefix}.self_attn.norm.weight")),
+        // indexer (MQA blocks)
+        "attention.indexer.wq_b.weight" => return some(format!("{prefix}.self_attn.indexer.attn_q_b.weight")),
+        "attention.indexer.wq_b.qscale_weight" => return some(format!("{prefix}.self_attn.indexer.attn_q_b.weight_scale")),
+        "attention.indexer.wk.weight" => return some(format!("{prefix}.self_attn.indexer.attn_k.weight")),
+        "attention.indexer.weights_proj.weight" => return some(format!("{prefix}.self_attn.indexer.proj.weight")),
+        "attention.indexer.q_input_norm.weight" => return some(format!("{prefix}.self_attn.indexer.q_norm.weight")),
+        "attention.indexer.q_input_norm.bias" => return some(format!("{prefix}.self_attn.indexer.q_norm.bias")),
+        "attention.indexer.k_norm.weight" => return some(format!("{prefix}.self_attn.indexer.k_norm.weight")),
+        "attention.indexer.k_norm.bias" => return some(format!("{prefix}.self_attn.indexer.k_norm.bias")),
+        // shortcut latent MoE
+        "gate.weight" => return some(format!("{prefix}.mlp.gate.weight")),
+        "router_biases" => return some(format!("{prefix}.router_bias.bias")),
+        "routed_expert_down_proj.weight" => return some(format!("{prefix}.mlp.latent_down.weight")),
+        "routed_expert_up_proj.weight" => return some(format!("{prefix}.mlp.latent_up.weight")),
+        "routed_expert_norm.weight" => return some(format!("{prefix}.mlp.routed_norm.weight")),
+        "shared_experts.w1.weight" => return some(format!("{prefix}.mlp.shared_up.weight")),
+        "shared_experts.w1.qscale_weight" => return some(format!("{prefix}.mlp.shared_up.weight_scale")),
+        "shared_experts.w2.weight" => return some(format!("{prefix}.mlp.shared_down.weight")),
+        "shared_experts.w2.qscale_weight" => return some(format!("{prefix}.mlp.shared_down.weight_scale")),
+        // dense FFN sublayer
+        "ffn.ffn.w1.weight" => return some(format!("{prefix}.mlp.up_proj.weight")),
+        "ffn.ffn.w1.qscale_weight" => return some(format!("{prefix}.mlp.up_proj.weight_scale")),
+        "ffn.ffn.w2.weight" => return some(format!("{prefix}.mlp.down_proj.weight")),
+        "ffn.ffn.w2.qscale_weight" => return some(format!("{prefix}.mlp.down_proj.weight_scale")),
+        "ffn.ffn.w1.weight_scale" => return some(format!("{prefix}.mlp.up_proj.weight_scale")),
+        "ffn.ffn.w2.weight_scale" => return some(format!("{prefix}.mlp.down_proj.weight_scale")),
+        _ => {}
+    }
+    // packed MXFP4 experts: layers.N.experts.E.w1.weight (+ .weight_scale kept for the packed reader)
+    let parts: Vec<&str> = tail.split('.').collect();
+    if matches!(parts.as_slice(), ["experts", _e, "w1" | "w2", "weight"]) && parts[1].parse::<u64>().is_ok() {
+        return some(format!("{prefix}.block_sparse_moe.experts.{}.{}.weight", parts[1], parts[2]));
+    }
+    if matches!(parts.as_slice(), ["experts", _e, "w1" | "w2", "weight_scale"]) && parts[1].parse::<u64>().is_ok() {
+        return some(format!("{prefix}.block_sparse_moe.experts.{}.{}.weight_scale", parts[1], parts[2]));
+    }
+    None
+}
+
 /// `row_permutation` for native weights, whose Q/K rows are already in interleaved rotary order: architectures whose
 /// GGUF layout is interleaved take the rows as they are, split-half architectures need the inverse of the usual
 /// conversion.
 pub(crate) fn native_row_permutation(arch: &str, name: &str, heads: u64, kv_heads: u64, head_dim: u64) -> Result<Option<Vec<usize>>, String> {
+    if arch == "nemochonk" {
+        // NoPE model: native rows are already in GGUF order.
+        return Ok(None);
+    }
     if crate::convert::row_permutation(arch, name, heads, kv_heads, head_dim)?.is_some() {
         // the architecture expects interleaved rows: native weights already are
         return Ok(None);

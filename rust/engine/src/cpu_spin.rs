@@ -70,6 +70,12 @@ pub(crate) fn serial<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Runs a part of a job with the batch-invariant kernels when the thread that started the job had chosen them.
+fn like_the_caller<R>(invariant: bool, f: impl FnOnce() -> R) -> R {
+    let _guard = invariant.then(crate::cpu_kernels::BatchInvariant::enter);
+    f()
+}
+
 /// Whether [`serial`] is active on this thread.
 pub(crate) fn is_serial() -> bool {
     SERIAL.get()
@@ -171,6 +177,12 @@ impl SpinPool {
             return false;
         };
         let shared = &*self.shared;
+        // The kernels and helpers a job calls run on the thread that called them: every thread of the pool is busy with the job, and
+        // rayon's threads would only take the cores from them.
+        // They also follow the choice of the pass that started the job (`BatchInvariant` belongs to a thread).
+        let invariant = crate::cpu_kernels::batch_invariant();
+        let body = &|| like_the_caller(invariant, || serial(body));
+        let body: &(dyn Fn() + Sync) = body;
         // SAFETY: the closure outlives the job: `Close` waits for every worker inside it.
         let erased: &'static (dyn Fn() + Sync) = unsafe { std::mem::transmute(body) };
         unsafe { *shared.job.0.get() = Some(erased as Job) };
@@ -238,10 +250,15 @@ impl<T> Claimed<T> {
     }
 }
 
-/// `(0..count).into_par_iter().for_each(f)` on the spinning threads (rayon when they do not apply).
+/// `(0..count).into_par_iter().for_each(f)` on the spinning threads (rayon when they do not apply, one after the other under
+/// [`serial`] and inside a job).
 pub(crate) fn for_each(count: usize, f: impl Fn(usize) + Sync + Send) {
     use rayon::prelude::*;
-    if count > 1 {
+    if count <= 1 || is_serial() {
+        (0..count).for_each(f);
+        return;
+    }
+    {
         let next = AtomicUsize::new(0);
         let claimed = run(&|| loop {
             let index = next.fetch_add(1, Relaxed);
@@ -254,14 +271,18 @@ pub(crate) fn for_each(count: usize, f: impl Fn(usize) + Sync + Send) {
             return;
         }
     }
-    (0..count).into_par_iter().for_each(f);
+    let invariant = crate::cpu_kernels::batch_invariant();
+    (0..count).into_par_iter().for_each(|index| like_the_caller(invariant, || f(index)));
 }
 
 /// `(0..count).into_par_iter().map(f).collect()` on the spinning threads (rayon when they do not
 /// apply). Results keep the index order.
 pub(crate) fn collect<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
     use rayon::prelude::*;
-    if count > 1 {
+    if count <= 1 || is_serial() {
+        return (0..count).map(f).collect();
+    }
+    {
         let mut slots: Vec<Option<T>> = (0..count).map(|_| None).collect();
         let base = Claimed(slots.as_mut_ptr());
         let next = AtomicUsize::new(0);
@@ -280,7 +301,8 @@ pub(crate) fn collect<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync + Sen
                 .collect();
         }
     }
-    (0..count).into_par_iter().map(f).collect()
+    let invariant = crate::cpu_kernels::batch_invariant();
+    (0..count).into_par_iter().map(|index| like_the_caller(invariant, || f(index))).collect()
 }
 
 /// `data.par_chunks_mut(chunk).enumerate().for_each(f)` on the spinning threads (rayon when they
@@ -288,7 +310,11 @@ pub(crate) fn collect<T: Send>(count: usize, f: impl Fn(usize) -> T + Sync + Sen
 pub(crate) fn chunks_mut<T: Send>(data: &mut [T], chunk: usize, f: impl Fn(usize, &mut [T]) + Sync + Send) {
     use rayon::prelude::*;
     let (len, count) = (data.len(), data.len().div_ceil(chunk));
-    if count > 1 {
+    if count <= 1 || is_serial() {
+        data.chunks_mut(chunk).enumerate().for_each(|(index, part)| f(index, part));
+        return;
+    }
+    {
         let base = Claimed(data.as_mut_ptr());
         let next = AtomicUsize::new(0);
         let claimed = run(&|| loop {
@@ -306,9 +332,10 @@ pub(crate) fn chunks_mut<T: Send>(data: &mut [T], chunk: usize, f: impl Fn(usize
             return;
         }
     }
+    let invariant = crate::cpu_kernels::batch_invariant();
     data.par_chunks_mut(chunk)
         .enumerate()
-        .for_each(|(index, part)| f(index, part));
+        .for_each(|(index, part)| like_the_caller(invariant, || f(index, part)));
 }
 
 #[cfg(test)]
@@ -353,12 +380,12 @@ mod tests {
     }
     #[test]
     fn spin_workers_run_on_the_layout_cores() {
-        use std::collections::BTreeMap;
         // Linux only: the allowed cores are read back from /proc/self/task/*/status.
         #[cfg(not(target_os = "linux"))]
         return;
         #[cfg(target_os = "linux")]
         {
+            use std::collections::BTreeMap;
             // hold the placement lock: no other test changes the globals while this one reads them back
             let _guard = crate::cpu_placement::placement_lock();
             let threads = 3.min(std::thread::available_parallelism().map_or(1, |n| n.get()));

@@ -309,7 +309,7 @@ pub(crate) fn layer_requirements(arch: &str, i: u64, cfg: &Value) -> Option<Vec<
             }
         }
         "zamba2" => return crate::zamba2::requirements(cfg, i),
-        "kimi-linear" => return crate::kimi_linear::requirements(cfg, i),
+        "kimi-linear" | "bailingmoe3" => return crate::kimi_linear::requirements(cfg, i),
         "deepseek4" => return crate::deepseek4::requirements(cfg, i),
         "longcat-flash" => return crate::longcat::requirements(cfg, i),
         "inkling" => return crate::inkling::requirements(cfg, i),

@@ -137,7 +137,7 @@ int fllm_moe_route_launch(cudaStream_t s, const float *logits, int32_t *ids, flo
 int fllm_moe_combine_launch(cudaStream_t s, float *out, const float *y, const float *w, int tokens, int k, int hidden);
 // Device-side mixture-of-experts (moe.cu): general routing, expert-major sort, grouped tensor-core GEMM, combination with the shared expert
 int fllm_moe_route2_launch(cudaStream_t s, const float *logits, const float *bias, int32_t *ids, float *w, int rows, int experts, int k,
-                           int sigmoid, int normalize, float scale, float eps, int groups, int groups_used, int top2);
+                           int sigmoid, int normalize, float scale, float eps, int groups, int groups_used);
 int fllm_moe_align_launch(cudaStream_t s, const int32_t *ids, int32_t *sorted, int32_t *block_expert, int32_t *num_post, int pairs,
                           int expert_offset, int num_local, int block);
 int fllm_moe_align_masked_launch(cudaStream_t s, const int32_t *ids, const signed char *mask, int32_t *sorted,

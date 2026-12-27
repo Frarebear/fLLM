@@ -28,6 +28,13 @@ pub fn split_rotary_pairs(meta: &Map<String, Value>, arch: &str) -> bool {
     if let Some(explicit) = meta.get(&format!("{arch}.rope.neox")).or_else(|| meta.get("rope.neox")).and_then(Value::as_bool) {
         return explicit;
     }
+    if arch == "bailingmoe3" {
+        // llama.cpp reads text files with adjacent pairs (NORM) and VL files with section lanes
+        // (MROPE, split pairs); both writers store the checkpoint rows unchanged, so the
+        // dimension sections in the file decide (`use_mrope` in llama.cpp: first two entries > 0)
+        let sections = meta.get("bailingmoe3.rope.dimension_sections").and_then(Value::as_array);
+        return sections.is_some_and(|a| a.iter().take(2).all(|v| v.as_u64().is_some_and(|n| n > 0)));
+    }
     if written_by_llama_cpp(meta) {
         if ADJACENT_ONLY_IN_LLAMA_CPP.contains(&arch) {
             return false;
@@ -125,6 +132,20 @@ mod tests {
         assert!(split_rotary_pairs(&m, "smollm3") && split_rotary_pairs(&m, "llama"));
         assert_eq!(adapter_row_order(&m, "smollm3"), None);
         assert_eq!(adapter_row_order(&m, "llama"), None);
+    }
+
+    #[test]
+    fn bailingmoe3_pairs_follow_the_dimension_sections() {
+        // text files (no sections) read with adjacent pairs by both writers' readers
+        for m in [meta(json!({})), meta(json!({"general.file_type": 7})), meta(json!({"bailingmoe3.rope.dimension_sections": [8, 0, 0, 0]}))] {
+            assert!(!split_rotary_pairs(&m, "bailingmoe3"));
+        }
+        // VL files carry sections whose first two entries are positive
+        let vl = meta(json!({"bailingmoe3.rope.dimension_sections": [8, 12, 12, 0]}));
+        assert!(split_rotary_pairs(&vl, "bailingmoe3"));
+        // an explicit key still wins
+        let m = meta(json!({"bailingmoe3.rope.dimension_sections": [8, 12, 12, 0], "bailingmoe3.rope.neox": false}));
+        assert!(!split_rotary_pairs(&m, "bailingmoe3"));
     }
 
     #[test]

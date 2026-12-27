@@ -5,7 +5,6 @@
 //! Activations are packed to 8 bits; the f32 fallback in compute.rs is not, so results differ
 //! between machines with and without a kernel by the 8-bit activation error.
 use half::f16;
-use rayon::prelude::*;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 // Decode needs one activation row, not the duplicated prompt pair. Keeping a
@@ -562,10 +561,7 @@ impl Q8Input {
         let fast = isa() != "scalar";
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         let fast = neon();
-        self.packed
-            .par_chunks_mut(nb)
-            .enumerate()
-            .for_each(|(p, dst)| {
+        crate::cpu_spin::chunks_mut(&mut self.packed, nb, |p, dst| {
                 for (kb, rec) in dst.iter_mut().enumerate() {
                     for j in 0..2 {
                         let tok = (2 * p + j).min(batch - 1);
@@ -1739,6 +1735,12 @@ pub(crate) mod x86 {
                     macro_rules! octa {
                         ($r:literal) => {
                             if $r < R {
+                                // The same blocks of the next panel. Four rows at a time are four short streams, which the hardware
+                                // prefetcher has to find again for every panel (a sixth of the time of a large matrix on one thread).
+                                let next = w.as_ptr().wrapping_add((row0 + R + $r) * stride + kb * 34);
+                                for line in 0..5 {
+                                    _mm_prefetch::<_MM_HINT_T0>(next.wrapping_add(line * 64).cast());
+                                }
                                 let (p0, d0) = ipart!($r, kb, xvs[0], inits[0]);
                                 let (p1, d1) = ipart!($r, kb + 1, xvs[1], inits[1]);
                                 let (p2, d2) = ipart!($r, kb + 2, xvs[2], inits[2]);

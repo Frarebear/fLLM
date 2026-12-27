@@ -523,6 +523,14 @@ fllm_spec_speedup_estimate {:.6}",
         let _ = writeln!(&mut out, "# HELP fllm_kv_resident_hits_total KV-resident window hits (blocks already on the device)\n# TYPE fllm_kv_resident_hits_total counter\nfllm_kv_resident_hits_total {}\n# HELP fllm_kv_resident_misses_total KV-resident window misses (blocks copied from host RAM)\n# TYPE fllm_kv_resident_misses_total counter\nfllm_kv_resident_misses_total {}\n# HELP fllm_kv_resident_bytes_copied_total Bytes copied host to device for KV-resident misses\n# TYPE fllm_kv_resident_bytes_copied_total counter\nfllm_kv_resident_bytes_copied_total {}\n# HELP fllm_kv_resident_evictions_total KV-resident CLOCK evictions\n# TYPE fllm_kv_resident_evictions_total counter\nfllm_kv_resident_evictions_total {}", self.kv_resident_hits.load(Relaxed), self.kv_resident_misses.load(Relaxed), self.kv_resident_bytes.load(Relaxed), self.kv_resident_evictions.load(Relaxed));
         crate::expert_cache::render_metrics(&mut out);
         crate::gpu_expert_cache::render_metrics(&mut out);
+        crate::moe_share::render_metrics(&mut out);
+        #[cfg(feature = "cuda")]
+        {
+            let t = crate::backend::cuda::moe::ternary_grouped_launches();
+            let _ = writeln!(&mut out, "# HELP fllm_moe_grouped_ternary_launches_total Grouped MoE launches over ternary experts (TQ1_0/TQ2_0; the card plan reads this beside the time)
+# TYPE fllm_moe_grouped_ternary_launches_total counter
+fllm_moe_grouped_ternary_launches_total {t}");
+        }
         // The CPU placement of this process: the layout the workers run on, how many there are, and whether they
         // are pinned to cores. Values are escaped for the label syntax; the layout name is short and contains no
         // quotes after the escaping below. The worker count is the real thread count even when unpinned; the

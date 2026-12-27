@@ -148,7 +148,10 @@ pub(crate) fn plan(cfg: &Value) -> Result<Plan, String> {
     let normalized = config(cfg)?;
     let kda = kda_layers(cfg)?;
     let mut plan = Plan::from_config(&normalized)?;
-    let (family_arch, arch) = ("deepseek2", "kimi-linear");
+    let family_arch = "deepseek2";
+    // Ling files are written as `bailingmoe3` (the architecture llama.cpp reads them under);
+    // Kimi-Linear and GLM-5-Next stay `kimi-linear`.
+    let arch = if is_ling(cfg) { "bailingmoe3" } else { "kimi-linear" };
     plan.arch = arch.into();
     for (key, value) in &mut plan.meta {
         *key = key.replace(&format!("{family_arch}."), &format!("{arch}."));
@@ -191,6 +194,103 @@ pub(crate) fn plan(cfg: &Value) -> Result<Plan, String> {
         plan.meta.push((format!("{arch}.kda.gate_lower_bound"), Meta::F32(lb as f32)));
     }
     plan.kinds = kda.iter().map(|&k| if k { b'K' } else { b'A' }).collect();
+    // Ling-3.2 (and Ling-3.0): per-layer clamped SwiGLU bounds travel as metadata; the engine reads them back.
+    // `swiglu_clamp` entries of 0 mean unclamped and the engine drops them.
+    let clamp_list = |key: &str, meta_key: &str, plan: &mut Plan| {
+        if let Some(values) = cfg.get(key).and_then(Value::as_array) {
+            let floats: Vec<f32> = values.iter().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect();
+            if floats.iter().any(|&v| v > 0.0) {
+                plan.meta.push((format!("{arch}.{meta_key}"), Meta::F32s(floats)));
+            }
+        }
+    };
+    if is_ling(cfg) {
+        // The bailingmoe3 readers (llama.cpp, and this engine through its head_count_kv branch)
+        // derive the KDA layers from the per-layer KV head counts; the kimi-linear flag arrays
+        // and the scalar head count would only mislead them.
+        plan.meta.retain(|(k, _)| {
+            k != &format!("{arch}.kda.layer_flags")
+                && k != &format!("{arch}.rope.layer_flags")
+                && k != &format!("{arch}.attention.mla_no_rope")
+        });
+        let kv_counts: Vec<u32> = kda.iter().map(|&is_kda| if is_kda { 0 } else { 1 }).collect();
+        let mut replaced = false;
+        for (key, value) in &mut plan.meta {
+            if key == &format!("{arch}.attention.head_count_kv") {
+                *value = Meta::U32s(kv_counts.clone());
+                replaced = true;
+            }
+        }
+        if !replaced {
+            plan.meta.push((format!("{arch}.attention.head_count_kv"), Meta::U32s(kv_counts)));
+        }
+        // llama.cpp writes key_length = kv_lora_rank + qk_rope_head_dim and value_length = head_dim
+        let kv_lora = num(cfg, "kv_lora_rank").unwrap_or(0);
+        let qk_rope = num(cfg, "qk_rope_head_dim").unwrap_or(0);
+        let head_dim_cfg = num(cfg, "head_dim").unwrap_or(head_dim);
+        for (key, value) in &mut plan.meta {
+            if key == &format!("{arch}.attention.key_length") && kv_lora + qk_rope > 0 {
+                *value = Meta::U32((kv_lora + qk_rope) as u32);
+            }
+            if key == &format!("{arch}.attention.value_length") {
+                *value = Meta::U32(head_dim_cfg as u32);
+            }
+        }
+        if let Some(vocab) = num(cfg, "vocab_size") {
+            if !plan.meta.iter().any(|(k, _)| k == &format!("{arch}.vocab_size")) {
+                plan.meta.push((format!("{arch}.vocab_size"), Meta::U32(vocab as u32)));
+            }
+        }
+        plan.meta.push((format!("{arch}.kda.safe_gate"), Meta::Bool(cfg.get("kda_safe_gate").and_then(Value::as_bool).unwrap_or(true))));
+        // llama.cpp derives the KDA width from attention.head_count; the kimi-linear key is not written
+        plan.meta.retain(|(k, _)| k != &format!("{arch}.kda.head_count"));
+        // Rotary pairs (llama.cpp `llama_model_rope_type` for bailingmoe3): text checkpoints keep
+        // the adjacent pairs of `rope_interleave` configs; VL checkpoints carry `mrope_section`
+        // and read with split pairs. Both writers store the checkpoint rows unchanged, so the
+        // sections in the file decide the pairs on read. Split pairs without sections cannot be
+        // expressed (llama.cpp would read the file with adjacent pairs), so refuse those.
+        let sections = cfg.get("mrope_section").and_then(Value::as_array);
+        let vl_sections = sections.is_some_and(|a| a.iter().take(2).all(|v| v.as_u64().is_some_and(|n| n > 0)));
+        if cfg.get("rope_interleave").and_then(Value::as_bool) == Some(false) && !vl_sections {
+            return Err("BailingMoeV3 with rope_interleave=false and no mrope_section uses split rotary pairs, which a bailingmoe3 GGUF cannot express (llama.cpp reads text files with adjacent pairs)".into());
+        }
+        if let Some(sections) = sections {
+            if vl_sections {
+                let mut padded: Vec<u32> = sections.iter().take(3).map(|v| v.as_u64().unwrap_or(0) as u32).collect();
+                if padded.len() < 3 {
+                    return Err("mrope_section needs time, height and width entries".into());
+                }
+                let rope_dim = num(cfg, "qk_rope_head_dim").unwrap_or(0);
+                if rope_dim > 0 && padded.iter().sum::<u32>() * 2 != rope_dim as u32 {
+                    return Err("mrope_section counts rope pairs and must sum to qk_rope_head_dim / 2".into());
+                }
+                padded.push(0);
+                plan.meta.push((format!("{arch}.rope.dimension_sections"), Meta::U32s(padded)));
+            }
+        }
+        // llama.cpp's kimi-linear loader requires expert_shared_count unconditionally;
+        // Ling checkpoints carry one shared expert (named by width, not by count).
+        if !plan.meta.iter().any(|(k, _)| k == &format!("{arch}.expert_shared_count")) {
+            let per = num(cfg, "moe_intermediate_size").unwrap_or(0);
+            let shared_ff = num(cfg, "moe_shared_expert_intermediate_size").unwrap_or(per);
+            let count = num(cfg, "n_shared_experts").or_else(|| num(cfg, "num_shared_experts")).unwrap_or(1);
+            plan.meta.push(u("expert_shared_count", count));
+            if shared_ff > 0 && !plan.meta.iter().any(|(k, _)| k == &format!("{arch}.expert_shared_feed_forward_length")) {
+                plan.meta.push(u("expert_shared_feed_forward_length", shared_ff));
+            }
+        }
+        clamp_list("expert_swiglu_limit_list", "swiglu_clamp_exp", &mut plan);
+        clamp_list("share_expert_swiglu_limit_list", "swiglu_clamp_shexp", &mut plan);
+        // the MTP block is not converted (the GGUF loader skips `blk.N.nextn.*`); say so in the plan so the
+        // converter drops `model.mtp_layers.*` instead of failing on it
+        if let Some(n) = num(cfg, "num_nextn_predict_layers").filter(|&n| n > 0) {
+            for (key, value) in &mut plan.meta {
+                if key == &format!("{arch}.nextn_predict_layers") {
+                    *value = Meta::U32(n as u32);
+                }
+            }
+        }
+    }
     if is_glm5next(cfg) {
         glm5next_meta(cfg, &mut plan, arch);
     }
@@ -222,9 +322,13 @@ pub(crate) fn map_global(n: &str) -> Option<Mapped> {
 
 /// Ling-3.0 Hub names to the transformers 5 names (the renames of its conversion mapping); `None` when `n` is not in the Hub layout.
 pub(crate) fn normalize(n: &str) -> Option<String> {
-    if !(n.contains(".attention.") || n.starts_with("model.word_embeddings.") || n.ends_with(".mlp.gate.expert_bias")) {
+    if !(n.contains(".attention.") || n.starts_with("model.word_embeddings.") || n.starts_with("language_model.") || n.ends_with(".mlp.gate.expert_bias")) {
         return None;
     }
+    // Ling-3.2 VL checkpoints nest the text model under `language_model.` (the reference renames it to `model.`)
+    let n = n.strip_prefix("language_model.").unwrap_or(n);
+    let n = n.strip_prefix("model.").unwrap_or(n);
+    let n = format!("model.{n}");
     Some(
         n.replacen("model.word_embeddings.", "model.embed_tokens.", 1)
             .replace(".attention.dense.", ".self_attn.o_proj.")
@@ -262,7 +366,7 @@ fn glm5next_meta(cfg: &Value, plan: &mut Plan, arch: &str) {
 
 /// Tensor names of Kimi-Linear that the generic plan does not know. `layer` is the layer index, `suf` the name below
 /// `model.layers.<layer>.`.
-pub(crate) fn map(layer: &str, suf: &str, linear: bool) -> Option<Mapped> {
+pub(crate) fn map(layer: &str, suf: &str, linear: bool, bailing: bool) -> Option<Mapped> {
     let plain = |name: &str| Some(Mapped::Tensor { name: format!("blk.{layer}.{name}"), add: 0.0 });
     // Kimi K3: attention-residual scoring tensors
     let res = match suf {
@@ -291,8 +395,8 @@ pub(crate) fn map(layer: &str, suf: &str, linear: bool) -> Option<Mapped> {
         let rest = rest.strip_prefix("forget_gate.").unwrap_or(rest);
         let name = match rest {
             "conv1d.weight" if linear => return Some(Mapped::Fused { layer: layer.parse().unwrap_or(0), part: "conv1d_qkv".into() }),
-            "f_proj.weight" => "ssm_f.weight",
-            "g_proj.weight" if linear => "ssm_g.weight",
+            "f_proj.weight" => if bailing { "ssm_f_a.weight" } else { "ssm_f.weight" },
+            "g_proj.weight" if linear => if bailing { "ssm_g_a.weight" } else { "ssm_g.weight" },
             "q_conv1d.weight" => "ssm_conv1d_q.weight",
             "k_conv1d.weight" => "ssm_conv1d_k.weight",
             "v_conv1d.weight" => "ssm_conv1d_v.weight",
@@ -302,14 +406,23 @@ pub(crate) fn map(layer: &str, suf: &str, linear: bool) -> Option<Mapped> {
             "g_a_proj.weight" => "ssm_g_a.weight",
             "g_b_proj.weight" => "ssm_g_b.weight",
             "dt_bias" => "ssm_dt.bias",
-            "o_norm.weight" => "ssm_o_norm.weight",
+            "o_norm.weight" => if bailing { "ssm_norm.weight" } else { "ssm_o_norm.weight" },
             "A_log" => return Some(Mapped::Fused { layer: layer.parse().unwrap_or(0), part: "A_log".into() }),
             _ => return None,
         };
         return plain(name);
     }
     // Hub names of the experts: w1 = gate, w3 = up, w2 = down
-    let moe = suf.strip_prefix("block_sparse_moe.")?;
+    // Ling-3.2 VL: the router bias rides on the gate module; the experts keep the `mlp.` prefix
+    if suf.starts_with("mlp.gate.") {
+        return match suf {
+            "mlp.gate.expert_bias" | "mlp.gate.e_score_correction_bias" => plain("exp_probs_b.bias"),
+            _ => None,
+        };
+    }
+    // the `mlp.` expert naming of Ling-3.2 VL applies to its MoE layers; on a linear-attention
+    // layer `mlp.gate_proj.weight` is the dense feed-forward and maps through the generic plan
+    let moe = suf.strip_prefix("block_sparse_moe.").or_else(|| if linear { None } else { suf.strip_prefix("mlp.") })?;
     match moe {
         // the Hub files name the dense feed-forward of the leading layers like the experts' parent
         "gate_proj.weight" => return plain("ffn_gate.weight"),
@@ -348,11 +461,12 @@ pub(crate) fn requirements(cfg: &Value, i: u64) -> Option<Vec<String>> {
     if kda {
         need.extend([
             "attn_q.weight", "attn_k.weight", "attn_v.weight", "ssm_conv1d_q.weight", "ssm_conv1d_k.weight", "ssm_conv1d_v.weight",
-            "ssm_beta.weight", "ssm_dt.bias", "ssm_a", "ssm_o_norm.weight",
+            "ssm_beta.weight", "ssm_dt.bias", "ssm_a",
         ]);
         if is_ling(cfg) {
-            need.extend(["ssm_f.weight", "ssm_g.weight"]);
+            need.extend(["ssm_norm.weight", "ssm_f_a.weight", "ssm_g_a.weight"]);
         } else {
+            need.push("ssm_o_norm.weight");
             need.extend(["ssm_f_a.weight", "ssm_f_b.weight"]);
             need.extend(if full_rank_gate(cfg) { vec!["ssm_g.weight"] } else { vec!["ssm_g_a.weight", "ssm_g_b.weight"] });
         }
@@ -360,7 +474,13 @@ pub(crate) fn requirements(cfg: &Value, i: u64) -> Option<Vec<String>> {
         if is_ling(cfg) || cfg.get("mla_use_output_gate").and_then(Value::as_bool).unwrap_or(false) {
             need.push("attn_gate.weight");
         }
-        need.extend(["attn_kv_a_mqa.weight", "attn_kv_a_norm.weight", "attn_kv_b.weight"]);
+        need.extend(["attn_kv_a_mqa.weight", "attn_kv_a_norm.weight"]);
+        if is_ling(cfg) {
+            // written split per head (attn_k_b / attn_v_b), as llama.cpp writes them
+            need.extend(["attn_k_b.weight", "attn_v_b.weight"]);
+        } else {
+            need.push("attn_kv_b.weight");
+        }
         need.push(if num(cfg, "q_lora_rank").is_some_and(|r| r > 0) { "attn_q_a.weight" } else { "attn_q.weight" });
     }
     if i < dense_prefix(cfg).ok()? {
@@ -421,19 +541,23 @@ mod tests {
             Some(Mapped::Fused { layer, part }) => format!("fused:{layer}:{part}"),
             other => panic!("unexpected {other:?}"),
         };
-        assert_eq!(name(map("0", "self_attn.q_conv1d.weight", true)), "blk.0.ssm_conv1d_q.weight");
-        assert_eq!(name(map("2", "self_attn.A_log", true)), "fused:2:A_log");
-        assert_eq!(name(map("2", "self_attn.forget_gate.f_a_proj.weight", true)), "blk.2.ssm_f_a.weight");
-        assert_eq!(name(map("1", "block_sparse_moe.experts.3.w3.weight", true)), "blk.1.ffn_up_exps.weight#3");
-        assert_eq!(name(map("1", "block_sparse_moe.gate.e_score_correction_bias", true)), "blk.1.exp_probs_b.bias");
-        assert_eq!(name(map("0", "block_sparse_moe.down_proj.weight", true)), "blk.0.ffn_down.weight");
-        assert!(map("1", "self_attn.q_proj.weight", true).is_none());
+        assert_eq!(name(map("0", "self_attn.q_conv1d.weight", true, false)), "blk.0.ssm_conv1d_q.weight");
+        assert_eq!(name(map("2", "self_attn.A_log", true, false)), "fused:2:A_log");
+        assert_eq!(name(map("2", "self_attn.forget_gate.f_a_proj.weight", true, false)), "blk.2.ssm_f_a.weight");
+        assert_eq!(name(map("1", "block_sparse_moe.experts.3.w3.weight", true, false)), "blk.1.ffn_up_exps.weight#3");
+        assert_eq!(name(map("1", "block_sparse_moe.gate.e_score_correction_bias", true, false)), "blk.1.exp_probs_b.bias");
+        assert_eq!(name(map("0", "block_sparse_moe.down_proj.weight", true, false)), "blk.0.ffn_down.weight");
+        assert!(map("1", "self_attn.q_proj.weight", true, false).is_none());
         // Ling-3.0: the same tensor name is the output gate of a latent attention layer and of a linear-attention layer
-        assert_eq!(name(map("3", "self_attn.g_proj.weight", false)), "blk.3.attn_gate.weight");
-        assert_eq!(name(map("2", "self_attn.g_proj.weight", true)), "blk.2.ssm_g.weight");
-        assert_eq!(name(map("2", "self_attn.forget_gate.f_proj.weight", true)), "blk.2.ssm_f.weight");
-        assert_eq!(name(map("2", "self_attn.conv1d.weight", true)), "fused:2:conv1d_qkv");
-        assert!(map("1", "mlp.gate_proj.weight", true).is_none());
+        assert_eq!(name(map("3", "self_attn.g_proj.weight", false, false)), "blk.3.attn_gate.weight");
+        assert_eq!(name(map("2", "self_attn.g_proj.weight", true, false)), "blk.2.ssm_g.weight");
+        assert_eq!(name(map("2", "self_attn.forget_gate.f_proj.weight", true, false)), "blk.2.ssm_f.weight");
+        // Ling files: the single projections carry the _a names llama.cpp reads, and the norm is ssm_norm
+        assert_eq!(name(map("2", "self_attn.forget_gate.f_proj.weight", true, true)), "blk.2.ssm_f_a.weight");
+        assert_eq!(name(map("2", "self_attn.g_proj.weight", true, true)), "blk.2.ssm_g_a.weight");
+        assert_eq!(name(map("2", "self_attn.o_norm.weight", true, true)), "blk.2.ssm_norm.weight");
+        assert_eq!(name(map("2", "self_attn.conv1d.weight", true, false)), "fused:2:conv1d_qkv");
+        assert!(map("1", "mlp.gate_proj.weight", true, false).is_none());
     }
 
     #[test]
@@ -468,8 +592,8 @@ mod tests {
             Some(Mapped::Tensor { name, .. }) => name,
             other => panic!("unexpected {other:?}"),
         };
-        assert_eq!(name(map("2", "self_attention_res_proj.weight", true)), "blk.2.attn_res_proj.weight");
-        assert_eq!(name(map("2", "mlp_res_norm.weight", true)), "blk.2.ffn_res_norm.weight");
+        assert_eq!(name(map("2", "self_attention_res_proj.weight", true, false)), "blk.2.attn_res_proj.weight");
+        assert_eq!(name(map("2", "mlp_res_norm.weight", true, false)), "blk.2.ffn_res_norm.weight");
         assert_eq!(name(map_global("model.output_attn_res_proj.weight")), "output_res_proj.weight");
         assert!(map_global("model.norm.weight").is_none());
         let kda = requirements(&c, 1).unwrap();
@@ -512,13 +636,16 @@ mod tests {
         });
         assert!(is_ling(&cfg));
         let p = plan(&cfg).unwrap();
-        assert_eq!(p.arch, "kimi-linear");
+        assert_eq!(p.arch, "bailingmoe3");
         assert_eq!(p.kinds, b"KKKKKKKAKKKKKKKA");
-        let get = |k: &str| p.meta.iter().find(|(n, _)| n == &format!("kimi-linear.{k}")).map(|(_, v)| v.clone());
-        assert!(matches!(get("kda.head_count"), Some(Meta::U32(8))));
+        let get = |k: &str| p.meta.iter().find(|(n, _)| n == &format!("bailingmoe3.{k}")).map(|(_, v)| v.clone());
+        assert!(get("kda.head_count").is_none());
         assert!(matches!(get("kda.head_dim"), Some(Meta::U32(16))));
         assert!(matches!(get("ssm.conv_kernel"), Some(Meta::U32(4))));
-        assert!(matches!(get("attention.mla_no_rope"), Some(Meta::Bool(false))));
+        // the KDA layers come from the per-layer KV head counts; the kimi-linear flag arrays are not written
+        assert!(matches!(get("attention.head_count_kv"), Some(Meta::U32s(v)) if v.len() == 16 && v[7] == 1 && v[0] == 0));
+        assert!(get("kda.layer_flags").is_none() && get("attention.mla_no_rope").is_none());
+        assert!(matches!(get("kda.safe_gate"), Some(Meta::Bool(true))));
         assert_eq!(p.map("linear_proj.weight").unwrap(), Mapped::Skip);
     }
 }

@@ -66,7 +66,7 @@ int fllm_cuda_moe_linear_glu_scaled(FllmStream *st, const void *const *wtab_gate
                                     const int32_t *ids, const float *x, float *y, int rows, int cols, int slots, int xdiv, int glu_mode,
                                     float alpha, float limit, int act_dt);
 int fllm_cuda_moe_route2(FllmStream *st, const float *logits, const float *bias, int32_t *ids, float *w, int rows, int experts, int k,
-                         int sigmoid, int normalize, float scale, float eps, int groups, int groups_used, int top2);
+                         int sigmoid, int normalize, float scale, float eps, int groups, int groups_used);
 int fllm_cuda_device_sync(int dev);
 int fllm_cuda_moe_align(FllmStream *st, const int32_t *ids, int32_t *sorted, int32_t *block_expert, int32_t *num_post, int pairs,
                         int expert_offset, int num_local, int block);

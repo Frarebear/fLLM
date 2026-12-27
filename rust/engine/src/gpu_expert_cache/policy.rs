@@ -43,6 +43,11 @@ pub struct PolicyConfig {
     /// rate (a 12 MiB expert at 8.8 GB/s single-thread read, the FLOOR.md rate for one thread).
     /// `0` disables the price gate.
     pub miss_cost_per_byte_s: f64,
+    /// Per-row part of the host miss price: seconds per routed row and byte of the
+    /// missing expert, on top of `miss_cost_per_byte_s` read once. Decode reports
+    /// its rows with every miss (one row usual); the prompt share prices wider
+    /// experts with the sum. `0` until decode samples separate the terms.
+    pub miss_cost_per_row_byte_s: f64,
     /// Most of the token time promotions may take, as a share (0 to 1). The budget is kept over a
     /// sliding window of rounds ([`Policy::plan_round`]): a burst (a new topic) may spend it at
     /// once, a steady stream of misses may not. `1` (or more) disables the bound; the default
@@ -83,6 +88,7 @@ impl Default for PolicyConfig {
             min_resident_rounds: 4,
             promote_cost_per_byte_s: 7.66e-3 / (12u64 << 20) as f64,
             miss_cost_per_byte_s: 1.0 / 8.8e9,
+            miss_cost_per_row_byte_s: 0.0,
             max_promote_share: 0.25,
             share_window: 32,
             safety: 2.0,
@@ -139,6 +145,8 @@ pub struct Stats {
     pub promote_cost_per_byte_s: f64,
     /// Measured host miss price in seconds per byte (0 until the decoder measured one).
     pub miss_cost_per_byte_s: f64,
+    /// Per-row part of the host miss price (seconds per routed row and byte).
+    pub miss_cost_per_row_byte_s: f64,
     /// Share of the token time the promotions named so far took (windowed, 0 without reports).
     pub promote_share: f64,
 }
@@ -249,6 +257,9 @@ pub struct Policy {
     /// Measured prices (seconds per byte), seeded from the config and measured by the decoder.
     promote_cost_per_byte_s: f64,
     miss_cost_per_byte_s: f64,
+    /// Per-row part of the host miss price (seconds per routed row and byte); updated
+    /// by [`Policy::note_miss`] when a miss carried more than one row per expert.
+    miss_cost_per_row_byte_s: f64,
     /// Ring of the last `share_window` rounds: (promote cost seconds named, wall seconds).
     share_ring: std::collections::VecDeque<(f64, f64)>,
     /// Sums over the ring (kept so the share is O(1) per round).
@@ -414,6 +425,7 @@ impl Policy {
             ops: 0,
             promote_cost_per_byte_s: cfg.promote_cost_per_byte_s,
             miss_cost_per_byte_s: cfg.miss_cost_per_byte_s,
+            miss_cost_per_row_byte_s: cfg.miss_cost_per_row_byte_s,
             share_ring: std::collections::VecDeque::new(),
             share_cost_s: 0.0,
             share_wall_s: 0.0,
@@ -450,6 +462,7 @@ impl Policy {
         s.slots_filled = self.filled();
         s.promote_cost_per_byte_s = self.promote_cost_per_byte_s;
         s.miss_cost_per_byte_s = self.miss_cost_per_byte_s;
+        s.miss_cost_per_row_byte_s = self.miss_cost_per_row_byte_s;
         s.promote_share = self.promote_share();
         s.failures_by_reason = self.failure_reasons.iter().map(|(k, &v)| (k.clone(), v)).collect();
         s
@@ -625,22 +638,51 @@ impl Policy {
     }
 
     /// Report the measured host cost of the missing experts of one pass: `secs` for the
-    /// `bytes` of missing experts it ran (the decoder times `moe_slots_host`).
-    pub fn note_miss(&mut self, bytes: u64, secs: f64) {
+    /// `bytes` of missing experts it ran over `rows` routed tokens in total (the
+    /// decoder times its host passes). The read term takes the residual after the
+    /// row term; with more than one row per expert (prompt passes) the row term
+    /// takes the residual after the read term, so decode (one row) prices the
+    /// read and prompt passes separate the two. The promotion gate keeps reading
+    /// the read term exactly as before.
+    pub fn note_miss(&mut self, bytes: u64, rows: usize, secs: f64) {
         if bytes == 0 || !secs.is_finite() || secs <= 0.0 || self.cfg.miss_cost_per_byte_s <= 0.0 {
             return;
         }
-        let sample = secs / bytes as f64;
+        let b = bytes as f64;
+        let rb = rows as f64 * b;
+        let read_other = self.miss_cost_per_row_byte_s * rb;
+        let read_sample = ((secs - read_other) / b).max(0.0);
         if self.miss_cost_per_byte_s > 0.0 {
-            self.miss_cost_per_byte_s = 0.8 * self.miss_cost_per_byte_s + 0.2 * sample;
+            self.miss_cost_per_byte_s = 0.8 * self.miss_cost_per_byte_s + 0.2 * read_sample;
         } else {
-            self.miss_cost_per_byte_s = sample;
+            self.miss_cost_per_byte_s = read_sample;
+        }
+        if rows > bytes as usize || rows > 1 {
+            let row_other = self.miss_cost_per_byte_s * b;
+            let row_sample = ((secs - row_other) / rb).max(0.0);
+            if self.miss_cost_per_row_byte_s > 0.0 {
+                self.miss_cost_per_row_byte_s = 0.8 * self.miss_cost_per_row_byte_s + 0.2 * row_sample;
+            } else {
+                self.miss_cost_per_row_byte_s = row_sample;
+            }
+        }
+        if !self.miss_cost_per_byte_s.is_finite() {
+            self.miss_cost_per_byte_s = 0.0;
+        }
+        if !self.miss_cost_per_row_byte_s.is_finite() {
+            self.miss_cost_per_row_byte_s = 0.0;
         }
     }
 
     /// The configured prices (for the start log and `/metrics`).
     pub fn prices(&self) -> (f64, f64) {
         (self.promote_cost_per_byte_s, self.miss_cost_per_byte_s)
+    }
+
+    /// The two-term host miss price (read per byte, per routed row and byte) the
+    /// prompt share prices its experts with, next to the bus staging price.
+    pub fn cpu_price(&self) -> (f64, f64, f64) {
+        (self.miss_cost_per_byte_s, self.miss_cost_per_row_byte_s, self.promote_cost_per_byte_s)
     }
 
     /// Promotions the price gate deferred in the last round.

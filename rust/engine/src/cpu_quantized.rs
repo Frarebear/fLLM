@@ -12,7 +12,6 @@
 //! f32 row decode in `compute.rs`, which keeps full-precision activations, so the two paths do
 //! not agree bit for bit; see docs/cpu-kernels.md.
 use half::f16;
-use rayon::prelude::*;
 
 #[repr(C, align(32))]
 #[derive(Clone, Default)]
@@ -188,10 +187,7 @@ pub(crate) fn prepare_into(x: &[f32], cols: usize, kind: u32, packed: &mut Vec<X
             pack_row(dst, row);
         }
     } else {
-        packed
-            .par_chunks_mut(cols / 32)
-            .zip(x.par_chunks(cols))
-            .for_each(|(dst, row)| pack_row(dst, row));
+        crate::cpu_spin::chunks_mut(packed, cols / 32, |t, dst| pack_row(dst, &x[t * cols..(t + 1) * cols]));
     }
 }
 /// Activation records a weight format consumes. One packing serves every member of a group
@@ -1191,13 +1187,11 @@ fn linear_experts_prompt_x86(
         )
     };
     // gate and up of every expert: activations packed once per expert
-    let gate_acts = experts
-        .par_iter()
-        .map(|e| {
-            let packed = prepare(e.input, cols, e.experts.kinds[0]);
-            ActSet::new(&e.experts.kinds[..1], &packed, cols / 32)
-        })
-        .collect::<Vec<_>>();
+    let gate_acts = crate::cpu_spin::collect(experts.len(), |i| {
+        let e = &experts[i];
+        let packed = prepare(e.input, cols, e.experts.kinds[0]);
+        ActSet::new(&e.experts.kinds[..1], &packed, cols / 32)
+    });
     let mut hidden = Vec::with_capacity(2 * experts.len());
     let mut rows = Vec::with_capacity(2 * experts.len());
     let mut members = Vec::with_capacity(2 * experts.len());
@@ -1232,21 +1226,17 @@ fn linear_experts_prompt_x86(
         },
     );
     // activation per expert: gate = act(gate) * up
-    let mut pairs = hidden.chunks_mut(2).collect::<Vec<_>>();
-    pairs.par_iter_mut().for_each(|pair| {
+    crate::cpu_spin::chunks_mut(&mut hidden, 2, |_, pair| {
         let (gate, up) = pair.split_at_mut(1);
         activate(&mut gate[0], &up[0]);
     });
     let activated = hidden.into_iter().step_by(2).collect::<Vec<_>>();
     // down projections
-    let down_acts = experts
-        .par_iter()
-        .zip(activated.par_iter())
-        .map(|(e, act)| {
-            let packed = prepare(act, ff, e.experts.kinds[2]);
-            ActSet::new(&e.experts.kinds[2..], &packed, ff / 32)
-        })
-        .collect::<Vec<_>>();
+    let down_acts = crate::cpu_spin::collect(experts.len(), |i| {
+        let kinds = &experts[i].experts.kinds;
+        let packed = prepare(&activated[i], ff, kinds[2]);
+        ActSet::new(&kinds[2..], &packed, ff / 32)
+    });
     let mut output = experts
         .iter()
         .enumerate()
@@ -1310,10 +1300,9 @@ fn experts_prompt_stream(
         .map(|e| e.input.len() / cols)
         .collect::<Vec<_>>();
     // Gate and up of an expert share one Q8_K packing.
-    let gate_records = experts
-        .par_iter()
-        .map(|e| prepare(e.input, cols, e.experts.kinds[0]))
-        .collect::<Vec<_>>();
+    let _prep_span = crate::cpu_profile::ops::span(crate::cpu_profile::ops::EXP_PREP);
+    let gate_records = crate::cpu_spin::collect(experts.len(), |i| prepare(experts[i].input, cols, experts[i].experts.kinds[0]));
+    drop(_prep_span);
     let mut hidden = Vec::with_capacity(2 * experts.len());
     let mut rows = Vec::with_capacity(2 * experts.len());
     let mut member_batches = Vec::with_capacity(2 * experts.len());
@@ -1324,6 +1313,7 @@ fn experts_prompt_stream(
             member_batches.push(batch);
         }
     }
+    let _gu_span = crate::cpu_profile::ops::span(crate::cpu_profile::ops::EXP_GU);
     crate::cpu_schedule::row_panels_ragged(
         &mut hidden,
         &rows,
@@ -1358,17 +1348,15 @@ fn experts_prompt_stream(
             add_bias(out, p.bias, first, batches[i]);
         },
     );
-    let mut pairs = hidden.chunks_mut(2).collect::<Vec<_>>();
-    pairs.par_iter_mut().for_each(|pair| {
+    drop(_gu_span);
+    crate::cpu_spin::chunks_mut(&mut hidden, 2, |_, pair| {
         let (gate, up) = pair.split_at_mut(1);
         activate(&mut gate[0], &up[0]);
     });
     let activated = hidden.into_iter().step_by(2).collect::<Vec<_>>();
-    let down_records = experts
-        .par_iter()
-        .zip(activated.par_iter())
-        .map(|(e, act)| prepare(act, ff, e.experts.kinds[2]))
-        .collect::<Vec<_>>();
+    let _prep2_span = crate::cpu_profile::ops::span(crate::cpu_profile::ops::EXP_PREP);
+    let down_records = crate::cpu_spin::collect(experts.len(), |i| prepare(&activated[i], ff, experts[i].experts.kinds[2]));
+    drop(_prep2_span);
     let mut output = experts
         .iter()
         .zip(&batches)
@@ -1378,6 +1366,7 @@ fn experts_prompt_stream(
         .iter()
         .map(|e| e.experts.down.rows)
         .collect::<Vec<_>>();
+    let _down_span = crate::cpu_profile::ops::span(crate::cpu_profile::ops::EXP_DOWN);
     crate::cpu_schedule::row_panels_ragged(
         &mut output,
         &rows,
@@ -1405,6 +1394,7 @@ fn experts_prompt_stream(
             add_bias(out, e.down.bias, first, batches[i]);
         },
     );
+    drop(_down_span);
     Some(output)
 }
 
@@ -1669,7 +1659,10 @@ fn experts_x86<'s>(
         rows,
     } = scratch;
     // Gate and up of every expert share the input: one packing, one queue.
+    let _prep_span = crate::cpu_profile::ops::span(crate::cpu_profile::ops::EXP_PREP);
     prepare_into(input, cols, gate_kind, packed_input);
+    drop(_prep_span);
+    let _gu_span = crate::cpu_profile::ops::span(crate::cpu_profile::ops::EXP_GU);
     expert_pass(
         |m| {
             let e = &experts[m / 2];
@@ -1687,6 +1680,7 @@ fn experts_x86<'s>(
         rows,
         gate_up,
     );
+    drop(_gu_span);
     // The activations are small (an expert's FFN width); a fork/join per expert would cost
     // more than the arithmetic.
     mid.clear();
@@ -1695,7 +1689,10 @@ fn experts_x86<'s>(
         mid.extend_from_slice(gate);
     }
     // Every expert's down projection reads its own activated row.
+    let _prep2_span = crate::cpu_profile::ops::span(crate::cpu_profile::ops::EXP_PREP);
     prepare_into(mid, ff, down_kind, hidden);
+    drop(_prep2_span);
+    let _down_span = crate::cpu_profile::ops::span(crate::cpu_profile::ops::EXP_DOWN);
     expert_pass(
         |m| (&experts[m].down, down_kind),
         count,
@@ -1703,6 +1700,113 @@ fn experts_x86<'s>(
         ff / 32,
         true,
         (vnni, size(&[down_kind])),
+        rows,
+        down,
+    );
+    drop(_down_span);
+    Some(&down[..count])
+}
+
+
+/// The ungated FFNs `down(activate(up(x)))` of one token's active experts in two joined work
+/// queues (all up rows, the activation, then all down rows), the ungated form of
+/// `linear_experts`. `activate` maps the up result in place. Returns one result row per
+/// expert, or `None` when an expert does not qualify (the caller runs them one by one,
+/// with identical results; the activation and kernels are the same).
+#[allow(clippy::too_many_arguments)]
+pub fn linear_experts_ungated<'s>(
+    ups: &[Projection<'_>],
+    downs: &[Projection<'_>],
+    up_kinds: &[u32],
+    down_kinds: &[u32],
+    input: &[f32],
+    cols: usize,
+    activate: &dyn Fn(&mut [f32]),
+    scratch: &'s mut ExpertScratch,
+) -> Option<&'s [Vec<f32>]> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let isa = crate::cpu_kernels::isa();
+        if isa != "scalar" && ups.len() == downs.len() && ups.len() == up_kinds.len() && downs.len() == down_kinds.len() {
+            return experts_ungated_x86(ups, downs, up_kinds, down_kinds, input, cols, activate, scratch, isa == "avx-vnni");
+        }
+    }
+    let _ = (ups, downs, up_kinds, down_kinds, input, cols, activate, scratch);
+    None
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+fn experts_ungated_x86<'s>(
+    ups: &[Projection<'_>],
+    downs: &[Projection<'_>],
+    up_kinds: &[u32],
+    down_kinds: &[u32],
+    input: &[f32],
+    cols: usize,
+    activate: &dyn Fn(&mut [f32]),
+    scratch: &'s mut ExpertScratch,
+    vnni: bool,
+) -> Option<&'s [Vec<f32>]> {
+    let count = ups.len();
+    let kinds = (up_kinds[0], down_kinds[0]);
+    if count == 0
+        || up_kinds.iter().any(|&k| k != kinds.0)
+        || down_kinds.iter().any(|&k| k != kinds.1)
+        || activation(kinds.0) != Some(Activation::Q8_0)
+        || !(activation(kinds.1) == Some(Activation::Q8_0) || matches!(kinds.1, 20 | 39 | 42))
+    {
+        return None;
+    }
+    assert_eq!(input.len(), cols);
+    let ff = ups[0].rows;
+    for (u, d) in ups.iter().zip(downs) {
+        assert_eq!(u.rows, ff);
+        check_projection(u, kinds.0, cols);
+        check_projection(d, kinds.1, ff);
+    }
+    let wide = crate::cpu_kernels::avx512().is_some();
+    let size = |kinds: &[u32]| {
+        if wide && kinds.iter().all(|k| matches!(k, 12..=14)) {
+            8
+        } else if kinds.iter().all(|k| matches!(k, 20 | 39)) {
+            #[cfg(feature = "avx512")]
+            {
+                crate::cpu_avx512::codebook::panel_rows(1)
+            }
+            #[cfg(not(feature = "avx512"))]
+            {
+                4
+            }
+        } else {
+            4
+        }
+    };
+    let ExpertScratch { input: packed_input, hidden, gate_up, mid, down, rows } = scratch;
+    prepare_into(input, cols, kinds.0, packed_input);
+    expert_pass(
+        |m| (&ups[m], kinds.0),
+        count,
+        packed_input,
+        cols / 32,
+        false,
+        (vnni, size(&[kinds.0])),
+        rows,
+        gate_up,
+    );
+    mid.clear();
+    for up in gate_up[..count].iter_mut() {
+        activate(up);
+        mid.extend_from_slice(up);
+    }
+    prepare_into(mid, ff, kinds.1, hidden);
+    expert_pass(
+        |m| (&downs[m], kinds.1),
+        count,
+        hidden,
+        ff / 32,
+        true,
+        (vnni, size(&[kinds.1])),
         rows,
         down,
     );
@@ -2604,10 +2708,10 @@ mod x86 {
                 while token < batch {
                     let tokens = (batch - token).min(2);
                     match (rows, tokens) {
-                        (1, 1) => codebook_rows::<$kind, 1, 1>(w, first, x, nb, token, out),
-                        (2, 1) => codebook_rows::<$kind, 2, 1>(w, first, x, nb, token, out),
-                        (3, 1) => codebook_rows::<$kind, 3, 1>(w, first, x, nb, token, out),
-                        (4, 1) => codebook_rows::<$kind, 4, 1>(w, first, x, nb, token, out),
+                        (1, 1) => codebook_one::<$kind, 1>(w, first, x, nb, token, out),
+                        (2, 1) => codebook_one::<$kind, 2>(w, first, x, nb, token, out),
+                        (3, 1) => codebook_one::<$kind, 3>(w, first, x, nb, token, out),
+                        (4, 1) => codebook_one::<$kind, 4>(w, first, x, nb, token, out),
                         (1, _) => codebook_rows::<$kind, 1, 2>(w, first, x, nb, token, out),
                         (2, _) => codebook_rows::<$kind, 2, 2>(w, first, x, nb, token, out),
                         (3, _) => codebook_rows::<$kind, 3, 2>(w, first, x, nb, token, out),
@@ -2624,6 +2728,69 @@ mod x86 {
             _ => unreachable!("not a codebook format"),
         }
     }
+    /// [`e8m0_half`] of every exponent byte.
+    static E8M0_HALF: [f32; 256] = {
+        let mut table = [0.0f32; 256];
+        let mut x = 0;
+        while x < 256 {
+            table[x] = f32::from_bits(if x < 2 { 0x0020_0000u32 << x } else { (x as u32 - 1) << 23 });
+            x += 1;
+        }
+        table
+    };
+
+    /// [`codebook_rows`] for a single token, bit for bit. The weights come from memory once per token here, so the rows of the next
+    /// panel are fetched ahead: four short streams at a time are too many starts for the hardware prefetcher.
+    #[inline]
+    #[target_feature(enable = "avx2,fma,f16c")]
+    unsafe fn codebook_one<const KIND: u32, const R: usize>(
+        w: &[u8],
+        first: usize,
+        x: &[X],
+        nb: usize,
+        token: usize,
+        out: &mut crate::cpu_schedule::Rows<'_>,
+    ) {
+        let width = if KIND == 20 { 18 } else { 17 };
+        let stride = nb * width;
+        assert!(w.len() >= (first + R) * stride);
+        let x = &x[token * nb..(token + 1) * nb];
+        let values = if KIND == 20 { crate::cpu_kquant::IQ4_VALUES } else { MXFP4_VALUES };
+        let table = _mm256_broadcastsi128_si256(_mm_loadu_si128(values.as_ptr().cast()));
+        let mask = _mm256_set1_epi8(15);
+        let ones = _mm256_set1_epi16(1);
+        let nibbles = _mm256_setr_epi64x(0, 0, 4, 4);
+        let rows = w.as_ptr().add(first * stride);
+        let mut acc = [_mm256_setzero_ps(); R];
+        for (kb, xr) in x.iter().enumerate() {
+            let qx = _mm256_load_si256(xr.q.as_ptr().cast());
+            let dx = _mm256_set1_ps(xr.d);
+            for (r, acc) in acc.iter_mut().enumerate() {
+                let b = rows.add(r * stride + kb * width);
+                if kb.is_multiple_of(4) {
+                    // past the end of the matrix this is only a hint
+                    _mm_prefetch::<_MM_HINT_T0>(b.wrapping_add(R * stride).cast());
+                }
+                let (packed, d) = if KIND == 20 {
+                    (
+                        _mm_loadu_si128(b.add(2).cast()),
+                        _mm256_broadcastss_ps(_mm_cvtph_ps(_mm_loadl_epi64(b.cast()))),
+                    )
+                } else {
+                    (_mm_loadu_si128(b.add(1).cast()), _mm256_set1_ps(E8M0_HALF[usize::from(*b)]))
+                };
+                // low nibbles in the low half, high nibbles in the high half
+                let index = _mm256_and_si256(_mm256_srlv_epi64(_mm256_broadcastsi128_si256(packed), nibbles), mask);
+                let q = _mm256_shuffle_epi8(table, index);
+                let dot = _mm256_madd_epi16(_mm256_maddubs_epi16(_mm256_abs_epi8(q), _mm256_sign_epi8(qx, q)), ones);
+                *acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(dot), _mm256_mul_ps(d, dx), *acc);
+            }
+        }
+        for (r, &acc) in acc.iter().enumerate() {
+            out.row(token)[r] = hsum(acc);
+        }
+    }
+
     #[inline]
     #[target_feature(enable = "avx2,fma,f16c")]
     unsafe fn codebook_rows<const KIND: u32, const R: usize, const T: usize>(

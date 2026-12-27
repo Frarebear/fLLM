@@ -455,6 +455,26 @@ fn noise_of_a_verification_pass_on_tiny_models() {
     }
 }
 
+/// The same for the families with decoders of their own, from the committed files: their experts and recurrent heads run as tasks on the
+/// polling threads, which have to follow the choice of the pass that started them.
+#[test]
+fn a_verification_pass_of_nemochonk_and_ling_equals_single_token_decoding() {
+    for name in ["nemochonk_tiny", "bailingmoe3_tiny"] {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join(name).join("model.gguf");
+        for preset in ["f32", "q8_0"] {
+            let gguf = if preset == "f32" {
+                base.clone()
+            } else {
+                let out = scratch(&format!("sx-family-{name}")).join("model.gguf");
+                fllm_checkpoint::quantize_gguf(&base, &out, fllm_checkpoint::Preset::parse(preset).unwrap()).unwrap();
+                out
+            };
+            let (worst, identical, flips) = noise(&format!("{name} {preset}"), &gguf, true);
+            assert_eq!((identical, flips), (47, 0), "{name} {preset}: worst relative logit difference {worst:e}");
+        }
+    }
+}
+
 /// Every job on its own, plain and with scripted drafts that are wrong at every position in turn: the tokens must be the same. This is
 /// the guarantee of `docs/speculative-decoding.md`: a request gives the same text with and without speculation.
 fn check_alone(label: &str, gguf: &std::path::Path, vocab: i64, jobs: &[Job]) {

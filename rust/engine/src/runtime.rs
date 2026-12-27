@@ -269,6 +269,16 @@ pub struct InferenceRuntime {
     pub(crate) eos_ids: Vec<i64>,
     pub(crate) next_sequence_id: i64,
     batch_stats: BatchStats,
+    /// Exponential average of the prompt rate over steps that carried prompt
+    /// work (`PromptRate`): the source of the busy-piece cap. Decode steps
+    /// never update it, so a long generation cannot shrink the next prompt's
+    /// pieces.
+    prompt_rate: PromptRate,
+    /// Piece (rows) in force before the automatic planner raised it: the user's
+    /// `--max-batched-tokens` or the scheduler default. The busy cap never goes
+    /// below it (`PromptRate::cap` floors at this value), and is 0 (no cap)
+    /// when the planner did not raise the piece.
+    piece_floor: usize,
     metrics: Option<std::sync::Arc<crate::metrics::Metrics>>,
     /// Block-diffusion sessions (empty for ordinary causal models).
     pub(crate) diffusion: Option<crate::diffusion_lm::runtime_hook::DiffusionSessions>,
@@ -300,6 +310,34 @@ impl InferenceRuntime {
     pub fn set_kv_resident(&mut self, request: crate::kv_resident::KvResidentRequest, complete_fits: bool) {
         self.kv_resident_request = request;
         self.kv_resident_complete_fits = complete_fits;
+    }
+
+    /// Arm the stream-gap cap for prompt pieces the planner raised above the
+    /// piece in force before it (`piece_floor`): from now on the busy cap is
+    /// at least that floor, measured rate or not. 0 (no cap) when the planner
+    /// raised nothing, including an explicit `--max-batched-tokens`: the cap
+    /// then never narrows a piece a user or the old default chose.
+    pub fn set_piece_floor(&mut self, piece_floor: usize) {
+        self.piece_floor = piece_floor;
+        self.refresh_busy_cap();
+    }
+
+    /// The busy cap in force (rows per piece while a decoder runs, 0 = no cap).
+    pub fn busy_cap(&self) -> usize {
+        self.scheduler.cfg.prefill_chunk_cap_busy
+    }
+
+    /// Recompute the busy cap from the measured prompt rate: gap budget at the
+    /// recent prompt rate (`PromptRate::cap`), floored at the piece in force
+    /// before the planner raised it. While no usable rate is measured yet the
+    /// cap is that floor itself, so the first prompt beside a stream is bounded
+    /// by the pre-raise piece; nothing is capped only when no piece was raised.
+    fn refresh_busy_cap(&mut self) {
+        self.scheduler.cfg.prefill_chunk_cap_busy = if self.piece_floor > 0 {
+            self.prompt_rate.cap(crate::backend::memory::PIECE_GAP_MS, self.piece_floor)
+        } else {
+            0
+        };
     }
 
     pub fn with_speculative(
@@ -439,6 +477,8 @@ impl InferenceRuntime {
             eos_ids,
             next_sequence_id: 1,
             batch_stats: BatchStats::default(),
+            prompt_rate: PromptRate::new(),
+            piece_floor: 0,
             metrics: None,
             diffusion: diffusion_sessions,
         })
@@ -3977,6 +4017,12 @@ impl InferenceRuntime {
         }
         self.batch_stats.prefill_rows += prefill_rows;
         self.batch_stats.decode_rows += decode_rows;
+        // Stream-gap bound for large prompt pieces: one piece at the measured
+        // prompt rate is capped while a decoder runs, so a long prompt cannot
+        // hold its tokens. The rate is an average over steps that carried
+        // prompt work only (below, where this step's forward seconds are
+        // known) and the cap never goes below the piece in force before the
+        // planner raised it; with no raise there is no cap at all.
         self.batch_stats.batch_build_ns += build_started.elapsed().as_nanos() as u64;
         let forward_started = Instant::now();
         let mut hidden_capture = Vec::new();
@@ -4187,7 +4233,15 @@ impl InferenceRuntime {
         } else {
             None
         };
-        self.batch_stats.model_forward_ns += forward_started.elapsed().as_nanos() as u64;
+        let forward_ns_step = forward_started.elapsed().as_nanos() as u64;
+        self.batch_stats.model_forward_ns += forward_ns_step;
+        // Feed the stream-gap rate only from steps that carried a prompt piece:
+        // decode-only steps contribute nothing, so the cap cannot sink while a
+        // stream runs. Only a raised piece needs the rate.
+        if prefill_rows > 0 && self.piece_floor > 0 {
+            self.prompt_rate.observe(prefill_rows, decode_rows, forward_ns_step as f64 / 1e9, self.piece_floor);
+            self.refresh_busy_cap();
+        }
         let postprocess_started = Instant::now();
 
         let mut immediate_decode = Vec::new();
@@ -5276,6 +5330,66 @@ mod spill_queue_tests {
     }
 }
 
+/// Fraction of the previous EMA kept and rate of a new sample mixed in
+/// ([`PromptRate::observe`]): a prompt rate is a slowly moving machine
+/// quantity, so one sample moves it only a little.
+pub const EMA_KEEP: f64 = 0.9;
+
+/// Exponential average of the rows per second of steps that carried a prompt
+/// piece. Decode-only steps never touch it, so a long decode cannot drag the
+/// measured rate down.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PromptRate {
+    rate: f64,
+}
+
+impl PromptRate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Fold one step: its prompt and decode rows and the seconds of its
+    /// forward. The rate counts every row of the step, because the seconds do
+    /// too, and the whole step is what a running stream waits for.
+    ///
+    /// A step with fewer than half of `piece_floor` prompt rows is ignored,
+    /// before and after the first sample: its seconds are mostly the fixed
+    /// cost of a step, so a server with many short prompts would sink the rate.
+    /// The bound follows the floor because a piece beside a stream starts at
+    /// exactly the floor; it has to count, or the cap could never leave it.
+    /// Non-positive or non-finite seconds are ignored as well.
+    pub fn observe(&mut self, prompt_rows: usize, decode_rows: usize, secs: f64, piece_floor: usize) {
+        if prompt_rows == 0 || prompt_rows < piece_floor.div_ceil(2) || !secs.is_finite() || secs <= 0.0 {
+            return;
+        }
+        let sample = (prompt_rows + decode_rows) as f64 / secs;
+        self.rate = if self.rate > 0.0 { EMA_KEEP * self.rate + (1.0 - EMA_KEEP) * sample } else { sample };
+    }
+    /// Measured rows per second, 0 until a prompt step was observed.
+    pub fn rate(&self) -> f64 {
+        self.rate
+    }
+    /// Cap of one prompt piece while a decoder runs: the rows the prompt
+    /// computes in `gap_ms` at the measured rate, never below
+    /// `piece_floor`. While no usable rate is measured (nothing observed yet,
+    /// or only steps far below the floor), the cap is exactly `piece_floor`:
+    /// the piece in force before the planner raised it, so the first long
+    /// prompt beside a running stream is bounded by the old piece instead of
+    /// running a whole raised piece. `piece_floor == 0` (no raise) is no cap.
+    pub fn cap(&self, gap_ms: f64, piece_floor: usize) -> usize {
+        if piece_floor == 0 {
+            return 0;
+        }
+        if self.rate <= 0.0 || !self.rate.is_finite() || !gap_ms.is_finite() || gap_ms <= 0.0 {
+            return piece_floor;
+        }
+        let c = self.rate * gap_ms / 1000.0;
+        if !c.is_finite() || c <= 0.0 {
+            return piece_floor;
+        }
+        (c as usize).max(piece_floor)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5337,6 +5451,192 @@ mod tests {
     fn argmax_keeps_the_first_index_when_maxima_tie() {
         assert_eq!(argmax(&[1.0, 5.0, 5.0, 3.0]), 1);
         assert_eq!(argmax(&[5.0, 4.0, 5.0]), 0);
+    }
+
+    #[test]
+    fn prompt_rate_ignores_decode_time() {
+        use super::PromptRate;
+        let gap = crate::backend::memory::PIECE_GAP_MS;
+        let mut pr = PromptRate::new();
+        pr.observe(8000, 0, 4.0, 512);
+        assert_eq!(pr.rate(), 2000.0);
+        assert_eq!(pr.cap(gap, 512), 512, "2000 rows/s x 250 ms = 500, floored at the piece 512");
+        // Decode-only steps and garbage seconds do not move it.
+        for (prompt, decode, secs) in [(0, 0, 240.0), (0, 2048, 10.0), (512, 0, f64::NAN), (512, 0, 0.0), (512, 0, -1.0)] {
+            pr.observe(prompt, decode, secs, 512);
+            assert_eq!(pr.rate(), 2000.0, "{prompt} prompt rows, {decode} decode rows, {secs} s");
+        }
+        // A slow sample moves the average a little, never to the sample.
+        pr.observe(800, 0, 4.0, 512);
+        assert_eq!(pr.rate(), 0.9 * 2000.0 + 0.1 * 200.0);
+        // No measurement yet: the cap is the piece before the raise. Without a raise there is none.
+        assert_eq!(PromptRate::new().cap(gap, 512), 512);
+        assert_eq!(PromptRate::new().cap(gap, 0), 0);
+    }
+
+    #[test]
+    fn short_prompts_do_not_move_the_prompt_rate() {
+        // 20 ms fixed cost per step and 50 us per row. A chat server runs a
+        // thousand short prompts after one long one: the rate stays that of the
+        // long prompt, and short prompts alone never set one.
+        use super::PromptRate;
+        let secs = |rows: usize| 0.02 + 0.00005 * rows as f64;
+        let mut pr = PromptRate::new();
+        pr.observe(100, 0, secs(100), 512);
+        assert_eq!(pr.rate(), 0.0, "a short prompt must not set the rate");
+        pr.observe(4096, 0, secs(4096), 512);
+        let long = pr.rate();
+        for _ in 0..1000 {
+            pr.observe(20, 4, secs(24), 512);
+        }
+        assert_eq!(pr.rate(), long);
+        // The bound is half the floor.
+        pr.observe(255, 0, secs(255), 512);
+        assert_eq!(pr.rate(), long);
+        pr.observe(256, 0, secs(256), 512);
+        assert!(pr.rate() < long);
+    }
+
+    #[test]
+    fn decode_rows_beside_a_prompt_piece_do_not_distort_the_rate() {
+        // 1 ms per row, prompt or decode: 64 streams beside every piece leave the rate at 1000 rows/s.
+        use super::PromptRate;
+        let mut pr = PromptRate::new();
+        for _ in 0..50 {
+            pr.observe(512, 64, 0.576, 512);
+        }
+        assert!((pr.rate() - 1000.0).abs() < 1e-6, "{}", pr.rate());
+    }
+
+    #[test]
+    fn busy_cap_settles_when_the_rate_falls_with_the_piece() {
+        // The loop rate -> cap -> piece -> rate: a streamed piece takes a
+        // fixed streaming time plus compute per row, so the measured prompt
+        // rate rises with the piece (streaming amortises over more rows) and
+        // the cap is 250 ms of piece at the EMA rate (EMA_KEEP = 0.9), floored
+        // at the pre-raise piece.
+        //
+        // Model of one piece of N rows: t(N) = S + c*N seconds (S the fixed
+        // streaming seconds of the piece, c the compute seconds per row).
+        // One round is r' = 0.9r + 0.1*N/(S+cN), N' = max(floor, r'*0.25).
+        // The sample N/(S+cN) saturates at 1/c as N grows and the EMA damps
+        // every step by 0.9, so the map contracts: successive pieces approach
+        // a fixed point instead of oscillating between two of them.
+        use super::PromptRate;
+        let simulate = |seed_rows: usize, stream_s: f64, per_row_s: f64, floor: usize, steps: usize| -> Vec<usize> {
+            let mut pr = PromptRate::new();
+            if seed_rows > 0 {
+                pr.observe(seed_rows, 0, stream_s + per_row_s * seed_rows as f64, floor);
+            }
+            let mut pieces = Vec::new();
+            for _ in 0..steps {
+                let cap = pr.cap(250.0, floor);
+                let piece = if cap == 0 { 8192 } else { cap };
+                pieces.push(piece);
+                pr.observe(piece, 0, stream_s + per_row_s * piece as f64, floor);
+            }
+            pieces
+        };
+        // Streaming-heavy piece: 1.5 s of streaming per piece, 0.25 ms per
+        // row. Even at the 8192 piece the rate is 8192/3.548 = 2309 rows/s,
+        // 250 ms of that is 577 rows; at smaller pieces the rate falls (the
+        // streaming seconds are spread over fewer rows) and the cap sinks to
+        // the floor and stays there: the fixed point of the unfloored map
+        // (S + cN = 0.25) does not exist below S = 1.5 s, so the floor binds.
+        let settled = simulate(8192, 1.5, 0.00025, 512, 80);
+        assert!(settled[settled.len() - 20..].iter().all(|&p| p == 512), "piece must settle at the floor: {:?}", &settled[settled.len() - 8..]);
+        // Compute-heavy piece: 0.05 s streaming, 1 ms per row. The rate
+        // saturates near 1000 rows/s; 250 ms of it is 250 rows, below the
+        // floor, so the cap settles at the floor too.
+        let settled = simulate(8192, 0.05, 0.001, 512, 80);
+        assert!(settled[settled.len() - 20..].iter().all(|&p| p == 512), "piece must settle at the floor: {:?}", &settled[settled.len() - 8..]);
+        // Interior fixed point above the floor: S = 0.10 s, c = 0.2 ms/row.
+        // Fixed point: N = 0.25*N/(0.10+0.0002N) gives 0.10+0.0002N = 0.25,
+        // N = 750. Seeded with one 8192-row step, the iteration lands in a narrow band around 750 and
+        // successive settled pieces differ by at most the whole-row
+        // truncation: no two-cycle, no hunting.
+        let settled = simulate(8192, 0.10, 0.0002, 512, 160);
+        let tail = &settled[settled.len() - 40..];
+        assert!(tail.iter().all(|&p| (700..=820).contains(&p)), "interior fixed point band: {tail:?}");
+        let max_step = tail.windows(2).map(|w| w[0].abs_diff(w[1])).max().unwrap_or(0);
+        assert!(max_step <= 2, "settled pieces must not oscillate: {tail:?}");
+        // The same point is reached from every start: a prompt that ran alone
+        // before (1024, 2048 or 8192 rows), or none at all (0), where the first
+        // piece is the floor and the rate is learned beside the stream.
+        for seed in [0usize, 1024, 2048, 8192] {
+            let settled = simulate(seed, 0.10, 0.0002, 512, 160);
+            let tail = &settled[settled.len() - 40..];
+            assert!(tail.iter().all(|&p| (700..=820).contains(&p)), "seed {seed} band: {tail:?}");
+        }
+    }
+
+    #[test]
+    fn busy_cap_does_not_sink_after_long_decoding() {
+        // The busy cap comes from prompt steps only and never goes below the
+        // piece in force before the planner raised it: decoding a stream for
+        // a minute moves neither the rate nor the cap, and an unraised piece
+        // is never capped at all.
+        use crate::sampling::SamplingParams;
+        use std::path::PathBuf;
+        use std::sync::OnceLock;
+        static P: OnceLock<PathBuf> = OnceLock::new();
+        let path = P
+            .get_or_init(|| {
+                let dir = std::env::temp_dir().join(format!("fllm-cap-tests-{}", std::process::id()));
+                std::fs::create_dir_all(&dir).unwrap();
+                let path = dir.join("tiny.gguf");
+                crate::tiny_model::write_gguf(&path, &crate::tiny_model::Options::default()).unwrap();
+                path
+            })
+            .clone();
+        let make = |piece: usize| {
+            let model = GgufModel::load(path.to_str().unwrap(), 4096, 8, 2).unwrap();
+            let mut rt = InferenceRuntime::with_speculative(model, 8, piece, Vec::new(), 0, 0).unwrap();
+            rt.attach_compute("cpu").unwrap();
+            rt
+        };
+        let vocab = crate::tiny_model::vocab_size();
+        let prompt = |n: usize| (0..n).map(|i| (i % vocab.max(1)) as i64).collect::<Vec<_>>();
+        // Raised piece: floor 512, planner piece 8192. Seeding the rate with
+        // real prompt work moves the cap; a long decode afterwards must not.
+        let mut raised = make(8192);
+        raised.set_piece_floor(512);
+        assert_eq!(raised.busy_cap(), 512, "no prompt measured yet: the cap is the piece before the raise");
+        let seed_sampling = SamplingParams { ignore_eos: true, ..SamplingParams::default() };
+        raised.submit_with_sampling("seed".into(), prompt(600), 1, seed_sampling.clone()).unwrap();
+        let mut guard = 0;
+        while raised.active_requests() > 0 && guard < 20_000 {
+            guard += 1;
+            let _ = raised.step().unwrap();
+        }
+        let (after_seed, seeded) = (raised.busy_cap(), raised.prompt_rate.rate());
+        assert!(seeded > 0.0, "the prompt set no rate, the rest of this test would compare nothing");
+        assert!(after_seed >= 512, "cap {after_seed} below the pre-raise piece 512");
+        // A stream that runs a long time (many decode steps) beside the next
+        // prompt: the cap after it is the seeded cap, not a sunk one.
+        raised.submit_with_sampling("stream".into(), vec![3], 400, seed_sampling.clone()).unwrap();
+        for _ in 0..1200 {
+            let _ = raised.step().unwrap();
+        }
+        let after_decode = raised.busy_cap();
+        // Neither the decode steps nor the stream's own 1-row prompt step move it.
+        assert_eq!(raised.prompt_rate.rate(), seeded);
+        assert_eq!(after_decode, after_seed);
+        // Unraised piece (default 512, no floor armed): never capped, even
+        // after prompt work and a long decode.
+        let mut plain = make(512);
+        assert_eq!(plain.busy_cap(), 0);
+        plain.submit_with_sampling("p".into(), prompt(600), 1, seed_sampling.clone()).unwrap();
+        let mut guard = 0;
+        while plain.active_requests() > 0 && guard < 20_000 {
+            guard += 1;
+            let _ = plain.step().unwrap();
+        }
+        plain.submit_with_sampling("s".into(), vec![3], 400, seed_sampling).unwrap();
+        for _ in 0..600 {
+            let _ = plain.step().unwrap();
+        }
+        assert_eq!(plain.busy_cap(), 0, "an unraised piece must never be capped");
     }
 
     #[test]

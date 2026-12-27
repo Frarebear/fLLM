@@ -109,6 +109,18 @@ static KSIGNS64: [u64; 128] = {
     table
 };
 
+/// The scale `2 n + 1` of a 4-bit field, twice in one 32-bit word (the shape `vpmaddwd` multiplies by).
+#[cfg(target_arch = "x86_64")]
+static SCALES: [i32; 16] = {
+    let mut table = [0i32; 16];
+    let mut n = 0;
+    while n < 16 {
+        table[n] = (2 * n as i32 + 1) * 0x1_0001;
+        n += 1;
+    }
+    table
+};
+
 /// IQ1_S and IQ1_M weights are `scale * (g + delta)` with a ternary lattice value `g` (-1, 0, 1) and `delta = +-1/8`. Eight times
 /// that, `8 g + 8 delta`, is an integer of magnitude 1, 7, 9 (never 0), so the lattice, delta and sign fold into one magnitude byte and
 /// one `+-1` sign byte per value, the shape every other grid format has; the 1/8 is [`unit`]. The index is the 11-bit lattice index
@@ -323,7 +335,7 @@ pub(crate) mod x86 {
     /// records, `nb` per token).
     ///
     /// # Safety
-    /// The CPU must support AVX2 and FMA; `w` must hold complete rows of `nb / 8` blocks through row
+    /// The CPU must support AVX2, FMA and F16C; `w` must hold complete rows of `nb / 8` blocks through row
     /// `first + valid` and `out` must be this panel's exclusive output view (at least `valid` wide).
     #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn panel(
@@ -351,7 +363,7 @@ pub(crate) mod x86 {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[target_feature(enable = "avx2,fma")]
+    #[target_feature(enable = "avx2,fma,f16c")]
     unsafe fn panel_k<const KIND: u32>(
         w: &[u8],
         first: usize,
@@ -367,11 +379,17 @@ pub(crate) mod x86 {
         assert!(w.len() >= (first + valid) * row_bytes);
         for t0 in (0..batch).step_by(TILE) {
             let tokens = (batch - t0).min(TILE);
-            for r in 0..valid {
-                let row = &w[(first + r) * row_bytes..][..row_bytes];
-                let sums = row_dot::<KIND>(row, blocks, &x[t0 * nb..(t0 + tokens) * nb], nb);
-                for (t, &sum) in sums.iter().enumerate().take(tokens) {
-                    out.row(t0 + t)[r] = hsum(sum);
+            let x = &x[t0 * nb..(t0 + tokens) * nb];
+            if tokens == 1 {
+                for r in 0..valid {
+                    out.row(t0)[r] = row_one::<KIND>(&w[(first + r) * row_bytes..][..row_bytes], blocks, x);
+                }
+                continue;
+            }
+            let sums = tile::<KIND>(&w[first * row_bytes..(first + valid) * row_bytes], (valid, blocks), x, nb);
+            for t in 0..tokens {
+                for (y, row) in out.row(t0 + t)[..valid].iter_mut().zip(&sums) {
+                    *y = row.0[t];
                 }
             }
         }
@@ -424,10 +442,17 @@ pub(crate) mod x86 {
         let two = |low: i32, high: i32| _mm256_set_m128i(_mm_set1_epi16(high as i16), _mm_set1_epi16(low as i16));
         match KIND {
             super::IQ2_XXS => {
+                // Grid by gather, signs by direct table reads: one gather instead of two.
                 let hi = word(2 + g * 8 + 4);
                 let grid = _mm256_i32gather_epi64::<8>(super::IQ2XXS_GRID.as_ptr().cast(), four(2 + g * 8));
-                let scale = (2 * (hi >> 28) + 1) as i32;
-                Vectors { grid, sign: ksign(hi), scale: two(scale, scale) }
+                let sign = _mm256_set_epi64x(
+                    super::KSIGNS64[((hi >> 21) & 0x7f) as usize] as i64,
+                    super::KSIGNS64[((hi >> 14) & 0x7f) as usize] as i64,
+                    super::KSIGNS64[((hi >> 7) & 0x7f) as usize] as i64,
+                    super::KSIGNS64[(hi & 0x7f) as usize] as i64,
+                );
+                let scale = 2 * (hi >> 28) as i32 + 1;
+                Vectors { grid, sign, scale: two(scale, scale) }
             }
             super::IQ2_XS => {
                 let q = _mm_cvtepu16_epi32(_mm_loadl_epi64(at.add(2 + g * 8).cast()));
@@ -476,6 +501,292 @@ pub(crate) mod x86 {
         }
     }
 
+    /// `v`, opaque to the optimiser. LLVM otherwise computes the four table indices of a group in a vector register and moves them back
+    /// one by one, which costs more than the loads they address.
+    #[inline(always)]
+    fn scalar(mut v: usize) -> usize {
+        // SAFETY: an empty instruction sequence that only names the register.
+        unsafe { std::arch::asm!("/* {0} */", inout(reg) v, options(pure, nomem, nostack, preserves_flags)) };
+        v
+    }
+
+    /// Four table entries as one vector, a load each.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn entries<const N: usize>(table: &[u64; N], at: [usize; 4]) -> __m256i {
+        debug_assert!(at.iter().all(|&i| i < N));
+        let entry = |l: usize| table.as_ptr().add(at[l]);
+        let pair = |l: usize| _mm_castpd_si128(_mm_loadh_pd(_mm_castsi128_pd(_mm_loadl_epi64(entry(l).cast())), entry(l + 1).cast()));
+        _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(pair(0)), pair(2))
+    }
+
+    /// Eight 32-bit table entries as one vector, a load each.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn small_entries<const N: usize>(table: &[u32; N], at: impl Fn(usize) -> usize) -> __m256i {
+        let entry = |l: usize| {
+            let i = at(l);
+            debug_assert!(i < N);
+            _mm_castps_si128(_mm_load_ss(table.as_ptr().add(i).cast()))
+        };
+        let four = |l: usize| {
+            _mm_unpacklo_epi64(_mm_unpacklo_epi32(entry(l), entry(l + 1)), _mm_unpacklo_epi32(entry(l + 2), entry(l + 3)))
+        };
+        _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(four(0)), four(4))
+    }
+
+    /// The `+-1` bytes of 32 sign bits (formats that store them whole), without a table.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn whole_signs(bits: *const u8) -> __m256i {
+        let spread = _mm256_shuffle_epi8(
+            _mm256_set1_epi32(bits.cast::<i32>().read_unaligned()),
+            _mm256_setr_epi64x(0, 0x0101_0101_0101_0101, 0x0202_0202_0202_0202, 0x0303_0303_0303_0303),
+        );
+        let bit = _mm256_set1_epi64x(0x8040_2010_0804_0201_u64 as i64);
+        _mm256_or_si256(_mm256_cmpeq_epi8(_mm256_and_si256(spread, bit), bit), _mm256_set1_epi8(1))
+    }
+
+    /// Lattice indices of a block for the formats that keep their upper bits apart (IQ2_S, IQ3_S), sixteen at a time.
+    #[repr(align(32))]
+    struct Indices([u16; 64]);
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn indices<const KIND: u32>(raw: &[u8], to: &mut Indices) {
+        debug_assert!(raw.len() >= block_bytes(KIND));
+        let base = raw.as_ptr();
+        // `groups` upper-bit bytes from 66: byte g belongs to the 16 / groups indices of group g
+        let sixteen = |k: usize, high: __m256i, left: __m256i, mask: i16| {
+            let low = _mm256_cvtepu8_epi16(_mm_loadu_si128(base.add(2 + 16 * k).cast()));
+            let high = _mm256_and_si256(_mm256_mullo_epi16(high, left), _mm256_set1_epi16(mask));
+            _mm256_or_si256(low, high)
+        };
+        if KIND == super::IQ2_S {
+            // two bits per index, four indices per byte
+            let left = _mm256_set1_epi64x(0x0004_0010_0040_0100);
+            for k in 0..2 {
+                let word = _mm256_set1_epi32(base.add(66 + 4 * k).cast::<i32>().read_unaligned());
+                let spread = _mm256_setr_epi64x(
+                    0x8000_8000_8000_8000_u64 as i64,
+                    0x8001_8001_8001_8001_u64 as i64,
+                    0x8002_8002_8002_8002_u64 as i64,
+                    0x8003_8003_8003_8003_u64 as i64,
+                );
+                let v = sixteen(k, _mm256_shuffle_epi8(word, spread), left, 0x300);
+                _mm256_store_si256(to.0.as_mut_ptr().add(16 * k).cast(), v);
+            }
+        } else if KIND == super::IQ3_S {
+            // one bit per index, eight indices per byte
+            let left = _mm256_broadcastsi128_si256(_mm_setr_epi16(256, 128, 64, 32, 16, 8, 4, 2));
+            for k in 0..4 {
+                let word = |g: usize| _mm_set1_epi16(i16::from(*base.add(66 + g)));
+                let v = sixteen(k, _mm256_set_m128i(word(2 * k + 1), word(2 * k)), left, 0x100);
+                _mm256_store_si256(to.0.as_mut_ptr().add(16 * k).cast(), v);
+            }
+        }
+    }
+
+    /// Group `g` of a block with one load per table entry, for a single token: the vectors go straight into the product. Same bytes as
+    /// `vectors(&group::<KIND>(raw, g))`.
+    ///
+    /// # Safety
+    /// AVX2, `raw` holds a whole block and `g` is below [`GROUPS`].
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn vectors_load<const KIND: u32>(raw: &[u8], at: &Indices, g: usize) -> Vectors {
+        debug_assert!(raw.len() >= block_bytes(KIND) && g < GROUPS);
+        let base = raw.as_ptr();
+        let byte = |at: usize| usize::from(*base.add(at));
+        let half = |at: usize| usize::from(base.add(at).cast::<u16>().read_unaligned());
+        // both halves of a scale word are the same 16-bit scale: one broadcast load
+        let one = |nibble: usize| _mm256_set1_epi32(super::SCALES[nibble & 15]);
+        let two = |b: usize| _mm256_set_m128i(_mm_set1_epi32(super::SCALES[b >> 4 & 15]), _mm_set1_epi32(super::SCALES[b & 15]));
+        match KIND {
+            super::IQ2_XXS => {
+                let from = 2 + g * 8;
+                let grid = entries(&super::IQ2XXS_GRID, [byte(from), byte(from + 1), byte(from + 2), byte(from + 3)]);
+                let hi = scalar(base.add(from + 4).cast::<u32>().read_unaligned() as usize);
+                let sign = entries(&super::KSIGNS64, [hi & 0x7f, scalar(hi >> 7) & 0x7f, scalar(hi >> 14) & 0x7f, scalar(hi >> 21) & 0x7f]);
+                Vectors { grid, sign, scale: one(hi >> 28) }
+            }
+            super::IQ2_XS => {
+                let q: [usize; 4] = std::array::from_fn(|l| scalar(half(2 + g * 8 + l * 2)));
+                Vectors {
+                    grid: entries(&super::IQ2XS_GRID, q.map(|q| q & 0x1ff)),
+                    sign: entries(&super::KSIGNS64, q.map(|q| scalar(q >> 9))),
+                    scale: two(byte(66 + g)),
+                }
+            }
+            super::IQ2_S => {
+                let index = |l: usize| usize::from(*at.0.get_unchecked(4 * g + l));
+                Vectors {
+                    grid: entries(&super::IQ2S_GRID, [index(0), index(1), index(2), index(3)]),
+                    sign: whole_signs(base.add(34 + g * 4)),
+                    scale: two(byte(74 + g)),
+                }
+            }
+            super::IQ3_XXS => {
+                let hi = scalar(base.add(66 + g * 4).cast::<u32>().read_unaligned() as usize);
+                Vectors {
+                    grid: small_entries(&super::IQ3XXS_GRID, |l| byte(2 + g * 8 + l)),
+                    sign: entries(&super::KSIGNS64, [hi & 0x7f, scalar(hi >> 7) & 0x7f, scalar(hi >> 14) & 0x7f, scalar(hi >> 21) & 0x7f]),
+                    scale: one(hi >> 28),
+                }
+            }
+            super::IQ3_S => Vectors {
+                grid: small_entries(&super::IQ3S_GRID, |l| usize::from(*at.0.get_unchecked(8 * g + l))),
+                sign: whole_signs(base.add(74 + g * 4)),
+                scale: one(byte(106 + g / 2) >> (4 * (g % 2))),
+            },
+            _ => vectors_gather::<KIND>(raw, g),
+        }
+    }
+
+    /// The scale of a block times `d`, in the lowest lane.
+    #[inline]
+    #[target_feature(enable = "avx2,f16c")]
+    unsafe fn scale_of<const KIND: u32>(raw: &[u8], d: f32) -> __m128 {
+        match KIND {
+            super::IQ1_M | super::TQ1_0 | super::TQ2_0 => _mm_set_ss(head(KIND, raw) * d),
+            _ => {
+                let half = _mm_cvtph_ps(_mm_loadl_epi64(raw.as_ptr().cast()));
+                _mm_mul_ss(_mm_mul_ss(half, _mm_set_ss(super::unit(KIND))), _mm_set_ss(d))
+            }
+        }
+    }
+
+    /// One row against one token without a decoded block in between; the same bits as [`tile`]: the products of a block are one exact
+    /// integer, which is scaled and added to the row.
+    #[inline]
+    #[target_feature(enable = "avx2,fma,f16c")]
+    unsafe fn row_one<const KIND: u32>(row: &[u8], blocks: usize, x: &[X]) -> f32 {
+        let width = block_bytes(KIND);
+        assert!(row.len() >= blocks * width && x.len() >= blocks * GROUPS);
+        let mut total = _mm_setzero_ps();
+        let mut at = Indices([0; 64]);
+        for block in 0..blocks {
+            let raw = row.get_unchecked(block * width..(block + 1) * width);
+            let records = x.get_unchecked(block * GROUPS..(block + 1) * GROUPS);
+            indices::<KIND>(raw, &mut at);
+            let part = |g: usize| dot(&vectors_load::<KIND>(raw, &at, g), &records[g]);
+            // written out: in a loop over an array the sums went through memory
+            let (a, b) = (_mm256_add_epi32(part(0), part(1)), _mm256_add_epi32(part(2), part(3)));
+            let (c, d) = (_mm256_add_epi32(part(4), part(5)), _mm256_add_epi32(part(6), part(7)));
+            let sum = _mm256_add_epi32(_mm256_add_epi32(a, b), _mm256_add_epi32(c, d));
+            let sum = _mm_add_epi32(_mm256_castsi256_si128(sum), _mm256_extracti128_si256::<1>(sum));
+            let sum = _mm_add_epi32(sum, _mm_unpackhi_epi64(sum, sum));
+            let sum = _mm_add_epi32(sum, _mm_shuffle_epi32::<1>(sum));
+            total = _mm_fmadd_ss(_mm_cvtepi32_ps(sum), scale_of::<KIND>(raw, records[0].d), total);
+        }
+        _mm_cvtss_f32(total)
+    }
+
+    /// What is added to the signed weights (at most 62 in size) of a decoded block so that they are unsigned bytes. A pair of
+    /// products is then at most 2 * 126 * 128 and fits 16 bits.
+    const OFFSET: i8 = 64;
+
+    /// One block of one row, decoded for several tokens.
+    #[repr(align(32))]
+    struct Decoded {
+        /// weight + [`OFFSET`] per value
+        weights: [__m256i; GROUPS],
+        /// the 16-bit scale of the group's halves
+        scales: [__m256i; GROUPS],
+        /// `OFFSET * scale` of every sixteen values, for the negated sums of the activations
+        minus: __m256i,
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn decode<const KIND: u32>(raw: &[u8], at: &mut Indices, to: &mut Decoded) {
+        indices::<KIND>(raw, at);
+        let offset = _mm256_set1_epi8(OFFSET);
+        let mut minus = [0i32; GROUPS];
+        for g in 0..GROUPS {
+            let v = vectors_load::<KIND>(raw, at, g);
+            to.weights[g] = _mm256_add_epi8(_mm256_sign_epi8(v.grid, v.sign), offset);
+            to.scales[g] = v.scale;
+            // the scales of the two halves next to each other
+            let both = _mm_unpacklo_epi16(_mm256_castsi256_si128(v.scale), _mm256_extracti128_si256::<1>(v.scale));
+            minus[g] = _mm_cvtsi128_si32(both);
+        }
+        to.minus = _mm256_mullo_epi16(_mm256_loadu_si256(minus.as_ptr().cast()), _mm256_set1_epi16(i16::from(OFFSET)));
+    }
+
+    /// Row sums of a tile, one per token.
+    #[repr(align(16))]
+    #[derive(Clone, Copy)]
+    struct Sums([f32; TILE]);
+
+    /// Up to four rows (`rows.0` rows of `rows.1` blocks in `w`) against 2..=[`TILE`] tokens (`x` holds `nb` records each).
+    ///
+    /// Block by block: the activations of one block for all tokens fit into the first-level cache and serve all four rows. The offset
+    /// makes the weights the unsigned operand of `maddubs`, so no sign has to be moved per token; what it adds is taken off again with
+    /// the sums of the activations. All of it is exact integer arithmetic.
+    #[inline]
+    #[target_feature(enable = "avx2,fma,f16c")]
+    unsafe fn tile<const KIND: u32>(w: &[u8], (rows, blocks): (usize, usize), x: &[X], nb: usize) -> [Sums; 4] {
+        let tokens = x.len() / nb;
+        let width = block_bytes(KIND);
+        assert!(rows <= 4 && tokens <= TILE && blocks * GROUPS <= nb && w.len() >= rows * blocks * width);
+        let mut out = [Sums([0.0; TILE]); 4];
+        let mut at = Indices([0; 64]);
+        let zero = _mm256_setzero_si256();
+        let mut decoded = Decoded { weights: [zero; GROUPS], scales: [zero; GROUPS], minus: zero };
+        let mut sums = [zero; TILE];
+        let mut scales = Sums([0.0; TILE]);
+        for block in 0..blocks {
+            for t in 0..tokens {
+                let records = x.get_unchecked(t * nb + block * GROUPS..).as_ptr();
+                scales.0[t] = (*records).d;
+                // `init` holds -32 times the sums of sixteen values
+                let pair = |g: usize| _mm_loadl_epi64((*records.add(g)).init.as_ptr().cast());
+                let two = |g: usize| _mm_srai_epi32::<5>(_mm_unpacklo_epi64(pair(g), pair(g + 1)));
+                let half = |g: usize| _mm_packs_epi32(two(g), two(g + 2));
+                sums[t] = _mm256_set_m128i(half(4), half(0));
+            }
+            for (r, out) in out.iter_mut().enumerate().take(rows) {
+                let raw = w.get_unchecked((r * blocks + block) * width..(r * blocks + block + 1) * width);
+                decode::<KIND>(raw, &mut at, &mut decoded);
+                let scale = _mm_broadcastss_ps(scale_of::<KIND>(raw, 1.0));
+                for t in (0..tokens).step_by(4) {
+                    let records = x.as_ptr().add(t * nb + block * GROUPS);
+                    let four = match tokens - t {
+                        1 => four_tokens::<1>(&decoded, records, nb, &sums, t),
+                        2 => four_tokens::<2>(&decoded, records, nb, &sums, t),
+                        3 => four_tokens::<3>(&decoded, records, nb, &sums, t),
+                        _ => four_tokens::<4>(&decoded, records, nb, &sums, t),
+                    };
+                    let to = out.0.as_mut_ptr().add(t);
+                    let scale = _mm_mul_ps(scale, _mm_load_ps(scales.0.as_ptr().add(t)));
+                    _mm_store_ps(to, _mm_fmadd_ps(_mm_cvtepi32_ps(four), scale, _mm_load_ps(to)));
+                }
+            }
+        }
+        out
+    }
+
+    /// The exact sums `scale * weight * activation` of a decoded block for `N` tokens, `nb` records apart (zero for the others).
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn four_tokens<const N: usize>(block: &Decoded, x: *const X, nb: usize, sums: &[__m256i; TILE], t: usize) -> __m128i {
+        let mut lanes = [_mm256_setzero_si256(); 4];
+        for (n, lanes) in lanes.iter_mut().enumerate().take(N) {
+            *lanes = _mm256_madd_epi16(block.minus, *sums.get_unchecked(t + n));
+        }
+        for g in 0..GROUPS {
+            let (weights, scale) = (block.weights[g], block.scales[g]);
+            for (n, lanes) in lanes.iter_mut().enumerate().take(N) {
+                let q = _mm256_loadu_si256((*x.add(n * nb + g)).q.as_ptr().cast());
+                *lanes = _mm256_add_epi32(*lanes, _mm256_madd_epi16(_mm256_maddubs_epi16(weights, q), scale));
+            }
+        }
+        let [a, b, c, d] = lanes;
+        let sum = _mm256_hadd_epi32(_mm256_hadd_epi32(a, b), _mm256_hadd_epi32(c, d));
+        _mm_add_epi32(_mm256_castsi256_si128(sum), _mm256_extracti128_si256::<1>(sum))
+    }
+
     /// Eight 32-bit lanes of `sum scale * lattice * sign * q` over one group.
     #[inline]
     #[target_feature(enable = "avx2")]
@@ -485,43 +796,6 @@ pub(crate) mod x86 {
         // and the activations (sign applied first) as the signed one; a pair sums to at most 15748.
         let pairs = _mm256_maddubs_epi16(v.grid, _mm256_sign_epi8(q, v.sign));
         _mm256_madd_epi16(pairs, v.scale)
-    }
-
-    /// One row against up to [`TILE`] tokens (`x` holds `tokens * nb` records): per-lane f32 sums.
-    #[inline]
-    #[target_feature(enable = "avx2,fma")]
-    unsafe fn row_dot<const KIND: u32>(
-        row: &[u8],
-        blocks: usize,
-        x: &[X],
-        nb: usize,
-    ) -> [__m256; TILE] {
-        let tokens = x.len() / nb;
-        let width = block_bytes(KIND);
-        let mut acc = [_mm256_setzero_ps(); TILE];
-        for block in 0..blocks {
-            let raw = &row[block * width..][..width];
-            let d = head(KIND, raw);
-            let decoded: [Vectors; GROUPS] = std::array::from_fn(|g| vectors_gather::<KIND>(raw, g));
-            for (t, lanes) in acc.iter_mut().enumerate().take(tokens) {
-                let records = &x[t * nb + block * GROUPS..][..GROUPS];
-                let mut sum = _mm256_setzero_si256();
-                for (v, record) in decoded.iter().zip(records) {
-                    sum = _mm256_add_epi32(sum, dot(v, record));
-                }
-                let scale = _mm256_set1_ps(d * records[0].d);
-                *lanes = _mm256_fmadd_ps(_mm256_cvtepi32_ps(sum), scale, *lanes);
-            }
-        }
-        acc
-    }
-
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    unsafe fn hsum(v: __m256) -> f32 {
-        let s = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps::<1>(v));
-        let s = _mm_add_ps(s, _mm_movehl_ps(s, s));
-        _mm_cvtss_f32(_mm_add_ss(s, _mm_shuffle_ps::<1>(s, s)))
     }
 
     #[cfg(test)]
@@ -551,10 +825,16 @@ pub(crate) mod x86 {
                     let raw = &weights[at..at + width];
                     for g in 0..GROUPS {
                         // SAFETY: AVX2 was detected by the caller; `raw` is one whole block.
-                        let (want, have) = unsafe { (vectors(&group::<KIND>(raw, g)), vectors_gather::<KIND>(raw, g)) };
-                        assert_eq!(bytes(have.grid), bytes(want.grid), "lattice of kind {KIND} group {g}");
-                        assert_eq!(bytes(have.sign), bytes(want.sign), "signs of kind {KIND} group {g}");
-                        assert_eq!(bytes(have.scale), bytes(want.scale), "scales of kind {KIND} group {g}");
+                        let (want, gathered, loaded) = unsafe {
+                            let mut at = Indices([0; 64]);
+                            indices::<KIND>(raw, &mut at);
+                            (vectors(&group::<KIND>(raw, g)), vectors_gather::<KIND>(raw, g), vectors_load::<KIND>(raw, &at, g))
+                        };
+                        for (how, have) in [("gathered", gathered), ("loaded", loaded)] {
+                            assert_eq!(bytes(have.grid), bytes(want.grid), "{how} lattice of kind {KIND} group {g}");
+                            assert_eq!(bytes(have.sign), bytes(want.sign), "{how} signs of kind {KIND} group {g}");
+                            assert_eq!(bytes(have.scale), bytes(want.scale), "{how} scales of kind {KIND} group {g}");
+                        }
                     }
                 }
             }
@@ -808,6 +1088,90 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn rdtsc() -> u64 { unsafe { std::arch::x86_64::_rdtsc() } }
+    #[cfg(not(target_arch = "x86_64"))]
+    fn rdtsc() -> u64 { 0 }
+
+    /// Cycles per weight of the decode and prompt kernels on one thread, for the lattice formats and, streaming from memory, others.
+    /// Prints only: run it in a release build with `--ignored --nocapture`.
+    #[test]
+    #[ignore = "measurement, no check"]
+    fn iq2_xxs_cycles_per_weight_by_batch() {
+        if cfg!(debug_assertions) || !crate::cpu_kernels::packed_simd() || !cfg!(target_arch = "x86_64") {
+            return;
+        }
+        // Single-threaded: dispatch_workers must not fan out to the test process rayon pool.
+        crate::cpu_spin::serial(|| {
+            let (rows, cols) = (768usize, 2560usize);
+            let mut rng = Lcg(7);
+            let weights = random_weights(IQ2_XXS, rows, cols, &mut rng);
+            for batch in [1usize, 2, 4, 8, 16] {
+                let x = rng.vector(batch * cols, 3.0);
+                let reps = 20usize.div_ceil(batch).max(2);
+                let mut best = u128::MAX;
+                for _ in 0..3 {
+                    let t0 = rdtsc();
+                    for _ in 0..reps {
+                        std::hint::black_box(linear(&weights, IQ2_XXS, &x, rows, cols, None).unwrap());
+                    }
+                    let dt = (rdtsc() - t0) as u128;
+                    best = best.min(dt);
+                }
+                let per_weight = best as f64 / (reps * rows * cols * batch) as f64;
+                eprintln!("iq2_xxs batch {batch:2}: {per_weight:.3} cycles/weight");
+            }
+            for kind in [IQ2_XXS, IQ2_S, IQ3_XXS] {
+                let weights = random_weights(kind, rows, cols, &mut rng);
+                for batch in [2usize, 8, 16, 24] {
+                    let x = rng.vector(batch * cols, 3.0);
+                    let best = (0..8)
+                        .map(|_| {
+                            let t0 = rdtsc();
+                            std::hint::black_box(linear(&weights, kind, &x, rows, cols, None).unwrap());
+                            rdtsc() - t0
+                        })
+                        .min()
+                        .unwrap();
+                    eprintln!("kind {kind} batch {batch:2}: {:.3} cycles/weight", best as f64 / (batch * rows * cols) as f64);
+                }
+            }
+            // Streaming from RAM: matrices of one expert each, about 64 MB together, one token at a time; the best of three rounds.
+            for kind in [IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S] {
+                let many: Vec<Vec<u8>> = (0..128).map(|_| random_weights(kind, rows, cols, &mut rng)).collect();
+                let x1 = rng.vector(cols, 3.0);
+                let best = (0..3)
+                    .map(|_| {
+                        let t0 = rdtsc();
+                        for m in &many {
+                            std::hint::black_box(linear(m, kind, &x1, rows, cols, None).unwrap());
+                        }
+                        rdtsc() - t0
+                    })
+                    .min()
+                    .unwrap();
+                eprintln!("kind {kind} batch  1 streaming: {:.3} cycles/weight", best as f64 / (128.0 * rows as f64 * cols as f64));
+            }
+            // Other formats in the same frame.
+            for (kind, name) in [(39u32, "mxfp4"), (20, "iq4_nl"), (12, "q4_k"), (13, "q5_k"), (14, "q6_k"), (11, "q3_k"), (10, "q2_k")] {
+                let (rows, cols) = (768usize, 4096usize);
+                let many: Vec<Vec<u8>> = (0..64).map(|_| random_weights(kind, rows, cols, &mut rng)).collect();
+                let x1 = rng.vector(cols, 3.0);
+                let best = (0..3)
+                    .map(|_| {
+                        let t0 = rdtsc();
+                        for m in &many {
+                            std::hint::black_box(linear(m, kind, &x1, rows, cols, None).unwrap());
+                        }
+                        rdtsc() - t0
+                    })
+                    .min()
+                    .unwrap();
+                eprintln!("{name} batch  1 streaming: {:.3} cycles/weight", best as f64 / (64.0 * rows as f64 * cols as f64));
+            }
+        });
     }
 
     /// Grid formats mix with each other and with the K formats of one Q8_K group.

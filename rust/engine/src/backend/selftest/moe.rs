@@ -116,14 +116,13 @@ impl Tester<'_> {
         // routing: the gating variants of the model families (DeepSeek-V3 / Kimi K2: sigmoid + correction bias + groups, V2: softmax with
         // groups, Qwen3: softmax + renormalisation, Llama 4: sigmoid, k = 1, LFM2-MoE: epsilon in the denominator)
         let softmax = |normalize: bool, scale: f32| MoeRoute::softmax(normalize, scale);
-        let sigmoid = |groups: usize, used: usize, top2: bool, scale: f32, eps: f32| MoeRoute {
+        let sigmoid = |groups: usize, used: usize, _top2: bool, scale: f32, eps: f32| MoeRoute {
             sigmoid: true,
             normalize: true,
             scale,
             eps,
             groups,
             groups_used: used,
-            group_top2: top2,
         };
         let routes: Vec<(&str, usize, usize, MoeRoute, bool)> = vec![
             ("softmax", 8, 2, softmax(true, 1.0), false),

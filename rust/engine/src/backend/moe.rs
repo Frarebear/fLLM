@@ -22,14 +22,12 @@ pub struct MoeRoute {
     pub groups: usize,
     /// Groups that stay eligible (`topk_group`).
     pub groups_used: usize,
-    /// Rank groups by the sum of their two best selection values instead of the best one (DeepSeek-V3 with the correction bias).
-    pub group_top2: bool,
 }
 
 impl MoeRoute {
     /// Softmax routing of the classic top-k models.
     pub fn softmax(normalize: bool, scale: f32) -> Self {
-        MoeRoute { sigmoid: false, normalize, scale, eps: 0.0, groups: 0, groups_used: 0, group_top2: false }
+        MoeRoute { sigmoid: false, normalize, scale, eps: 0.0, groups: 0, groups_used: 0 }
     }
 }
 
@@ -116,7 +114,7 @@ pub fn route_scores(logits: &[f32], bias: Option<&[f32]>, route: &MoeRoute) -> (
             .map(|g| {
                 let mut group = select[g * per..(g + 1) * per].to_vec();
                 group.sort_by(|a, b| b.total_cmp(a));
-                (g, if route.group_top2 && per >= 2 { group[0] + group[1] } else { group[0] })
+                (g, if per >= 2 { group[0] + group[1] } else { group[0] })
             })
             .collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -192,7 +190,7 @@ mod tests {
         // 8 experts in 4 groups of 2; group 1 holds the best single score but the bias moves the pick
         let logits = [0.0f32, 0.0, 4.0, -4.0, 1.0, 1.0, 0.5, 0.5];
         let bias = [0.0f32, 0.0, 0.0, 0.0, 0.3, 0.3, 0.0, 0.0];
-        let route = MoeRoute { sigmoid: true, normalize: true, scale: 2.5, eps: 0.0, groups: 4, groups_used: 2, group_top2: true };
+        let route = MoeRoute { sigmoid: true, normalize: true, scale: 2.5, eps: 0.0, groups: 4, groups_used: 2 };
         let r = route_reference(&logits, Some(&bias), 3, &route);
         // group values (top two selection values): g0 1.0, g1 sigmoid(4)+sigmoid(-4), g2 2*sigmoid(1)+0.6, g3 2*sigmoid(0.5)
         let sig = |x: f64| 1.0 / (1.0 + (-x).exp());

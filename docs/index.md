@@ -26,6 +26,7 @@ Start with the [README](../README.md) for what fLLM is and its current status. T
 
 * [Supported architectures](architectures.md)
 * [Model coverage](model-coverage.md) and [coverage against vLLM's list](model-coverage-vllm.md)
+* [NemoChonk GPU plan](nemochonk-gpu-plan.md) (planned device kernels for the GDP/MQA layers and the MTP head; the model runs on the CPU for now)
 * [Quantization](quantization.md), [quants and formats for users](user/quants-and-formats.md)
 * [AWQ and GPTQ through Marlin](awq-gptq-marlin.md), [EXL2/EXL3 formats](exl-formats.md)
 * [Rust formats and checkpoint import](rust-formats-and-import.md)

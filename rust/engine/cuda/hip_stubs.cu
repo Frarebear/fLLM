@@ -103,8 +103,7 @@ int fllm_mla_attention_launch(cudaStream_t, const uint16_t *, const uint16_t *, 
 }
 extern "C" int fllm_cuda_nvfp4_sm100_moe_gemm(cudaStream_t, const void *const *, const float *, float *, const int *, int, int, int) { return -1; }
 // Device-side mixture-of-experts (moe.cu) is not built for AMD: the MoE decoder paths stay on the existing moe_topk / moe_linear kernels
-int fllm_moe_route2_launch(cudaStream_t, const float *, const float *, int32_t *, float *, int, int, int, int, int, float, float, int, int,
-                           int) {
+int fllm_moe_route2_launch(cudaStream_t, const float *, const float *, int32_t *, float *, int, int, int, int, int, float, float, int, int) {
     return fllm_set_error("device MoE routing needs an NVIDIA GPU");
 }
 int fllm_moe_align_launch(cudaStream_t, const int32_t *, int32_t *, int32_t *, int32_t *, int, int, int, int) {

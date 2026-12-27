@@ -108,6 +108,12 @@ const DEFAULT_CLAIM_ROWS: usize = 16;
 /// claims, so the tail of a projection stays balanced.
 const DECODE_CLAIM_ROWS: usize = 256;
 
+/// The same for many small projections in one queue (the experts of a prompt): a tile of an expert with a handful of tokens takes a few
+/// hundred nanoseconds, and the outputs of neighbouring claims share a cache line in every token row. With 16 rows the threads mostly
+/// exchanged those lines.
+#[cfg(target_arch = "x86_64")]
+const RAGGED_CLAIM_ROWS: usize = 128;
+
 /// Exclusive columns of one projection across all token rows. Only the
 /// scheduler can construct this view; its atomic claim never repeats a tile.
 pub(crate) struct Rows<'a> {
@@ -193,7 +199,7 @@ pub(crate) fn row_panels_ragged<S, I, F>(
         rows,
         (1, Some(batches)),
         size,
-        DEFAULT_CLAIM_ROWS,
+        RAGGED_CLAIM_ROWS,
         init,
         body,
         false,

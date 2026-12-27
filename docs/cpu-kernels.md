@@ -113,8 +113,11 @@ fused expert passes with Q2_K..Q6_K and IQ4_XS and mix with them in one group. A
 integer scales; the decode is plain Rust shared with the NEON kernel and checked against
 `quant_iq::dequantize_iq`) and computes `d_w * C * d_x * sum(scale * lattice * sign * q8)` with exact
 integer sums (`vpsignb`, `vpmaddubsw`, `vpmaddwd`; lattice bytes are at most 62 and scales at most 31, so
-nothing saturates): `C` is 1/8 (IQ2_XXS, IQ2_XS, IQ2_S), 1/4 (IQ3_XXS) or 1 (IQ3_S). For prompts the decoded block
-stays in registers while up to 16 tokens run over it, so the lookups are paid once per 16 tokens.
+nothing saturates): `C` is 1/8 (IQ2_XXS, IQ2_XS, IQ2_S), 1/4 (IQ3_XXS) or 1 (IQ3_S). The products of a block are
+one exact integer, which is scaled once, so the prompt kernel is free to order them differently. It works block by
+block for four rows and up to 16 tokens: the activations of one block stay in the first-level cache for all four
+rows, the signed weights carry an offset of 64 that makes them the unsigned operand of `vpmaddubsw` (no sign per
+token), and the sums of the activations take it off again. The lookups are paid once per 16 tokens.
 A row's result does not depend on the batch size, the panel it was in or the thread count. There is
 no AVX-512 or AVX-VNNI variant: with per-16 scales a `vpdpbusd` needs the same number of
 instructions as `vpmaddubsw` + `vpmaddwd`, and AVX-512 machines run the AVX2 kernel. IQ1_S and IQ1_M
@@ -127,12 +130,12 @@ every output element dequantizes its weight row to f32 and takes an f32 dot). On
 
 | CPU, tier | format | decode kernel | decode row-decode | speed-up | prompt kernel | prompt row-decode |
 | --- | --- | --- | --- | --- | --- | --- |
-| AMD EPYC 9255 VM (Zen 5), avx2 | IQ2_XXS | 5.09 M/s (2.7 GB/s) | 0.126 M/s | 40x | 24.1 M/s | 0.127 M/s |
-| | IQ2_XS | 4.68 M/s | 0.122 M/s | 39x | 23.7 M/s | 0.123 M/s |
-| | IQ3_XXS | 4.25 M/s (3.3 GB/s) | 0.124 M/s | 34x | 23.0 M/s | 0.125 M/s |
-| | IQ3_S | 3.44 M/s (3.0 GB/s) | 0.117 M/s | 29x | 21.0 M/s | 0.118 M/s |
-| | IQ2_S | 4.85 M/s | 0.119 M/s | 41x | 23.1 M/s | 0.120 M/s |
-| | Q4_K (yardstick) | 19.3 M/s (22 GB/s) | 0.294 M/s | 66x | 46.5 M/s | 0.304 M/s |
+| AMD EPYC 9255 VM (Zen 5), avx2 | IQ2_XXS | 8.8 M/s (4.7 GB/s) | 0.126 M/s | 70x | 23.5 M/s | 0.126 M/s |
+| | IQ2_XS | 7.5 M/s | 0.124 M/s | 61x | 23.0 M/s | 0.124 M/s |
+| | IQ3_XXS | 6.6 M/s (5.2 GB/s) | 0.122 M/s | 54x | 22.8 M/s | 0.123 M/s |
+| | IQ3_S | 5.9 M/s (5.2 GB/s) | 0.116 M/s | 50x | 22.0 M/s | 0.118 M/s |
+| | IQ2_S | 8.0 M/s | 0.120 M/s | 67x | 23.1 M/s | 0.121 M/s |
+| | Q4_K (yardstick) | 21.2 M/s (24 GB/s) | 0.314 M/s | 67x | 45.6 M/s | 0.310 M/s |
 | Intel Core Ultra 5 235U (Windows), avx-vnni | IQ2_XXS | 4.00 M/s (2.1 GB/s) | 0.079 M/s | 51x | 18.1 M/s | 0.078 M/s |
 | | IQ2_XS | 3.71 M/s | 0.081 M/s | 46x | 9.1 M/s | 0.079 M/s |
 | | IQ3_XXS | 3.36 M/s (2.6 GB/s) | 0.084 M/s | 40x | 8.4 M/s | 0.081 M/s |
@@ -140,10 +143,11 @@ every output element dequantizes its weight row to f32 and takes an f32 dot). On
 | | IQ2_S | 3.58 M/s | 0.077 M/s | 47x | 8.5 M/s | 0.069 M/s |
 | | Q4_K (yardstick) | 12.8 M/s (15 GB/s) | 0.180 M/s | 71x | 31.5 M/s | 0.148 M/s |
 
+The Intel rows were measured before the decode kernel read its table entries with plain loads.
 The build server was shared with other jobs (load average 6 to 12) and the PC is a hybrid laptop
 CPU, so single runs vary by roughly 20 % and the multi-thread numbers (10 and 14 threads) mostly
 measure the scheduler on these short calls (0.08 to 0.2 ms): treat the table as the per-core rate.
-The lattice formats decode about 6 to 8 times slower than the K formats per weight byte (about 4 times per value); they are
+On the EPYC the lattice formats decode about 5 times slower than Q4_K per weight byte (2.4 to 3.6 times per value); they are
 bound by the lookups, not by memory.
 
 ## Prompt-time repacking
@@ -160,8 +164,13 @@ A single-token decode step is about a hundred short projections, so the cost per
 matters as much as the kernel: the worker threads poll for the next projection for two
 milliseconds before they park (`cpu_spin`; rayon's own workers sleep within microseconds and
 every wake-up costs tens of microseconds on a virtual machine), the row queue hands out
-256-row claims at batch one (16 rows when several tokens run together), and the plain AVX2 tier
-has a dedicated batch-one Q4_K / Q6_K kernel (`gemv_avx2`) that prefetches the following panels.
+256-row claims at batch one (16 rows when several tokens run together, 128 in the joined queue of
+the experts of a prompt), and the plain AVX2 tier has a dedicated batch-one Q4_K / Q5_K / Q6_K
+kernel (`gemv_avx2`) that reads one row after the other, a single stream the hardware prefetcher
+follows. The batch-one Q8_0 kernel keeps four rows at a time and prefetches the next four.
+Steps between the projections (routing, gathering, packing, activations, norms, the KDA and GDP
+recurrences) run on the same polling threads: rayon threads beside them would only compete for the
+cores. A helper that is called inside a job runs on the thread that called it.
 `FLLM_NO_SPIN=1` switches the polling workers off (rayon dispatch) for A/B runs.
 
 | Format | Panel layout | Kernel |

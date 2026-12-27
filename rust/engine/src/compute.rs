@@ -1029,6 +1029,35 @@ impl Linear {
             && crate::backend::npu::host::engine().is_some_and(|e| input.len() / self.cols >= e.min_batch())
     }
 
+    /// The ungated FFNs `down(activate(up(x)))` of one token's active experts in two joined
+    /// work queues (the ungated form of `forward_experts`). `None` (nothing computed) when an
+    /// expert does not qualify; the caller then runs the experts one by one, bit for bit the same.
+    pub(crate) fn forward_experts_ungated<'w>(
+        ups: &[&Self],
+        downs: &[&Self],
+        input: &[f32],
+        activate: &dyn Fn(&mut [f32]),
+        workspace: &'w mut ProjectionGroupWorkspace,
+    ) -> Option<&'w [Vec<f32>]> {
+        let cols = input.len();
+        let mut up_projs = Vec::with_capacity(ups.len());
+        let mut down_projs = Vec::with_capacity(downs.len());
+        let mut up_kinds = Vec::with_capacity(ups.len());
+        let mut down_kinds = Vec::with_capacity(downs.len());
+        for (u, d) in ups.iter().zip(downs) {
+            let (up_projection, up_kind) = u.expert_member()?;
+            let (down_projection, down_kind) = d.expert_member()?;
+            if !(u.cols == cols && d.cols == u.rows) {
+                return None;
+            }
+            up_projs.push(up_projection);
+            down_projs.push(down_projection);
+            up_kinds.push(up_kind);
+            down_kinds.push(down_kind);
+        }
+        crate::cpu_quantized::linear_experts_ungated(&up_projs, &down_projs, &up_kinds, &down_kinds, input, cols, activate, &mut workspace.experts)
+    }
+
     /// The first rows of `input` computed by the NPU engine (`FLLM_NPU_HOST=1`): `(rows done, values without bias)`.
     #[cfg(feature = "npu-openvino")]
     fn npu_rows(&self, input: &[f32]) -> Option<(usize, Vec<f32>)> {

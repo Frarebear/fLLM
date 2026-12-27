@@ -39,7 +39,7 @@ fn moe_decode_max_rows(experts: usize, used: usize, kinds: &[crate::backend::Qua
 
 impl RustDecoder {
     /// Routing parameters of a layer for the device router.
-    pub(super) fn device_route(&self, moe: &Moe) -> MoeRoute {
+    pub(super) fn device_route(&self, _moe: &Moe) -> MoeRoute {
         let cfg = self.cfg.moe.as_ref().expect("MoE layer without MoE configuration");
         MoeRoute {
             sigmoid: matches!(cfg.gating, Gating::Sigmoid),
@@ -49,7 +49,6 @@ impl RustDecoder {
             eps: if self.cfg.arch == "lfm2moe" { 1e-6 } else { 0.0 },
             groups: if cfg.groups > 1 { cfg.groups } else { 0 },
             groups_used: cfg.groups_used,
-            group_top2: moe.bias.is_some() || cfg.group_top2,
         }
     }
 

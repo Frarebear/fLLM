@@ -262,8 +262,10 @@ pub fn prepare_checkpoint(
         crate::plan::dbrx_config(&cfg)?
     } else if arch == "zamba2" {
         crate::zamba2::config(&cfg)?
-    } else if arch == "kimi-linear" {
+    } else if matches!(arch, "kimi-linear" | "bailingmoe3") {
         crate::kimi_linear::config(&cfg)?
+    } else if arch == "nemochonk" {
+        crate::nemochonk::config(&cfg)?
     } else if arch == "deepseek4" {
         crate::deepseek4::config(&cfg)?
     } else if arch == "longcat-flash" {
@@ -389,19 +391,35 @@ pub fn prepare_checkpoint(
     let fp8_block = fp8_block_size(&cfg);
     // mlx-lm writes the bits and group sizes as `quantization` and, in the same form, as `quantization_config`
     let mlx_config = cfg.get("quantization").filter(|q| q.is_object()).or_else(|| cfg.get("quantization_config").filter(|q| q.is_object())).unwrap_or(&Value::Null);
-    let (dense, packed_groups) = split_packed_cfg(all, quant, fp8_block, mlx_config, &|n| {
-        Ok(match plan.map(n)? {
-            Mapped::Skip => None,
-            Mapped::Tensor { name, .. } => Some(name),
-            Mapped::Transposed { .. } => {
-                return Err(format!(
-                    "packed tensor {n}: transposed architecture mappings are unsupported"
-                ))
-            }
-            Mapped::Expert { name, index } => Some(format!("{name}.exl_expert.{index}")),
-            Mapped::Fused { .. } => None,
-        })
-    })?;
+    let (dense, packed_groups) = if arch == "nemochonk" {
+        crate::nemochonk::split(all, &plan, &|n| {
+            Ok(match plan.map(n)? {
+                Mapped::Skip => None,
+                Mapped::Tensor { name, .. } => Some(name),
+                Mapped::Transposed { .. } => {
+                    return Err(format!(
+                        "packed tensor {n}: transposed architecture mappings are unsupported"
+                    ))
+                }
+                Mapped::Expert { name, index } => Some(format!("{name}.exl_expert.{index}")),
+                Mapped::Fused { .. } => None,
+            })
+        })?
+    } else {
+        split_packed_cfg(all, quant, fp8_block, mlx_config, &|n| {
+            Ok(match plan.map(n)? {
+                Mapped::Skip => None,
+                Mapped::Tensor { name, .. } => Some(name),
+                Mapped::Transposed { .. } => {
+                    return Err(format!(
+                        "packed tensor {n}: transposed architecture mappings are unsupported"
+                    ))
+                }
+                Mapped::Expert { name, index } => Some(format!("{name}.exl_expert.{index}")),
+                Mapped::Fused { .. } => None,
+            })
+        })?
+    };
     // formats without a compact fLLM type are expanded when written; say what that costs
     let native_mlx = |g: &PackedData| options.output_dtype == OutputDType::Preserve && g.mlx().is_some_and(|m| m.native().is_some());
     let native_q8z = |g: &PackedData| options.output_dtype == OutputDType::Preserve && (g.gptq_q8z_group().is_some() || g.gptq_q8zp_group().is_some());
@@ -435,6 +453,9 @@ pub fn prepare_checkpoint(
         if matches!(arch, "hy4" | "qwen3next") && name.starts_with("output_hc_") {
             return Ok(None);
         }
+        if arch == "nemochonk" && !matches!(name, "token_embd.weight" | "output_norm.weight" | "output.weight" | "hc_head_read.weight") {
+            return Ok(None);
+        }
         if arch == "deepseek4" && !matches!(name, "token_embd.weight" | "output_norm.weight" | "output.weight") {
             return Ok(None);
         }
@@ -457,7 +478,11 @@ pub fn prepare_checkpoint(
             return Ok(None);
         }
         // Kimi K3 output attention residual
-        if arch == "kimi-linear" && name.starts_with("output_res_") {
+        if matches!(arch, "kimi-linear" | "bailingmoe3") && name.starts_with("output_res_") {
+            return Ok(None);
+        }
+        // Ling-3.2 MTP block: not converted (read from GGUF `blk.N.nextn.*` by the speculative path)
+        if arch == "bailingmoe3" && name.starts_with("model.mtp_layers.") {
             return Ok(None);
         }
         if crate::dspine::is_dspine_arch(arch) && name.starts_with("dspine.") {
@@ -466,7 +491,7 @@ pub fn prepare_checkpoint(
         // MLA attention has its own projection shapes
         if matches!(
             arch,
-            "deepseek2" | "hy4" | "longcat-flash" | "minicpm3" | "qwen3next" | "g9v3" | "mamba2" | "nemotron_h" | "nemotron_h_moe" | "kimi-linear"
+            "deepseek2" | "hy4" | "longcat-flash" | "minicpm3" | "qwen3next" | "g9v3" | "mamba2" | "nemotron_h" | "nemotron_h_moe" | "kimi-linear" | "bailingmoe3"
         ) && name.contains(".attn_")
         {
             return Ok(None);
@@ -484,6 +509,9 @@ pub fn prepare_checkpoint(
     for mut t in dense {
         if let Some(scales) = &scales {
             scales.apply(&mut t)?;
+        }
+        if arch == "nemochonk" {
+            crate::nemochonk::transform(&cfg, &mut t)?;
         }
         if arch == "lfm2moe"
             && t.name.contains(".feed_forward.experts.")
@@ -737,6 +765,41 @@ pub fn prepare_checkpoint(
             _ => rowperm(&name)?,
         };
         let mut dims: Vec<u64> = t.shape.iter().rev().copied().collect();
+        if arch == "bailingmoe3" && (name.ends_with(".ssm_conv1d_q.weight") || name.ends_with(".ssm_conv1d_k.weight") || name.ends_with(".ssm_conv1d_v.weight")) {
+            // llama.cpp reads the depthwise kernels as [d_conv, 1, d_inner, 1]; the payload order is unchanged
+            if t.shape.len() == 2 {
+                dims = vec![t.shape[1], 1, t.shape[0], 1];
+            }
+        }
+        if arch == "bailingmoe3" && name.ends_with(".attn_kv_b.weight") {
+            // llama.cpp stores the up-projection split per head: attn_k_b (transposed) and attn_v_b
+            let (nope, vdim, kv_lora) = (
+                num(&cfg, "qk_nope_head_dim", None)? as usize,
+                num(&cfg, "v_head_dim", None)? as usize,
+                num(&cfg, "kv_lora_rank", None)? as usize,
+            );
+            let (kb, vb) = split_bailing_kv_b(&t, heads as usize, nope, vdim, kv_lora, &dtype)?;
+            for (part, dims_part, bytes) in [("attn_k_b.weight", vec![nope as u64, kv_lora as u64, heads], kb), ("attn_v_b.weight", vec![kv_lora as u64, vdim as u64, heads], vb)] {
+                let out_name = format!("{}.{}", name.strip_suffix(".attn_kv_b.weight").unwrap(), part);
+                if !seen.insert(out_name.clone()) {
+                    return Err(format!("multiple HF tensors map to GGUF name {out_name}").into());
+                }
+                outs.push(OutTensor {
+                    name: out_name,
+                    dims: dims_part,
+                    source_dtype: source_dtype.clone(),
+                    dtype: dtype.clone(),
+                    data: safetensors::Payload::Owned(std::sync::Arc::new(Vec::new()), 0..0),
+                    packed: None,
+                    data_len: bytes.len() as u64,
+                    source_for_output: None,
+                    add: 0.0,
+                    owned: Some(bytes),
+                    parts: Vec::new(),
+                });
+            }
+            continue;
+        }
         if name.ends_with("exp_probs_b.bias") || (matches!(arch, "rwkv6" | "rwkv7") && is_rwkv_vector(&name)) {
             // some checkpoints store the selection bias as [1, experts]; RWKV keeps its mixing vectors as [1, 1, hidden]
             dims = vec![count];
@@ -756,6 +819,58 @@ pub fn prepare_checkpoint(
         });
     }
     for (layer, parts) in fused {
+        if arch == "nemochonk" {
+            // GDP conv parts: rename() collapsed q/k/v_conv1d to one glue name, listed in
+            // safetensors order q,k,v. Assembly follows llama.cpp nemochonk_conv.
+            let gdp = cfg.get("gdp").ok_or("NemoChonk config requires gdp")?;
+            let gh = gdp.get("n_qk_heads").and_then(Value::as_u64).ok_or("gdp requires n_qk_heads")? as usize;
+            let kd = gdp.get("qk_head_dim").and_then(Value::as_u64).ok_or("gdp requires qk_head_dim")? as usize;
+            let vd = gdp.get("v_head_dim").and_then(Value::as_u64).ok_or("gdp requires v_head_dim")? as usize;
+            let steps = gdp.get("num_householder").and_then(Value::as_u64).unwrap_or(3) as usize;
+            let need = |t: Tensor| -> Result<Tensor, String> {
+                if t.dtype != "F32" && t.dtype != "F16" && t.dtype != "BF16" {
+                    return Err(format!("NemoChonk conv tensor {} has dtype {}", t.name, t.dtype));
+                }
+                Ok(t)
+            };
+            let mut q: Option<Tensor> = None;
+            let mut k: Option<Tensor> = None;
+            let mut v: Option<Tensor> = None;
+            for (part, t) in parts {
+                match part.as_str() {
+                    "conv_q" => q = Some(t),
+                    "conv_k" => k = Some(t),
+                    "conv_v" => v = Some(t),
+                    other => return Err(format!("unexpected NemoChonk conv part {other:?}").into()),
+                }
+            }
+            let q = need(q.ok_or("NemoChonk GDP block needs q_conv1d")?)?;
+            let k = need(k.ok_or("NemoChonk GDP block needs k_conv1d")?)?;
+            let v = need(v.ok_or("NemoChonk GDP block needs v_conv1d")?)?;
+            let elem = match q.dtype.as_str() {
+                "F32" => 4,
+                _ => 2,
+            };
+            let kernel = q.shape.get(1).copied().unwrap_or(0) as usize;
+            let data = crate::nemochonk::fused_conv(q.payload.as_slice(), k.payload.as_slice(), v.payload.as_slice(), gh, kd, vd, steps, elem, kernel)
+                .map_err(|e| format!("{e} (q {}, k {}, v {}, dtypes {}/{}/{})", q.payload.as_slice().len(), k.payload.as_slice().len(), v.payload.as_slice().len(), q.dtype, k.dtype, v.dtype))?;
+            let name = format!("blk.{layer}.ssm_conv1d.weight");
+            seen.insert(name.clone());
+            outs.push(OutTensor {
+                name,
+                dims: vec![kernel as u64, (gh * kd + steps * (gh * kd + gh * vd)) as u64],
+                source_dtype: q.dtype.clone(),
+                dtype: q.dtype.clone(),
+                data: safetensors::Payload::Owned(std::sync::Arc::new(Vec::new()), 0..0),
+                packed: None,
+                data_len: data.len() as u64,
+                source_for_output: None,
+                add: 0.0,
+                owned: Some(data),
+                parts: Vec::new(),
+            });
+            continue;
+        }
         let dims = plan.linear.unwrap_or(crate::plan::LinearDims {
             k_heads: 1,
             v_heads: 1,
@@ -778,12 +893,13 @@ pub fn prepare_checkpoint(
                 decay,
                 dims,
                 options.output_dtype,
+                arch == "bailingmoe3",
             )?);
         }
         if !rest.is_empty() {
             split.extend(match plan.family {
                 Family::Qwen3Next => {
-                    crate::deltanet::split_linear(layer, rest, dims, options.output_dtype)?
+                    crate::deltanet::split_linear(layer, rest, dims, options.output_dtype, false)?
                 }
                 Family::GptOss => crate::gptoss::split_experts(layer, rest, options.output_dtype)?,
                 _ => crate::gptoss::split_chunked(layer, rest, options.output_dtype)?,
@@ -1076,6 +1192,84 @@ pub fn prepare_checkpoint(
         let mut required = vec!["attn_output.weight"];
         let moe_here = plan.moe && plan.moe_layers[i as usize];
         if plan.family == Family::Classic {
+            continue;
+        }
+        if arch == "nemochonk" {
+            if !byname.contains_key(format!("blk.{i}.hc_head_read.weight").as_str()) && !byname.contains_key("hc_head_read.weight") {
+                // head read is global; per-block requirement below covers the rest
+            }
+            let pattern: String = plan.kinds.iter().map(|&b| b as char).collect();
+            let bl = crate::nemochonk::blocks(&pattern)?;
+            let block = &bl[i as usize];
+            let is_gdp = block.starts_with('M');
+            let mut need: Vec<&str> = vec![
+                "attn_norm.weight",
+                "attn_output.weight",
+                "hc_attn_read.weight",
+                "hc_attn_write.weight",
+                "hc_attn_mix.weight",
+            ];
+            if is_gdp {
+                need.extend([
+                    "attn_q.weight",
+                    "attn_k.weight",
+                    "attn_v.weight",
+                    "attn_gate.weight",
+                    "ssm_alpha.weight",
+                    "ssm_beta.weight",
+                    "ssm_a.weight",
+                    "ssm_dt.bias",
+                    "ssm_norm.weight",
+                    "ssm_conv1d.weight",
+                ]);
+            } else {
+                need.extend([
+                    "attn_q.weight",
+                    "attn_k.weight",
+                    "attn_v.weight",
+                    "indexer.attn_q_b.weight",
+                    "indexer.attn_k.weight",
+                    "indexer.proj.weight",
+                    "indexer.q_norm.weight",
+                    "indexer.q_norm.bias",
+                    "indexer.k_norm.weight",
+                    "indexer.k_norm.bias",
+                ]);
+            }
+            if block.ends_with('E') {
+                need.extend([
+                    "ffn_norm.weight",
+                    "hc_ffn_read.weight",
+                    "hc_ffn_write.weight",
+                    "hc_ffn_mix.weight",
+                    "hc_moe_read.weight",
+                    "ffn_pre_exp_norm.weight",
+                    "ffn_gate_inp.weight",
+                    "exp_probs_b.bias",
+                    "ffn_latent_down.weight",
+                    "ffn_latent_up.weight",
+                    "ffn_routed_norm.weight",
+                    "ffn_up_exps.weight",
+                    "ffn_down_exps.weight",
+                    "ffn_up_shexp.weight",
+                    "ffn_down_shexp.weight",
+                ]);
+            } else if block.ends_with('-') {
+                need.extend([
+                    "ffn_norm.weight",
+                    "hc_ffn_read.weight",
+                    "hc_ffn_write.weight",
+                    "hc_ffn_mix.weight",
+                    "ffn_up.weight",
+                    "ffn_down.weight",
+                ]);
+            }
+            for n in need {
+                let key = format!("blk.{i}.{n}");
+                if !byname.contains_key(key.as_str()) {
+                    return Err(format!("missing required tensor {key}").into());
+                }
+            }
             continue;
         }
         if arch == "xlstm" {
@@ -1455,6 +1649,9 @@ pub fn prepare_checkpoint(
             }
         }
     }
+    if arch == "nemochonk" && skipped.iter().any(|n| n.starts_with("vision_encoder.") || n.starts_with("mtp_") || n.starts_with("mtp_layers.") || n.starts_with("model.mtp_layers.") || n.starts_with("patch_merger.") || n.starts_with("vision_language_adapter.") || n.starts_with("pre_mm_projector_norm.")) {
+        eprintln!("[convert] converted without the vision tower and the MTP head ({} tensors left out)", skipped.len());
+    }
     Ok((arch.into(), meta, outs, skipped))
 }
 
@@ -1496,6 +1693,42 @@ pub fn convert_checkpoint(
         skipped_tensors: skipped,
         output: output.to_path_buf(),
     })
+}
+
+/// Splits a Ling `kv_b_proj` (`[heads * (nope + vdim), kv_lora]`) into the per-head tensors
+/// llama.cpp stores: `attn_k_b` with the key rows transposed per head, and `attn_v_b`.
+/// Byte order follows the GGUF shapes ([nope, kv_lora, heads] and [kv_lora, vdim, heads]).
+fn split_bailing_kv_b(t: &Tensor, heads: usize, nope: usize, vdim: usize, kv_lora: usize, dtype: &str) -> Result<(Vec<u8>, Vec<u8>), CheckpointError> {
+    let rows = heads * (nope + vdim);
+    if t.shape != [rows as u64, kv_lora as u64] {
+        return Err(format!("Ling kv_b_proj has shape {:?}, expected [{rows}, {kv_lora}]", t.shape).into());
+    }
+    let width = match t.dtype.as_str() {
+        "F32" => 4,
+        "F16" | "BF16" => 2,
+        other => return Err(format!("unsupported kv_b_proj dtype {other}").into()),
+    };
+    let data = t.payload.as_slice();
+    let value = |r: usize, c: usize| -> Result<f32, CheckpointError> {
+        let at = (r * kv_lora + c) * width;
+        crate::gguf::to_f32(&t.dtype, &data[at..at + width]).map_err(|e| CheckpointError::Invalid(e.to_string()))
+    };
+    let mut kb = Vec::with_capacity(heads * nope * kv_lora * 4);
+    let mut vb = Vec::with_capacity(heads * vdim * kv_lora * 4);
+    for h in 0..heads {
+        let base = h * (nope + vdim);
+        for c in 0..kv_lora {
+            for j in 0..nope {
+                crate::gguf::append_converted(&mut kb, dtype, value(base + j, c)?).map_err(|e| CheckpointError::Invalid(e.to_string()))?;
+            }
+        }
+        for j in 0..vdim {
+            for c in 0..kv_lora {
+                crate::gguf::append_converted(&mut vb, dtype, value(base + nope + j, c)?).map_err(|e| CheckpointError::Invalid(e.to_string()))?;
+            }
+        }
+    }
+    Ok((kb, vb))
 }
 
 /// The `FP8B` type and byte layout of a packed tensor with HF dimensions `dims` (`[experts, rows, cols]` or `[rows, cols]`), or `None` when it
@@ -1606,6 +1839,7 @@ fn index_metadata(meta: &[(String, Meta)], tensor_count: usize) -> Map<String, V
             Meta::Str(x) => Value::String(x.clone()),
             Meta::Strs(xs) => Value::Array(xs.iter().map(|s| Value::String(s.clone())).collect()),
             Meta::U32s(xs) => Value::Array(xs.iter().map(|&x| Value::from(x)).collect()),
+            Meta::I32s(xs) => Value::Array(xs.iter().map(|&x| Value::from(x)).collect()),
             Meta::F32s(xs) => Value::Array(
                 xs.iter()
                     .filter_map(|&x| serde_json::Number::from_f64(x as f64).map(Value::Number))
@@ -2752,6 +2986,7 @@ fn expected_shape(
         "output_norm.weight" | "output_norm.bias" | "token_embd_norm.weight" | "token_embd_norm.bias" => vec![h],
         "output.bias" => vec![vocab],
         "output.weight" => vec![vocab, h],
+        "hc_head_read.weight" => vec![3],
         "zaya_input_scale.weight" | "zaya_input_bias.weight" => vec![h],
         _ => {
             let tail = n.strip_prefix("blk.").ok_or("bad mapped tensor")?;
@@ -2864,6 +3099,10 @@ pub(crate) fn row_permutation(
     kv_heads: u64,
     head_dim: u64,
 ) -> Result<Option<Vec<usize>>, String> {
+    if arch == "nemochonk" {
+        // GDP/MQA are NoPE: no rotary row interleave (native rows stay as they are).
+        return Ok(None);
+    }
     if matches!(arch, "qwen3next" | "g9v3") && name.ends_with("attn_q.weight") {
         // rows are stored per head as [query; gate]; GGUF wants all queries, then all gates
         let (h, d) = (heads as usize, head_dim as usize);
@@ -3251,7 +3490,7 @@ pub(crate) fn tokenizer(
         ("tokenizer.ggml.model".into(), Meta::Str(ggml_model.into())),
         ("tokenizer.ggml.pre".into(), Meta::Str("default".into())),
         ("tokenizer.ggml.tokens".into(), Meta::Strs(pieces.clone())),
-        ("tokenizer.ggml.token_type".into(), Meta::U32s(types)),
+        ("tokenizer.ggml.token_type".into(), Meta::I32s(types.into_iter().map(|t| t as i32).collect())),
         ("tokenizer.ggml.merges".into(), Meta::Strs(merges)),
     ];
     if model_type == "Unigram" {

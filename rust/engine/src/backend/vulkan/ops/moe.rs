@@ -41,7 +41,6 @@ pub fn plan_moe_route_ex(rows: usize, experts: usize, k: usize, has_bias: bool, 
         .f("eps", route.eps)
         .u("groups", route.groups)
         .u("groups_used", route.groups_used)
-        .b("group_top2", route.group_top2)
         .b("has_bias", has_bias);
     let slots = Slots::new().read("logits");
     let slots = if has_bias { slots.read("bias") } else { slots.dummy("bias", Access::Read) };
