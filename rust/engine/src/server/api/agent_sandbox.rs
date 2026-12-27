@@ -1,22 +1,12 @@
-//! The sandbox for the commands the agent runs (`bash`, background jobs).
+//! What the command sandbox of the removed coding agent would have done, kept as a status only:
+//! the runtime settings and the telemetry read [`status_json`] (mode, mechanism, what is enforced
+//! and how well it is verified), so the answer stays truthful. Nothing runs a command through the
+//! sandbox any more. Each system has its own mechanism:
 //!
-//! Approvals decide whether a command may run; the sandbox decides what it can reach once it runs. That is the
-//! difference between asking the user about every command and letting routine work happen inside a boundary. Each system
-//! has its own mechanism, and [`status_json`] tells the truth about every one of them:
-//!
-//! - **Linux**: bubblewrap (`bwrap`), the same tool Codex uses. The root filesystem is mounted read-only, the workspace
-//!   stays writable, `/proc`, `/dev` and a private `/tmp` are provided, and the command runs in its own PID and IPC
-//!   namespace. Mode `strict` also takes the network away.
-//! - **Windows**: a launcher (`fllm-rs sandbox-exec`) that runs the command under a restricted low-integrity token inside a
-//!   job object (`agent_sandbox_win` decides, `agent_sandbox_native` applies). Implemented, not yet verified on real
-//!   Windows machines; `strict` is unavailable there (no network cut-off).
-//! - **macOS**: Seatbelt (`sandbox-exec`) with a profile per mode (`agent_sandbox_mac`). Unverified.
-//!
-//! Everything degrades honestly: when the mechanism does not work here (no `bwrap`, a failed self-test, ...) nothing is
-//! wrapped, the command runs as before, and [`status_json`] says so with the reason — the agent never silently loses a
-//! permission the user granted, and it never pretends to be sandboxed either. The one exception is `strict` on Windows:
-//! it promises "no network", which cannot be kept there, so the command is refused with that reason instead of running
-//! with a network.
+//! - **Linux**: bubblewrap (`bwrap`).
+//! - **Windows**: a restricted low-integrity token inside a job object; `strict` is unavailable
+//!   there (no network cut-off), which the status says instead of pretending.
+//! - **macOS**: Seatbelt. Unverified.
 use super::*;
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
@@ -159,77 +149,6 @@ fn probe_platform() -> Result<PathBuf, String> {
 fn find_bwrap() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).map(|dir| dir.join("bwrap")).find(|candidate| candidate.is_file())
-}
-
-/// The argv that runs `line` inside the sandbox: `Ok(None)` when nothing is wrapped (the sandbox is off, or does not work
-/// here and the command runs as before), `Err` when the command must not run at all.
-///
-/// Pure for the caller: it only has to spawn the argv. `root` is the workspace that stays writable, `cwd` the folder the
-/// command starts in (both inside the workspace).
-pub(super) fn wrap(line: &str, root: &Path, cwd: &Path) -> Result<Option<Vec<String>>, String> {
-    let mode = mode();
-    if mode == Mode::Off {
-        return Ok(None);
-    }
-    wrap_platform(mode, line, root, cwd)
-}
-
-#[cfg(windows)]
-fn wrap_platform(mode: Mode, line: &str, root: &Path, cwd: &Path) -> Result<Option<Vec<String>>, String> {
-    // strict promises "no network", which Windows cannot keep: refuse instead of running with a network
-    super::agent_sandbox_win::policy_for(mode)?;
-    // workspace: like a missing bwrap on Linux, a sandbox that does not work here (the self-test failed) leaves the command
-    // unwrapped and the status says why. A sandbox that works but fails to start THIS command is an error, never a bypass.
-    let Ok(launcher) = probe().as_ref() else { return Ok(None) };
-    let temp = super::agent_sandbox_native::prepare_workspace(root).map_err(|e| format!("the sandbox cannot start the command: {e}"))?;
-    let mut argv = vec![launcher.to_string_lossy().into_owned()];
-    argv.extend(super::agent_sandbox_native::launcher_command(mode, line, root, cwd, &temp));
-    Ok(Some(argv))
-}
-
-#[cfg(target_os = "macos")]
-fn wrap_platform(mode: Mode, line: &str, root: &Path, _cwd: &Path) -> Result<Option<Vec<String>>, String> {
-    let Ok(_program) = probe().as_ref() else { return Ok(None) };
-    let real_root = std::fs::canonicalize(root).map_err(|e| format!("the sandbox cannot resolve {}: {e}", root.display()))?;
-    let tmp = std::fs::canonicalize(std::env::temp_dir())
-        .map_err(|e| format!("the sandbox cannot resolve the temp folder: {e}"))?
-        .join(format!("fllm-sandbox-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).map_err(|e| format!("the sandbox cannot create its temp folder: {e}"))?;
-    Ok(Some(super::agent_sandbox_mac::argv(mode, line, &real_root.to_string_lossy(), &tmp.to_string_lossy())))
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-fn wrap_platform(mode: Mode, line: &str, root: &Path, cwd: &Path) -> Result<Option<Vec<String>>, String> {
-    let Ok(bwrap) = probe().as_ref() else { return Ok(None) };
-    Ok(Some(argv_for(mode, bwrap, line, root, cwd)))
-}
-
-/// The argument list for one mode. Split out from [`wrap`] so the shape is testable without a machine that has bwrap.
-#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
-fn argv_for(mode: Mode, bwrap: &Path, line: &str, root: &Path, cwd: &Path) -> Vec<String> {
-    let path = |p: &Path| p.to_string_lossy().into_owned();
-    let mut argv = vec![
-        path(bwrap),
-        "--ro-bind".to_owned(), "/".to_owned(), "/".to_owned(),
-        "--dev".to_owned(), "/dev".to_owned(),
-        "--proc".to_owned(), "/proc".to_owned(),
-        "--tmpfs".to_owned(), "/tmp".to_owned(),
-        "--bind".to_owned(), path(root), path(root),
-        "--chdir".to_owned(), path(cwd),
-        "--unshare-pid".to_owned(),
-        "--unshare-ipc".to_owned(),
-        "--unshare-uts".to_owned(),
-        "--die-with-parent".to_owned(),
-        "--new-session".to_owned(),
-    ];
-    if mode == Mode::Strict {
-        argv.push("--unshare-net".to_owned());
-    }
-    argv.push("--".to_owned());
-    argv.push("/bin/sh".to_owned());
-    argv.push("-c".to_owned());
-    argv.push(line.to_owned());
-    argv
 }
 
 /// What a mechanism does and does not do, for the status. Written per system and mode so it can be tested for every

@@ -6556,11 +6556,6 @@ mod openai_field_tests {
 }
 
 
-/// `fllm-rs sandbox-exec ...` (hidden): the launcher of the Windows command sandbox. It runs one command line under a
-/// restricted, low-integrity token inside a job object and returns the exit code of that command.
-pub fn run_sandbox_launcher(args: &[String]) -> i32 {
-    api::run_sandbox_launcher(args)
-}
 
 /// `fllm-rs amd-npu serve --register`: lists the FastFlowLM server of the command line in the Studio as the provider "AMD NPU (FastFlowLM)".
 pub fn amd_npu_register(tag: &str, base_url: &str) -> Result<(), String> {
