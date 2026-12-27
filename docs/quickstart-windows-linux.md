@@ -4,7 +4,7 @@ One image, one command, terminal only. You paste a Hugging Face link, the model 
 first start and cached in a Docker volume, and you chat in the terminal.
 
 The GPU image (`docker/Dockerfile.cuda`) contains the `fllm-rs` binary with the CUDA backend and nothing
-else: no CUDA toolkit, no Python. CUDA kernels are compiled for Pascal (GTX 10xx) up to Blackwell (RTX 50xx).
+else: no CUDA toolkit, no Python. CUDA kernels are compiled for Turing (RTX 20xx) up to Blackwell (RTX 50xx); Pascal (GTX 10xx) and Volta are not in this image.
 
 ## 1. Prerequisites
 

@@ -1063,6 +1063,10 @@ pub fn reason_line(decision: &Decision) -> Option<String> {
         R::NvidiaFits { driver } => Some(crate::firststart_strings::driver_fits(&format!("{}.{}.{}", driver.0, driver.1, driver.2))),
         R::NvidiaDriverTooOld { have: Some(d), need } => Some(crate::firststart_strings::driver_too_old(&format!("{}.{}.{}", d.0, d.1, d.2), &format!("{}.{}.{}", need.0, need.1, need.2))),
         R::NvidiaDriverTooOld { have: None, .. } => Some(crate::firststart_strings::driver_unknown().into()),
+        R::NvidiaDriverBetween { have, recommended } => Some(crate::firststart_strings::driver_between(&format!("{}.{}.{}", have.0, have.1, have.2), &format!("{}.{}.{}", recommended.0, recommended.1, recommended.2))),
+        R::NvidiaArchTooOld { have } => Some(crate::firststart_strings::arch_too_old(&format!("{}.{}", have.0, have.1))),
+        R::NvidiaArchUnknown => Some(crate::firststart_strings::arch_unknown().into()),
+        R::AmdNoRuntime => Some(crate::firststart_strings::amd_no_runtime().into()),
         R::AmdFits { target } => Some(crate::firststart_strings::amd_fits(target)),
         R::AmdNoKernels { target: Some(t) } => Some(crate::firststart_strings::amd_not_built(t)),
         R::AmdNoKernels { target: None } => Some(crate::firststart_strings::amd_not_built("this card")),
@@ -1089,7 +1093,7 @@ mod tests {
     }
 
     fn machine() -> Machine {
-        let mut n = gpudetect::Card { name: "NVIDIA GeForce RTX 4070".into(), kind: gpudetect::CardKind::Nvidia, vendor: "10de".into(), target: None, driver: Some((575, 1, 0)) };
+        let mut n = gpudetect::Card { name: "NVIDIA GeForce RTX 4070".into(), kind: gpudetect::CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: Some((8, 9)), driver: Some((575, 1, 0)), hip_runtime: None };
         n.vendor = "10de".into();
         Machine { cards: vec![n], os: "linux".into(), arch: "x86_64".into(), gui: true }
     }

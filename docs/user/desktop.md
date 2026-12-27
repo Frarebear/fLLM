@@ -50,9 +50,11 @@ the system; `FLLM_APP_DATA` moves it).
 The installers carry the standard engine, which works everywhere. On the first start of the app (a fresh data folder, and no downloaded
 engine of this release yet) a page looks at your graphics card and shows, with its size from the release and the reason:
 
-* **NVIDIA:** the CUDA engine, when the driver is at least 570.86 (the driver the CUDA 12.8 build of the release needs). An older
-  driver, or no driver reading, is not offered CUDA: the page says the version it found, or that it could not read one, and the standard
-  engine through Vulkan stays.
+* **NVIDIA:** the CUDA engine, when the card's compute capability is in the build (sm_75 and newer; Pascal and Volta cards such as the
+  GTX 10 series and V100 are not in the CUDA build and run through Vulkan in the standard engine) and the driver fits CUDA 12.8 (from
+  the 12.x family floor, 525.60.13 on Linux and 528.33 on Windows; from the toolkit driver on, 570.26/570.65, with no extra note).
+  Between the floors the engine is offered with a note and tried once before anything is replaced. An older driver, a card below
+  sm_75, or no driver/compute reading is not offered CUDA.
 * **AMD:** the HIP engine, when the build carries kernels for your card's target (the targets of `rust/engine/hip/default_archs.txt`).
   A card outside that list gets the standard engine through Vulkan, and the page says so.
 * **Intel and other cards:** no separate build exists; the standard engine drives them through Vulkan.

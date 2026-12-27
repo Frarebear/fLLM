@@ -20,12 +20,33 @@
 
 use crate::selfupdate::Variant;
 
-/// The oldest NVIDIA driver the CUDA build of the release runs on. The build
-/// uses toolkit 12.8 (`nvidia/cuda:12.8.1` on Linux, CUDA 12.8.0 on Windows);
-/// CUDA 12.8 needs driver 570.86 or newer. The Linux and Windows jobs of
-/// `release.yml` pin that toolkit, and the tests below pin this number to
-/// them by hand: a toolkit change must change it here too.
-pub const CUDA_MIN_DRIVER: (u64, u64, u64) = (570, 86, 0);
+/// The NVIDIA driver floors of the CUDA 12.8 build, from NVIDIA's CUDA
+/// compatibility tables (minor version compatibility: a 12.x toolkit runs on
+/// a driver at least as new as the family's first driver). Two numbers per
+/// system: the family floor (12.x runs from 525.60.13 on Linux, 528.33 on
+/// Windows) and the toolkit driver of 12.8.0 (Linux 570.26, Windows 570.65).
+/// A driver at or over the toolkit number gets the plain recommendation; a
+/// driver between the floors is offered with a note (the probe start
+/// decides). The Linux and Windows jobs of `release.yml` pin toolkit 12.8;
+/// a toolkit change must change these too.
+pub const CUDA_FAMILY_DRIVER_LINUX: (u64, u64, u64) = (525, 60, 13);
+/// Windows family floor of CUDA 12.x (528.33).
+pub const CUDA_FAMILY_DRIVER_WINDOWS: (u64, u64, u64) = (528, 33, 0);
+/// Toolkit driver of CUDA 12.8.0 on Linux (570.26).
+pub const CUDA_TOOLKIT_DRIVER_LINUX: (u64, u64, u64) = (570, 26, 0);
+/// Toolkit driver of CUDA 12.8.0 on Windows (570.65).
+pub const CUDA_TOOLKIT_DRIVER_WINDOWS: (u64, u64, u64) = (570, 65, 0);
+/// The lowest compute capability in the release build (sm_75, `release.yml`:
+/// "sm_75..sm_120"). Pascal (6.1) and Volta (7.0) are not in it.
+pub const CUDA_MIN_COMPUTE: (u64, u64) = (7, 5);
+/// The two driver floors of one system (family floor, toolkit driver).
+pub fn cuda_driver_floors(os: &str) -> ((u64, u64, u64), (u64, u64, u64)) {
+    if os == "windows" {
+        (CUDA_FAMILY_DRIVER_WINDOWS, CUDA_TOOLKIT_DRIVER_WINDOWS)
+    } else {
+        (CUDA_FAMILY_DRIVER_LINUX, CUDA_TOOLKIT_DRIVER_LINUX)
+    }
+}
 
 /// The display kinds the picker can tell apart. Anything else is `Other`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -43,16 +64,19 @@ pub enum CardKind {
 /// One display adapter as the probes found it. `name` is what the system
 /// calls it (for the page and the log), `vendor` the PCI vendor id when it
 /// could be read (`10de`, `1002`, `8086`, lower case, without `0x`),
-/// `target` the AMD shader target (`gfx1100`) or the NVIDIA compute
-/// capability (`8.9`) when the probe knows it, `driver` the NVIDIA driver
+/// `device` the PCI device id, `target` the AMD shader target (`gfx1100`),
+/// `compute` the NVIDIA compute capability (`8.9`), `driver` the NVIDIA driver
 /// version (`570.86.16`) when it could be read.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Card {
     pub name: String,
     pub kind: CardKind,
     pub vendor: String,
+    pub device: String,
     pub target: Option<String>,
+    pub compute: Option<(u64, u64)>,
     pub driver: Option<(u64, u64, u64)>,
+    pub hip_runtime: Option<bool>,
 }
 
 
@@ -73,22 +97,32 @@ pub struct Machine {
 /// numbers the sentence needs, so a test can pin them without the page.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reason {
-    /// The installed standard engine is the answer (no usable card, or the
-    /// first card is only reachable through Vulkan).
+    /// No card can use a GPU build (or there is no card): the standard engine.
     StandardOnly,
-    /// The first card is NVIDIA and its driver fits the CUDA build.
+    /// An NVIDIA card, a fitting driver and a built architecture: CUDA.
     NvidiaFits { driver: (u64, u64, u64) },
-    /// The first card is NVIDIA but the driver is older than the CUDA build
-    /// needs (or no driver answers): CUDA is not offered.
+    /// An NVIDIA card whose driver is between the family floor and the
+    /// toolkit driver: CUDA is offered, but the note says it is tried first
+    /// (minor version compatibility; the probe start decides).
+    NvidiaDriverBetween { have: (u64, u64, u64), recommended: (u64, u64, u64) },
+    /// Every NVIDIA card's driver is older than the family floor (or no
+    /// driver answers): CUDA is not offered.
     NvidiaDriverTooOld { have: Option<(u64, u64, u64)>, need: (u64, u64, u64) },
-    /// The first card is AMD and the HIP build carries its target.
+    /// An NVIDIA card below sm_75 (Pascal/Volta): not in the CUDA build.
+    NvidiaArchTooOld { have: (u64, u64) },
+    /// An NVIDIA card whose compute capability could not be read: CUDA is
+    /// not offered, because the build cannot be promised for it.
+    NvidiaArchUnknown,
+    /// An AMD card whose target is in this system's HIP build.
     AmdFits { target: String },
-    /// The first card is AMD but the HIP build has no kernels for its target
-    /// (or the target could not be read): HIP is not offered.
+    /// An AMD card outside this system's HIP build (or no target was read).
     AmdNoKernels { target: Option<String> },
-    /// The first card is Intel: no Intel build exists, Vulkan drives it.
+    /// An AMD card the HIP build covers, but the HIP runtime is missing
+    /// (Linux links it dynamically; without it the engine cannot start).
+    AmdNoRuntime,
+    /// Only Intel (or unknown) cards: no Intel build exists, Vulkan drives it.
     IntelVulkan,
-    /// The first card is a kind the table does not know: Vulkan or CPU.
+    /// Every card is a kind the table does not know: Vulkan or CPU.
     UnknownCard,
     /// On macOS the only build is the Mac one, whatever the card is.
     AppleSilicon,
@@ -195,23 +229,20 @@ pub fn driver_fits(have: (u64, u64, u64), need: (u64, u64, u64)) -> bool {
     have >= need
 }
 
-/// Whether the HIP build of the release has kernels for an AMD target.
-/// The list is the one the build compresses into the binary
-/// (`rust/engine/hip/default_archs.txt`, the Linux line because the desktop
-/// HIP bundle is the Linux one; the Windows line is a subset of it). A
-/// generic target (`gfx9-generic`) runs, so a card whose probe names only
-/// the family still fits when the family has a generic entry.
-pub fn hip_has_target(target: &str) -> bool {
+/// Whether the HIP build of `os` has kernels for an AMD target. The lists
+/// are the two lines of `rust/engine/hip/default_archs.txt` (the Windows
+/// line is shorter: the Instinct targets are left out there); a test derives
+/// both from that file, so the table cannot drift from the build. A family
+/// generic (`gfx9-generic`) covers its own family only.
+pub fn hip_has_target(os: &str, target: &str) -> bool {
     let t = target.trim().to_ascii_lowercase();
     if t.is_empty() {
         return false;
     }
-    if HIP_TARGETS.contains(&t.as_str()) {
+    let list: &[&str] = if os == "windows" { HIP_TARGETS_WINDOWS } else { HIP_TARGETS_LINUX };
+    if list.contains(&t.as_str()) {
         return true;
     }
-    // a family generic (`gfx9-generic`, `gfx10-3-generic`, ...) only covers
-    // its own family, and only when the target really is in that family:
-    // `gfx9999` is in none, however its first letters read
     let generic = if t.starts_with("gfx9") && !t.starts_with("gfx9-") && t.len() == 6 {
         "gfx9-generic"
     } else if t.starts_with("gfx101") {
@@ -227,15 +258,23 @@ pub fn hip_has_target(target: &str) -> bool {
     } else {
         ""
     };
-    !generic.is_empty() && HIP_TARGETS.contains(&generic)
+    !generic.is_empty() && list.contains(&generic)
 }
 
-/// The targets of the Linux HIP build (`rust/engine/hip/default_archs.txt`).
-pub const HIP_TARGETS: &[&str] = &[
+/// The targets of the Linux HIP build (`rust/engine/hip/default_archs.txt`, linux line).
+pub const HIP_TARGETS_LINUX: &[&str] = &[
     "gfx900", "gfx906", "gfx908", "gfx90a", "gfx942", "gfx950", "gfx9-generic", "gfx9-4-generic", "gfx1010", "gfx1011", "gfx1012",
     "gfx10-1-generic", "gfx1030", "gfx1031", "gfx1032", "gfx1033", "gfx1034", "gfx1035", "gfx1036", "gfx10-3-generic", "gfx1100",
     "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx11-generic", "gfx1170", "gfx1171", "gfx1172",
     "gfx11-7-generic", "gfx1200", "gfx1201", "gfx12-generic", "gfx1250", "gfx1251", "gfx12-5-generic",
+];
+
+/// The targets of the Windows HIP build (`rust/engine/hip/default_archs.txt`, windows line).
+pub const HIP_TARGETS_WINDOWS: &[&str] = &[
+    "gfx900", "gfx906", "gfx9-generic", "gfx1010", "gfx1011", "gfx1012", "gfx10-1-generic", "gfx1030", "gfx1031", "gfx1032",
+    "gfx1033", "gfx1034", "gfx1035", "gfx1036", "gfx10-3-generic", "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150",
+    "gfx1151", "gfx1152", "gfx1153", "gfx11-generic", "gfx1170", "gfx1171", "gfx1172", "gfx11-7-generic", "gfx1200", "gfx1201",
+    "gfx12-generic",
 ];
 
 /// The builds of a release for a system and architecture, in the order the
@@ -251,52 +290,48 @@ pub fn builds_here(os: &str, arch: &str) -> Vec<Variant> {
     out
 }
 
-/// The offer of one build for the first card. `can_start` is the only place
-/// a build is refused: a CUDA build on a PC whose driver is too old, a HIP
-/// build without kernels for the card, any GPU build on a PC with no such
-/// card. The standard build can always start (CPU at the least).
-fn offer_for(variant: Variant, first: Option<&Card>, os: &str) -> Offer {
-    let reason = reason_for(variant, first, os);
-    let can_start = match variant {
-        Variant::Base => true,
-        Variant::Cuda => matches!(reason, Reason::NvidiaFits { .. } | Reason::Forced(Variant::Cuda)),
-        Variant::Amd => matches!(reason, Reason::AmdFits { .. } | Reason::Forced(Variant::Amd)),
-    };
-    Offer { variant, can_start, reason }
+/// The verdict for one NVIDIA card: `Some(reason)` when this card can run
+/// the CUDA build (plain or between the floors), the reason it cannot when
+/// it cannot. A Blackwell card (compute 10.0 and up) always needs the
+/// toolkit driver: minor version compatibility does not cover it.
+fn nvidia_verdict(os: &str, card: &Card) -> Reason {
+    let (family, toolkit) = cuda_driver_floors(os);
+    if let Some(c) = card.compute {
+        if c < CUDA_MIN_COMPUTE {
+            return Reason::NvidiaArchTooOld { have: c };
+        }
+        let blackwell = c >= (10, 0);
+        return match card.driver {
+            Some(d) if d >= toolkit => Reason::NvidiaFits { driver: d },
+            Some(d) if d >= family && !blackwell => Reason::NvidiaDriverBetween { have: d, recommended: toolkit },
+            have => Reason::NvidiaDriverTooOld { have, need: family },
+        };
+    }
+    Reason::NvidiaArchUnknown
 }
 
-/// The reason one build fits (or not) for the first card.
-fn reason_for(variant: Variant, first: Option<&Card>, os: &str) -> Reason {
-    if os == "macos" {
-        return Reason::AppleSilicon;
-    }
-    let Some(card) = first else { return Reason::StandardOnly };
-    match card.kind {
-        CardKind::None => Reason::StandardOnly,
-        CardKind::Nvidia => match variant {
-            Variant::Cuda => match card.driver {
-                Some(d) if driver_fits(d, CUDA_MIN_DRIVER) => Reason::NvidiaFits { driver: d },
-                have => Reason::NvidiaDriverTooOld { have, need: CUDA_MIN_DRIVER },
-            },
-            _ => Reason::StandardOnly,
-        },
-        CardKind::Amd => match variant {
-            Variant::Amd => match card.target.as_deref().filter(|t| hip_has_target(t)) {
-                Some(t) => Reason::AmdFits { target: t.to_string() },
-                None => Reason::AmdNoKernels { target: card.target.clone() },
-            },
-            _ => Reason::StandardOnly,
-        },
-        CardKind::Intel => Reason::IntelVulkan,
-        CardKind::Other => Reason::UnknownCard,
+/// The verdict for one AMD card on `os`: kernels for its target in this
+/// system's build, and (on Linux, where the binary links libamdhip64) the
+/// runtime present.
+fn amd_verdict(os: &str, card: &Card) -> Reason {
+    match card.target.as_deref().filter(|t| hip_has_target(os, t)) {
+        Some(t) => {
+            if os == "linux" && card.hip_runtime == Some(false) {
+                Reason::AmdNoRuntime
+            } else {
+                Reason::AmdFits { target: t.to_string() }
+            }
+        }
+        None => Reason::AmdNoKernels { target: card.target.clone() },
     }
 }
 
-/// The decision for one PC. The first card listed decides the recommendation
-/// (a PC with two makes lists both builds that can start, the first card's
-/// first); a build that cannot start here is still listed behind *More
-/// engines* with its reason, but never recommended and never offered as
-/// runnable. A forced variant from the environment wins over the table.
+/// The decision for one PC. Every build is judged against ALL cards; the
+/// listing order means nothing. The recommendation is the best build any
+/// card can use: a usable NVIDIA card (fitting driver before between-floors),
+/// then a usable AMD card, then `Base`. Every build is listed with its
+/// reason; a build no card can start is never recommended and never offered
+/// as runnable. A forced variant from the environment wins over the table.
 pub fn decide(machine: &Machine) -> Decision {
     let builds = builds_here(&machine.os, &machine.arch);
     if builds.is_empty() {
@@ -306,36 +341,72 @@ pub fn decide(machine: &Machine) -> Decision {
         let offers = builds.iter().map(|v| Offer { variant: *v, can_start: *v == forced || *v == Variant::Base, reason: Reason::Forced(forced) }).collect();
         return Decision { recommended: forced, offers, reason: Reason::Forced(forced) };
     }
-    // the first card that is a real adapter (a None row is no card)
-    let first = machine.cards.iter().find(|c| c.kind != CardKind::None);
-    let mut offers: Vec<Offer> = builds.iter().map(|v| offer_for(*v, first, &machine.os)).collect();
-    // the first card's fitting GPU build first, then the standard build, then
-    // the rest in build order; a build that cannot start never comes first
-    offers.sort_by_key(offer_rank);
-    let recommended = offers.iter().find(|o| o.can_start).map_or(Variant::Base, |o| o.variant);
-    let reason = match first {
-        None => Reason::StandardOnly,
-        Some(c) if recommended == Variant::Base && c.kind == CardKind::Nvidia => match &c.driver {
-            Some(d) if driver_fits(*d, CUDA_MIN_DRIVER) => Reason::NvidiaFits { driver: *d },
-            have => Reason::NvidiaDriverTooOld { have: *have, need: CUDA_MIN_DRIVER },
+    if machine.os == "macos" {
+        let offers = builds.iter().map(|v| Offer { variant: *v, can_start: *v == Variant::Base, reason: Reason::AppleSilicon }).collect();
+        return Decision { recommended: Variant::Base, offers, reason: Reason::AppleSilicon };
+    }
+    let cards: Vec<&Card> = machine.cards.iter().filter(|c| c.kind != CardKind::None).collect();
+    // NVIDIA verdicts in preference order: fits, then between, then the rest
+    let mut nvidia: Vec<Reason> = cards.iter().filter(|c| c.kind == CardKind::Nvidia).map(|c| nvidia_verdict(&machine.os, c)).collect();
+    nvidia.sort_by_key(|r| match r {
+        Reason::NvidiaFits { .. } => 0,
+        Reason::NvidiaDriverBetween { .. } => 1,
+        _ => 2,
+    });
+    let amd_ok: Vec<Reason> = cards.iter().filter(|c| c.kind == CardKind::Amd).map(|c| amd_verdict(&machine.os, c)).collect();
+    let amd_fit = amd_ok.iter().find(|r| matches!(r, Reason::AmdFits { .. }));
+    let (recommended, reason) = match nvidia.first() {
+        Some(r @ (Reason::NvidiaFits { .. } | Reason::NvidiaDriverBetween { .. })) => (Variant::Cuda, r.clone()),
+        _ => match amd_fit {
+            Some(r) => (Variant::Amd, r.clone()),
+            None => {
+                let reason = if !nvidia.is_empty() {
+                    // the best NVIDIA reason (driver between keeps its note even
+                    // when another build wins; here nothing won, so the first
+                    // refusal in preference order names why)
+                    nvidia[0].clone()
+                } else if !amd_ok.is_empty() {
+                    // a NoKernels/NoRuntime names why HIP is not offered
+                    amd_ok.iter().find(|r| matches!(r, Reason::AmdNoKernels { .. } | Reason::AmdNoRuntime)).cloned().unwrap_or(Reason::StandardOnly)
+                } else if cards.iter().any(|c| c.kind == CardKind::Intel) {
+                    Reason::IntelVulkan
+                } else if cards.is_empty() {
+                    Reason::StandardOnly
+                } else {
+                    Reason::UnknownCard
+                };
+                (Variant::Base, reason)
+            }
         },
-        Some(c) if recommended == Variant::Base && c.kind == CardKind::Amd => match c.target.as_deref().filter(|t| hip_has_target(t)) {
-            Some(t) => Reason::AmdFits { target: t.to_string() },
-            None => Reason::AmdNoKernels { target: c.target.clone() },
-        },
-        Some(c) => reason_for(recommended, Some(c), &machine.os),
     };
+    let offers = builds.iter().map(|v| {
+        let (can_start, why) = match v {
+            Variant::Base => (true, Reason::StandardOnly),
+            Variant::Cuda => {
+                let ok = nvidia.iter().any(|r| matches!(r, Reason::NvidiaFits { .. } | Reason::NvidiaDriverBetween { .. }));
+                let why = nvidia.first().cloned().unwrap_or(Reason::StandardOnly);
+                (ok, why)
+            }
+            Variant::Amd => {
+                let ok = amd_fit.is_some();
+                let why = amd_fit.cloned().unwrap_or_else(|| amd_ok.iter().find(|r| matches!(r, Reason::AmdNoKernels { .. } | Reason::AmdNoRuntime)).cloned().unwrap_or(Reason::StandardOnly));
+                (ok, why)
+            }
+        };
+        Offer { variant: *v, can_start, reason: why }
+    }).collect::<Vec<_>>();
+    // the recommended build first, then the other runnable ones, then the rest
+    let mut offers = offers;
+    offers.sort_by_key(|o| {
+        if o.variant == recommended {
+            0
+        } else if o.can_start {
+            1
+        } else {
+            2
+        }
+    });
     Decision { recommended, offers, reason }
-}
-
-fn offer_rank(o: &Offer) -> u8 {
-    if !o.can_start {
-        return 3;
-    }
-    match o.variant {
-        Variant::Base => 1,
-        _ => 0,
-    }
 }
 
 /// The forced build of the environment (`FLLM_ENGINE_VARIANT`: `base`,
@@ -397,12 +468,12 @@ fn probe_linux() -> Vec<Card> {
             }
             let target = amd_target_linux(&dev);
             let card_driver = if kind == CardKind::Nvidia { driver } else { None };
-            cards.push(Card { name: card_name_linux(&dev, &name), kind, vendor: vendor.trim_start_matches("0x").to_string(), target, driver: card_driver });
+            cards.push(Card { name: card_name_linux(&dev, &name), kind, vendor: vendor.trim_start_matches("0x").to_string(), device: String::new(), target, compute: None, driver: card_driver, hip_runtime: None });
         }
     }
     if cards.is_empty() {
         if let Some(d) = nvidia_driver_linux() {
-            cards.push(Card { name: "NVIDIA".into(), kind: CardKind::Nvidia, vendor: "10de".into(), target: None, driver: Some(d) });
+            cards.push(Card { name: "NVIDIA".into(), kind: CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: None, driver: Some(d), hip_runtime: None });
         }
     }
     cards
@@ -530,8 +601,11 @@ pub fn windows_cards(reg_text: &str, present: &[String], driver: Option<(u64, u6
             },
             kind,
             vendor: (*v).clone(),
+            device: String::new(),
             target: None,
+            compute: None,
             driver: if kind == CardKind::Nvidia { driver } else { None },
+            hip_runtime: None,
         }
     }).collect()
 }
@@ -544,7 +618,7 @@ fn probe_macos() -> Vec<Card> {
         let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
         if t.is_empty() { "Apple silicon".into() } else { t }
     });
-    vec![Card { name, kind: CardKind::Other, vendor: String::new(), target: None, driver: None }]
+    vec![Card { name, kind: CardKind::Other, vendor: String::new(), device: String::new(), target: None, compute: None, driver: None, hip_runtime: None }]
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -561,7 +635,7 @@ mod tests {
     }
 
     fn card(kind: CardKind, name: &str) -> Card {
-        Card { name: name.into(), kind, vendor: String::new(), target: None, driver: None }
+        Card { name: name.into(), kind, vendor: String::new(), device: String::new(), target: None, compute: None, driver: None, hip_runtime: None }
     }
 
     #[test]
@@ -591,9 +665,12 @@ mod tests {
         assert_eq!(parse_driver(""), None);
         assert_eq!(parse_driver("no numbers here"), None);
         assert_eq!(oldest_driver(&[Some((560, 1, 0)), Some((535, 2, 0)), None]), Some((535, 2, 0)), "the oldest driver when cards disagree");
-        assert!(driver_fits((570, 86, 0), CUDA_MIN_DRIVER));
-        assert!(!driver_fits((570, 85, 9), CUDA_MIN_DRIVER));
-        assert!(!driver_fits((535, 129, 3), CUDA_MIN_DRIVER));
+        let (family, toolkit) = cuda_driver_floors("linux");
+        assert!(driver_fits(toolkit, toolkit) && driver_fits((580, 0, 0), toolkit));
+        assert!(driver_fits((550, 1, 0), family) && !driver_fits((550, 1, 0), toolkit), "550 is between the floors on Linux");
+        assert!(!driver_fits((470, 57, 2), family));
+        let (family_w, toolkit_w) = cuda_driver_floors("windows");
+        assert_eq!((family_w, toolkit_w), (CUDA_FAMILY_DRIVER_WINDOWS, CUDA_TOOLKIT_DRIVER_WINDOWS));
     }
 
     #[test]
@@ -601,7 +678,8 @@ mod tests {
         let mut n = card(CardKind::Nvidia, "NVIDIA GeForce RTX 4070");
         n.vendor = "10de".into();
         n.driver = Some((575, 51, 2));
-        let d = decide(&machine(vec![n]));
+        n.compute = Some((8, 9));
+        let d = decide(&machine(vec![n.clone()]));
         assert_eq!(d.recommended, Variant::Cuda);
         assert_eq!(d.reason, Reason::NvidiaFits { driver: (575, 51, 2) });
         assert!(d.offers.iter().all(|o| o.variant != Variant::Cuda || o.can_start));
@@ -610,22 +688,67 @@ mod tests {
     }
 
     #[test]
+    fn a_pascal_card_below_the_built_architectures_gets_no_cuda() {
+        let mut n = card(CardKind::Nvidia, "NVIDIA GeForce GTX 1080");
+        n.driver = Some((580, 1, 0));
+        n.compute = Some((6, 1));
+        let d = decide(&machine(vec![n]));
+        assert_eq!(d.recommended, Variant::Base, "sm_61 is not in the sm_75..sm_120 build");
+        assert_eq!(d.reason, Reason::NvidiaArchTooOld { have: (6, 1) });
+        let cuda = d.offers.iter().find(|o| o.variant == Variant::Cuda).unwrap();
+        assert!(!cuda.can_start);
+    }
+
+    #[test]
+    fn an_nvidia_card_without_a_compute_reading_gets_no_cuda() {
+        let mut n = card(CardKind::Nvidia, "NVIDIA GeForce GTX 1080");
+        n.driver = Some((580, 1, 0));
+        let d = decide(&machine(vec![n]));
+        assert_eq!(d.recommended, Variant::Base);
+        assert_eq!(d.reason, Reason::NvidiaArchUnknown);
+    }
+
+    #[test]
+    fn a_turing_card_at_the_floor_gets_cuda() {
+        let mut n = card(CardKind::Nvidia, "NVIDIA GeForce RTX 2060");
+        n.driver = Some((580, 1, 0));
+        n.compute = Some((7, 5));
+        assert_eq!(decide(&machine(vec![n])).recommended, Variant::Cuda);
+    }
+
+    #[test]
     fn an_nvidia_card_with_an_old_driver_never_gets_cuda() {
-        let mut n = card(CardKind::Nvidia, "NVIDIA GeForce GTX 1060");
+        let mut n = card(CardKind::Nvidia, "NVIDIA GeForce RTX 2060");
         n.driver = Some((470, 57, 2));
+        n.compute = Some((7, 5));
         let d = decide(&machine(vec![n]));
         assert_eq!(d.recommended, Variant::Base, "an old driver: the standard build through Vulkan");
-        assert_eq!(d.reason, Reason::NvidiaDriverTooOld { have: Some((470, 57, 2)), need: CUDA_MIN_DRIVER });
+        assert_eq!(d.reason, Reason::NvidiaDriverTooOld { have: Some((470, 57, 2)), need: CUDA_FAMILY_DRIVER_LINUX });
         let cuda = d.offers.iter().find(|o| o.variant == Variant::Cuda).unwrap();
         assert!(!cuda.can_start, "CUDA is listed with its reason, never offered as runnable");
     }
 
     #[test]
     fn an_nvidia_card_without_a_driver_reading_gets_no_cuda() {
-        let n = card(CardKind::Nvidia, "NVIDIA GeForce RTX 3060");
+        let mut n = card(CardKind::Nvidia, "NVIDIA GeForce RTX 3060");
+        n.compute = Some((8, 6));
         let d = decide(&machine(vec![n]));
         assert_eq!(d.recommended, Variant::Base);
-        assert_eq!(d.reason, Reason::NvidiaDriverTooOld { have: None, need: CUDA_MIN_DRIVER });
+        assert_eq!(d.reason, Reason::NvidiaDriverTooOld { have: None, need: CUDA_FAMILY_DRIVER_LINUX });
+    }
+
+    #[test]
+    fn a_driver_between_the_floors_gets_cuda_with_the_note() {
+        let mut n = card(CardKind::Nvidia, "NVIDIA GeForce RTX 4070");
+        n.driver = Some((550, 1, 0));
+        n.compute = Some((8, 9));
+        let d = decide(&machine(vec![n.clone()]));
+        assert_eq!(d.recommended, Variant::Cuda, "550 is over the Linux family floor (525.60.13) but under the toolkit driver (570.26)");
+        assert!(matches!(d.reason, Reason::NvidiaDriverBetween { .. }), "{:?}", d.reason);
+        let mut w = machine(vec![n]);
+        w.os = "windows".into();
+        let dw = decide(&w);
+        assert!(matches!(dw.reason, Reason::NvidiaDriverBetween { .. }), "Windows floors differ");
     }
 
     #[test]
@@ -662,23 +785,37 @@ mod tests {
     }
 
     #[test]
-    fn two_cards_of_different_makers_decide_by_the_first_and_list_both() {
+    fn a_usable_nvidia_card_wins_over_an_intel_i_gpu_listed_first() {
+        let mut n = card(CardKind::Nvidia, "NVIDIA GeForce RTX 4060 Laptop");
+        n.driver = Some((580, 1, 0));
+        n.compute = Some((8, 9));
+        let d = decide(&machine(vec![card(CardKind::Intel, "Intel UHD Graphics"), n]));
+        assert_eq!(d.recommended, Variant::Cuda, "the listing order means nothing: any usable NVIDIA card wins");
+    }
+
+    #[test]
+    fn a_usable_nvidia_card_wins_over_an_amd_i_gpu_listed_first() {
         let mut n = card(CardKind::Nvidia, "NVIDIA GeForce RTX 4070");
         n.driver = Some((580, 1, 0));
+        n.compute = Some((8, 9));
+        let mut a = card(CardKind::Amd, "AMD Radeon Graphics");
+        a.target = Some("gfx1151".into());
+        let d = decide(&machine(vec![a, n]));
+        assert_eq!(d.recommended, Variant::Cuda);
+    }
+
+    #[test]
+    fn two_usable_cards_prefer_nvidia_whichever_order_they_are_listed() {
+        let mut n = card(CardKind::Nvidia, "NVIDIA GeForce RTX 4070");
+        n.driver = Some((580, 1, 0));
+        n.compute = Some((8, 9));
         let mut a = card(CardKind::Amd, "AMD Radeon RX 7900 XTX");
         a.target = Some("gfx1100".into());
-        let d = decide(&machine(vec![n, a]));
-        assert_eq!(d.recommended, Variant::Cuda, "the first card decides");
+        assert_eq!(decide(&machine(vec![n.clone(), a.clone()])).recommended, Variant::Cuda);
+        let d = decide(&machine(vec![a, n]));
+        assert_eq!(d.recommended, Variant::Cuda, "a usable NVIDIA card wins over a usable AMD card in any order");
         let amd = d.offers.iter().find(|o| o.variant == Variant::Amd).unwrap();
-        assert!(!amd.can_start, "the second maker's build is not offered for the first card: {amd:?}");
-        // and the other way round
-        let mut n2 = card(CardKind::Nvidia, "NVIDIA GeForce RTX 4070");
-        n2.driver = Some((580, 1, 0));
-        let mut a2 = card(CardKind::Amd, "AMD Radeon RX 7900 XTX");
-        a2.target = Some("gfx1100".into());
-        let d2 = decide(&machine(vec![a2, n2]));
-        assert_eq!(d2.recommended, Variant::Amd);
-        assert!(d2.offers.iter().find(|o| o.variant == Variant::Cuda).map(|o| !o.can_start).unwrap_or(true));
+        assert!(amd.can_start, "the AMD build can start too and stays listed behind More engines: {amd:?}");
     }
 
     #[test]
@@ -703,11 +840,11 @@ mod tests {
         // the list is copied from rust/engine/hip/default_archs.txt (linux line):
         // keep the two in step by naming one target of each family here
         for t in ["gfx900", "gfx1010", "gfx1030", "gfx1100", "gfx1151", "gfx1200", "gfx1250", "gfx942"] {
-            assert!(hip_has_target(t), "{t} is in the build");
+            assert!(hip_has_target("linux", t), "{t} is in the build");
         }
-        assert!(!hip_has_target("gfx9999"));
-        assert!(!hip_has_target(""));
-        assert!(hip_has_target("gfx1103"), "a member of a built family fits through its generic");
+        assert!(!hip_has_target("linux", "gfx9999"));
+        assert!(!hip_has_target("linux", ""));
+        assert!(hip_has_target("linux", "gfx1103"), "a member of a built family fits through its generic");
     }
 
     #[test]
@@ -732,6 +869,7 @@ mod tests {
         // runnable) a GPU build the first card cannot run
         let mut nvidia = card(CardKind::Nvidia, "NVIDIA");
         nvidia.driver = Some((600, 1, 0));
+        nvidia.compute = Some((8, 9));
         let mut amd = card(CardKind::Amd, "AMD");
         amd.target = Some("gfx1100".into());
         let machines = vec![
@@ -746,13 +884,13 @@ mod tests {
         ];
         for m in machines {
             let d = decide(&m);
-            let first = m.cards.first();
             for o in d.offers.iter().filter(|o| o.can_start && o.variant != Variant::Base) {
-                match (o.variant, first.map(|c| c.kind)) {
-                    (Variant::Cuda, Some(CardKind::Nvidia)) => {}
-                    (Variant::Amd, Some(CardKind::Amd)) => {}
-                    other => panic!("runnable {other:?} for {m:?}"),
-                }
+                let has = m.cards.iter().any(|c| match o.variant {
+                    Variant::Cuda => c.kind == CardKind::Nvidia,
+                    Variant::Amd => c.kind == CardKind::Amd,
+                    Variant::Base => unreachable!(),
+                });
+                assert!(has, "runnable {:?} for {m:?}", o.variant);
             }
             assert!(d.offers.iter().any(|o| o.variant == d.recommended && o.can_start), "{m:?} -> {:?} is runnable", d.recommended);
         }

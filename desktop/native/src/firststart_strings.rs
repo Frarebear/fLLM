@@ -279,3 +279,24 @@ pub fn apple_only() -> &'static str {
 pub fn forced(variant: &str) -> String {
     format!("Forced by FLLM_ENGINE_VARIANT: {variant}.")
 }
+
+/// The driver is between the family floor and the toolkit driver: CUDA is
+/// offered, but the note says it is tried first (probe start decides).
+pub fn driver_between(have: &str, recommended: &str) -> String {
+    format!("Driver {have} is older than the driver this CUDA build was made with ({recommended} or newer), but new enough for CUDA 12 on this card. The engine is tried once before anything is replaced.")
+}
+
+/// The card is below sm_75 (Pascal/Volta): not in the CUDA build of the release.
+pub fn arch_too_old(have: &str) -> String {
+    format!("This card (compute capability {have}) is below the architectures of the CUDA build (sm_75 and newer; Pascal and Volta cards are not in it). The standard engine through Vulkan runs this card.")
+}
+
+/// The compute capability could not be read: CUDA is not offered.
+pub fn arch_unknown() -> &'static str {
+    "The compute capability of the NVIDIA card could not be read, so the CUDA engine cannot be promised for it. The standard engine through Vulkan runs this card."
+}
+
+/// The HIP runtime library is missing (Linux): the HIP engine cannot start.
+pub fn amd_no_runtime() -> &'static str {
+    "This HIP engine needs the ROCm runtime (libamdhip64), which was not found on this PC. Install ROCm, or use the standard engine through Vulkan."
+}
