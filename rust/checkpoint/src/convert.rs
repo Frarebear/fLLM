@@ -1182,7 +1182,15 @@ pub fn prepare_checkpoint(
             return Err("missing lm_head.weight while tie_word_embeddings is false".into());
         }
     }
+    // a synthesized tensor the checkpoint already provided (the implementation's `model.norm.weight`
+    // beside nanochat's parameter-free norms) keeps the checkpoint's own values: appending the
+    // synthesized copy as well would leave two index entries under one name, and the reader,
+    // which finds the first, would slice the synthesized bytes out of the checkpoint mapping
+    let provided: std::collections::HashSet<String> = outs.iter().map(|t| t.name.clone()).collect();
     for (name, values) in &plan.synthesized {
+        if provided.contains(name.as_str()) {
+            continue;
+        }
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
         outs.push(OutTensor {
             name: name.clone(),

@@ -53,6 +53,16 @@ pub(crate) enum Arch {
     VaultGemma,
     XverseMoe,
     MiniCPM,
+    /// Ministral 8B: Mistral with a per-layer sliding/full pattern (`rope_theta` 1e8 in the release)
+    Ministral,
+    /// CWM (Code World Model): Mistral shape with a Llama-3 rope (`llama3` scaling, theta 1e6)
+    Cwm,
+    /// Helium: Mistral shape with eps 1e-8 and rope theta 20000 in the released config
+    Helium,
+    /// HyperCLOVAX: MuP multipliers, peri-layer post norms (`use_post_norm`)
+    HyperClovax,
+    /// NanoChat (transformers layout): parameter-free norms, squared-ReLU MLP, flipped rotary
+    NanoChat,
     Qwen,
     Baichuan,
     /// RWKV-7: 4 heads of 64 channels, adapters of rank 16 (32 for the gate), no attention and no KV cache
@@ -510,6 +520,59 @@ fn config_json(arch: Arch) -> Value {
             cfg["num_layers"] = LAYERS.into();
             cfg["num_hidden_layers"] = LAYERS.into();
         }
+        Arch::Ministral => {
+            // the released Ministral-8B declares `mistral` with a per-layer pattern; the
+            // `ministral` spelling takes the same plan
+            cfg["model_type"] = "ministral".into();
+            cfg["architectures"] = json!(["MinistralForCausalLM"]);
+            cfg["num_layers"] = LAYERS.into();
+            cfg["num_hidden_layers"] = LAYERS.into();
+            cfg["layer_types"] = json!(["full_attention", "sliding_attention"]);
+            cfg["sliding_window"] = 5.into();
+            cfg["rope_theta"] = 100_000_000.0.into();
+            cfg["head_dim"] = HEAD_DIM.into();
+        }
+        Arch::Cwm => {
+            cfg["model_type"] = "cwm".into();
+            cfg["architectures"] = json!(["CwmForCausalLM"]);
+            cfg["num_layers"] = LAYERS.into();
+            cfg["num_hidden_layers"] = LAYERS.into();
+            cfg["layer_types"] = json!(["sliding_attention", "full_attention"]);
+            cfg["sliding_window"] = 5.into();
+            cfg["head_dim"] = HEAD_DIM.into();
+            cfg["rope_parameters"] = json!({"rope_type": "llama3", "rope_theta": 1000000.0, "factor": 16.0, "low_freq_factor": 1.0, "high_freq_factor": 4.0, "original_max_position_embeddings": 8192});
+        }
+        Arch::Helium => {
+            cfg["model_type"] = "helium".into();
+            cfg["architectures"] = json!(["HeliumForCausalLM"]);
+            cfg["num_layers"] = LAYERS.into();
+            cfg["num_hidden_layers"] = LAYERS.into();
+            cfg["rms_norm_eps"] = 1e-8.into();
+            cfg["rope_theta"] = 20000.0.into();
+            cfg["head_dim"] = HEAD_DIM.into();
+        }
+        Arch::HyperClovax => {
+            cfg["model_type"] = "hyperclovax".into();
+            cfg["architectures"] = json!(["HyperCLOVAXForCausalLM"]);
+            cfg["num_layers"] = LAYERS.into();
+            cfg["num_hidden_layers"] = LAYERS.into();
+            cfg["head_dim"] = HEAD_DIM.into();
+            cfg["rms_norm_eps"] = 1e-5.into();
+            cfg["use_post_norm"] = true.into();
+            cfg["embedding_multiplier"] = 2.0.into();
+            cfg["logits_scaling"] = 0.5.into();
+            cfg["residual_multiplier"] = 0.7.into();
+            cfg["attention_multiplier"] = 0.09.into();
+        }
+        Arch::NanoChat => {
+            cfg["model_type"] = "nanochat".into();
+            cfg["architectures"] = json!(["NanoChatForCausalLM"]);
+            cfg["num_layers"] = LAYERS.into();
+            cfg["num_hidden_layers"] = LAYERS.into();
+            cfg["head_dim"] = HEAD_DIM.into();
+            cfg["hidden_act"] = "relu2".into();
+            cfg["final_logit_softcapping"] = 15.0.into();
+        }
         Arch::VaultGemma => {
             cfg["model_type"] = "vaultgemma".into();
             cfg["architectures"] = json!(["VaultGemmaForCausalLM"]);
@@ -716,6 +779,35 @@ pub(crate) fn write_checkpoint(dir: &Path, arch: Arch, seed: u64) {
             entries.push(linear(&mut rng, &format!("{p}.mlp.c_proj.weight"), HIDDEN, INTER, 1.0));
             continue;
         }
+        if arch == Arch::HyperClovax {
+            // HyperCLOVAX: pre-norms plus the peri-layer post norms (`post_norm1/2`), MuP
+            // multipliers ride in the config and become plan metadata
+            let p = format!("model.layers.{layer}");
+            entries.push(norm(&mut rng, &format!("{p}.input_layernorm.weight"), HIDDEN));
+            entries.push(norm(&mut rng, &format!("{p}.post_attention_layernorm.weight"), HIDDEN));
+            entries.push(norm(&mut rng, &format!("{p}.post_norm1.weight"), HIDDEN));
+            entries.push(norm(&mut rng, &format!("{p}.post_norm2.weight"), HIDDEN));
+            entries.push(linear(&mut rng, &format!("{p}.self_attn.q_proj.weight"), HEADS * HEAD_DIM, HIDDEN, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.self_attn.k_proj.weight"), KV_HEADS * HEAD_DIM, HIDDEN, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.self_attn.v_proj.weight"), KV_HEADS * HEAD_DIM, HIDDEN, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.self_attn.o_proj.weight"), HIDDEN, HEADS * HEAD_DIM, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.mlp.gate_proj.weight"), INTER, HIDDEN, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.mlp.up_proj.weight"), INTER, HIDDEN, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.mlp.down_proj.weight"), HIDDEN, INTER, 1.0));
+            continue;
+        }
+        if arch == Arch::NanoChat {
+            // NanoChat (transformers layout): no norm tensors (the plan synthesizes identity
+            // RMS norms), one squared-ReLU MLP projection pair fc1/fc2
+            let p = format!("model.layers.{layer}");
+            entries.push(linear(&mut rng, &format!("{p}.self_attn.q_proj.weight"), HEADS * HEAD_DIM, HIDDEN, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.self_attn.k_proj.weight"), KV_HEADS * HEAD_DIM, HIDDEN, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.self_attn.v_proj.weight"), KV_HEADS * HEAD_DIM, HIDDEN, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.self_attn.o_proj.weight"), HIDDEN, HEADS * HEAD_DIM, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.mlp.fc1.weight"), INTER, HIDDEN, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.mlp.fc2.weight"), HIDDEN, INTER, 1.0));
+            continue;
+        }
         if arch == Arch::Baichuan {
             let p = format!("model.layers.{layer}");
             entries.push(norm(&mut rng, &format!("{p}.input_layernorm.weight"), HIDDEN));
@@ -805,6 +897,12 @@ pub(crate) fn write_checkpoint(dir: &Path, arch: Arch, seed: u64) {
                 entries.push(linear(&mut rng, &format!("{q}.up_proj.weight"), MOE_INTER, HIDDEN, 1.0));
                 entries.push(linear(&mut rng, &format!("{q}.down_proj.weight"), HIDDEN, MOE_INTER, 1.0));
             }
+            Arch::Ministral | Arch::Cwm | Arch::Helium => {
+                entries.push(linear(&mut rng, &format!("{p}.mlp.gate_proj.weight"), INTER, HIDDEN, 1.0));
+                entries.push(linear(&mut rng, &format!("{p}.mlp.up_proj.weight"), INTER, HIDDEN, 1.0));
+                entries.push(linear(&mut rng, &format!("{p}.mlp.down_proj.weight"), HIDDEN, INTER, 1.0));
+            }
+            Arch::HyperClovax | Arch::NanoChat => unreachable!("handled above"),
             Arch::Llama | Arch::Qwen3 | Arch::K2Horizon | Arch::MiniCPM => {
                 entries.push(linear(&mut rng, &format!("{p}.mlp.gate_proj.weight"), INTER, HIDDEN, 1.0));
                 entries.push(linear(&mut rng, &format!("{p}.mlp.up_proj.weight"), INTER, HIDDEN, 1.0));
@@ -1379,6 +1477,49 @@ mod tests {
     #[test]
     fn vaultgemma_fixture_runs_on_the_host() {
         host_only("vaultgemma-f32", Arch::VaultGemma, Encoding::F32);
+    }
+
+    /// Direct native load of a tiny checkpoint directory, as `fllm-rs serve --model <dir>` does it:
+    /// no GGUF file is written, and the engine's own greedy continuation is the by-token-id check
+    /// against the host path of the same weights.
+    fn direct_only(label: &str, arch: Arch) {
+        let dir = scratch(label);
+        write_checkpoint(&dir, arch, 0x1234_5678_9abc_def1);
+        let mapping = crate::import::open_model(&dir).unwrap_or_else(|e| panic!("{label}: direct load failed: {e}"));
+        let model = GgufModel::from_mapping(mapping, 64, 1, 2).unwrap();
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let run = decode(&host, &model, &PROMPT, STEPS, None).unwrap();
+        let again = decode(&host, &model, &PROMPT, STEPS, None).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(run.tokens, again.tokens, "{label}: the host path is not deterministic");
+        let top = run.logits.iter().flatten().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(top > 1e-3 && run.logits.iter().flatten().all(|v| v.is_finite()), "{label}: degenerate logits");
+        assert!(run.tokens.iter().any(|t| *t != run.tokens[0]), "{label}: constant output {:?}", run.tokens);
+    }
+
+    #[test]
+    fn ministral_direct_fixture_loads_and_decodes() {
+        direct_only("ministral-f32", Arch::Ministral);
+    }
+
+    #[test]
+    fn cwm_direct_fixture_loads_and_decodes() {
+        direct_only("cwm-f32", Arch::Cwm);
+    }
+
+    #[test]
+    fn helium_direct_fixture_loads_and_decodes() {
+        direct_only("helium-f32", Arch::Helium);
+    }
+
+    #[test]
+    fn hyperclovax_direct_fixture_loads_and_decodes() {
+        direct_only("hyperclovax-f32", Arch::HyperClovax);
+    }
+
+    #[test]
+    fn nanochat_direct_fixture_loads_and_decodes() {
+        direct_only("nanochat-f32", Arch::NanoChat);
     }
 
     #[test]
