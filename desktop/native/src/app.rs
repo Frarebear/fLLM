@@ -2290,6 +2290,11 @@ impl App {
                 // version unless the user said do not ask again. It never
                 // waits on the network to appear: the probe and the release
                 // question run in the background.
+                // test hook for screenshots: FLLM_TEST_ENGINE_PAGE=<state> opens
+                // the page in that state on a made-up machine (never in a release build path)
+                if let Ok(state) = std::env::var("FLLM_TEST_ENGINE_PAGE") {
+                    return self.fs_test_state(&state);
+                }
                 let was_first_start = self.first_start;
                 if !self.fs_offer_done && !crate::firststart::offer_snoozed(&self.data_file, env!("CARGO_PKG_VERSION")) {
                     self.fs_offer_done = true;
@@ -6827,7 +6832,13 @@ impl App {
                 if let Ok(o) = &overview {
                     self.tour_data.read_overview(o, o);
                 }
-                // the data was for the first start: open it now (nothing else opened the tour)
+                // the data was for the first start: open it now (nothing else opened the tour).
+                // The order on a first start is: language (the tour's own first
+                // step), then the engine page, then the tour -- so while the
+                // engine page is open the tour waits with its flag set.
+                if self.status_is_waiting_for_engine_page() {
+                    return Task::none();
+                }
                 if std::mem::take(&mut self.tour_pending) && self.tour.is_none() && !self.store.prefs.tour_seen && self.store.chats.is_empty() {
                     self.store.prefs.tour_seen = true;
                     self.tour = Some(0);
@@ -8530,9 +8541,6 @@ impl App {
         // built — and cover the sidebar too.
         let base = container(body).width(Length::Fill).height(Length::Fill).style(theme::page(t));
         let mut layers = stack![base];
-        if self.fs_open() {
-            layers = layers.push(crate::firststart_view::view(t, &self.fs, self.fs_pending.as_ref()));
-        }
         if self.art.as_ref().is_some_and(|p| p.large) {
             // the large view of the panel: dimmed over the chat, the panel itself in the middle
             // (the fixed inset of `.art-panel.is-large`, whose `box-shadow` is this colour)
@@ -8636,6 +8644,11 @@ impl App {
             layers = layers
                 .push(backdrop(Message::TourSkip))
                 .push(self.tour_window(t));
+        }
+        // the engine page is above the tour (first start order: language,
+        // engine page, tour): while it is open it covers everything else
+        if self.fs_open() {
+            layers = layers.push(crate::firststart_view::view(t, &self.fs, self.fs_pending.as_ref()));
         }
         if self.shortcuts_open {
             // the backdrop of `.modal-backdrop`: a click beside the window closes the overview
@@ -11580,6 +11593,63 @@ impl App {
         crate::selfupdate::Variant::detect(beside.as_deref(), &self.dk.build_info) == decision.recommended
     }
 
+    /// Test hook (`FLLM_TEST_ENGINE_PAGE`): puts the pane into the named state
+    /// on a made-up NVIDIA machine, for window pictures under Xvfb.
+    pub fn fs_test_state(&mut self, state: &str) -> Task<Message> {
+        use crate::firststart::FsEvent as E;
+        let machine = crate::gpudetect::Machine {
+            cards: vec![crate::gpudetect::Card { name: "NVIDIA GeForce RTX 4070".into(), kind: crate::gpudetect::CardKind::Nvidia, vendor: "10de".into(), device: "2684".into(), target: None, compute: Some((8, 9)), driver: Some((580, 1, 0)), hip_runtime: None }],
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            gui: true,
+        };
+        let names = ["fllm-desktop-linux-x86_64.tar.gz", "fllm-desktop-linux-x86_64.tar.gz.sha256", "fllm-desktop-linux-x86_64-cuda.tar.gz", "fllm-desktop-linux-x86_64-cuda.tar.gz.sha256", "fllm-desktop-linux-x86_64-rocm.tar.gz", "fllm-desktop-linux-x86_64-rocm.tar.gz.sha256"];
+        let release = crate::updates::Release {
+            tag: "v0.3.0".into(),
+            url: "https://example.invalid/release".into(),
+            version: (0, 3, 0),
+            assets: names.iter().map(|n| crate::updates::Asset { name: n.to_string(), url: format!("https://example.invalid/{n}"), size: 240_000_000 }).collect(),
+        };
+        self.fs_offer_pending = false;
+        self.tour_pending = false;
+        self.tour = None;
+        self.fs.on(E::Looked(Ok(machine)));
+        self.fs.on(E::ReleaseRead(Ok(Some(release))));
+        self.fs.on(E::Build);
+        match state {
+            "offer" => {}
+            "download" => {
+                self.fs.on(E::Download(crate::selfupdate::Variant::Cuda));
+            }
+            "paused" => {
+                self.fs.on(E::Download(crate::selfupdate::Variant::Cuda));
+                let r = self.fs.run;
+                self.fs.on(E::Phase(r, crate::selfupdate::Phase::Download { written: 96_000_000, total: 240_000_000 }));
+                self.fs.on(E::Pause);
+            }
+            "failed" => {
+                self.fs.on(E::Download(crate::selfupdate::Variant::Cuda));
+                let r = self.fs.run;
+                self.fs.on(E::Done(r, Err(crate::firststart_strings::broken_download().into())));
+            }
+            "ready" => {
+                self.fs.state = crate::firststart::FsState::Ready;
+            }
+            "offline" => {
+                self.fs.state = crate::firststart::FsState::Offline { detail: "Could not look for updates: offline".into() };
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    /// Whether the tour must wait: the engine page is open, or its offer
+    /// tasks of this start are still on their way (the tour data can arrive
+    /// before the offer is built).
+    pub fn status_is_waiting_for_engine_page(&self) -> bool {
+        self.fs_offer_pending || self.fs_open()
+    }
+
     /// Whether the first-start engine page is over the window.
     pub fn fs_open(&self) -> bool {
         if self.fs.offer.is_none() && matches!(self.fs.state, crate::firststart::FsState::Looking) {
@@ -11593,6 +11663,14 @@ impl App {
         use crate::firststart::FsEvent as E;
         // the events that need a step run here; the pane only changes state
         let step = self.fs.on(event);
+        if (self.fs.dismissed || self.fs.done) && self.tour_pending && !self.store.prefs.tour_seen && self.store.chats.is_empty() {
+            // the engine page is over: the tour that waited for it opens now
+            self.tour_pending = false;
+            self.store.prefs.tour_seen = true;
+            self.tour = Some(0);
+            self.save();
+            return Task::none();
+        }
         match step {
             Some("release") => {
                 self.fs.state = crate::firststart::FsState::Looking;
