@@ -50,11 +50,6 @@ pub const ENGINE_DIR_NAME: &str = "engine";
 const PART_SUFFIX: &str = ".part";
 /// The sidecar of a part file: the plan and the checksum it belongs to.
 const PART_META_SUFFIX: &str = ".meta.json";
-/// How often the probe start asks `/health` (250 ms, at most 24 times: six
-/// seconds, the same order as the server switch the app already waits on).
-const PROBE_TRIES: usize = 24;
-/// The pause between two `/health` tries of the probe start.
-const PROBE_WAIT: Duration = Duration::from_millis(250);
 
 /// The folder that holds the downloaded engines: `&lt;data&gt;/engine`, beside the
 /// `update` folder the self-update uses.
@@ -857,26 +852,114 @@ pub async fn stage_file(plan: &Plan, file: &Path, root: &Path, version: &str) ->
     Ok(dest)
 }
 
-/// Starts the staged engine once on a side port and asks `/health` until it
-/// answers or the tries run out. The child is stopped before this returns,
-/// whatever the answer was: a probe must never leave a second server
-/// running. `url` is the base of the probe server.
-pub async fn probe_start(binary: &Path, log: &Path) -> Result<String, String> {
-    let port = crate::sidecar::free_port();
+/// How long the probe start may take in total: a 500 MB binary on its first
+/// start under a virus scanner needs longer than the old six seconds.
+pub const PROBE_BUDGET: Duration = Duration::from_secs(60);
+/// The pause between two probe asks.
+pub const PROBE_WAIT: Duration = Duration::from_millis(500);
+
+/// What the probe start asked the started engine and found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProbeAnswer {
+    /// The base URL the probe server listened on (already stopped again).
+    pub url: String,
+    /// The backends the engine says it was compiled with.
+    pub compiled: Vec<String>,
+    /// The device ids it reports (e.g. `cuda:0`).
+    pub devices: Vec<String>,
+    /// Whether its GPU check computed on the wanted backend.
+    pub computed: bool,
+}
+
+/// Starts the staged engine once on a side port (never the usual port) and
+/// proves it: `/health` must answer, `/api/studio/hardware` must list a
+/// device of the wanted variant's backend (for `Base`, any device), and
+/// `POST /api/studio/gpu-check` must compute there. A CUDA or HIP engine
+/// that does not see the card is refused by name. Waits up to
+/// [`PROBE_BUDGET`], stopping at once when the process ends; the child is
+/// stopped before this returns, whatever the answer was.
+pub async fn probe_expect(binary: &Path, log: &Path, variant: selfupdate::Variant) -> Result<ProbeAnswer, String> {
+    let port = crate::sidecar::probe_port();
     let mut sidecar = crate::sidecar::Sidecar::start(binary, port, log).map_err(|e| format!("The engine could not be started: {e}"))?;
     let url = sidecar.url.clone();
-    for _ in 0..PROBE_TRIES {
+    let deadline = tokio::time::Instant::now() + PROBE_BUDGET;
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
+    let want_backend = match variant {
+        selfupdate::Variant::Cuda => Some("cuda"),
+        selfupdate::Variant::Amd => Some("hip"),
+        selfupdate::Variant::Base => None,
+    };
+    let mut last_err = String::new();
+    while tokio::time::Instant::now() < deadline {
         if !sidecar.running() {
             break;
         }
         if health_ok(&url).await {
-            drop(sidecar);
-            return Ok(url);
+            // hardware: which devices does this engine see?
+            match hardware_devices(&client, &url).await {
+                Ok((compiled, devices)) => {
+                    let sees = match want_backend {
+                        None => !devices.is_empty(),
+                        Some(b) => devices.iter().any(|d| d == b || d.starts_with(&format!("{b}:"))),
+                    };
+                    if !sees {
+                        let what = want_backend.unwrap_or("any");
+                        drop(sidecar);
+                        return Err(crate::firststart_strings::probe_no_card(what, &devices.join(", ")).to_string());
+                    }
+                    // one small computation on the wanted device
+                    let computed = gpu_check_ok(&client, &url, want_backend).await;
+                    if want_backend.is_some() && !computed {
+                        drop(sidecar);
+                        return Err(crate::firststart_strings::probe_no_compute(want_backend.unwrap()).to_string());
+                    }
+                    drop(sidecar);
+                    return Ok(ProbeAnswer { url, compiled, devices, computed });
+                }
+                Err(e) => last_err = e,
+            }
         }
         tokio::time::sleep(PROBE_WAIT).await;
     }
     drop(sidecar);
+    let _ = last_err;
     Err(crate::firststart_strings::test_failed().to_string())
+}
+
+/// The compiled backends and device ids of a running engine (`/api/studio/hardware`).
+async fn hardware_devices(client: &reqwest::Client, url: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    let resp = client.get(format!("{url}/api/studio/hardware")).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("the engine answered {}", resp.status()));
+    }
+    let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    let compiled = v.get("compiled_backends").and_then(serde_json::Value::as_array).map(|a| a.iter().filter_map(serde_json::Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    let devices = v.get("devices").and_then(serde_json::Value::as_array).map(|a| a.iter().filter_map(|d| d.get("id").and_then(serde_json::Value::as_str).map(str::to_string)).collect()).unwrap_or_default();
+    Ok((compiled, devices))
+}
+
+/// Whether `POST /api/studio/gpu-check` computed on the wanted backend
+/// (for `Base`, on any device; an empty result list is no computation).
+async fn gpu_check_ok(client: &reqwest::Client, url: &str, want: Option<&str>) -> bool {
+    let device = want.map(|b| format!("{b}:0"));
+    let body = device.as_ref().map_or_else(|| serde_json::json!({"device": "all"}), |d| serde_json::json!({"device": d}));
+    let Ok(resp) = client.post(format!("{url}/api/studio/gpu-check")).json(&body).send().await else { return false };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let Ok(v) = resp.json::<serde_json::Value>().await else { return false };
+    let Some(results) = v.get("results").and_then(serde_json::Value::as_array) else { return false };
+    results.iter().any(|r| {
+        let status_ok = r.get("status").and_then(serde_json::Value::as_str) == Some("ok");
+        let dev = r.get("device").and_then(serde_json::Value::as_str).unwrap_or("");
+        status_ok && want.is_none_or(|b: &str| dev.starts_with(b) || dev.contains(b))
+    })
+}
+
+/// Starts the staged engine once and proves it (see [`probe_expect`]); kept
+/// for callers that only need the answer url.
+pub async fn probe_start(binary: &Path, log: &Path) -> Result<String, String> {
+    probe_expect(binary, log, selfupdate::Variant::Base).await.map(|a| a.url)
 }
 
 /// Whether `GET {url}/health` answers `{"status":"ok"}` (2xx is not

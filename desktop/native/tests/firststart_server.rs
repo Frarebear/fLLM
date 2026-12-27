@@ -335,6 +335,53 @@ fn a_pasted_sum_is_checked_like_the_file_beside_it() {
 }
 
 #[test]
+fn the_probe_port_is_never_the_usual_one() {
+    let port = fllm_app::sidecar::probe_port();
+    assert_ne!(port, 8080, "the probe server must not take the usual port");
+    assert!(port > 1024);
+}
+
+#[test]
+fn a_probe_engine_without_the_card_is_refused_even_when_health_answers() {
+    // a fake engine that answers /health (status ok) but reports only CPU
+    // devices: a CUDA probe must refuse it, because /health alone proves
+    // nothing about the card
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("fake-engine");
+        let script = r#"#!/usr/bin/env python3
+import sys, json
+port = None
+args = sys.argv[1:]
+for i, a in enumerate(args):
+    if a == "--port" and i + 1 < len(args):
+        port = args[i + 1]
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def _j(self, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(200); self.send_header("Content-Type","application/json"); self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        if self.path == "/health": self._j({"status":"ok"})
+        elif self.path.startswith("/api/studio/hardware"):
+            self._j({"devices":[{"id":"cpu0","name":"CPU","backend":"cpu","api":"native","dev_type":"cpu","total_memory_bytes":0,"available":True}],"compiled_backends":["cpu","vulkan"],"auto_choice":"cpu"})
+        else: self._j({})
+    def do_POST(self):
+        self._j({"results":[]})
+    def log_message(self, *a): pass
+HTTPServer(("127.0.0.1", int(port)), H).serve_forever()
+"#;
+        std::fs::write(&fake, script).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let run = rt();
+        let err = run.block_on(fllm_app::firststart::probe_expect(&fake, &dir.path().join("p.log"), fllm_app::selfupdate::Variant::Cuda)).unwrap_err();
+        assert!(err.contains("does not see"), "{err}");
+    }
+}
+
+#[test]
 fn a_probe_start_answers_health_and_leaves_no_server() {
     // a stand-in engine: a tiny HTTP server on the port it is started with
     // that answers /health like the real one ({"status":"ok"})
@@ -353,7 +400,16 @@ for i, a in enumerate(args):
 from http.server import BaseHTTPRequestHandler, HTTPServer
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = b'{"status":"ok"}' if self.path == "/health" else b'{}'
+        if self.path == "/health": body = b'{"status":"ok"}'
+        elif self.path.startswith("/api/studio/hardware"):
+            body = b'{"devices":[{"id":"cpu0","name":"CPU","backend":"cpu","api":"native","dev_type":"cpu","available":true}],"compiled_backends":["cpu","vulkan"],"auto_choice":"cpu"}'
+        else: body = b'{}'
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        body = b'{"results":[{"device":"cpu","status":"ok","verdict":"fine"}]}'
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

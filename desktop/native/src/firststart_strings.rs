@@ -320,3 +320,13 @@ pub fn pasted_sum_label() -> &'static str {
 pub fn choose_file() -> &'static str {
     "Choose file ..."
 }
+
+/// The probe engine does not see a device of the wanted backend.
+pub fn probe_no_card(what: &str, devices: &str) -> String {
+    format!("The new engine started but does not see a {what} card (it reports: {devices}), so it was not installed. The engine that was installed stays in place.")
+}
+
+/// The probe engine sees the card but its GPU check did not compute there.
+pub fn probe_no_compute(what: &str) -> String {
+    format!("The new engine sees the card but its check computation on the {what} device did not run, so it was not installed. The engine that was installed stays in place.")
+}

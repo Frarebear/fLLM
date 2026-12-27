@@ -11648,14 +11648,14 @@ impl App {
     }
 
     fn fs_probe_step(&mut self) -> Task<Message> {
-        let Some(_variant) = self.fs.downloading.or_else(|| self.fs.offer.as_ref().map(|o| o.decision.recommended)) else { return Task::none() };
+        let Some(variant) = self.fs.downloading.or_else(|| self.fs.offer.as_ref().map(|o| o.decision.recommended)) else { return Task::none() };
         let version = self.fs.release.as_ref().map_or_else(|| env!("CARGO_PKG_VERSION").to_string(), |r| r.tag.trim_start_matches('v').to_string());
         let stage = self.fs_stage_root.join(&version);
         let binary = stage.join(if cfg!(windows) { "fllm-rs.exe" } else { "fllm-rs" });
         let log = self.data_file.with_file_name("engine-probe.log");
         self.fs_probe = Some((binary.clone(), log.clone()));
         let run = self.fs.run;
-        Task::perform(async move { crate::firststart::probe_start(&binary, &log).await.map(|_| ()) }, move |r| Message::FsDone(run, r))
+        Task::perform(async move { crate::firststart::probe_expect(&binary, &log, variant).await.map(|_| ()) }, move |r| Message::FsDone(run, r))
     }
 
     fn fs_install_step(&mut self) -> Task<Message> {

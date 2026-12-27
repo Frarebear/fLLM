@@ -66,6 +66,18 @@ pub fn answers(url: &str) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok_and(|s| s.local_addr().ok() != s.peer_addr().ok())
 }
 
+/// A port for a probe server: never the usual 8080 (a real server may live
+/// there, and the probe must not take it over), never a privileged port.
+pub fn probe_port() -> u16 {
+    for _ in 0..8 {
+        let port = TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map(|a| a.port()).unwrap_or(0);
+        if port > 1024 && port != 8080 {
+            return port;
+        }
+    }
+    18080
+}
+
 /// A port nobody listens on: the usual 8080 when it is free, else one the system picks.
 pub fn free_port() -> u16 {
     if TcpListener::bind(("127.0.0.1", 8080)).is_ok() {
