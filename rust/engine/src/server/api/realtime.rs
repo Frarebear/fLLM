@@ -1189,7 +1189,7 @@ impl AsrVoiceWorker {
         if cancel.is_cancelled() {
             return Err("cancelled".into());
         }
-        let Some(tower) = self.state.asr.clone().filter(|_| self.state.vision.as_ref().is_some_and(|v| v.as_qwen3_asr().is_some())) else {
+        let Some(tower) = self.state.asr.as_ref().and_then(|weak| weak.upgrade()) else {
             return Err("this model has no audio tower loaded (a Qwen3-ASR checkpoint is required for speech input)".into());
         };
         // The tower and the generation poll the same flag; the generation

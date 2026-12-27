@@ -30,6 +30,7 @@ pub mod gateway_heartbeat;
 pub mod gateway_pair;
 pub mod gateway_route;
 pub mod autotune;
+pub mod calibrate;
 pub mod beam;
 pub mod backend;
 pub mod cache;

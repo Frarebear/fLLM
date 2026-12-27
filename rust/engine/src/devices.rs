@@ -462,7 +462,7 @@ fn meminfo(key: &str) -> u64 {
         .map_or(0, |kib| kib * 1024)
 }
 
-pub(crate) fn cpu_name() -> String {
+pub fn cpu_name() -> String {
     std::fs::read_to_string("/proc/cpuinfo")
         .ok()
         .and_then(|text| {
