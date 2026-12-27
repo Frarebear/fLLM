@@ -251,6 +251,18 @@ impl RustDecoder {
     ) -> Result<LayerSlots, String> {
         let shared = self.gpu_experts().ok_or("hot-expert policy missing")?;
         let pos = self.gpu_policy_pos_of(layer).ok_or("layer not in the hot-expert policy")?;
+        let (helper_slot_of_expert, helper_now): (Vec<Option<usize>>, Vec<usize>) = {
+            let policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
+            let mut slot_of = vec![None; moe.experts.len()];
+            let mut now = Vec::new();
+            for (e, cell) in slot_of.iter_mut().enumerate() {
+                if let Some(slot) = policy.helper_slot_of(crate::gpu_expert_cache::ExpertKey { layer: pos, expert: e }) {
+                    *cell = Some(slot);
+                    now.push(e);
+                }
+            }
+            (slot_of, now)
+        };
         let (slot_of_expert, resident_now): (Vec<Option<usize>>, Vec<usize>) = {
             let policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
             let mut slot_of = vec![None; moe.experts.len()];
@@ -390,6 +402,8 @@ impl RustDecoder {
             dp4a: fast.is_some_and(|f| f.dp4a),
             grouped: fast.is_some_and(|f| f.device.as_ref().is_some_and(|d| d.grouped)),
             resident_count: resident_now.len(),
+            helper_slot_of: std::sync::Mutex::new(helper_slot_of_expert),
+            helper_resident_count: helper_now.len(),
         })
     }
     /// One adaptation round, once per token step (the step dispatch calls it when the layer index
@@ -412,7 +426,12 @@ impl RustDecoder {
         self.ensure_stager();
         let promos: Vec<crate::gpu_expert_cache::Promotion> = {
             let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
-            policy.plan_round()
+            let mut primary = policy.plan_round();
+            // The helper round shares the decay the primary round just applied
+            // (one decay per token, never two) and the same byte/count bounds.
+            let helper_promos = if self.helper_active() && policy.has_helper() { policy.plan_helper_round() } else { Vec::new() };
+            primary.extend(helper_promos);
+            primary
         };
         if promos.is_empty() {
             return;
@@ -484,7 +503,13 @@ impl RustDecoder {
         }
         for staged in done {
             let promo = staged.promo;
-            let res = self.apply_one_promotion(stream, &weights, &shared, &promo, &staged.parts);
+            // A helper promotion uploads through the helper conversion into the
+            // helper pool on the helper stream, never the primary buffers.
+            let res = if promo.to == crate::gpu_expert_cache::PromoteTo::Helper {
+                self.apply_one_helper_promotion(&weights, &shared, &promo, &staged.parts)
+            } else {
+                self.apply_one_promotion(stream, &weights, &shared, &promo, &staged.parts)
+            };
             sub_staged(staged.bytes);
             match res {
                 // at once: the next promotion of this batch is checked against the policy and may name the same slot
@@ -502,7 +527,12 @@ impl RustDecoder {
                         policy.empty_slot(&promo);
                         policy.block_failed(&promo, permanent);
                     }
-                    if let Err(reason) = self.null_promotion_slot(stream, &weights, &shared, &promo) {
+                    let null_res = if promo.to == crate::gpu_expert_cache::PromoteTo::Helper {
+                        self.null_helper_promotion_slot(&weights, &shared, &promo)
+                    } else {
+                        self.null_promotion_slot(stream, &weights, &shared, &promo)
+                    };
+                    if let Err(reason) = null_res {
                         crate::backend::log_once("hot-expert-slot-null", &format!("hot-expert promotion cancelled: could not null the emptied slot: {reason}"));
                     }
                     emptied.push(promo);
@@ -539,6 +569,7 @@ impl RustDecoder {
         }
         for layer in touched {
             self.refresh_layer_slot_of(&weights, layer);
+            self.refresh_helper_layer_slot_of(&weights, layer);
         }
         Ok(())
     }

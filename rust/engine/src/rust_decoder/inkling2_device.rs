@@ -256,7 +256,7 @@ impl RustDecoder {
                 ffn_post_conv: upload_dev_vec(backend, &mut *stream, &il.ffn_post_conv.weights)?,
                 ffn_res_query: upload_dev_vec(backend, &mut *stream, &il.ffn_res_query)?,
                 ffn_norm: upload_dev_vec(backend, &mut *stream, &il.ffn_norm)?,
-                moe: DeviceMoe { experts, shared: None, fast: Some(fast), slots: None },
+                moe: DeviceMoe { helper_tables: None, helper_kinds: [crate::backend::QuantType::F32; 3], helper_ff: 0, experts, shared: None, fast: Some(fast), slots: None },
                 ones_hd: upload_dev_vec(backend, &mut *stream, &ones_host)?,
             });
         }
