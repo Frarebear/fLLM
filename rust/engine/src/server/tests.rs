@@ -235,6 +235,37 @@ async fn vram_route_refuses_a_model_without_a_pool() {
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     let reply = h.post("/v1/vram", json!({})).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    // The status sentinel is not a client reserve: `u64::MAX` is refused by name
+    // (the status question has its own command, `GET /v1/vram`).
+    let reply = h.post("/v1/vram", json!({"reserve_mib": u64::MAX})).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", String::from_utf8_lossy(&reply.body));
+    let text = String::from_utf8_lossy(&reply.body);
+    assert!(text.contains("reserve_mib"), "{text}");
+    // A `device` naming another device is refused with 400 (the model's device
+    // is the one this server runs on; a mismatched ask must not resize it).
+    let reply = h.post("/v1/vram", json!({"reserve_mib": 512, "device": 999})).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", String::from_utf8_lossy(&reply.body));
+    let text = String::from_utf8_lossy(&reply.body);
+    assert!(text.contains("999"), "{text}");
+}
+
+/// Point 7: the free figure a resize is sized from is the **model's** device,
+/// never the GPU with the most free memory (two fake devices).
+#[test]
+fn vram_free_figure_is_the_models_device_not_the_freest_gpu() {
+    let dev = |index: usize, free_gib: u64| crate::devices::DeviceInfo {
+        index,
+        name: format!("gpu-{index}"),
+        description: String::new(),
+        dev_type: crate::devices::DeviceType::Gpu,
+        free_memory_bytes: free_gib << 30,
+        total_memory_bytes: 16 << 30,
+    };
+    let devices = vec![dev(0, 2), dev(1, 14)];
+    // The model runs on device 0: its 2 GiB is the figure, not the freer device 1.
+    assert_eq!(device_free_bytes(&devices, 0), 2 << 30);
+    assert_eq!(device_free_bytes(&devices, 1), 14 << 30);
+    assert_eq!(device_free_bytes(&devices, 7), 0, "an unknown device reads 0, never another GPU's figure");
 }
 
 /// The tiny converted Qwen3-ASR fixture path (committed random weights).

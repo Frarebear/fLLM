@@ -149,6 +149,10 @@ struct AppState {
     /// Whether the model runs on a device backend (not the host): gates the
     /// device-only calibration knobs.
     on_device: bool,
+    /// The model's accelerator device index (`Backend::device_id` of the runtime's
+    /// backend; 0 on the CPU stand-in): the `device` a `/v1/vram` call may name,
+    /// and the inventory row `vram_free_now` reads. Another device is refused.
+    device_index: usize,
     shared_choices: bool,
     hidden_size: usize,
     admission: Arc<tokio::sync::Semaphore>,
@@ -355,6 +359,13 @@ enum WorkerCommand {
         free_bytes_now: u64,
         reserve_mib: u64,
         output: tokio::sync::oneshot::Sender<Result<crate::rust_decoder::ElasticOutcome, (u16, String)>>,
+    },
+    /// Elastic VRAM status (`GET /v1/vram`): read the pool state on the worker
+    /// thread without touching it. Its own command — a client cannot forge a
+    /// status ask through `POST /v1/vram` (the old `u64::MAX` reserve sentinel
+    /// is refused there by name).
+    VramStatus {
+        output: tokio::sync::oneshot::Sender<Result<crate::rust_decoder::ElasticStatus, (u16, String)>>,
     },
     /// Reload the vision tower after an idle unload (`--vision-idle-unload`): the
     /// runtime owns the model mapping the reload reads; the AppState only downgrades
@@ -868,6 +879,7 @@ fn build_state(
         speculative_method: runtime.speculative_status().0.name(),
         num_speculative_tokens: runtime.speculative_status().1,
         on_device: runtime.accelerator_backend().is_some_and(|b| b.name() != "CPU"),
+        device_index: runtime.accelerator_backend().map_or(0, |b| b.device_id()),
         shared_choices: runtime.supports_shared_choices(),
         hidden_size,
         // requests running plus requests waiting for a sequence slot; a request beyond that gets 429 with Retry-After
@@ -1248,7 +1260,10 @@ pub fn serve(
     }
     if config.vram_reserve_mib > 0 {
         let target = config.vram_reserve_mib.saturating_mul(1 << 20);
-        match runtime.resize_expert_slots(target, vram_free_now(), config.vram_reserve_mib) {
+        // The start reserve is sized from the model's own device (the runtime's
+        // backend), never the freest GPU in the inventory.
+        let free_now = runtime.accelerator_backend().map_or(0, |b| device_free_bytes(&crate::devices::list_devices(), b.device_id()));
+        match runtime.resize_expert_slots(target, free_now, config.vram_reserve_mib) {
             Ok(outcome) => tracing::info!("elastic VRAM: start reserve {} MiB applied ({} bytes given back)", config.vram_reserve_mib, -outcome.delta_bytes),
             Err(refused) => tracing::warn!("elastic VRAM: the start reserve ({} MiB) was not applied: {}", config.vram_reserve_mib, refused.message),
         }
@@ -1998,18 +2013,18 @@ fn accept_command(
         }
         WorkerCommand::VramResize { target_free_bytes, free_bytes_now, reserve_mib, output } => {
             if !output.is_closed() {
-                // `reserve_mib == u64::MAX` is the status ask of `GET /v1/vram`: answer
-                // without touching the pool.
-                let result = if reserve_mib == u64::MAX {
-                    match runtime.elastic_status() {
-                        Some(status) => Ok(crate::rust_decoder::ElasticOutcome { status, delta_bytes: 0, slots_affected: 0, note: None }),
-                        None => Err((400u16, "this model has no hot-expert slot pool, so there is no VRAM to give back".to_string())),
-                    }
-                } else {
-                    match runtime.resize_expert_slots(target_free_bytes, free_bytes_now, reserve_mib) {
-                        Ok(outcome) => Ok(outcome),
-                        Err(refused) => Err((refused.status, refused.message)),
-                    }
+                let result = match runtime.resize_expert_slots(target_free_bytes, free_bytes_now, reserve_mib) {
+                    Ok(outcome) => Ok(outcome),
+                    Err(refused) => Err((refused.status, refused.message)),
+                };
+                let _ = output.send(result);
+            }
+        }
+        WorkerCommand::VramStatus { output } => {
+            if !output.is_closed() {
+                let result = match runtime.elastic_status() {
+                    Some(status) => Ok(status),
+                    None => Err((400u16, "this model has no hot-expert slot pool, so there is no VRAM to give back".to_string())),
                 };
                 let _ = output.send(result);
             }
@@ -2969,15 +2984,22 @@ async fn admin_telemetry(State(state): State<Arc<AppState>>) -> Response {
 }
 
 
-/// Free device memory of the model's device right now (`0` when the inventory cannot
-/// name it): the figure a `/v1/vram` call sizes its shrink and grow-back from.
-fn vram_free_now() -> u64 {
+/// Free device memory of the **model's** device right now (`0` when the inventory
+/// cannot name it): the figure a `/v1/vram` call sizes its shrink and grow-back
+/// from. The model's device is the one recorded at build (`state.device_index`,
+/// the backend's `device_id`); another GPU's free memory is never used.
+fn vram_free_now(state: &AppState) -> u64 {
     crate::devices::list_devices()
         .into_iter()
-        .filter(|d| d.dev_type == crate::devices::DeviceType::Gpu)
+        .find(|d| d.index == state.device_index)
         .map(|d| d.free_memory_bytes)
-        .max()
         .unwrap_or(0)
+}
+
+/// The free-memory figure of one inventory row by device index (the pure core
+/// of `vram_free_now`, tested with two fake devices).
+fn device_free_bytes(devices: &[crate::devices::DeviceInfo], device_index: usize) -> u64 {
+    devices.iter().find(|d| d.index == device_index).map_or(0, |d| d.free_memory_bytes)
 }
 
 
@@ -3008,19 +3030,17 @@ async fn vram_status(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
-/// Ask the worker thread for the elastic status (the pool lives there; a status read
-/// from the HTTP thread would race a resize). Sent as a `VramResize` with a zero
-/// reserve is wrong (it would grow everything back); instead the status rides the
-/// same command with `target_free_bytes = 0` and `free_bytes_now = 0`, which the
-/// worker answers without touching the pool (see `accept_command`).
+/// Ask the worker thread for the elastic status (the pool lives there; a status
+/// read from the HTTP thread would race a resize). Its own command
+/// (`VramStatus`), never a resize in disguise.
 async fn elastic_via_worker(state: &AppState) -> Result<crate::rust_decoder::ElasticStatus, (u16, String)> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     state
         .worker
-        .send(WorkerCommand::VramResize { target_free_bytes: 0, free_bytes_now: 0, reserve_mib: u64::MAX, output: tx })
+        .send(WorkerCommand::VramStatus { output: tx })
         .map_err(|_| (503u16, "the model worker is gone".to_string()))?;
     match rx.await {
-        Ok(Ok(outcome)) => Ok(outcome.status),
+        Ok(Ok(status)) => Ok(status),
         Ok(Err(refusal)) => Err(refusal),
         Err(_) => Err((503, "the model worker did not answer".to_string())),
     }
@@ -3037,11 +3057,16 @@ async fn vram_resize(State(state): State<Arc<AppState>>, Json(body): Json<Value>
     let Some(reserve_mib) = reserve else {
         return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "reserve_mib must be a whole number of MiB (0 or more)", "type": "invalid_request_error"}}))).into_response();
     };
+    if reserve_mib == u64::MAX {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "reserve_mib is out of range (the status question is GET /v1/vram, not a huge reserve)", "type": "invalid_request_error"}}))).into_response();
+    }
     if let Some(device) = body.get("device") {
         let Some(device) = device.as_u64() else {
             return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "device must be a whole device index", "type": "invalid_request_error"}}))).into_response();
         };
-        let _ = device;
+        if device as usize != state.device_index {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": format!("device {device} is not this server's device ({})", state.device_index), "type": "invalid_request_error"}}))).into_response();
+        }
     }
     // One resize at a time (the worker loop is single-threaded, so this lock only
     // keeps a second HTTP call from queueing a second resize behind the first).
@@ -3053,7 +3078,7 @@ async fn vram_resize(State(state): State<Arc<AppState>>, Json(body): Json<Value>
         *running = true;
     }
     let target_free_bytes = reserve_mib.saturating_mul(1 << 20);
-    let free_now = vram_free_now();
+    let free_now = vram_free_now(&state);
     let (tx, rx) = tokio::sync::oneshot::channel();
     let sent = state.worker.send(WorkerCommand::VramResize { target_free_bytes, free_bytes_now: free_now, reserve_mib, output: tx });
     if sent.is_err() {
