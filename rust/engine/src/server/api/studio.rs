@@ -25,14 +25,9 @@ fn token_text(state: &AppState, ids: &[u32]) -> String {
 pub(in crate::server) fn build_status_json(state: &AppState) -> Value {
     let cfg = state.studio_config.read().unwrap().clone();
     let aliases = state.aliases.read().unwrap().clone();
-    let vision = state
-        .vision
-        .as_ref()
-        .is_some_and(|v| v.marker(crate::vision::MediaKind::Image).is_some());
-    let video = state
-        .vision
-        .as_ref()
-        .is_some_and(|v| v.marker(crate::vision::MediaKind::Video).is_some());
+    // The model's ability, not the moment's: an idle-unloaded tower still sees
+    // (the next picture reloads it), so the snapshot answers here too.
+    let (vision, video, _) = state.vision_markers;
     // See server::models: the Whisper encoder has no weight loader, so audio is never reported.
     let audio = false;
     let rate_limit = state.http.security.rate_limit_spec();

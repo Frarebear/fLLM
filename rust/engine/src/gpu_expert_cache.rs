@@ -29,15 +29,18 @@ use std::sync::Mutex;
 mod policy;
 mod profile;
 mod state;
+mod elastic;
 mod metrics;
 mod switch;
+
+pub use elastic::{floor_slots, plan_grow, plan_shrink, segment_bytes, segments_for, set_floor_for_test, set_segment_bytes_for_test, Segment, FLOOR_SLOTS, SEGMENT_BYTES};
 
 pub use metrics::{render_metrics, snapshot, status_json, Snapshot};
 pub use policy::{Device, ExpertKey, Policy, PolicyConfig, PromoteTo, Promotion, SlotOf, Stats};
 pub(crate) use policy::trace_routing_for_test;
 pub use profile::{load_profile, profile_file_default, save_profile, PROFILE_VERSION};
 pub use state::{register, shared, unregister, Shared};
-pub use switch::{adapt_enabled, configure, parse_switch, set_adapt_for_test, switch, switch_slots, Switch};
+pub use switch::{adapt_enabled, configure, configure_elastic, elastic_enabled, parse_switch, set_adapt_for_test, set_elastic_for_test, switch, switch_slots, Switch};
 pub(crate) use switch::decoder_policy_config;
 
 #[cfg(test)]

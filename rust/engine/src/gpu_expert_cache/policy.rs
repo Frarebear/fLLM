@@ -1,5 +1,7 @@
 //! The policy core: counts, slots, adaptation rounds and the price gate.
 
+use super::elastic::Segment;
+
 /// One routed expert of one layer, the key of every table in this file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ExpertKey {
@@ -337,6 +339,11 @@ pub struct Policy {
     /// Kind profile of every pool slot (the class it was allocated for; a fill keeps it, an
     /// emptied slot keeps its dead occupant's). Empty when no profiles are set.
     slot_profiles: Vec<[u32; 3]>,
+    /// Slots whose segment was released by an elastic shrink (`docs/vram-elastic.md`): the
+    /// policy still names them empty here, but their buffers are freed, so no promotion may
+    /// fill them and no round may name them until a grow-back allocates them again. Kept in
+    /// step with `ExpertPool::segment_live` by `resize_expert_slots` only.
+    released_slots: Vec<bool>,
     /// Failures by normalized reason (see `Stats::failures_by_reason`).
     failure_reasons: std::collections::BTreeMap<String, u64>,
     /// Promotion cost the previous round named (charged into the share window next round).
@@ -507,6 +514,7 @@ impl Policy {
             last_deferred: 0,
             last_named_cost_s: 0.0,
             slot_profiles: Vec::new(),
+            released_slots: vec![false; slot_count],
             failure_reasons: std::collections::BTreeMap::new(),
             blocked_until: vec![0; total],
             blocked_permanent: vec![false; total],
@@ -914,7 +922,7 @@ impl Policy {
             }
         }
         for (slot, cell) in self.resident.iter().enumerate() {
-            if cell.is_none() && !self.staged_fill[slot] {
+            if cell.is_none() && !self.staged_fill[slot] && !self.released_slots.get(slot).copied().unwrap_or(false) {
                 empty.push(slot);
                 let profile = self.slot_profiles.get(slot).copied().unwrap_or([0; 3]);
                 match empty_by_profile.iter_mut().find(|(p, _)| *p == profile) {
@@ -1060,6 +1068,13 @@ impl Policy {
                 continue;
             }
             let incoming_flat = self.layer_start[promo.incoming.layer] + promo.incoming.expert;
+            if self.released_slots.get(slot).copied().unwrap_or(false) {
+                // Elastic shrink released this slot's buffers while the promotion was staged:
+                // skip it (the caller cancels the staging; the decoder's resize cancels before
+                // freeing, so this is a belt-and-braces check that keeps a stale promotion from
+                // ever being counted resident over freed buffers).
+                continue;
+            }
             if promo.fill {
                 self.staged_fill[slot] = false;
                 if self.resident[slot].is_some() || self.slots[incoming_flat].is_some() || self.helper_slots[incoming_flat].is_some() {
@@ -1544,6 +1559,95 @@ impl Policy {
                 self.occupied_bytes = self.occupied_bytes.saturating_sub(self.sizes[victim_flat]);
             }
         }
+    }
+
+    /// Release the given slots (elastic VRAM shrink): their occupants become missing experts
+    /// (their counts stay, so the hottest of them is the first a grow-back brings back) and the
+    /// slots become empty. The caller has already rewritten the device tables to null for the
+    /// evicted experts and freed the slots' buffers; this moves only the policy tables. The
+    /// caller must have cancelled every staged promotion naming these slots first (the decoder
+    /// does, before freeing); any staged mark of an occupant is dropped here either way. Returns
+    /// the evicted experts, in slot order.
+    pub fn release_slots(&mut self, slots: &[usize]) -> Vec<ExpertKey> {
+        let mut evicted = Vec::new();
+        for &slot in slots {
+            if let Some(released) = self.released_slots.get_mut(slot) {
+                *released = true;
+            }
+            let Some(f) = self.resident.get(slot).copied().flatten() else { continue };
+            self.resident[slot] = None;
+            self.slots[f] = None;
+            self.staged_victim[f] = false;
+            if let Some(staged) = self.staged_fill.get_mut(slot) {
+                *staged = false;
+            }
+            self.occupied_bytes = self.occupied_bytes.saturating_sub(self.sizes[f]);
+            evicted.push(self.key_of(f));
+        }
+        evicted
+    }
+
+    /// Undo a `release_slots` over `slots` (the rollback of a kept segment): put every
+    /// expert of `evicted` back into the slot it came from. `evicted` must name exactly
+    /// the occupants the release removed, in slot order: the i-th evicted expert goes
+    /// back into the i-th slot that held somebody (empty slots stay empty). The released
+    /// marks of `slots` are cleared either way.
+    pub fn restore_slots(&mut self, slots: &[usize], evicted: &[ExpertKey]) {
+        for &slot in slots {
+            if let Some(released) = self.released_slots.get_mut(slot) {
+                *released = false;
+            }
+        }
+        // Re-admit each evicted expert to the first still-empty slot of `slots` (they are
+        // the segment's slots, whose only occupants were the evicted ones).
+        let mut free: Vec<usize> = slots.iter().copied().filter(|&s| self.resident.get(s).copied().flatten().is_none()).collect();
+        for &key in evicted {
+            let Some(f) = self.flat(key) else { continue };
+            if self.slots[f].is_some() {
+                continue;
+            }
+            let Some(slot) = free.first().copied() else { break };
+            free.remove(0);
+            self.resident[slot] = Some(f);
+            self.slots[f] = Some(slot);
+            self.admitted_round[f] = self.round;
+            self.occupied_bytes += self.sizes[f];
+        }
+    }
+
+    /// Mark the given slots mapped again after a grow-back allocated their buffers (the
+    /// counterpart of [`Policy::release_slots`]'s released marks): the next adaptation round
+    /// may fill them. Their occupants stay missing until a promotion fills them.
+    pub fn mark_mapped(&mut self, slots: &[usize]) {
+        for &slot in slots {
+            if let Some(released) = self.released_slots.get_mut(slot) {
+                *released = false;
+            }
+        }
+    }
+
+    /// Whether `slot` currently owns buffers a promotion may write (not released by a shrink).
+    pub fn slot_mapped(&self, slot: usize) -> bool {
+        !self.released_slots.get(slot).copied().unwrap_or(false)
+    }
+
+    /// Sum of the decayed counts of the residents of every segment (the shrink's coldness
+    /// score: a segment whose experts are routed often costs the most speed when released).
+    pub fn segment_counts(&self, segments: &[Segment]) -> Vec<f64> {
+        segments
+            .iter()
+            .map(|seg| {
+                (seg.first_slot..seg.first_slot + seg.slot_count)
+                    .filter_map(|slot| self.resident.get(slot).copied().flatten())
+                    .map(|f| self.counts[f] as f64)
+                    .sum()
+            })
+            .collect()
+    }
+
+    /// The decayed count of one expert (0 outside the tables), for tests and status reports.
+    pub fn expert_count(&self, key: ExpertKey) -> f32 {
+        self.flat(key).map_or(0.0, |f| self.counts[f])
     }
 
     /// The resident set as a ranking (residents by count descending, then the rest by count descending):

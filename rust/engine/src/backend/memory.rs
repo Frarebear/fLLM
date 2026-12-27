@@ -1518,4 +1518,39 @@ mod tests {
         assert!(piece_scratch_bytes(1024, 2560, 9728, 151936) > piece_scratch_bytes(512, 2560, 9728, 151936));
     }
 
+    /// A budget that shrinks after the piece was raised (the elastic pool giving
+    /// memory back does not shrink it — it grows the free figure — but a smaller
+    /// budget must never leave a raised piece whose scratch it no longer pays
+    /// for): re-planning the same model against the smaller budget never returns
+    /// a piece above what that budget pays for, and never below the piece in
+    /// force. This is the invariant an elastic shrink/grow-back round-trip
+    /// relies on: grow-back only re-maps within the live free figure, and the
+    /// piece in force was planned against a budget at least that large.
+    #[test]
+    fn a_shrunk_budget_never_leaves_an_unpaid_raised_piece() {
+        let gib: u64 = 1 << 30;
+        let base = |budget: u64| PiecePlan {
+            current: 512,
+            budget_bytes: budget,
+            dense_bytes: 4 * gib,
+            kv_bytes: 2 * gib,
+            overhead_bytes: gib,
+            hidden: 2560,
+            ff: 9728,
+            vocab: 151936,
+            avg_expert_bytes: 40_000_000,
+            total_experts: 24576,
+        };
+        for &budget in &[64 * gib, 32 * gib, 16 * gib, 12 * gib, 11 * gib, 10 * gib, 9 * gib, 8 * gib, gib] {
+            let piece = planned_piece(&base(budget));
+            assert!(piece >= 512, "never below the current piece (budget {budget})");
+            let fixed = 4 * gib + 2 * gib + gib + piece_scratch_bytes(piece, 2560, 9728, 151936);
+            assert!(fixed <= budget.max(4 * gib + 2 * gib + gib + piece_scratch_bytes(512, 2560, 9728, 151936)), "piece {piece} scratch unpaid at budget {budget}");
+            // Re-planning from the raised piece against the same (now smaller)
+            // budget keeps it only when the budget still pays for its scratch.
+            let again = planned_piece(&PiecePlan { current: piece, ..base(budget) });
+            assert_eq!(again, piece, "re-planning at budget {budget} must keep the paid piece");
+        }
+    }
+
 }
