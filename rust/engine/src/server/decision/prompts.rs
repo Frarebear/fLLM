@@ -16,7 +16,7 @@ impl DecisionModel {
             Some(m) => {
                 // Head loaders read canonical tensor names (e.g. LFM2 ShortConv renames and the
                 // shortconv.kernel default): apply the llama.cpp view to the shared mapping.
-                let viewed = crate::llamacpp_gguf::view_ref(&m);
+                let viewed = crate::llamacpp_gguf::view_ref(&m)?;
                 Some(Arc::new(viewed))
             }
             None if needs_mapping => return Err("the decision model needs its GGUF mapping for its head weights".into()),

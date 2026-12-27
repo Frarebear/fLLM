@@ -76,13 +76,14 @@ fn lfm2(mapping: MappedGguf, arch: &str) -> Result<MappedGguf, String> {
 }
 
 /// The engine view of a borrowed mapping (same renames as `view`, for callers holding an `Arc`).
-pub(crate) fn view_ref(mapping: &Arc<MappedGguf>) -> MappedGguf {
+pub(crate) fn view_ref(mapping: &Arc<MappedGguf>) -> Result<MappedGguf, String> {
     let arch = mapping.index().metadata.get("general.architecture").and_then(Value::as_str).unwrap_or_default().to_owned();
     let owned = mapping.with_tensor_aliases(&[]).unwrap_or_else(|_| mapping.with_metadata("__view_probe__", Value::Null));
     match arch.as_str() {
-        "lfm2" | "lfm2moe" => lfm2(owned, &arch).unwrap_or_else(|_| mapping.with_metadata("__view_probe__", Value::Null)),
-        "zaya1" => zaya1(owned).unwrap_or_else(|_| mapping.with_metadata("__view_probe__", Value::Null)),
-        _ => owned,
+        "lfm2" | "lfm2moe" => lfm2(owned, &arch),
+        // A view failure must surface with its message, not fall back to the unviewed mapping.
+        "zaya1" => zaya1(owned),
+        _ => Ok(owned),
     }
 }
 
@@ -92,8 +93,7 @@ pub(crate) fn view_ref(mapping: &Arc<MappedGguf>) -> MappedGguf {
 /// one bias. The value projection is one `attn_v` tensor whose first half is the current token and whose
 /// second half is the delayed one. The grouped convolution is stored permuted to
 /// `[head_dim, head_dim, groups, taps]`; this program reads `[taps, head_dim, channels]`.
-/// The router's final projection carries a bias in llama.cpp files; this program's router has none (its
-/// balancing bias is the `exp_probs_b` of the layer, shared by both layouts).
+/// The router's final projection bias (absent in released files) is renamed along when present.
 fn zaya1(mapping: MappedGguf) -> Result<MappedGguf, String> {
     let layers = number(&mapping, "zaya1.block_count").ok_or("missing zaya1.block_count")?;
     let kv_heads = number(&mapping, "zaya1.attention.head_count_kv").ok_or("missing zaya1.attention.head_count_kv")?;
@@ -139,19 +139,25 @@ fn zaya1(mapping: MappedGguf) -> Result<MappedGguf, String> {
         slices.push((format!("blk.{i}.zaya_v_cur.weight"), format!("blk.{i}.attn_v.weight"), 0, half));
         slices.push((format!("blk.{i}.zaya_v_del.weight"), format!("blk.{i}.attn_v.weight"), half, half));
     }
-    let router_out: Vec<(String, String)> = (0..layers)
-        .map(|i| (format!("blk.{i}.ffn_router_out.weight"), format!("blk.{i}.ffn_gate_inp.weight")))
-        .filter(|(from, _)| dims(&mapping, from).is_some())
-        .collect();
+    // The router's final projection: weight (and bias, when a file carries one) becomes the
+    // `ffn_gate_inp` the loader reads; the reference projection has bias=False, so real files
+    // carry none, but a bias that is present must be computed, not dropped.
+    let mut router_out: Vec<(String, String)> = Vec::new();
+    for i in 0..layers {
+        if dims(&mapping, &format!("blk.{i}.ffn_router_out.weight")).is_some() {
+            router_out.push((format!("blk.{i}.ffn_router_out.weight"), format!("blk.{i}.ffn_gate_inp.weight")));
+        }
+        if dims(&mapping, &format!("blk.{i}.ffn_router_out.bias")).is_some() {
+            router_out.push((format!("blk.{i}.ffn_router_out.bias"), format!("blk.{i}.ffn_gate_inp.bias")));
+        }
+    }
     let viewed = mapping
         .with_renamed_tensors(&renames)?
         .with_renamed_tensors(&router_out)?
         .with_row_slices(&slices)?
         .with_architecture_alias("zaya1", "zaya");
-    // the folded residual bias of llama.cpp (`attn_resid_scale.bias`) is the sum `hb * hs + rb * rs`; this
-    // program keeps the four vectors apart, so the hidden-state bias is recovered as `folded - rb * rs`
-    // over `hs` in the decoder only when the folded tensor is present. Here the alias only completes the
-    // metadata the ZAYA parser needs; the bias itself is handled by the loader (see `rust_decoder.rs`).
+    // The folded residual bias is unpacked by the decoder loader (see `rust_decoder.rs`); here the
+    // alias only completes the metadata the ZAYA parser needs.
     let _ = (head_dim, experts);
     Ok(viewed
         .with_metadata_default("zaya.attention.cca_kernels", Value::from([kernel, kernel]))

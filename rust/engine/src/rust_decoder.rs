@@ -497,11 +497,13 @@ struct ZayaLayer {
 }
 
 /// `(branch + hidden_bias) * hidden_scale + (x + residual_bias) * residual_scale` on every row.
+/// `branch * hs + corr + (x + rb) * rs`, where `corr` is `hb * hs` kept as a product: llama.cpp files
+/// fold the two biases into one sum, and dividing it back by `hs` would overflow when a scale is zero.
 fn zaya_residual(x: &mut [f32], branch: &[f32], p: &[Vec<f32>; 4]) {
     let width = p[0].len();
     for (row, b) in x.chunks_exact_mut(width).zip(branch.chunks_exact(width)) {
         for c in 0..width {
-            row[c] = (b[c] + p[1][c]) * p[0][c] + (row[c] + p[3][c]) * p[2][c];
+            row[c] = b[c] * p[0][c] + p[1][c] + (row[c] + p[3][c]) * p[2][c];
         }
     }
 }
@@ -3441,15 +3443,16 @@ impl RustDecoder {
                     let hs = vector(mapping, &format!("{p}.zaya_res_{name}_hs.weight"), hidden)?;
                     let rs = vector(mapping, &format!("{p}.zaya_res_{name}_rs.weight"), hidden)?;
                     let rb = vector(mapping, &format!("{p}.zaya_res_{name}_rb.weight"), hidden)?;
-                    // llama.cpp folds the two biases into one (`attn_resid_scale.bias` =
-                    // hb * hs + rb * rs, renamed to the residual bias above): with the residual
-                    // bias taken as zero, the hidden bias is the folded value over hs.
-                    let (hb, rb) = if has_tensor(mapping, &format!("{p}.zaya_res_{name}_hb.weight")) {
-                        (vector(mapping, &format!("{p}.zaya_res_{name}_hb.weight"), hidden)?, rb)
+                    // `corr` (slot 1) is hb * hs, kept as a product. llama.cpp folds the two biases
+                    // into one (`attn_resid_scale.bias` = hb * hs + rb * rs, renamed to the residual
+                    // bias above): corr is that sum minus rb * rs, with rb taken as zero.
+                    let (corr, rb) = if has_tensor(mapping, &format!("{p}.zaya_res_{name}_hb.weight")) {
+                        let hb = vector(mapping, &format!("{p}.zaya_res_{name}_hb.weight"), hidden)?;
+                        ((0..hidden).map(|j| hb[j] * hs[j]).collect::<Vec<f32>>(), rb)
                     } else {
-                        ((0..hidden).map(|j| rb[j] / hs[j]).collect::<Vec<f32>>(), vec![0.0; hidden])
+                        (rb.clone(), vec![0.0; hidden])
                     };
-                    Ok([hs, hb, rs, rb])
+                    Ok([hs, corr, rs, rb])
                 };
                 Some(Box::new(ZayaLayer {
                     v_delayed: linear(&format!("{p}.zaya_v_del"), vr / 2, hidden)?,
@@ -18174,5 +18177,22 @@ mod embedding_shard_tests {
             assert_eq!(rank0[3], vec![2.0, 2.5, -2.0, 4.0], "{mode:?} rank 0 rows() own entry");
             let _ = std::fs::remove_file(&path);
         }
+    }
+}
+
+#[cfg(test)]
+mod zaya_folded_tests {
+    use super::zaya_residual;
+
+    #[test]
+    fn zaya_residual_with_zero_hidden_scale_stays_finite() {
+        // llama.cpp folds the biases (hb*hs + rb*rs); with hs = 0 the branch term vanishes and the
+        // folded sum is added after the scales (p[1] holds hb*hs, never hb itself).
+        let mut x = vec![1.0f32, 2.0];
+        let branch = vec![3.0f32, 4.0];
+        let p = [vec![0.0f32, 0.0], vec![5.0f32, 6.0], vec![2.0f32, 3.0], vec![0.5f32, -1.0]];
+        zaya_residual(&mut x, &branch, &p);
+        assert!(x.iter().all(|v| v.is_finite()), "zero hidden scale must not produce inf/NaN: {x:?}");
+        assert_eq!(x, vec![5.0 + (1.0 + 0.5) * 2.0, 6.0 + (2.0 - 1.0) * 3.0]);
     }
 }
