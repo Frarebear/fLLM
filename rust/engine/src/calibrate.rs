@@ -16,9 +16,12 @@
 //!
 //! Measurement is by time, not by count: every measurement runs for at least the
 //! profile's seconds (the rate comes from the server's own `timings` and the real
-//! token counts, with `ignore_eos`), one server per candidate stays alive for the
-//! confirmation rounds of its knob, and each request carries a fresh prompt so no
-//! cache answers it. Knobs are measured in table order with the winners so far applied;
+//! token counts, with `ignore_eos`), rounds of one knob alternate between the
+//! candidates' servers (A B B A …), and each request carries a fresh prompt so no
+//! cache answers it. Both confirmation servers stay alive together when free
+//! memory allows (checked before the second starts; an idle server neither spins
+//! nor holds its threads busy); otherwise the farm restarts between rounds with a
+//! warm-up. Knobs are measured in table order with the winners so far applied;
 //! at the end the whole set is confirmed against the untouched default and stored only
 //! if the set wins.
 //!
@@ -163,6 +166,8 @@ impl Profile {
 
 /// One knob's measurements: every candidate's interleaved rates, the medians, the
 /// default's median, and the winner (the default unless it was confirmed).
+/// `tokens_measured` counts the tokens the farm really measured for this knob
+/// (sweep plus confirmation), summed over the measurements.
 #[derive(Clone, Debug, PartialEq)]
 pub struct KnobResult {
     pub key: String,
@@ -179,6 +184,8 @@ pub struct KnobResult {
     /// The confirmation rounds that decided a non-default keeper (empty otherwise):
     /// candidate -> rates, default -> rates.
     pub confirm: BTreeMap<String, Vec<f64>>,
+    /// Tokens really measured for this knob (sweep + confirmation).
+    pub tokens_measured: u64,
 }
 
 /// The whole-set confirmation of `sweep`: the accumulated winners against the
@@ -203,7 +210,7 @@ pub struct Calibration {
     pub measured_unix: u64,
     /// Engine version the measurement ran on (a new engine re-measures, as autotune does).
     pub engine_version: String,
-    /// Generation tokens summed over the winning measurements (for the floor table).
+    /// Tokens really measured over the whole sweep (sweep, confirmations, set check).
     pub tokens_measured: u64,
 }
 
@@ -216,7 +223,7 @@ impl Calibration {
                 let rounds: Map<String, Value> = k.rounds.iter().map(|(c, rates)| (c.clone(), json!(rates))).collect();
                 let medians: Map<String, Value> = k.medians.iter().map(|(c, m)| (c.clone(), json!(m))).collect();
                 let confirm: Map<String, Value> = k.confirm.iter().map(|(c, rates)| (c.clone(), json!(rates))).collect();
-                json!({"key": k.key, "rounds": rounds, "medians": medians, "default": k.default, "kept": k.kept, "gain": k.gain, "confirm": confirm})
+                json!({"key": k.key, "rounds": rounds, "medians": medians, "default": k.default, "kept": k.kept, "gain": k.gain, "confirm": confirm, "tokens_measured": k.tokens_measured})
             })
             .collect();
         let settings: Map<String, Value> = self.settings.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
@@ -286,6 +293,7 @@ impl Calibration {
                             kept: k.get("kept")?.as_str()?.to_string(),
                             gain: k.get("gain").and_then(Value::as_f64).unwrap_or(0.0),
                             confirm,
+                            tokens_measured: k.get("tokens_measured").and_then(Value::as_u64).unwrap_or(0),
                         })
                     })
                     .collect()
@@ -604,16 +612,31 @@ pub struct LiveDefaults {
     pub on_device: bool,
 }
 
-/// The engine side of a sweep: one server per candidate, kept alive for the
-/// confirmation rounds of its knob. The real implementation spawns `fllm-rs serve`;
-/// tests inject a fake with scripted rates and failures.
+/// One engine farm measuring candidate servers: it can keep several servers
+/// alive at once (for interleaved rounds) and measures one round of one
+/// candidate per call, so the sweep alternates candidates round by round and
+/// machine drift lands on every value equally. A farm that sees `signal` set
+/// stops starting engines and answers `Err("cancelled")`.
 pub trait EngineFarm {
-    /// Start one candidate server with `args` (the candidate's serve flags appended
-    /// to the accumulated winners and the base) and measure it `rounds` times in
-    /// interleaved order by the caller. `Err` fails the candidate (its rounds stay
-    /// empty and it cannot win); `signal` is the cancel flag (Ctrl-C sets it; a farm
-    /// that sees it set stops starting engines and returns `Err("cancelled")`).
-    fn measure_rounds(&mut self, args: &[String], kind: KnobKind, rounds: usize, profile: Profile, signal: &AtomicBool) -> Result<Vec<Measurement>, String>;
+    /// How much free memory (bytes) is available right now for keeping a second
+    /// server alive during a confirmation (0 when unknown).
+    fn free_bytes(&self) -> u64 {
+        0
+    }
+
+    /// The resident size of one candidate server (bytes), for the keep-both
+    /// decision (0 = unknown: keep only one server at a time).
+    fn server_bytes(&self) -> u64 {
+        0
+    }
+
+    /// Start (or keep) the server for `args` and measure exactly one round of
+    /// `kind`. Starting a candidate whose server is already running is a no-op
+    /// (no restart, no warm-up beyond the start's own). `Err` fails that round.
+    fn measure_one(&mut self, args: &[String], kind: KnobKind, profile: Profile, signal: &AtomicBool) -> Result<Measurement, String>;
+
+    /// Stop every server this farm holds (between knobs, on failure, at the end).
+    fn stop_all(&mut self) {}
 }
 
 /// The default candidate text of one knob as `live` read it from a running server,
@@ -768,12 +791,17 @@ pub fn args_for(base: &[String], knob: &Knob, value: &str) -> Vec<String> {
     args
 }
 
-/// Run one knob's interleaved sweep plus its fresh confirmation: sweep rounds visit
-/// every candidate once (order reversed on odd rounds, so drift lands on every value
-/// equally), the nominee is the sweep's best under the spread margin, and the nominee
-/// is confirmed in fresh rounds against the default that did not choose it. Every
-/// candidate that fails to measure keeps the rounds it completed (possibly none) and
-/// cannot win. Returns the measurements and the decision.
+/// Run one knob's truly interleaved sweep plus its fresh confirmation.
+///
+/// Sweep: rounds alternate candidates (`A B B A …` for two, the order reversed on
+/// odd rounds for more), one farm call per candidate round, so wall-clock drift of
+/// the machine is shared by every value and `paired_wins` compares rounds measured
+/// seconds apart, not minutes. A candidate whose server fails a round keeps the
+/// rounds it completed (possibly none) and cannot win.
+///
+/// Confirmation: the nominee and the default that did not choose it, in fresh
+/// alternating rounds (both servers alive when memory allows; see
+/// [`interleave_pair`]). The nominee is kept only under [`decide_confirmed`].
 #[allow(clippy::too_many_arguments)]
 pub fn sweep_knob(
     farm: &mut dyn EngineFarm,
@@ -788,38 +816,33 @@ pub fn sweep_knob(
     let default = candidates.iter().find(|c| c.is_default).map(|c| c.text.clone()).unwrap_or_default();
     let sweep_rounds = rounds_override.unwrap_or_else(|| profile.rounds()).max(1);
     let mut rounds: BTreeMap<String, Vec<f64>> = candidates.iter().map(|c| (c.text.clone(), Vec::new())).collect();
-    // One server per candidate, kept alive for its knob's rounds: the farm starts
-    // each candidate once and measures its rounds back to back (the interleaving is
-    // between candidates by rounds, the order alternates per round).
-    let mut per_candidate: BTreeMap<String, Vec<Measurement>> = BTreeMap::new();
-    for candidate in candidates {
-        if signal.load(Ordering::Relaxed) {
-            return Err("cancelled".into());
-        }
-        let args = args_for(base_args, knob, &candidate.text);
-        match farm.measure_rounds(&args, knob.kind, sweep_rounds, profile, signal) {
-            Ok(measurements) => {
-                per_candidate.insert(candidate.text.clone(), measurements);
-            }
-            Err(reason) => {
-                if reason == "cancelled" {
-                    return Err("cancelled".into());
-                }
-                say(&format!("    {} = {}: cannot run ({reason})", knob.key, candidate.text));
-            }
-        }
-    }
-    // Interleave by rounds: round i of every candidate that measured.
+    let mut tokens_measured: u64 = 0;
+    let mut failed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // Alternating rounds: round r visits every live candidate once, order reversed
+    // on odd rounds (A B B A …). Each visit is one farm call measuring one round.
     for round in 0..sweep_rounds {
-        let order: Vec<&Candidate> = if round % 2 == 0 {
-            candidates.iter().collect()
-        } else {
-            candidates.iter().rev().collect()
-        };
+        let order: Vec<&Candidate> = if round % 2 == 0 { candidates.iter().collect() } else { candidates.iter().rev().collect() };
         for candidate in order {
-            if let Some(measurements) = per_candidate.get(&candidate.text) {
-                if let Some(measurement) = measurements.get(round) {
+            if failed.contains(&candidate.text) {
+                continue;
+            }
+            if signal.load(Ordering::Relaxed) {
+                farm.stop_all();
+                return Err("cancelled".into());
+            }
+            let args = args_for(base_args, knob, &candidate.text);
+            match farm.measure_one(&args, knob.kind, profile, signal) {
+                Ok(measurement) => {
+                    tokens_measured += measurement.tokens as u64;
                     rounds.get_mut(&candidate.text).expect("candidate").push(measurement.rate());
+                }
+                Err(reason) => {
+                    if reason == "cancelled" {
+                        farm.stop_all();
+                        return Err("cancelled".into());
+                    }
+                    say(&format!("    {} = {}: cannot run ({reason})", knob.key, candidate.text));
+                    failed.insert(candidate.text.clone());
                 }
             }
         }
@@ -833,6 +856,7 @@ pub fn sweep_knob(
             .collect();
         say(&format!("  {} round {}/{}: {}", knob.key, round + 1, sweep_rounds, line.join("  ")));
     }
+    farm.stop_all();
     let nominee = nominate(&rounds, &default);
     let medians: BTreeMap<String, f64> = rounds.iter().map(|(c, rates)| (c.clone(), median(rates))).collect();
     if nominee == default {
@@ -844,30 +868,15 @@ pub fn sweep_knob(
             kept: default,
             gain: 0.0,
             confirm: BTreeMap::new(),
+            tokens_measured,
         });
     }
-    // Fresh confirmation: the nominee and the default that did not choose it, in
-    // fresh interleaved rounds with fresh prompts on both servers.
-    let confirm_rounds = profile.confirm_rounds();
-    let mut confirm: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    for text in [&nominee, &default] {
-        if signal.load(Ordering::Relaxed) {
-            return Err("cancelled".into());
-        }
-        let args = args_for(base_args, knob, text);
-        match farm.measure_rounds(&args, knob.kind, confirm_rounds, profile, signal) {
-            Ok(measurements) => {
-                confirm.insert(text.clone(), measurements.iter().map(|m| m.rate()).collect());
-            }
-            Err(reason) => {
-                if reason == "cancelled" {
-                    return Err("cancelled".into());
-                }
-                say(&format!("    {} confirm {} = {}: cannot run ({reason})", knob.key, text, text));
-                confirm.insert(text.clone(), Vec::new());
-            }
-        }
-    }
+    // Fresh confirmation, truly interleaved: both servers alive when free memory
+    // allows, otherwise restarted between rounds (the farm warms each start).
+    let nominee_args = args_for(base_args, knob, &nominee);
+    let default_args = args_for(base_args, knob, &default);
+    let (confirm, confirm_tokens) = interleave_pair(farm, knob, &nominee_args, &default_args, &nominee, &default, profile.confirm_rounds(), knob.kind, profile, signal, say)?;
+    tokens_measured += confirm_tokens;
     let (kept, gain) = decide_confirmed(&confirm, &default, &nominee);
     say(&format!(
         "  {}: sweep nominee {} -> kept {} ({:+.1}% fresh)",
@@ -882,7 +891,77 @@ pub fn sweep_knob(
         kept,
         gain,
         confirm,
+        tokens_measured,
     })
+}
+
+/// Measure two candidates (`a` = nominee/set args, `b` = default args) in truly
+/// alternating rounds (`A B B A …`): one farm call per round, so paired rounds are
+/// seconds apart. The farm keeps both servers alive when free memory allows and
+/// restarts (with its start warm-up) between rounds otherwise. Returns the rates
+/// per side (`a` first) and the tokens really measured. Either side failing a
+/// round records its failure and stops being measured (its completed rounds stand).
+#[allow(clippy::too_many_arguments)]
+pub fn interleave_pair(
+    farm: &mut dyn EngineFarm,
+    knob: &Knob,
+    a_args: &[String],
+    b_args: &[String],
+    a: &str,
+    b: &str,
+    rounds: usize,
+    kind: KnobKind,
+    profile: Profile,
+    signal: &AtomicBool,
+    say: &mut dyn FnMut(&str),
+) -> Result<(BTreeMap<String, Vec<f64>>, u64), String> {
+    let mut out: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    out.insert(a.to_string(), Vec::new());
+    if b != a {
+        out.insert(b.to_string(), Vec::new());
+    }
+    let mut tokens: u64 = 0;
+    let mut failed_a = false;
+    let mut failed_b = false;
+    for round in 0..rounds {
+        // Pair order A B on even rounds, B A on odd rounds (ABBA over two rounds).
+        let order: [(&str, &[String]); 2] = if round % 2 == 0 { [(a, a_args), (b, b_args)] } else { [(b, b_args), (a, a_args)] };
+        for (text, args) in order {
+            if text == a && failed_a {
+                continue;
+            }
+            if text == b && failed_b {
+                continue;
+            }
+            if signal.load(Ordering::Relaxed) {
+                farm.stop_all();
+                return Err("cancelled".into());
+            }
+            match farm.measure_one(args, kind, profile, signal) {
+                Ok(measurement) => {
+                    tokens += measurement.tokens as u64;
+                    out.get_mut(text).expect("candidate").push(measurement.rate());
+                }
+                Err(reason) => {
+                    if reason == "cancelled" {
+                        farm.stop_all();
+                        return Err("cancelled".into());
+                    }
+                    say(&format!("    {} confirm {}: cannot run ({reason})", knob.key, text));
+                    if text == a {
+                        failed_a = true;
+                    } else {
+                        failed_b = true;
+                    }
+                }
+            }
+        }
+        if failed_a && failed_b {
+            break;
+        }
+    }
+    farm.stop_all();
+    Ok((out, tokens))
 }
 
 /// The full sweep of one model: every applicable knob in table order, each measured
@@ -931,14 +1010,8 @@ pub fn sweep(
         }
         let with_winners = accumulated(&settings);
         let result = sweep_knob(farm, knob, &candidates, &with_winners, profile, rounds_override, signal, say)?;
-        // Tokens measured: rounds completed times the measurement size (the farm
-        // counted the same in its own bookkeeping for real engines).
-        let measured_tokens: u64 = result.rounds.values().map(|r| r.len() as u64).sum::<u64>()
-            * match knob.kind {
-                KnobKind::Decode => profile.prompt_tokens() as u64,
-                _ => profile.prompt_tokens() as u64,
-            };
-        tokens_measured += measured_tokens;
+        // The tokens this knob really measured (the farm summed them).
+        tokens_measured += result.tokens_measured;
         if result.kept != result.default {
             settings.insert(knob.key.to_string(), result.kept.clone());
         }
@@ -951,35 +1024,17 @@ pub fn sweep(
         ));
         results.push(result);
     }
-    // The whole set against the untouched default, in fresh rounds: stored only if
-    // the set wins. The kind follows the first measured knob (the set's rate is the
-    // decode rate unless every kept knob was a prompt knob).
+    // The whole set against the untouched default, in fresh alternating rounds:
+    // stored only if the set wins. The kind follows the first measured knob (the
+    // set's rate is the decode rate unless every kept knob was a prompt knob).
     let set = if settings.is_empty() {
         None
     } else {
-        let kind = results.first().map_or(KnobKind::Decode, |r| {
-            let knob = KNOBS.iter().find(|k| k.key == r.key).expect("knob");
-            knob.kind
-        });
-        let confirm_rounds = profile.confirm_rounds();
-        let mut set_rounds: BTreeMap<String, Vec<f64>> = BTreeMap::new();
         let set_args = accumulated(&settings);
-        let (set_measurements, default_measurements) = {
-            let set_result = farm.measure_rounds(&set_args, kind, confirm_rounds, profile, signal);
-            let default_result = farm.measure_rounds(base_args, kind, confirm_rounds, profile, signal);
-            match (set_result, default_result) {
-                (Ok(s), Ok(d)) => (s, d),
-                (Err(reason), _) | (_, Err(reason)) => {
-                    if reason == "cancelled" {
-                        return Err("cancelled".into());
-                    }
-                    say(&format!("  set confirmation: cannot run ({reason}); nothing stored"));
-                    (Vec::new(), Vec::new())
-                }
-            }
-        };
-        set_rounds.insert("set".to_string(), set_measurements.iter().map(|m| m.rate()).collect());
-        set_rounds.insert("default".to_string(), default_measurements.iter().map(|m| m.rate()).collect());
+        // The set (winner args) vs the untouched default (base args), alternating.
+        let first_knob = results.first().map_or_else(|| KNOBS[0], |r| *KNOBS.iter().find(|k| k.key == r.key).expect("knob"));
+        let (set_rounds, set_tokens) = interleave_pair(farm, &first_knob, &set_args, base_args, "set", "default", profile.confirm_rounds(), first_knob.kind, profile, signal, say)?;
+        tokens_measured += set_tokens;
         let (kept, gain) = decide_confirmed(&set_rounds, "default", "set");
         let set_result = SetResult { rounds: set_rounds, default_gain: gain, kept: kept == "set" };
         say(&format!("  set: kept {} ({:+.1}% fresh)", set_result.kept, gain * 100.0));
@@ -1077,56 +1132,89 @@ pub fn default_threads() -> (usize, usize) {
     (decode.max(1), prefill.max(decode).max(1))
 }
 
-/// The real engine farm: one server per candidate, kept alive for its knob's rounds.
-/// Starts `fllm-rs serve` with the candidate's arguments (the accumulated winners
-/// plus the knob's flag), measures by time with the server's own timings (real
-/// token counts, `ignore_eos`, a fresh prompt per measurement so no cache answers),
-/// and stops it when the farm moves on.
+/// The real engine farm: servers for the candidates of the current knob, kept
+/// alive together while they interleave (when free memory allows a second one;
+/// otherwise the oldest stops before a new one starts, and every start warms up).
+/// Measures by time with the server's own timings (real token counts,
+/// `ignore_eos`, a fresh prompt per measurement so no cache answers).
 pub struct ServeFarm {
     pub exe: PathBuf,
     pub model: String,
     pub device: String,
     pub ctx: Option<usize>,
-    pub child: Option<std::process::Child>,
-    pub port: u16,
-    pub log_path: PathBuf,
-    /// The served model id and the live defaults the last server answered.
-    pub served_id: String,
+    /// Running servers by their full argument vector (the candidate identity).
+    servers: std::collections::HashMap<Vec<String>, FarmServer>,
+    /// How many servers may stay alive together (2 with enough free memory, else 1).
+    max_alive: usize,
+    /// The live defaults the last server answered.
     pub live: LiveDefaults,
     /// Requests measured so far (the report's floor bookkeeping).
     pub measured_requests: u64,
     /// Prompt seed counter (every measurement gets a fresh prompt text).
     counter: u64,
+    /// Model file bytes (the keep-both memory estimate: one server's mapping).
+    model_bytes: u64,
+}
+
+/// One running candidate server.
+struct FarmServer {
+    child: std::process::Child,
+    port: u16,
+    base: String,
+    client: reqwest::blocking::Client,
+    served_id: String,
+    log_path: PathBuf,
+    /// Last round measured (for LRU eviction when keeping both is not possible).
+    last_used: u64,
 }
 
 impl ServeFarm {
     pub fn new(model: String, device: String, ctx: Option<usize>) -> Self {
+        let model_bytes = std::fs::metadata(&model).map_or(0, |m| m.len());
         Self {
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fllm-rs")),
             model,
             device,
             ctx,
-            child: None,
-            port: 0,
-            log_path: std::env::temp_dir().join(format!("fllm-calibrate-{}.log", std::process::id())),
-            served_id: String::new(),
+            servers: std::collections::HashMap::new(),
+            max_alive: 2,
             live: LiveDefaults::default(),
             measured_requests: 0,
             counter: 0,
+            model_bytes,
         }
     }
 
-    /// Start one candidate server (stopping the previous) and return its base URL
-    /// and client. The server is the user's setup plus `args` (the accumulated
-    /// winners and the knob's flag).
-    fn start(&mut self, args: &[String], signal: &AtomicBool) -> Result<(String, reqwest::blocking::Client), String> {
+    /// Start one candidate server (or return the running one for these args) and
+    /// return its base URL and client. The server is the user's setup plus `args`
+    /// (the accumulated winners and the knob's flag). When a third server would
+    /// exceed the memory rule, the least recently used one stops first.
+    fn ensure(&mut self, args: &[String], signal: &AtomicBool) -> Result<(String, reqwest::blocking::Client, String), String> {
         if signal.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
-        self.stop();
-        self.port = crate::launch::pick_port(None);
+        if let Some(server) = self.servers.get_mut(args) {
+            self.counter += 1;
+            server.last_used = self.counter;
+            return Ok((server.base.clone(), server.client.clone(), server.served_id.clone()));
+        }
+        // Free-memory rule: keep two servers only when the free RAM covers the
+        // model mapping twice over plus slack for KV/scratch; else one at a time.
+        let one = self.model_bytes.max(1);
+        let keep_two = crate::devices::host_free_memory_bytes() >= 2 * one + (512 << 20);
+        let limit = if keep_two { self.max_alive.max(2) } else { 1 };
+        while self.servers.len() >= limit {
+            let lru = self.servers.iter().min_by_key(|(_, s)| s.last_used).map(|(k, _)| k.clone());
+            let Some(key) = lru else { break };
+            if let Some(mut server) = self.servers.remove(&key) {
+                let _ = server.child.kill();
+                let _ = server.child.wait();
+            }
+        }
+        let port = crate::launch::pick_port(None);
+        let log_path = std::env::temp_dir().join(format!("fllm-calibrate-{}-{port}.log", std::process::id()));
         let mut command = std::process::Command::new(&self.exe);
-        command.arg("serve").arg("--model").arg(&self.model).arg("--host").arg("127.0.0.1").arg("--port").arg(self.port.to_string());
+        command.arg("serve").arg("--model").arg(&self.model).arg("--host").arg("127.0.0.1").arg("--port").arg(port.to_string());
         if self.device != "auto" {
             command.arg("--device").arg(&self.device);
         }
@@ -1134,12 +1222,11 @@ impl ServeFarm {
             command.arg("--ctx").arg(ctx.to_string());
         }
         command.args(args);
-        let log = std::fs::File::create(&self.log_path).map_err(|e| format!("cannot write {}: {e}", self.log_path.display()))?;
+        let log = std::fs::File::create(&log_path).map_err(|e| format!("cannot write {}: {e}", log_path.display()))?;
         command.stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
         command.stdin(std::process::Stdio::null());
-        let child = command.spawn().map_err(|e| format!("cannot start the engine: {e}"))?;
-        self.child = Some(child);
-        let base = format!("http://127.0.0.1:{}", self.port);
+        let mut child = command.spawn().map_err(|e| format!("cannot start the engine: {e}"))?;
+        let base = format!("http://127.0.0.1:{port}");
         let client = reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(1800))
@@ -1150,27 +1237,26 @@ impl ServeFarm {
         let started = Instant::now();
         loop {
             if signal.load(Ordering::Relaxed) {
-                self.stop();
+                let _ = child.kill();
+                let _ = child.wait();
                 return Err("cancelled".into());
             }
-            if let Some(child) = self.child.as_mut() {
-                if let Ok(Some(status)) = child.try_wait() {
-                    let tail = std::fs::read_to_string(&self.log_path).unwrap_or_default();
-                    let tail: Vec<&str> = tail.lines().rev().take(8).collect();
-                    self.child = None;
-                    return Err(format!("the engine stopped ({status}): {}", tail.into_iter().rev().collect::<Vec<_>>().join(" | ")));
-                }
+            if let Ok(Some(status)) = child.try_wait() {
+                let tail = std::fs::read_to_string(&log_path).unwrap_or_default();
+                let tail: Vec<&str> = tail.lines().rev().take(8).collect();
+                return Err(format!("the engine stopped ({status}): {}", tail.into_iter().rev().collect::<Vec<_>>().join(" | ")));
             }
             if client.get(format!("{base}/ready")).send().is_ok_and(|r| r.status().is_success()) {
                 break;
             }
             if started.elapsed() > Duration::from_secs(900) {
-                self.stop();
+                let _ = child.kill();
+                let _ = child.wait();
                 return Err("the engine did not become ready in 15 minutes".into());
             }
             std::thread::sleep(Duration::from_millis(250));
         }
-        self.served_id = client
+        let served_id = client
             .get(format!("{base}/v1/models"))
             .send()
             .ok()
@@ -1180,12 +1266,24 @@ impl ServeFarm {
         // One warm-up request (the first request faults pages in and builds the pools).
         let _ = client
             .post(format!("{base}/v1/chat/completions"))
-            .json(&json!({"model": self.served_id, "messages": [{"role": "user", "content": "Say hello."}], "max_tokens": 4, "temperature": 0}))
+            .json(&json!({"model": served_id, "messages": [{"role": "user", "content": "Say hello."}], "max_tokens": 4, "temperature": 0}))
             .send();
-        Ok((base, client))
+        self.counter += 1;
+        let last_used = self.counter;
+        let server = FarmServer { child, port, base: base.clone(), client: client.clone(), served_id: served_id.clone(), log_path, last_used };
+        self.servers.insert(args.to_vec(), server);
+        Ok((base, client, served_id))
     }
 
-    /// Read what this running server chose (its defaults, its speculation setup, its
+    /// Stop the server for `args` (if it is running).
+    fn stop_one(&mut self, args: &[String]) {
+        if let Some(mut server) = self.servers.remove(args) {
+            let _ = server.child.kill();
+            let _ = server.child.wait();
+        }
+    }
+
+    /// Read what a running server chose (its defaults, its speculation setup, its
     /// device): the models route carries the capability surface the clients see.
     fn read_live(&mut self, base: &str, client: &reqwest::blocking::Client) {
         let Some(models) = client.get(format!("{base}/v1/models")).send().ok().and_then(|r| r.json::<Value>().ok()) else {
@@ -1200,8 +1298,6 @@ impl ServeFarm {
         self.live.speculative_method = limits.get("speculative_method").and_then(Value::as_str).map(str::to_owned);
         self.live.speculates = self.live.speculative_method.as_deref().is_some_and(|m| m != "off");
         self.live.on_device = limits.get("on_device").and_then(Value::as_bool).unwrap_or(false);
-        // The thread counts and the speculation setup are not on the models route:
-        // read the server's generation defaults and its metrics instead.
         if let Ok(metrics) = client.get(format!("{base}/metrics")).send().and_then(|r| r.text()) {
             for line in metrics.lines() {
                 if let Some(value) = line.strip_prefix("fllm_threads ") {
@@ -1218,17 +1314,17 @@ impl ServeFarm {
                 }
             }
         }
-        let _ = limits;
     }
 
     /// Measure one rate by time: repeat fresh-prompt requests until the profile's
     /// seconds have passed, take the server's own timings and real token counts.
-    fn measure_once(&mut self, base: &str, client: &reqwest::blocking::Client, kind: KnobKind, profile: Profile, signal: &AtomicBool) -> Result<Measurement, String> {
+    /// The budget starts after the warm-up request of the start (the loop's first
+    /// wall-clock second is measurement time, never warm-up).
+    fn measure_once(&mut self, base: &str, client: &reqwest::blocking::Client, served_id: &str, kind: KnobKind, profile: Profile, signal: &AtomicBool) -> Result<Measurement, String> {
         let budget = Duration::from_secs_f64(profile.seconds());
         let started = Instant::now();
         let mut tokens = 0usize;
         let mut seconds = 0.0f64;
-        let mut requests = 0u32;
         while started.elapsed() < budget {
             if signal.load(Ordering::Relaxed) {
                 return Err("cancelled".into());
@@ -1253,11 +1349,10 @@ impl ServeFarm {
                     (text, 1usize)
                 }
             };
-            let request_started = Instant::now();
             let response = client
                 .post(format!("{base}/v1/chat/completions"))
                 .json(&json!({
-                    "model": self.served_id,
+                    "model": served_id,
                     "messages": [{"role": "user", "content": prompt}],
                     "max_tokens": want,
                     "temperature": 0,
@@ -1271,12 +1366,6 @@ impl ServeFarm {
                 return Err(format!("the engine answered {status} to the measurement request"));
             }
             let body: Value = response.json().map_err(|e| format!("the measurement reply was not JSON: {e}"))?;
-            let wall = request_started.elapsed().as_secs_f64();
-            requests += 1;
-            if requests == 1 && wall < 0.05 {
-                // The first request of a cold server is not a measurement; the loop
-                // above already warmed it, so this only guards a broken warm-up.
-            }
             let (count, secs) = server_rate(&body, kind).ok_or("the server answered without timings or token counts")?;
             tokens += count;
             seconds += secs;
@@ -1291,10 +1380,11 @@ impl ServeFarm {
     }
 }
 
-/// The rate of one reply from the server's own figures: `timings` when present
-/// (decode: `predicted_n-1` over `predicted_ms`; prompt: `prompt_n` over
-/// `prompt_ms`), else the usage counts over the wall time the caller measured is
-/// not available here, so the usage counts with the timings' seconds are the floor.
+/// The rate of one reply from the server's own figures, and nothing else:
+/// decode is `(predicted_n - 1) / predicted_ms`, prompt is `prompt_n / prompt_ms`
+/// (the first predicted token is the prompt's last one, not decode work). A reply
+/// without `timings` has no rate; the caller never substitutes the requested
+/// token count or a wall-clock duration.
 fn server_rate(body: &Value, kind: KnobKind) -> Option<(usize, f64)> {
     let timings = body.get("timings")?;
     let (count, ms) = match kind {
@@ -1316,42 +1406,39 @@ fn server_rate(body: &Value, kind: KnobKind) -> Option<(usize, f64)> {
 }
 
 impl EngineFarm for ServeFarm {
-    fn measure_rounds(&mut self, args: &[String], kind: KnobKind, rounds: usize, profile: Profile, signal: &AtomicBool) -> Result<Vec<Measurement>, String> {
-        let (base, client) = self.start(args, signal)?;
+    fn free_bytes(&self) -> u64 {
+        crate::devices::host_free_memory_bytes()
+    }
+
+    fn server_bytes(&self) -> u64 {
+        self.model_bytes
+    }
+
+    fn measure_one(&mut self, args: &[String], kind: KnobKind, profile: Profile, signal: &AtomicBool) -> Result<Measurement, String> {
+        let (base, client, served_id) = self.ensure(args, signal)?;
         if self.live.max_batched_tokens.is_none() && self.live.threads.is_none() {
             self.read_live(&base, &client);
         }
-        let mut measurements = Vec::with_capacity(rounds);
-        for _ in 0..rounds {
-            if signal.load(Ordering::Relaxed) {
-                self.stop();
-                return Err("cancelled".into());
-            }
-            match self.measure_once(&base, &client, kind, profile, signal) {
-                Ok(measurement) => measurements.push(measurement),
-                Err(reason) => {
-                    self.stop();
-                    return Err(reason);
-                }
+        match self.measure_once(&base, &client, &served_id, kind, profile, signal) {
+            Ok(measurement) => Ok(measurement),
+            Err(reason) => {
+                self.stop_one(args);
+                Err(reason)
             }
         }
-        self.stop();
-        Ok(measurements)
     }
-}
 
-impl ServeFarm {
-    fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+    fn stop_all(&mut self) {
+        for (_key, mut server) in self.servers.drain() {
+            let _ = server.child.kill();
+            let _ = server.child.wait();
         }
     }
 }
 
 impl Drop for ServeFarm {
     fn drop(&mut self) {
-        self.stop();
+        self.stop_all();
     }
 }
 
@@ -1448,10 +1535,10 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     // Ask a running server what it really chose (threads, piece size, speculation
     // setup, device) before any candidate exists: one probe start with no knob
     // flags. A failed probe leaves the typed fallbacks in `candidates_for`.
-    let live = match farm.start(&base_args, &signal) {
-        Ok((base, client)) => {
+    let live = match farm.ensure(&base_args, &signal) {
+        Ok((base, client, _served)) => {
             farm.read_live(&base, &client);
-            farm.stop();
+            farm.stop_all();
             farm.live.clone()
         }
         Err(reason) => {
@@ -1516,9 +1603,9 @@ mod tests {
 
     /// A fake engine farm: scripted rates per candidate flag value, with optional
     /// per-candidate failures and a cancel after N measurements. One call measures
-    /// one candidate for `rounds` interleaved rounds (the farm's session).
+    /// one round of one candidate (the sweep alternates them).
     struct FakeFarm {
-        /// (knob flag value as it appears in args) -> rates per call.
+        /// (knob flag value as it appears in args) -> rates per round.
         script: HashMap<String, Vec<f64>>,
         calls: Mutex<HashMap<String, usize>>,
         fail: HashMap<String, String>,
@@ -1536,7 +1623,7 @@ mod tests {
     }
 
     impl EngineFarm for FakeFarm {
-        fn measure_rounds(&mut self, args: &[String], _kind: KnobKind, rounds: usize, _profile: Profile, signal: &AtomicBool) -> Result<Vec<Measurement>, String> {
+        fn measure_one(&mut self, args: &[String], _kind: KnobKind, _profile: Profile, signal: &AtomicBool) -> Result<Measurement, String> {
             self.started_args.lock().unwrap().push(args.to_vec());
             let mut made = self.made.lock().unwrap();
             *made += 1;
@@ -1557,13 +1644,9 @@ mod tests {
             let mut calls = self.calls.lock().unwrap();
             let n = calls.entry(key.clone()).or_insert(0);
             let rates = self.script.get(&key).cloned().unwrap_or_else(|| vec![100.0]);
-            let mut out = Vec::with_capacity(rounds);
-            for _ in 0..rounds {
-                let rate = rates[(*n).min(rates.len() - 1)];
-                *n += 1;
-                out.push(Measurement { tokens: 100, seconds: 100.0 / rate });
-            }
-            Ok(out)
+            let rate = rates[(*n).min(rates.len() - 1)];
+            *n += 1;
+            Ok(Measurement { tokens: 100, seconds: 100.0 / rate })
         }
     }
 
@@ -1759,19 +1842,15 @@ mod tests {
             started: Mutex<Vec<Vec<String>>>,
         }
         impl EngineFarm for NoisyFarm {
-            fn measure_rounds(&mut self, args: &[String], _kind: KnobKind, rounds: usize, _profile: Profile, _signal: &AtomicBool) -> Result<Vec<Measurement>, String> {
+            fn measure_one(&mut self, args: &[String], _kind: KnobKind, _profile: Profile, _signal: &AtomicBool) -> Result<Measurement, String> {
                 self.started.lock().unwrap().push(args.to_vec());
-                let mut out = Vec::with_capacity(rounds);
-                for _ in 0..rounds {
-                    // xorshift noise, +/-5%.
-                    self.state ^= self.state << 13;
-                    self.state ^= self.state >> 7;
-                    self.state ^= self.state << 17;
-                    let unit = (self.state % 10000) as f64 / 10000.0;
-                    let rate = 100.0 * (0.95 + 0.10 * unit);
-                    out.push(Measurement { tokens: 100, seconds: 100.0 / rate });
-                }
-                Ok(out)
+                // xorshift noise, +/-5%.
+                self.state ^= self.state << 13;
+                self.state ^= self.state >> 7;
+                self.state ^= self.state << 17;
+                let unit = (self.state % 10000) as f64 / 10000.0;
+                let rate = 100.0 * (0.95 + 0.10 * unit);
+                Ok(Measurement { tokens: 100, seconds: 100.0 / rate })
             }
         }
         let mut stored = 0usize;
@@ -1785,6 +1864,66 @@ mod tests {
             }
         }
         assert!(stored <= 5, "A/A sweeps stored a setting {stored} of 100 times (bound 5)");
+    }
+
+    /// A farm whose rate drifts with wall order (not per candidate): every call
+    /// advances a global clock and the rate follows it, so a sweep that measures
+    /// one candidate to completion before the next reads the drift as a gain.
+    /// `gain` is the candidate multiplier for the non-default `--threads=3` value.
+    struct DriftFarm {
+        tick: usize,
+        gain: f64,
+        seed: u64,
+    }
+
+    impl DriftFarm {
+        fn noise(&mut self) -> f64 {
+            self.seed ^= self.seed << 13;
+            self.seed ^= self.seed >> 7;
+            self.seed ^= self.seed << 17;
+            (self.seed % 10000) as f64 / 10000.0
+        }
+    }
+
+    impl EngineFarm for DriftFarm {
+        fn measure_one(&mut self, args: &[String], _kind: KnobKind, _profile: Profile, _signal: &AtomicBool) -> Result<Measurement, String> {
+            self.tick += 1;
+            // Drift: +20 % linearly over the first 200 wall-order calls, then flat.
+            let drift = 1.0 + 0.20 * (self.tick.min(200) as f64 / 200.0);
+            let is_candidate = args.windows(2).any(|w| w == ["--threads", "3"]);
+            let base = if is_candidate { 100.0 * self.gain } else { 100.0 };
+            let rate = base * drift * (0.98 + 0.04 * self.noise());
+            Ok(Measurement { tokens: 100, seconds: 100.0 / rate })
+        }
+    }
+
+    /// A/A under drift: identical candidates, machine rate drifting +20 % over the
+    /// sweep. Alternating rounds share the drift; blocked rounds (the old code)
+    /// would read it as a gain and store. Bound: at most 5 of 100.
+    #[test]
+    fn aa_under_drift_stores_nothing() {
+        let mut stored = 0usize;
+        for seed in 0..100u64 {
+            let mut farm = DriftFarm { tick: 0, gain: 1.0, seed: 0x9e37_79b9_7f4a_7c15u64.wrapping_add(seed.wrapping_mul(0x2545_f491_4f6c_dd1d)) | 1 };
+            let signal = AtomicBool::new(false);
+            let mut sink = |_: &str| {};
+            let (calibration, _) = sweep(&mut farm, &[], Profile::Quick, None, 6, 6, false, false, &live_cpu(), &signal, &mut sink).unwrap();
+            if !calibration.settings.is_empty() {
+                stored += 1;
+            }
+        }
+        assert!(stored <= 5, "drift A/A stored {stored} of 100 (bound 5)");
+    }
+
+    /// A real +15 % gain under the same drift must be found (alternating rounds
+    /// cancel the drift; the confirmation decides).
+    #[test]
+    fn real_gain_under_drift_is_found() {
+        let mut farm = DriftFarm { tick: 0, gain: 1.15, seed: 0x1234_5678_9abc_def1 };
+        let signal = AtomicBool::new(false);
+        let mut sink = |_: &str| {};
+        let (calibration, _) = sweep(&mut farm, &[], Profile::Quick, None, 6, 6, false, false, &live_cpu(), &signal, &mut sink).unwrap();
+        assert_eq!(calibration.settings.get("threads").map(String::as_str), Some("3"), "{calibration:?}");
     }
 
     #[test]
@@ -1803,6 +1942,7 @@ mod tests {
                 kept: "2".into(),
                 gain: 0.05,
                 confirm: BTreeMap::from([("2".into(), vec![105.0]), ("4".into(), vec![100.0])]),
+                tokens_measured: 480,
             }],
             set: None,
             measured_unix: 123,
