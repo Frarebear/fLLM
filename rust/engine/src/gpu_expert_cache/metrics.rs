@@ -30,6 +30,11 @@ pub struct Snapshot {
     pub promote_cost_per_byte_s: f64,
     pub miss_cost_per_byte_s: f64,
     pub promote_share: f64,
+    pub helper_slots: usize,
+    pub helper_filled: usize,
+    pub helper_occupied_bytes: u64,
+    pub helper_switched_off: bool,
+    pub helper_promote_cost_per_byte_s: f64,
 }
 
 pub fn snapshot() -> Option<Snapshot> {
@@ -61,6 +66,11 @@ pub fn snapshot() -> Option<Snapshot> {
         promote_cost_per_byte_s: s.promote_cost_per_byte_s,
         miss_cost_per_byte_s: s.miss_cost_per_byte_s,
         promote_share: s.promote_share,
+        helper_slots: p.helper_slot_count(),
+        helper_filled: p.helper_resident_iter().count(),
+        helper_occupied_bytes: p.helper_occupied_bytes(),
+        helper_switched_off: p.helper_switched_off(),
+        helper_promote_cost_per_byte_s: p.helper_prices().0,
     })
 }
 
@@ -92,6 +102,10 @@ pub fn render_metrics(out: &mut String) {
     line("fllm_gpu_expert_cache_promote_share", "gauge", "Share of the token time the named promotions took (windowed)", format!("{:.6}", s.promote_share));
     line("fllm_gpu_expert_cache_adapt", "gauge", "1 when the resident set adapts while the model runs", u8::from(s.adapt).to_string());
     line("fllm_gpu_expert_cache_deterministic", "gauge", "1 when the resident set is fixed (no adaptation)", u8::from(s.deterministic).to_string());
+    line("fllm_gpu_expert_cache_helper_slots", "gauge", "Expert slots on the helper device", s.helper_slots.to_string());
+    line("fllm_gpu_expert_cache_helper_filled", "gauge", "Helper slots holding a resident expert", s.helper_filled.to_string());
+    line("fllm_gpu_expert_cache_helper_occupied_bytes", "gauge", "Bytes of the resident experts on the helper device", s.helper_occupied_bytes.to_string());
+    line("fllm_gpu_expert_cache_helper_enabled", "gauge", "1 when the expert helper is on (0 when the measured gate switched it off)", u8::from(!s.helper_switched_off).to_string());
     drop(line);
     if !s.failures_by_reason.is_empty() {
         let _ = writeln!(out, "# HELP fllm_gpu_expert_cache_failures_by_reason_total Promotions cancelled or emptied, by normalized reason");
@@ -129,6 +143,10 @@ pub fn status_json() -> serde_json::Value {
         "adapt": s.adapt,
         "deterministic": s.deterministic,
         "label": s.label,
+        "helper_slots": s.helper_slots,
+        "helper_filled": s.helper_filled,
+        "helper_occupied_bytes": s.helper_occupied_bytes,
+        "helper_enabled": !s.helper_switched_off,
     })
 }
 

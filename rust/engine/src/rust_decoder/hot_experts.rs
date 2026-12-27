@@ -210,7 +210,7 @@ impl RustDecoder {
                 let policy = shared.policy.lock().unwrap_or_else(|p| p.into_inner());
                 match policy.slot_of(crate::gpu_expert_cache::ExpertKey { layer: pos, expert: e }) {
                     crate::gpu_expert_cache::SlotOf::Resident(slot) => Some(slot),
-                    crate::gpu_expert_cache::SlotOf::Missing => None,
+                    crate::gpu_expert_cache::SlotOf::Missing | crate::gpu_expert_cache::SlotOf::Helper(_) => None,
                 }
             };
             let Some(slot) = policy_slot else { continue };
@@ -741,7 +741,7 @@ impl RustDecoder {
         for (e, cell) in view.iter_mut().enumerate() {
             *cell = match policy.slot_of(crate::gpu_expert_cache::ExpertKey { layer: pos, expert: e }) {
                 crate::gpu_expert_cache::SlotOf::Resident(slot) => Some(slot),
-                crate::gpu_expert_cache::SlotOf::Missing => None,
+                crate::gpu_expert_cache::SlotOf::Missing | crate::gpu_expert_cache::SlotOf::Helper(_) => None,
             };
         }
     }

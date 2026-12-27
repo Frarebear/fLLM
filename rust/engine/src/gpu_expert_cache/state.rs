@@ -17,6 +17,10 @@ pub struct Shared {
     /// Real layer number of every policy position (position -> layer), so the saved profile can store
     /// real layer numbers and a layer with leading dense layers round-trips unchanged.
     pub layer_of_pos: Vec<usize>,
+    /// Helper device spec (`cuda:1`) when a helper pool exists, empty otherwise.
+    pub helper_device: String,
+    /// Slot count of the helper pool (0: no helper).
+    pub helper_slots: usize,
 }
 
 static SHARED: Mutex<Option<std::sync::Arc<Shared>>> = Mutex::new(None);

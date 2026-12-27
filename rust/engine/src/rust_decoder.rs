@@ -4178,6 +4178,8 @@ impl RustDecoder {
                 deterministic: !adapt,
                 model_path: model_id,
                 layer_of_pos: all_layers.clone(),
+                helper_device: String::new(),
+                helper_slots: 0,
             });
             crate::gpu_expert_cache::register(std::sync::Arc::clone(&shared));
             self.set_gpu_experts(shared);
@@ -17962,7 +17964,7 @@ fn plan_and_pool_agree_on_the_number_of_slots() {
         };
         assert!(!missing.is_empty(), "the layer needs an expert without a slot");
         let incoming = missing[0];
-        let promo = Promotion { incoming, incoming_bytes: 1, victim, victim_slot: 0, victim_bytes: 1, fill: false };
+        let promo = Promotion { incoming, incoming_bytes: 1, victim, victim_slot: 0, victim_bytes: 1, fill: false, to: crate::gpu_expert_cache::PromoteTo::Primary };
         let mut parts = stage_parts(&dec.gpu_stage, promo).unwrap();
         // Grow the up part beyond its slot: the size check must fire before any upload.
         let grown = parts[1].bytes.len() + 4096;
@@ -17998,7 +18000,7 @@ fn plan_and_pool_agree_on_the_number_of_slots() {
         let shared = dec.gpu_experts().unwrap();
         let weights = dec.backend_weights.clone().unwrap();
         let mut stream = dec.backend.clone().unwrap().create_stream().unwrap();
-        let promotion = |incoming: ExpertKey, victim: ExpertKey, fill: bool| Promotion { incoming, incoming_bytes: 1, victim, victim_slot: 0, victim_bytes: 1, fill };
+        let promotion = |incoming: ExpertKey, victim: ExpertKey, fill: bool| Promotion { incoming, incoming_bytes: 1, victim, victim_slot: 0, victim_bytes: 1, fill, to: crate::gpu_expert_cache::PromoteTo::Primary };
         let (victim, missing) = {
             let mut policy = shared.policy.lock().unwrap();
             let victim = policy.resident(0).unwrap();

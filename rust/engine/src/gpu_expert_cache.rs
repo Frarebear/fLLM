@@ -33,7 +33,7 @@ mod metrics;
 mod switch;
 
 pub use metrics::{render_metrics, snapshot, status_json, Snapshot};
-pub use policy::{ExpertKey, Policy, PolicyConfig, Promotion, SlotOf, Stats};
+pub use policy::{Device, ExpertKey, Policy, PolicyConfig, PromoteTo, Promotion, SlotOf, Stats};
 pub(crate) use policy::trace_routing_for_test;
 pub use profile::{load_profile, profile_file_default, save_profile, PROFILE_VERSION};
 pub use state::{register, shared, unregister, Shared};

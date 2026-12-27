@@ -4,6 +4,8 @@
 //! * `plan`: which splits a model supports, error messages naming the tensor and the sizes that work, memory per rank.
 //! * `ctx`: the per-rank context the decoder consults (communicators, stage, shard geometry) and the step descriptor.
 //! * `group`: the worker threads, one per rank, and the loader that builds the sharded decoders.
+//! * `helper`: a second device as an expert helper (asymmetric primary and helper expert caches);
+//!   the switch, the slot split and the measured gate (the executor is `parallel/helper_exec.rs`).
 //! * `decoder_shard`: the part of the decoder that shards layers and runs the collectives (a child module of `rust_decoder`).
 //! * `cluster_plan`: the planner for a node of identical large GPUs (TP x EP x PP x attention-DP, memory per rank, `fllm-rs plan-cluster`).
 //! * `split`: the layer-split planner (which layers go to which device, memory and speed aware).
@@ -14,6 +16,7 @@ pub mod eplb;
 pub mod ctx;
 pub mod fixture;
 pub mod group;
+pub mod helper;
 pub mod plan;
 pub mod selftest;
 pub mod shard;
