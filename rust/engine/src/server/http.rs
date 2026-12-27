@@ -303,7 +303,7 @@ pub fn studio_admin_blocked_for(
         // the remembered notes about the user are personal: this machine only, reads included
         || path == "/api/studio/memory";
     // the list of changes names files of the workspace, so even this read stays on this machine
-    let reads_workspace = path == "/api/studio/fs/browse" || path == "/api/studio/models/inspect" || path == "/api/studio/agent/changes" || path.starts_with("/api/studio/agent/computer") || path == "/api/studio/agent/browser" || path.starts_with("/api/studio/agent/browser/") || is_providers_path(path) || is_personal_path(path) || is_agent_config_path(path) || path == "/api/studio/memory" || path == "/api/studio/npu/amd";
+    let reads_workspace = path == "/api/studio/fs/browse" || path == "/api/studio/models/inspect" || path == "/api/studio/agent/changes" || is_providers_path(path) || is_personal_path(path) || is_agent_config_path(path) || path == "/api/studio/memory" || path == "/api/studio/npu/amd";
     // the media cache route is not under /api/studio/, so the early return below must not
     // exempt it: it carries one session's pictures and sound, this machine only
     if path.starts_with("/tool-media/") {
@@ -836,32 +836,6 @@ mod studio_gate_tests {
     }
 
     #[test]
-    fn the_browser_of_the_agent_is_reachable_from_this_machine_only_with_or_without_a_key() {
-        // the browser can hold logged-in sessions: its settings, its live picture and the input into it never leave this machine
-        let remote = addr("192.168.1.20:5000");
-        let h = headers("192.168.1.5:8000", None);
-        let local = headers("127.0.0.1:8000", None);
-        let here = addr("127.0.0.1:1");
-        for path in [
-            "/api/studio/agent/browser",
-            "/api/studio/agent/browser/settings",
-            "/api/studio/agent/browser/frame",
-            "/api/studio/agent/browser/input",
-        ] {
-            for method in [Method::GET, Method::POST] {
-                for auth in [false, true] {
-                    assert!(studio_admin_blocked(auth, &method, path, remote, &h), "{method} {path} from another machine (key: {auth})");
-                    assert!(!studio_admin_blocked(auth, &method, path, here, &local), "{method} {path} from this machine (key: {auth})");
-                }
-                // a page of another site in the owner's browser, and a rebinding name, are refused too
-                assert!(studio_admin_blocked(false, &method, path, here, &headers("127.0.0.1:8000", Some("https://evil.example"))), "{method} {path} from a foreign page");
-                assert!(studio_admin_blocked(false, &method, path, here, &headers("rebind.example:8000", None)), "{method} {path} through a rebinding name");
-                assert!(studio_admin_blocked_for(true, &method, path, remote, &h, true), "{method} {path}: even an admin key does not open it from another machine");
-            }
-        }
-    }
-
-    #[test]
     fn provider_routes_stay_on_this_machine_even_with_an_api_key() {
         let remote = addr("192.168.1.20:5000");
         let h = headers("192.168.1.5:8000", None);
@@ -979,34 +953,6 @@ mod studio_gate_tests {
     /// Computer use controls the screen, the mouse and the keyboard of this machine: no other machine may reach any of its routes
     /// (the switch, the status, the stop, a tool call), with or without an API key, with an admin key, as a read or a write, or
     /// through a web page of another site in the owner's browser.
-    #[test]
-    fn computer_use_is_never_reachable_from_another_machine() {
-        let remote = addr("192.168.1.20:5000");
-        let h = headers("192.168.1.5:8000", None);
-        let local = headers("127.0.0.1:8000", None);
-        let here = addr("127.0.0.1:1");
-        let evil = headers("127.0.0.1:8000", Some("https://evil.example"));
-        let routes = [
-            (Method::POST, "/api/studio/agent/tool"),
-            (Method::GET, "/api/studio/agent/computer"),
-            (Method::POST, "/api/studio/agent/computer/stop"),
-            (Method::POST, "/api/studio/agent/computer/begin"),
-            (Method::GET, "/api/studio/runtime"),
-            (Method::POST, "/api/studio/runtime"),
-        ];
-        for (method, path) in routes {
-            for auth in [false, true] {
-                assert!(studio_admin_blocked(auth, &method, path, remote, &h), "{method} {path} from another machine (key: {auth})");
-                assert!(studio_admin_blocked(auth, &method, path, None, &h), "{method} {path} from an unknown peer (key: {auth})");
-                assert!(!studio_admin_blocked(auth, &method, path, here, &local), "{method} {path} from this machine (key: {auth})");
-                assert!(studio_admin_blocked(auth, &method, path, here, &evil), "{method} {path} from a page of another site (key: {auth})");
-                assert!(studio_admin_blocked(auth, &method, path, here, &headers("rebind.example:8000", None)), "{method} {path} through a rebinding name (key: {auth})");
-                // an admin key does not make the screen of this machine reachable from elsewhere
-                assert!(studio_admin_blocked_for(auth, &method, path, remote, &h, true), "{method} {path} with an admin key from another machine (key: {auth})");
-            }
-        }
-    }
-
     #[test]
     fn web_and_change_routes_of_the_agent_stay_on_this_machine() {
         let remote = addr("192.168.1.20:5000");

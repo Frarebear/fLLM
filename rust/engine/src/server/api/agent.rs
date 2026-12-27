@@ -1226,25 +1226,9 @@ pub(in crate::server) async fn tool(State(state): State<Arc<AppState>>, Json(bod
     if pre.blocked {
         return Json(result_json(Err(format!("a hook blocked this call: {}", pre.reason)))).into_response();
     }
-    // computer use (screen and input of this machine) has its own switch, rate limit and stop; the scheduled tasks never reach it
-    if super::agent_computer::is_computer_tool(&name) {
-        let result = tokio::task::spawn_blocking(move || super::agent_computer::run(&name, &args)).await;
-        return match result {
-            Ok(result) => Json(super::agent_computer::outcome_json(result)).into_response(),
-            Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        };
-    }
     // the network tools are async and need no workspace
     if let Some(result) = super::agent_net::run_tool(&name, &args).await {
         return Json(result_json(super::hooks::with_notes(result, &pre))).into_response();
-    }
-    // the browser tools are async too; a screenshot comes back as an extra `image` (a data URL) next to the text
-    if let Some((result, image)) = super::agent_browser::run_tool(dir.is_some(), &name, &args).await {
-        let mut answer = result_json(super::hooks::with_notes(result, &pre));
-        if let (Some(image), Some(object)) = (image, answer.as_object_mut()) {
-            object.insert("image".to_owned(), json!(image));
-        }
-        return Json(answer).into_response();
     }
     let worker = state.clone();
     match tokio::task::spawn_blocking(move || worker.agent.run_tool(&name, &args)).await {
@@ -1258,11 +1242,7 @@ pub(in crate::server) async fn tools() -> Response {
     if agent_disabled() {
         return disabled_reply();
     }
-    let mut list = super::agent_tools::catalog();
-    // the screen and input tools are only offered while the user has switched computer use on and this machine can do it
-    if super::agent_computer::offered() {
-        list.extend(super::agent_computer::catalog());
-    }
+    let list = super::agent_tools::catalog();
     Json(json!({"tools": list})).into_response()
 }
 
@@ -1281,8 +1261,6 @@ pub(in crate::server) async fn end(State(state): State<Arc<AppState>>) -> Respon
     }
     let root = state.agent.current_root();
     let finished = super::hooks::dispatch("on_session_end", "", &json!({}), root.as_deref());
-    // the browser of the agent ends with the session (its profile folder keeps the cookies)
-    super::agent_browser::shutdown().await;
     let worker = state.clone();
     let stopped = tokio::task::spawn_blocking(move || worker.agent.end_session()).await.unwrap_or(0);
     Json(json!({"ok": true, "stopped": stopped, "hooks": {"context": finished.notes()}})).into_response()

@@ -17,7 +17,7 @@ const STYLE: [&str; 5] = [
     include_str!("webui/refine.css"),
 ];
 /// The script parts, joined in this order inside one function scope.
-const SCRIPT: [&str; 43] = [
+const SCRIPT: [&str; 41] = [
     include_str!("webui/core.js"),
     include_str!("webui/prompts.js"),
     include_str!("webui/markdown.js"),
@@ -30,7 +30,6 @@ const SCRIPT: [&str; 43] = [
     include_str!("webui/tools.js"),
     include_str!("webui/codeprompts.js"),
     include_str!("webui/code.js"),
-    include_str!("webui/computer.js"),
     include_str!("webui/panels.js"),
     include_str!("webui/mcp.js"),
     include_str!("webui/hooks.js"),
@@ -39,7 +38,6 @@ const SCRIPT: [&str; 43] = [
     include_str!("webui/plugins.js"),
     include_str!("webui/inbox.js"),
     include_str!("webui/runtime.js"),
-    include_str!("webui/browser.js"),
     include_str!("webui/searchengines.js"),
     include_str!("webui/skilllibrary.js"),
     include_str!("webui/providers.js"),
@@ -88,8 +86,8 @@ fn dev_page(dir: &std::path::Path) -> Option<String> {
     let mut script = String::new();
     for name in [
         "core.js", "prompts.js", "markdown.js", "sampler.js", "chat.js", "artifacts.js", "rag.js",
-        "projects.js", "research.js", "tools.js", "codeprompts.js", "code.js", "computer.js", "panels.js", "mcp.js",
-        "hooks.js", "agents.js", "usage.js", "plugins.js", "inbox.js", "runtime.js", "browser.js", "searchengines.js", "skilllibrary.js", "providers.js", "skills.js", "sessions.js", "npu.js", "amdnpu.js", "gpucheck.js", "connect.js", "models.js", "modelpicker.js", "engine.js", "create.js", "listeners-panels.js",
+        "projects.js", "research.js", "tools.js", "codeprompts.js", "code.js", "panels.js", "mcp.js",
+        "hooks.js", "agents.js", "usage.js", "plugins.js", "inbox.js", "runtime.js", "searchengines.js", "skilllibrary.js", "providers.js", "skills.js", "sessions.js", "npu.js", "amdnpu.js", "gpucheck.js", "connect.js", "models.js", "modelpicker.js", "engine.js", "create.js", "listeners-panels.js",
         "settingssearch.js", "desktop.js", "voice.js", "widgets.js", "palette.js", "dialogs.js", "boot.js",
     ] {
         script.push_str(&dev_file(dir, name)?);

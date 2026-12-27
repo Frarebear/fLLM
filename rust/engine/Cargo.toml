@@ -73,7 +73,7 @@ tokio-tungstenite = { version = "0.29", default-features = false }
 [features]
 # The x86-64 AVX-512 / AMX kernels are compiled in by default: they are #[target_feature] functions chosen at run time by CPUID,
 # so the binary still runs on any x86-64 CPU (docs/cpu-kernels.md, "Building with the avx512 feature"). `--no-default-features` leaves them out.
-default = ["avx512", "npu-openvino", "npu-xdna-native", "computer-use"]
+default = ["avx512", "npu-openvino", "npu-xdna-native"]
 rust-gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 cuda = []
 # NVML telemetry needs no feature: libloading is always linked and the library is opened at
@@ -97,10 +97,6 @@ npu-ane = []
 tpu-pjrt = []
 arm-simd = []
 avx512 = []
-# Computer use for the coding agent (screenshots, mouse, keyboard): a thin layer over the operating system written against X11 (Linux),
-# GDI/SendInput (Windows) and CoreGraphics (macOS) with no extra crates. It is compiled in by default but off at run time until the user
-# switches it on in Settings > Runtime. docs/user/studio.md, "Computer use".
-computer-use = []
 
 [lib]
 name = "fllm_engine"

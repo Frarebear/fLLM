@@ -241,9 +241,6 @@ fn router(context: Arc<http::HttpContext>) -> Router {
         .route("/api/studio/tune/datasets/{name}", get(api::media::get_dataset_file).delete(api::media::delete_dataset_file))
         .route("/api/studio/agent/tools", get(api::agent::tools))
         .route("/api/studio/agent/sandbox", get(api::agent_sandbox::status))
-        .route("/api/studio/agent/computer", get(api::agent_computer::route_status))
-        .route("/api/studio/agent/computer/stop", post(api::agent_computer::route_stop))
-        .route("/api/studio/agent/computer/begin", post(api::agent_computer::route_begin))
         .route("/api/studio/agent/hook", post(setup_no_model))
         .layer(axum::middleware::from_fn_with_state(context, http::layer))
 }

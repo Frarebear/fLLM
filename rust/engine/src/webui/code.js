@@ -40,7 +40,7 @@
     }
 
     const normPath = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
-    const RULE_CATEGORIES = new Set(['bash', 'edit', 'network', 'mcp', 'command', 'read', 'memory', 'computer', '*']);
+    const RULE_CATEGORIES = new Set(['bash', 'edit', 'network', 'mcp', 'command', 'read', 'memory', '*']);
 
     /** "bash: git status*" per line, optionally for one agent: "[plan] bash: ls*". Blank lines and # comments are ignored. */
     function parseRules(text) {
@@ -196,16 +196,14 @@
     }
 
     // ---- permissions per tool category and agent ----
-    const MODE_CATEGORIES = ['read', 'edit', 'bash', 'network', 'mcp', 'memory', 'computer'];
+    const MODE_CATEGORIES = ['read', 'edit', 'bash', 'network', 'mcp', 'memory'];
     const AGENTS = ['build', 'plan'];
     /** What each agent does without being told otherwise. 'edit' follows the quick switch (ask / auto-edit). */
     const DEFAULT_MODES = {
-      build: { read: 'allow', edit: 'ask', bash: 'ask', network: 'ask', mcp: 'ask', memory: 'allow', computer: 'ask' },
-      plan: { read: 'allow', edit: 'deny', bash: 'deny', network: 'ask', mcp: 'ask', memory: 'deny', computer: 'deny' },
+      build: { read: 'allow', edit: 'ask', bash: 'ask', network: 'ask', mcp: 'ask', memory: 'allow' },
+      plan: { read: 'allow', edit: 'deny', bash: 'deny', network: 'ask', mcp: 'ask', memory: 'deny' },
     };
     const MODE_VALUES = new Set(['allow', 'ask', 'deny']);
-    /** The computer tools that only look; every other computer tool operates the machine. */
-    const COMPUTER_LOOK = new Set(['computer_screenshot', 'computer_cursor', 'computer_displays', 'computer_wait']);
 
     /** The mode of a category for an agent: the user's table, else the default (auto-edit makes edit allow for build). */
     function modeFor(modes, agent, category, autoEdit) {
@@ -224,9 +222,6 @@
       if (evaluateRules(rules, category, subject, agent) === 'deny') return 'deny';
       const mode = modeFor(modes, agent, category, autoEdit);
       if (mode === 'deny') return 'deny';
-      // Operating the computer (click, type, key, scroll, drag, move) is asked every single time: neither a mode of 'allow', nor an allow
-      // rule, nor "Always" can lift that; only turbo does (it never gets here). Looking (screenshot, cursor, displays, wait) follows the normal rules.
-      if (category === 'computer' && !COMPUTER_LOOK.has(String(subject).split(' ')[0])) return 'ask';
       if (mode === 'allow') return 'allow';
       if (evaluateRules(rules, category, subject, agent) === 'allow') return 'allow';
       return remembered ? 'allow' : 'ask';
@@ -682,8 +677,6 @@
           for (const t of list) {
             const f = t.function || t;
             if (!f?.name) continue;
-            // the screen and input tools only count when the status route (this computer only) says that computer use is on
-            if ((t.permission || f.permission) === 'computer' && !computerOn()) continue;
             parsed.set(f.name, { name: f.name, permission: t.permission || f.permission || 'command', source: 'server', def: { description: f.description || '', parameters: f.parameters || { type: 'object', properties: {} } } });
           }
           if (parsed.size) map = parsed;
@@ -704,7 +697,7 @@
       code.registry = map;
     }
 
-    /** The tool list is read again (Settings > Browser adds or removes the browser tools). */
+    /** The tool list is read again. */
     window.fllmReloadTools = () => loadRegistry().catch(() => {});
 
     /** The folder the coding agent works in, for the settings pages (sub-agents). */
@@ -1057,8 +1050,6 @@
       delete c.image; // screenshots are not kept in the saved session
       if (typeof c.output === 'string' && c.output.length > 20000) c.output = `${c.output.slice(0, 20000)}\n... [cut]`;
       if (c.children) c.children = clipForSave(c.children);
-      // screenshots are never written to the browser storage: they are large, and they show the screen
-      if (c.image || c.shot) { delete c.image; delete c.shot; c.gone = true; }
       return c;
     });
     const sessionTitleNow = () => code.title || heuristicTitle(code.messages);
@@ -1307,27 +1298,6 @@
       bash_kill: (a) => ['Stop job', Object.values(a)[0] ?? ''],
       web_fetch: (a) => ['Fetch page', a.url || ''],
       web_search: (a) => ['Web search', a.query || ''],
-      computer_screenshot: (a) => ['Screenshot', a.region ? 'a part of the screen' : (a.display !== undefined ? `display ${a.display}` : 'the screen')],
-      computer_click: (a) => [a.double ? 'Double-click' : `${a.button && a.button !== 'left' ? `${a.button}-` : ''}Click`, `${a.x}, ${a.y}`],
-      computer_move: (a) => ['Move the pointer', `${a.x}, ${a.y}`],
-      computer_drag: (a) => ['Drag', `${a.from?.x ?? '?'}, ${a.from?.y ?? '?'} to ${a.to?.x ?? '?'}, ${a.to?.y ?? '?'}`],
-      computer_type: (a) => ['Type', JSON.stringify(String(a.text ?? '').slice(0, 60))],
-      computer_key: (a) => ['Press keys', String(a.keys ?? '')],
-      computer_scroll: (a) => ['Scroll', `${a.dx ? `${a.dx} right ` : ''}${a.dy ? `${a.dy} down ` : ''}at ${a.x}, ${a.y}`],
-      computer_wait: (a) => ['Wait', `${a.ms ?? 1000} ms`],
-      computer_cursor: () => ['Pointer position', ''],
-      computer_displays: () => ['List displays', ''],
-      browser_open: (a) => ['Open in browser', a.url || ''],
-      browser_snapshot: () => ['Read the browser page', ''],
-      browser_click: (a) => ['Browser click', `ref ${a.ref ?? ''}`],
-      browser_type: (a) => ['Browser type', `ref ${a.ref ?? ''}: ${String(a.text ?? '').slice(0, 60)}${a.submit ? ' + Enter' : ''}`],
-      browser_select: (a) => ['Browser select', `ref ${a.ref ?? ''}: ${a.value ?? ''}`],
-      browser_press: (a) => ['Browser key', a.key || ''],
-      browser_scroll: (a) => ['Browser scroll', a.ref != null ? `to ref ${a.ref}` : (a.direction || 'down')],
-      browser_back: () => ['Browser back', ''],
-      browser_screenshot: (a) => ['Browser screenshot', a.ref != null ? `ref ${a.ref}` : (a.full_page ? 'whole page' : '')],
-      browser_tabs: (a) => ['Browser tabs', a.select != null ? `switch to ${a.select}` : ''],
-      browser_close: (a) => ['Close browser', a.all ? 'all' : (a.tab != null ? `tab ${a.tab}` : 'tab')],
       todo_write: () => ['Task list', ''],
       todo_read: () => ['Read task list', ''],
       ask_user: (a) => ['Question', a.question || ''],
@@ -1402,7 +1372,7 @@
       return [item.name, String(first).slice(0, 80)];
     };
 
-    const defaultOpen = (item) => item.status === 'pending' || EDIT_TOOLS.has(item.name) || (item.name.startsWith('computer_') && Boolean(item.image || item.shot)) || item.name === 'ask_user'
+    const defaultOpen = (item) => item.status === 'pending' || EDIT_TOOLS.has(item.name) || item.name === 'ask_user'
       || (item.name === 'bash' && item.output && item.status === 'error') || (item.status === 'running' && item.name === 'bash') || (isTask(item.name) && item.status === 'running') || Boolean(item.check);
 
     function toolHtml(item) {
@@ -1410,7 +1380,6 @@
       let body = '';
       if (item.name === 'bash') body += `<pre class="tool-cmd">$ ${escapeHtml(item.args?.command || '')}</pre>`;
       body += diffHtml(item);
-      if (item.name.startsWith('computer_')) body += computerBodyHtml(item);
       if (item.name === 'todo_write' && Array.isArray(item.args?.todos)) body += todoListHtml(item.args.todos);
       else if (isTask(item.name)) {
         body += `<pre class="tool-cmd sub-prompt">${escapeHtml(String(item.args?.prompt || '').slice(0, 1500))}</pre>`;
@@ -1419,7 +1388,7 @@
       } else if (item.name === 'ask_user') {
         if (item.output) body += `<pre class="tool-out">${escapeHtml(item.output)}</pre>`;
       } else if (item.output) body += outputHtml(item);
-      if (item.image) body += `<img class="tool-shot" src="${item.image}" alt="Screenshot of the browser page">`;
+      if (item.image) body += `<img class="tool-shot" src="${item.image}" alt="Picture returned by the tool">`;
       const hasDetail = body || item.status === 'pending';
       const open = (item.open !== undefined ? item.open : defaultOpen(item)) ? ' open' : '';
       const ask = item.status === 'pending' ? (item.name === 'ask_user' ? askUserHtml(item) : permissionHtml(item)) : '';
@@ -1441,15 +1410,13 @@
     }
 
     function permissionInfo(entry, args) {
-      const cat = entry.source === 'mcp' ? 'mcp' : entry.permission === 'edit' ? 'edit' : entry.permission === 'network' ? 'network' : entry.permission === 'command' ? 'bash' : entry.permission === 'memory' ? 'memory' : entry.permission === 'computer' ? 'computer' : 'read';
+      const cat = entry.source === 'mcp' ? 'mcp' : entry.permission === 'edit' ? 'edit' : entry.permission === 'network' ? 'network' : entry.permission === 'command' ? 'bash' : entry.permission === 'memory' ? 'memory' : 'read';
       let subject = '';
       let subjects = null;
-      if (cat === 'computer') subject = computerSubject(entry.name, args);
-      else if (cat === 'bash') subject = typeof args.command === 'string' ? args.command : `${entry.name} ${Object.values(args).join(' ')}`.trim();
+      if (cat === 'bash') subject = typeof args.command === 'string' ? args.command : `${entry.name} ${Object.values(args).join(' ')}`.trim();
       else if (cat === 'edit' && typeof args.patch === 'string') { subjects = patchPaths(args.patch); subject = subjects[0] || ''; }
       else if (cat === 'edit' || cat === 'read') subject = String(args.path ?? args.pattern ?? '');
-      // the browser tools without a URL are judged by the page the browser is on, so that per-domain network rules cover them too
-      else if (cat === 'network') subject = String(args.url ?? args.query ?? (/^browser_/.test(entry.name) && typeof window.fllmBrowserUrl === 'function' ? window.fllmBrowserUrl() : ''));
+      else if (cat === 'network') subject = String(args.url ?? args.query ?? '');
       else if (cat === 'memory') subject = String(args.scope || 'workspace');
       else subject = `${entry.server}/${entry.tool}`;
       return { cat, subject, subjects: subjects && subjects.length ? subjects : [subject] };
@@ -1464,8 +1431,6 @@
       if (cat === 'bash') { const k = entry.name === 'bash' ? commandKey(subject) : entry.name; return k ? `bash:${k}` : null; }
       if (cat === 'network') return 'network';
       if (cat === 'mcp') return `mcp:${subject}`;
-      // only looking can be allowed for the rest of the session, and only on the screenshot card; operating the computer never
-      if (cat === 'computer') return entry.name === 'computer_screenshot' ? 'computer:look' : null;
       return null;
     }
 
@@ -1473,9 +1438,9 @@
       const key = alwaysKey(item);
       const entry = code.registry.get(item.name);
       const cat = entry ? permissionInfo(entry, item.args || {}).cat : 'bash';
-      const label = { bash: 'Run this command?', network: 'Allow this network request?', mcp: 'Call this external tool?', computer: computerQuestion(item) }[cat] || (item.name === 'write_file' ? 'Write this file?' : 'Apply this change?');
-      const tip = cat === 'edit' ? 'Allow file changes in this session without asking' : cat === 'bash' ? `Allow more "${(key || '').slice(5)}" commands in this session without asking` : cat === 'computer' ? 'Allow screenshots in this session without asking (clicks and typing are always asked)' : 'Allow this in this session without asking';
-      return `<div class="perm-ask${cat === 'computer' ? ' perm-computer' : ''}"><span>${label}</span>
+      const label = { bash: 'Run this command?', network: 'Allow this network request?', mcp: 'Call this external tool?' }[cat] || (item.name === 'write_file' ? 'Write this file?' : 'Apply this change?');
+      const tip = cat === 'edit' ? 'Allow file changes in this session without asking' : cat === 'bash' ? `Allow more "${(key || '').slice(5)}" commands in this session without asking` : 'Allow this in this session without asking';
+      return `<div class="perm-ask"><span>${label}</span>
         <button class="btn btn-sm btn-primary" data-perm-answer="allow">Allow</button>
         ${key ? `<button class="btn btn-sm btn-secondary" data-perm-answer="always" title="${escapeHtml(tip)}">Always${cat === 'bash' ? ` (${escapeHtml(key.slice(5))})` : ''}</button>` : ''}
         <button class="btn btn-sm btn-ghost" data-perm-answer="deny">Deny</button></div>`;
@@ -1599,7 +1564,7 @@
         ${j.open ? `<pre class="job-out">${escapeHtml(j.out || '(no output yet)')}</pre>` : ''}</div>`).join('');
     }
 
-    const MODE_LABEL = { read: 'Read and search', edit: 'Change files', bash: 'Commands', network: 'Web', mcp: 'External (MCP) tools', memory: 'Memory', computer: 'Screen, mouse and keyboard' };
+    const MODE_LABEL = { read: 'Read and search', edit: 'Change files', bash: 'Commands', network: 'Web', mcp: 'External (MCP) tools', memory: 'Memory' };
 
     function permissionsHtml() {
       const modeOf = (agent, cat) => code.modes?.[agent]?.[cat] || '';
@@ -1704,7 +1669,6 @@
         let remembered = false;
         if (cat === 'bash') { const key = entry.name === 'bash' ? commandKey(subject) : entry.name; remembered = Boolean(key) && code.alwaysAllow.has(`bash:${key}`); }
         else if (cat === 'network') remembered = code.alwaysAllow.has('network');
-        else if (cat === 'computer') remembered = COMPUTER_LOOK.has(entry.name) && code.alwaysAllow.has('computer:look');
         else if (cat === 'mcp') remembered = code.alwaysAllow.has(`mcp:${subject}`);
         return decidePermission({ rules, modes: code.modes, agent: agentName(), autoEdit: code.perm === 'edit', category: cat, subject, remembered });
       });
@@ -1913,7 +1877,7 @@
     }
 
     const isTask = (name) => name === 'task' || name === 'spawn_agent'; // spawn_agent: the name in older sessions
-    const NO_LOOP_GUARD = new Set(['bash_output', 'todo_read', 'todo_write', 'ask_user', 'task', 'spawn_agent', 'memory', 'computer_screenshot', 'computer_wait', 'computer_cursor', 'computer_displays']);
+    const NO_LOOP_GUARD = new Set(['bash_output', 'todo_read', 'todo_write', 'ask_user', 'task', 'spawn_agent', 'memory']);
     const CHECKED_EXTENSIONS = new Set(['py', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'rs', 'go', 'json']);
 
     /** The first problems of a quick check of the files an edit changed (setting "check my edits automatically"). */
@@ -1942,7 +1906,6 @@
       if (args === null) return finish('error', 'The arguments are not valid JSON.', 'Error: the arguments were not valid JSON. Call the tool again with a valid JSON object.');
       if (!entry) return finish('error', `Unknown tool ${call.name}`, `Error: unknown tool '${call.name}'. Available tools: ${[...code.registry.keys()].join(', ')}.`);
       if (ctx.depth > 0 && entry.source === 'client') return finish('denied', 'Not available to sub-agents.', `Denied: ${call.name} is not available to a sub-agent. Do the work yourself and put the answer in your report.`);
-      if (entry.permission === 'computer' && (ctx.depth > 0 || ctx.readOnly)) return finish('denied', 'Not available to sub-agents.', 'Denied: a sub-agent may not use the screen, mouse or keyboard. Do that work yourself.');
       if (ctx.readOnly && !readOnlyTool(entry)) return finish('denied', 'This sub-agent is read-only.', 'Denied: this sub-agent is read-only. Describe the change in your report instead.');
       if (code.perm === 'plan' && !readOnlyTool(entry) && entry.source !== 'client') return finish('denied', 'Plan mode only allows reading.', 'Denied: plan mode only allows reading. Describe the change in your plan instead.');
 
@@ -1985,20 +1948,12 @@
         }
       }
       if (decision === 'deny') return finish('denied', 'Blocked by a permission rule.', 'Denied: a permission rule of the user blocks this action. Do not try it again; choose another way or ask the user.');
-      // computer use: the card shows what the model saw last with a marker where the action goes, before and after the question
-      if (entry.permission === 'computer') {
-        const early = computerPrepare(item);
-        if (early) return finish('error', early, `Error: ${early}`);
-        computerActivity(item, decision === 'ask');
-      }
       if (decision === 'ask') {
         paintItem(item);
         const verdict = await askPermission(item);
         if (verdict === 'deny' || ctx.isStopped()) {
-          if (entry.permission === 'computer') { computer.busy = ''; renderComputerBanner(); }
           return finish('denied', ctx.isStopped() ? 'Stopped.' : 'You denied this.', 'The user denied this action. Do not try it again unchanged; ask what they want instead.');
         }
-        if (entry.permission === 'computer') computerActivity(item, false);
       }
       item.status = 'running';
       paintItem(item);
@@ -2008,10 +1963,7 @@
             : await toolCall(call.name, args, ctx.signal);
         item.status = r.ok ? 'ok' : 'error';
         item.output = r.ok ? r.output : r.error;
-        if (r.ok && r.image) { item.image = r.image; (ctx.browserShots || (ctx.browserShots = [])).push(r.image); }
-        if (/^browser_/.test(call.name) && typeof window.fllmBrowserPoke === 'function') window.fllmBrowserPoke();
         let reply = r.ok ? r.output : `Error: ${r.error}`;
-        if (entry.permission === 'computer') computerDone(item, r, ctx);
         if (r.ok && EDIT_TOOLS.has(call.name)) {
           for (const p of (call.name === 'patch' ? patchPaths(args.patch) : [args.path]).filter(Boolean)) code.changed.set(p, (code.changed.get(p) || 0) + 1);
           renderCodeSide();
@@ -2216,26 +2168,9 @@
           }
         }
         calls.forEach((c, k) => ctx.messages.push({ role: 'tool', tool_call_id: c.id, content: replies[k] ?? 'Stopped before this call ran.' }));
-        computerAttachImages(ctx);
-        attachShots(ctx);
         if (!ctx.child) { saveCodeSession(); if (step === ctx.maxSteps - 1) codeNotice(`Stopped after ${ctx.maxSteps} steps. Write "continue" if the agent should go on.`); }
       }
       return last ? splitReasoning(last.content || '').answer.trim() : '';
-    }
-
-    /**
-     * A screenshot of the browser tool goes to a model that can see as a user message with the picture (a tool message cannot carry one).
-     * Only the newest picture stays in the conversation: older ones become a note, so the context does not fill up with images.
-     */
-    const SHOT_MARK = '[Screenshot of the browser page,';
-    function attachShots(ctx) {
-      const shots = ctx.browserShots || [];
-      ctx.browserShots = [];
-      if (!shots.length || !state.status?.model?.capabilities?.vision) return;
-      for (const m of ctx.messages) {
-        if (m.role === 'user' && Array.isArray(m.content) && m.content.some((p) => p.type === 'text' && String(p.text).startsWith(SHOT_MARK))) m.content = '[an older screenshot of the browser was removed to save space]';
-      }
-      ctx.messages.push({ role: 'user', content: [{ type: 'text', text: SHOT_MARK + ' taken by browser_screenshot]' }, { type: 'image_url', image_url: { url: shots[shots.length - 1] } }] });
     }
 
     /** One run of the agent for a user message. Runs go one after the other, so a message sent while the previous run is still winding down waits. */
@@ -2248,13 +2183,11 @@
     async function agentRunNow(userText, display) {
       if (!code.workspace) { await pickWorkspace(); if (!code.workspace) return; }
       code.reverted = null;
-      const notes = typeof window.fllmBrowserTakeComments === 'function' ? window.fllmBrowserTakeComments() : '';
       const submitted = await fireHook('user_prompt_submit', '', { prompt: userText });
       if (submitted.blocked) { codeNotice(`A hook blocked this message: ${submitted.reason}`); return; }
-      const expandedBase = await expandMentions(takePending() + notes + userText);
+      const expandedBase = await expandMentions(takePending() + userText);
       const expanded = submitted.context ? `${expandedBase}\n\n[hooks]\n${submitted.context}` : expandedBase;
       await refreshChanges();
-      await computerBegin();
       const mark = code.changes ? Math.max(0, ...code.changes.map((c) => c.id)) : 0;
       // the new message is appended to a conversation that is valid for every template; its index is kept for fork and revert
       // pictures the user attached go with the message as image parts (only for a model that can see)
