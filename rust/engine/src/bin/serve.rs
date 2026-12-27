@@ -1425,6 +1425,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     vision_source: None,
                     vision_idle_unload: std::time::Duration::ZERO,
                     vram_reserve_mib: 0,
+                    output_cache: !matches!(std::env::var("FLLM_OUTPUT_CACHE").unwrap_or_else(|_| "exact".to_owned()).to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false" | "none"),
+                    prefix_cache: !matches!(std::env::var("FLLM_PREFIX_CACHE").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false"),
                     asr_engine: None,
                 },
             )
@@ -1672,6 +1674,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 vision_source: None,
                 vision_idle_unload: std::time::Duration::ZERO,
                 vram_reserve_mib: 0,
+                    output_cache: !matches!(std::env::var("FLLM_OUTPUT_CACHE").unwrap_or_else(|_| "exact".to_owned()).to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false" | "none"),
+                    prefix_cache: !matches!(std::env::var("FLLM_PREFIX_CACHE").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false"),
             })
             .map_err(Into::into);
         }
@@ -1720,6 +1724,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 vision_source: None,
                 vision_idle_unload: std::time::Duration::ZERO,
                 vram_reserve_mib: 0,
+                    output_cache: !matches!(std::env::var("FLLM_OUTPUT_CACHE").unwrap_or_else(|_| "exact".to_owned()).to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false" | "none"),
+                    prefix_cache: !matches!(std::env::var("FLLM_PREFIX_CACHE").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false"),
                 asr_engine: None,
             },
         )
@@ -2896,6 +2902,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             vision_source,
             vision_idle_unload: std::time::Duration::from_secs(vision_idle_unload_secs.unwrap_or(0)),
             vram_reserve_mib,
+            output_cache: !matches!(std::env::var("FLLM_OUTPUT_CACHE").unwrap_or_else(|_| "exact".to_owned()).to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false" | "none"),
+            prefix_cache: !matches!(std::env::var("FLLM_PREFIX_CACHE").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false"),
             asr_engine,
         },
     )?;

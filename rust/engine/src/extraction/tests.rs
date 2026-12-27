@@ -350,6 +350,8 @@ fn test_config(port: u16) -> crate::server::ServerConfig {
         vision_source: None,
         vision_idle_unload: std::time::Duration::ZERO,
         vram_reserve_mib: 0,
+            output_cache: true,
+            prefix_cache: true,
     }
 }
 

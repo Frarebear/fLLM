@@ -759,6 +759,14 @@ impl InferenceRuntime {
         self.accelerator_backend().map_or(0, |b| b.free_device_bytes())
     }
 
+    /// Switch the prefix cache off for this runtime (the test harness setting
+    /// instead of the process-wide `FLLM_PREFIX_CACHE` env): no shared KV blocks
+    /// between requests and no state checkpoints from shared prompt starts.
+    pub fn set_prefix_cache(&mut self, on: bool) {
+        self.scheduler.cfg.prefix_cache = on;
+        self.scheduler.cfg.state_checkpoints = on && self.scheduler.cfg.state_checkpoints;
+    }
+
     /// Elastic VRAM (`docs/vram-elastic.md`): the loaded model's resize state, or
     /// `None` when it has no hot-expert slot pool (nothing to give back).
     pub fn elastic_status(&self) -> Option<crate::rust_decoder::ElasticStatus> {

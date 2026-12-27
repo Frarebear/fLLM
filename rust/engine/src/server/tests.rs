@@ -47,6 +47,11 @@ struct Settings {
     /// A vision tower double at start (its weak mirror lands in the state; the
     /// runtime owns the strong handle until the test drops it through the unload ask).
     vision_double: bool,
+    /// Response cache of this harness (`ServerConfig::output_cache`): a per-test
+    /// setting, never the process-wide env other parallel tests would see.
+    output_cache: bool,
+    /// Prefix cache of this harness (`ServerConfig::prefix_cache`).
+    prefix_cache: bool,
 }
 
 impl Default for Settings {
@@ -67,6 +72,8 @@ impl Default for Settings {
             realtime: super::RealtimeOptions::default(),
             sdar: false,
             vision_double: false,
+            output_cache: true,
+            prefix_cache: true,
         }
     }
 }
@@ -201,8 +208,13 @@ fn start_with(gguf: PathBuf, settings: Settings) -> Harness {
             vision_source: runtime.vision_source.clone(),
             vision_idle_unload: std::time::Duration::ZERO,
             vram_reserve_mib: 0,
+            output_cache: settings.output_cache,
+            prefix_cache: settings.prefix_cache,
             asr_engine: None,
         };
+        if !settings.prefix_cache {
+            runtime.set_prefix_cache(false);
+        }
         runtime.set_slot_dir(settings.slot_save_path.clone());
         let Built { state, router, worker_rx, metrics, jump_forward } = build(&runtime, tokenizer, config, None).unwrap();
         runtime.set_jump_forward(jump_forward);
@@ -301,6 +313,8 @@ fn start_with_asr_sidecar() -> Harness {
             vision_source: asr_runtime.vision_source.clone(),
             vision_idle_unload: std::time::Duration::ZERO,
             vram_reserve_mib: 0,
+            output_cache: true,
+            prefix_cache: true,
         };
         let (side_state, side_rx, side_metrics, side_jump) = build_state(&asr_runtime, asr_tokenizer, side_config, None).unwrap();
         asr_runtime.set_jump_forward(side_jump);
@@ -345,6 +359,8 @@ fn start_with_asr_sidecar() -> Harness {
             vision_source: runtime.vision_source.clone(),
             vision_idle_unload: std::time::Duration::ZERO,
             vram_reserve_mib: 0,
+            output_cache: true,
+            prefix_cache: true,
         };
         let Built { state, router, worker_rx, metrics, jump_forward } = build(&runtime, tokenizer, config, Some(side_state)).unwrap();
         runtime.set_jump_forward(jump_forward);
@@ -821,18 +837,17 @@ async fn chat_completion_has_the_openai_shape() {
 }
 
 /// Calibration servers start with both caches off through the real switches
-/// (`calibrate::calibration_env`): a repeated identical greedy request is
-/// computed again — the second reply carries `timings` and no cache hit —
-/// instead of being answered from the response cache (which has no timings).
+/// Both caches off for this harness through its own settings (never the
+/// process-wide env: parallel tests build their own servers and must not see
+/// each other's switches). A repeated identical greedy request is computed
+/// again — the second reply carries `timings` and no cache hit — instead of
+/// being answered from the response cache, and the prefix cache reports
+/// disabled with no entries after a request (the same two switches
+/// `calibrate::calibration_env` sets on real calibration servers; the env
+/// names themselves are pinned by `calibration_env_names_the_read_switches`).
 #[tokio::test]
 async fn with_caches_off_a_repeated_prompt_is_computed_again() {
-    for (key, value) in crate::calibrate::calibration_env() {
-        std::env::set_var(&key, &value);
-    }
-    let h = start(Settings::default());
-    for (key, _) in crate::calibrate::calibration_env() {
-        std::env::remove_var(&key);
-    }
+    let h = start(Settings { output_cache: false, prefix_cache: false, ..Settings::default() });
     let first = h.chat(json!({})).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.text());
     assert!(first.json().get("timings").is_some(), "the first reply is a measurement: {}", first.text());
@@ -842,6 +857,24 @@ async fn with_caches_off_a_repeated_prompt_is_computed_again() {
     assert!(second.json().get("timings").is_some(), "the repeated prompt is computed again (timings present): {}", second.text());
     assert!(second.json().get("fllm_cache").is_none(), "no cache hit on the repeated prompt: {}", second.text());
     assert!(!h.state.cache.enabled(), "the response cache is off in this harness");
+    let report = h.get("/admin/prefix-cache").await;
+    assert_eq!(report.status, StatusCode::OK, "{}", report.text());
+    let body = report.json();
+    assert_eq!(body["enabled"], false, "the prefix cache is off in this harness: {body}");
+    assert_eq!(body["entries"], 0, "no shared blocks are kept: {body}");
+}
+
+/// The env names a calibration server starts with are the names the server
+/// actually reads: the response cache switch and the prefix cache switch, both
+/// off. Pinned here so a rename on either side fails loudly.
+#[test]
+fn calibration_env_names_the_read_switches() {
+    let env = crate::calibrate::calibration_env();
+    assert_eq!(
+        env,
+        vec![("FLLM_OUTPUT_CACHE".to_string(), "off".to_string()), ("FLLM_PREFIX_CACHE".to_string(), "off".to_string())],
+        "calibration servers switch both caches off through the server's own names"
+    );
 }
 
 #[tokio::test]

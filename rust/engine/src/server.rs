@@ -711,6 +711,14 @@ pub struct ServerConfig {
     /// `--vram-reserve-mib` at start: applied once after the model is up (the pool
     /// shrinks to keep this much of the device free); 0 keeps nothing free.
     pub vram_reserve_mib: u64,
+    /// Response-cache switch for this server (`FLLM_OUTPUT_CACHE=off` in `serve`;
+    /// the test harness sets it per state instead of process-wide env): true builds
+    /// the cache from the environment as before.
+    pub output_cache: bool,
+    /// Prefix-cache switch for this server (`FLLM_PREFIX_CACHE=off` in `serve`;
+    /// the harness sets it per runtime instead of process-wide env): true leaves
+    /// the runtime's prefix cache as built.
+    pub prefix_cache: bool,
     /// `--asr-model` sidecar engine; `None` (the default everywhere else)
     /// leaves every route exactly as it was.
     pub asr_engine: Option<AsrEngineSpec>,
@@ -829,7 +837,7 @@ fn build_state(
     let thinking = crate::thinking::ThinkingCaps::detect(&chat_template, reasoning_family, &model_arch);
     tracing::info!("tool parser: {}, reasoning parser: {:?}, thinking: {}", tool_parser.id(), reasoning_family, thinking.control.name());
     let cache_identity = cache_gate::identity(&config.model_name, &model_arch, &chat_template, &tool_chat_template);
-    let cache = cache_gate::from_env();
+    let cache = if config.output_cache { cache_gate::from_env() } else { cache_gate::off_cache() };
     // tenant-scoped answers with a shared prefix cache would still share KV blocks: say it loudly instead of pretending
     if matches!(cache.scope(), crate::cache::response_cache::Scope::Tenant)
         && !matches!(std::env::var("FLLM_PREFIX_CACHE").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false")
@@ -1245,6 +1253,9 @@ pub fn serve(
     tokenizer: TokenizerBundle,
     mut config: ServerConfig,
 ) -> Result<(), String> {
+    if !config.prefix_cache {
+        runtime.set_prefix_cache(false);
+    }
     // this thread drives the step work loop below, so it never takes the aux set: its share of a step
     // would compute on an aux core. Only the HTTP runtime thread (spawned below) takes it.
     let address = listen_address(&config.host, config.port)?;
@@ -1304,6 +1315,8 @@ pub fn serve(
                 vision_source: None,
                 vision_idle_unload: std::time::Duration::ZERO,
                 vram_reserve_mib: 0,
+                output_cache: true,
+                prefix_cache: true,
             };
             let (side_state, side_rx, side_metrics, side_jump) = build_state(&spec.runtime, spec.tokenizer, side_config, None)?;
             let mut side_runtime = spec.runtime;
