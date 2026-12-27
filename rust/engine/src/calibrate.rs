@@ -1303,6 +1303,10 @@ fn walk_next(kept: &str, knob: &Knob, default: &str, prompt_tokens: usize) -> Op
     Some((next.to_string(), direction))
 }
 
+/// The result of one [`interleave_pair`]: rates per side, the measurements with
+/// their per-length-class rates (prompt kind), and the tokens really measured.
+pub type PairOutcome = (BTreeMap<String, Vec<f64>>, BTreeMap<String, Vec<Measurement>>, u64);
+
 /// Measure two candidates (`a` = nominee/set args, `b` = default args) in truly
 /// alternating rounds (`A B B A …`): one farm call per round, so paired rounds are
 /// seconds apart. The farm keeps both servers alive when free memory allows and
@@ -1323,7 +1327,7 @@ pub fn interleave_pair(
     profile: Profile,
     signal: &AtomicBool,
     say: &mut dyn FnMut(&str),
-) -> Result<(BTreeMap<String, Vec<f64>>, BTreeMap<String, Vec<Measurement>>, u64), String> {
+) -> Result<PairOutcome, String> {
     let mut out: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     out.insert(a.to_string(), Vec::new());
     if b != a {
@@ -2839,7 +2843,7 @@ mod tests {
     fn a_prompt_gain_that_costs_decode_drops_only_the_prefill_knob() {
         let cap = thread_cap();
         let hi = cap.max(2);
-        let mid = ((hi + 1) / 2).max(1);
+        let mid = hi.div_ceil(2).max(1);
         let quarter = (hi / 4).max(1);
         let live = LiveDefaults { threads: Some(hi), prefill_threads: Some(quarter), speculates: false, on_device: false, ..live_cpu() };
         let mut farm = Farm2::new();
