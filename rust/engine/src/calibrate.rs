@@ -166,6 +166,26 @@ impl Profile {
             Profile::Thorough => 4096,
         }
     }
+
+    /// The length classes of one prompt round: about 32, 128 and 512 words plus
+    /// the profile's long prompt, with several requests at the short lengths so
+    /// their timings are stable (a 32-token prompt at 800 tok/s is 40 ms; one
+    /// request is noise). The same classes for every candidate, every round.
+    pub fn prompt_classes(&self) -> Vec<PromptClass> {
+        vec![
+            PromptClass { words: 32, requests: 8 },
+            PromptClass { words: 128, requests: 4 },
+            PromptClass { words: 512, requests: 2 },
+            PromptClass { words: self.prompt_tokens(), requests: 1 },
+        ]
+    }
+}
+
+/// One length class of a prompt round (`prompts`: about this many words each).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PromptClass {
+    pub words: usize,
+    pub requests: usize,
 }
 
 /// One knob's measurements: every candidate's interleaved rates, the medians, the
@@ -188,6 +208,10 @@ pub struct KnobResult {
     /// The confirmation rounds that decided a non-default keeper (empty otherwise):
     /// candidate -> rates, default -> rates.
     pub confirm: BTreeMap<String, Vec<f64>>,
+    /// The confirmation measurements with their per-length-class rates (prompt
+    /// kind only; empty for decode): candidate -> measurements, default ->
+    /// measurements. The report prints these per class.
+    pub confirm_classes: BTreeMap<String, Vec<Measurement>>,
     /// Tokens really measured for this knob (sweep + confirmation).
     pub tokens_measured: u64,
     /// Measurements spent on this knob (sweep rounds + confirmation rounds, all
@@ -243,7 +267,15 @@ impl Calibration {
                 let rounds: Map<String, Value> = k.rounds.iter().map(|(c, rates)| (c.clone(), json!(rates))).collect();
                 let medians: Map<String, Value> = k.medians.iter().map(|(c, m)| (c.clone(), json!(m))).collect();
                 let confirm: Map<String, Value> = k.confirm.iter().map(|(c, rates)| (c.clone(), json!(rates))).collect();
-                json!({"key": k.key, "rounds": rounds, "medians": medians, "default": k.default, "kept": k.kept, "gain": k.gain, "confirm": confirm, "tokens_measured": k.tokens_measured, "measurements": k.measurements, "rounds_configured": k.rounds_configured, "confirm_rounds_configured": k.confirm_rounds_configured})
+                let confirm_classes: Map<String, Value> = k
+                    .confirm_classes
+                    .iter()
+                    .map(|(c, ms)| {
+                        let rows: Vec<Value> = ms.iter().map(|m| json!({"tokens": m.tokens, "seconds": m.seconds, "classes": m.classes})).collect();
+                        (c.clone(), json!(rows))
+                    })
+                    .collect();
+                json!({"key": k.key, "rounds": rounds, "medians": medians, "default": k.default, "kept": k.kept, "gain": k.gain, "confirm": confirm, "confirm_classes": confirm_classes, "tokens_measured": k.tokens_measured, "measurements": k.measurements, "rounds_configured": k.rounds_configured, "confirm_rounds_configured": k.confirm_rounds_configured})
             })
             .collect();
         let settings: Map<String, Value> = self.settings.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
@@ -305,6 +337,34 @@ impl Calibration {
                                     .collect()
                             })
                             .unwrap_or_default();
+                        let confirm_classes = k
+                            .get("confirm_classes")
+                            .and_then(Value::as_object)
+                            .map(|m| {
+                                m.iter()
+                                    .map(|(c, rows)| {
+                                        let ms: Vec<Measurement> = rows
+                                            .as_array()
+                                            .map(|a| {
+                                                a.iter()
+                                                    .filter_map(|r| {
+                                                        let tokens = r.get("tokens")?.as_u64()? as usize;
+                                                        let secs = r.get("seconds")?.as_f64()?;
+                                                        let classes = r
+                                                            .get("classes")
+                                                            .and_then(Value::as_array)
+                                                            .map(|cs| cs.iter().filter_map(|v| v.as_array().and_then(|p| Some((p[0].as_u64()? as usize, p[1].as_f64()?)))).collect())
+                                                            .unwrap_or_default();
+                                                        Some(Measurement { tokens, seconds: secs, classes })
+                                                    })
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default();
+                                        (c.clone(), ms)
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
                         Some(KnobResult {
                             key,
                             rounds,
@@ -313,6 +373,7 @@ impl Calibration {
                             kept: k.get("kept")?.as_str()?.to_string(),
                             gain: k.get("gain").and_then(Value::as_f64).unwrap_or(0.0),
                             confirm,
+                            confirm_classes,
                             tokens_measured: k.get("tokens_measured").and_then(Value::as_u64).unwrap_or(0),
                             measurements: k.get("measurements").and_then(Value::as_u64).unwrap_or(0),
                             rounds_configured: k.get("rounds_configured").and_then(Value::as_u64).unwrap_or(0) as usize,
@@ -607,9 +668,95 @@ pub fn decide_confirmed(fresh: &BTreeMap<String, Vec<f64>>, default: &str, nomin
     (nominee.to_string(), nominee_median / default_median - 1.0)
 }
 
+/// Confirm a nominee in fresh rounds **per length class** (prompt kind): the
+/// total must beat the default by the total's margin, win the majority of the
+/// paired total rounds, **and no length class may lose by more than its own
+/// margin** (that class's fresh default spread, floored at `MIN_GAIN`). A value
+/// that only wins on long prompts while losing on short ones is dropped here,
+/// although its total wins — that shape is exactly what a larger prefill pool
+/// does (measured: -12.7 % at 30 tokens, +6.6 % at 1500). Measurements without
+/// a class breakdown (test doubles for the decode kind) fall back to the total
+/// only. Returns the kept value and its fresh total gain.
+pub fn decide_confirmed_classes(fresh: &BTreeMap<String, Vec<Measurement>>, default: &str, nominee: &str) -> (String, f64) {
+    if nominee == default {
+        return (default.to_string(), 0.0);
+    }
+    let (Some(nominee_ms), Some(default_ms)) = (fresh.get(nominee), fresh.get(default)) else {
+        return (default.to_string(), 0.0);
+    };
+    let nominee_rates: Vec<f64> = nominee_ms.iter().map(|m| m.rate()).collect();
+    let default_rates: Vec<f64> = default_ms.iter().map(|m| m.rate()).collect();
+    let (kept, gain) = decide_confirmed(&BTreeMap::from([(nominee.to_string(), nominee_rates.clone()), (default.to_string(), default_rates)]), default, nominee);
+    if kept != nominee {
+        return (kept, gain);
+    }
+    // No class loses by more than its margin (a class with no readings on
+    // either side cannot lose; a class the nominee lacks entirely is a loss).
+    let class_words = |ms: &[Measurement]| -> Vec<usize> { ms.iter().flat_map(|m| m.classes.iter().map(|(w, _)| *w)).collect::<std::collections::BTreeSet<_>>().into_iter().collect() };
+    let mut words = class_words(nominee_ms);
+    words.extend(class_words(default_ms));
+    words.sort_unstable();
+    words.dedup();
+    for w in words {
+        let class_rates = |ms: &[Measurement]| -> Vec<f64> {
+            ms.iter().filter_map(|m| m.classes.iter().find(|(cw, _)| *cw == w).map(|(_, r)| *r)).collect()
+        };
+        let (nr, dr) = (class_rates(nominee_ms), class_rates(default_ms));
+        if dr.is_empty() {
+            continue;
+        }
+        if nr.is_empty() {
+            return (default.to_string(), 0.0);
+        }
+        let (nmed, dmed) = (median(&nr), median(&dr));
+        if dmed <= 0.0 {
+            continue;
+        }
+        let margin = required_margin(&dr);
+        if nmed < dmed * (1.0 - margin) {
+            return (default.to_string(), 0.0);
+        }
+    }
+    (kept, gain)
+}
+
+/// The whole-set verdict of one prompt measurement set, per length class: the
+/// set wins the prompt kind only when its total wins by the total's margin and
+/// no class loses by more than its margin; it loses when the total loses by
+/// more than its margin or any class loses by more than its margin while the
+/// total does not win. (Decode keeps the single-rate `kind_verdict`.)
+fn prompt_set_verdict(rounds: &BTreeMap<String, Vec<Measurement>>) -> (KindVerdict, f64) {
+    let (Some(set_ms), Some(default_ms)) = (rounds.get("set"), rounds.get("default")) else {
+        return (KindVerdict::Level, 0.0);
+    };
+    let set_rates: Vec<f64> = set_ms.iter().map(|m| m.rate()).collect();
+    let default_rates: Vec<f64> = default_ms.iter().map(|m| m.rate()).collect();
+    let (verdict, gain) = kind_verdict(&BTreeMap::from([("set".to_string(), set_rates), ("default".to_string(), default_rates)]));
+    if verdict == KindVerdict::Wins {
+        // A winning total with a losing class is not a win.
+        let class_words = |ms: &[Measurement]| -> Vec<usize> { ms.iter().flat_map(|m| m.classes.iter().map(|(w, _)| *w)).collect::<std::collections::BTreeSet<_>>().into_iter().collect() };
+        let mut words = class_words(set_ms);
+        words.extend(class_words(default_ms));
+        words.sort_unstable();
+        words.dedup();
+        for w in words {
+            let class_rates = |ms: &[Measurement]| -> Vec<f64> { ms.iter().filter_map(|m| m.classes.iter().find(|(cw, _)| *cw == w).map(|(_, r)| *r)).collect() };
+            let (nr, dr) = (class_rates(set_ms), class_rates(default_ms));
+            if dr.is_empty() || nr.is_empty() {
+                continue;
+            }
+            let (nmed, dmed) = (median(&nr), median(&dr));
+            if dmed > 0.0 && nmed < dmed * (1.0 - required_margin(&dr)) {
+                return (KindVerdict::Level, gain);
+            }
+        }
+    }
+    (verdict, gain)
+}
+
 /// One kind's verdict in the whole-set check.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum KindVerdict {
+pub enum KindVerdict {
     /// The set beats the untouched default by more than the kind's margin.
     Wins,
     /// Inside the margin either way: no evidence for or against.
@@ -640,6 +787,18 @@ fn kind_verdict(rounds: &BTreeMap<String, Vec<f64>>) -> (KindVerdict, f64) {
     }
 }
 
+/// Decide the whole set from its two kind maps (decode single-rate, prompt by
+/// total): see [`decide_set_verdicts`].
+pub fn decide_set(
+    settings: &BTreeMap<String, String>,
+    decode: &BTreeMap<String, Vec<f64>>,
+    prompt: &BTreeMap<String, Vec<f64>>,
+) -> (BTreeMap<String, String>, bool) {
+    let (decode_verdict, _) = kind_verdict(decode);
+    let (prompt_verdict, _) = kind_verdict(prompt);
+    decide_set_verdicts(settings, decode_verdict, prompt_verdict)
+}
+
 /// Decide the whole set from its two kind verdicts and the kept knobs' kinds:
 /// the set is kept when at least one kind a kept knob belongs to wins by its
 /// margin and no measured kind loses by more than its margin. When one kind
@@ -649,13 +808,11 @@ fn kind_verdict(rounds: &BTreeMap<String, Vec<f64>>) -> (KindVerdict, f64) {
 /// fresh rounds — are salvaged instead of throwing everything away. When
 /// nothing wins, every knob is dropped. Returns the surviving settings and
 /// whether anything won.
-pub fn decide_set(
+pub fn decide_set_verdicts(
     settings: &BTreeMap<String, String>,
-    decode: &BTreeMap<String, Vec<f64>>,
-    prompt: &BTreeMap<String, Vec<f64>>,
+    decode_verdict: KindVerdict,
+    prompt_verdict: KindVerdict,
 ) -> (BTreeMap<String, String>, bool) {
-    let (decode_verdict, _) = kind_verdict(decode);
-    let (prompt_verdict, _) = kind_verdict(prompt);
     let kind_of = |key: &str| -> &'static str {
         match KNOBS.iter().find(|k| k.key == key) {
             Some(k) if k.kind == KnobKind::Decode => "decode",
@@ -683,10 +840,19 @@ pub fn decide_set(
 
 /// One measured rate (tokens per second) of one candidate in one round, with the
 /// tokens and seconds it came from (the floor bookkeeping of the report).
-#[derive(Clone, Copy, Debug)]
+///
+/// A prompt round also carries its rate per length class (`classes`, in the
+/// profile's class order): a prefill choice that wins on long prompts routinely
+/// loses on short ones (the larger pool's overhead), so the total alone must
+/// never keep a value — every class is judged on its own (see
+/// [`decide_confirmed_classes`]). Decode rounds carry no classes.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Measurement {
     pub tokens: usize,
     pub seconds: f64,
+    /// Per-length-class rates of a prompt round (words of the class -> tok/s),
+    /// empty for a decode round or a single-rate test double.
+    pub classes: Vec<(usize, f64)>,
 }
 
 impl Measurement {
@@ -696,6 +862,27 @@ impl Measurement {
         } else {
             0.0
         }
+    }
+
+    /// One rate with no class breakdown (a decode round; test doubles).
+    pub fn single(rate: f64) -> Measurement {
+        Measurement { tokens: 100, seconds: 100.0 / rate.max(f64::MIN_POSITIVE), classes: Vec::new() }
+    }
+
+    /// A prompt round from per-class (words, rate) pairs: tokens and seconds
+    /// are the sums over the classes (the total rate is token-weighted, so it
+    /// is not an average of the class rates), each class keeping its own rate.
+    pub fn prompt_round(classes: [(usize, f64); 4], _long_words: usize) -> Measurement {
+        let mut tokens = 0usize;
+        let mut seconds = 0.0f64;
+        let mut out = Vec::with_capacity(classes.len());
+        for (words, rate) in classes {
+            let (t, s) = if rate > 0.0 { (words, words as f64 / rate) } else { (0, 0.0) };
+            tokens += t;
+            seconds += s;
+            out.push((words, rate));
+        }
+        Measurement { tokens, seconds, classes: out }
     }
 }
 
@@ -1012,6 +1199,7 @@ pub fn sweep_knob(
             kept: default,
             gain: 0.0,
             confirm: BTreeMap::new(),
+            confirm_classes: BTreeMap::new(),
             tokens_measured,
             measurements,
             rounds_configured: sweep_rounds,
@@ -1022,10 +1210,15 @@ pub fn sweep_knob(
     // allows, otherwise restarted between rounds (the farm warms each start).
     let nominee_args = args_for(base_args, knob, &nominee);
     let default_args = args_for(base_args, knob, &default);
-    let (mut confirm, confirm_tokens) = interleave_pair(farm, knob, &nominee_args, &default_args, &nominee, &default, profile.confirm_rounds(), knob.kind, profile, signal, say)?;
+    let (mut confirm, mut confirm_ms, confirm_tokens) = interleave_pair(farm, knob, &nominee_args, &default_args, &nominee, &default, profile.confirm_rounds(), knob.kind, profile, signal, say)?;
     tokens_measured += confirm_tokens;
     measurements += confirm.values().map(|v| v.len() as u64).sum::<u64>();
-    let (mut kept, mut gain) = decide_confirmed(&confirm, &default, &nominee);
+    // Prompt knobs are confirmed per length class (a long-prompt-only win that
+    // loses short prompts is dropped); decode knobs by their total.
+    let (mut kept, mut gain) = match knob.kind {
+        KnobKind::Decode => decide_confirmed(&confirm, &default, &nominee),
+        _ => decide_confirmed_classes(&confirm_ms, &default, &nominee),
+    };
     say(&format!(
         "  {}: sweep nominee {} -> kept {} ({:+.1}% fresh)",
         knob.key, nominee, kept,
@@ -1044,13 +1237,19 @@ pub fn sweep_knob(
         steps += 1;
         let next_args = args_for(base_args, knob, &next);
         let kept_args = args_for(base_args, knob, &kept);
-        let (step_rounds, step_tokens) = interleave_pair(farm, knob, &next_args, &kept_args, &next, &kept, profile.confirm_rounds(), knob.kind, profile, signal, say)?;
+        let (step_rounds, step_ms, step_tokens) = interleave_pair(farm, knob, &next_args, &kept_args, &next, &kept, profile.confirm_rounds(), knob.kind, profile, signal, say)?;
         tokens_measured += step_tokens;
         measurements += step_rounds.values().map(|v| v.len() as u64).sum::<u64>();
         if let Some(rates) = step_rounds.get(&next) {
             confirm.insert(next.clone(), rates.clone());
         }
-        let (step_kept, step_gain) = decide_confirmed(&step_rounds, &kept, &next);
+        if let Some(ms) = step_ms.get(&next) {
+            confirm_ms.insert(next.clone(), ms.clone());
+        }
+        let (step_kept, step_gain) = match knob.kind {
+            KnobKind::Decode => decide_confirmed(&step_rounds, &kept, &next),
+            _ => decide_confirmed_classes(&step_ms, &kept, &next),
+        };
         if step_kept != next {
             break;
         }
@@ -1066,6 +1265,7 @@ pub fn sweep_knob(
         kept,
         gain,
         confirm,
+        confirm_classes: confirm_ms,
         tokens_measured,
         measurements,
         rounds_configured: sweep_rounds,
@@ -1107,8 +1307,9 @@ fn walk_next(kept: &str, knob: &Knob, default: &str, prompt_tokens: usize) -> Op
 /// alternating rounds (`A B B A …`): one farm call per round, so paired rounds are
 /// seconds apart. The farm keeps both servers alive when free memory allows and
 /// restarts (with its start warm-up) between rounds otherwise. Returns the rates
-/// per side (`a` first) and the tokens really measured. Either side failing a
-/// round records its failure and stops being measured (its completed rounds stand).
+/// per side (`a` first), the measurements with their per-length-class rates
+/// (prompt kind), and the tokens really measured. Either side failing a round
+/// records its failure and stops being measured (its completed rounds stand).
 #[allow(clippy::too_many_arguments)]
 pub fn interleave_pair(
     farm: &mut dyn EngineFarm,
@@ -1122,11 +1323,16 @@ pub fn interleave_pair(
     profile: Profile,
     signal: &AtomicBool,
     say: &mut dyn FnMut(&str),
-) -> Result<(BTreeMap<String, Vec<f64>>, u64), String> {
+) -> Result<(BTreeMap<String, Vec<f64>>, BTreeMap<String, Vec<Measurement>>, u64), String> {
     let mut out: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     out.insert(a.to_string(), Vec::new());
     if b != a {
         out.insert(b.to_string(), Vec::new());
+    }
+    let mut measured: BTreeMap<String, Vec<Measurement>> = BTreeMap::new();
+    measured.insert(a.to_string(), Vec::new());
+    if b != a {
+        measured.insert(b.to_string(), Vec::new());
     }
     let mut tokens: u64 = 0;
     let mut failed_a = false;
@@ -1149,6 +1355,7 @@ pub fn interleave_pair(
                 Ok(measurement) => {
                     tokens += measurement.tokens as u64;
                     out.get_mut(text).expect("candidate").push(measurement.rate());
+                    measured.get_mut(text).expect("candidate").push(measurement);
                 }
                 Err(reason) => {
                     if reason == "cancelled" {
@@ -1169,7 +1376,7 @@ pub fn interleave_pair(
         }
     }
     farm.stop_all();
-    Ok((out, tokens))
+    Ok((out, measured, tokens))
 }
 
 /// The full sweep of one model: every applicable knob in table order, each measured
@@ -1238,19 +1445,22 @@ pub fn sweep(
     // decode-only check (nor a decode loss hidden by a prompt win). Kept when
     // at least one belonging kind wins by its margin and no kind loses by more;
     // a losing kind's knobs are dropped, the rest are salvaged (`decide_set`).
+    // The prompt verdict is per length class (`prompt_set_verdict`): a set whose
+    // total wins only on long prompts while a short class loses by more than
+    // its margin does not win the prompt kind.
     let set = if settings.is_empty() {
         None
     } else {
         let set_args = accumulated(&settings);
         let first_knob = results.first().map_or_else(|| KNOBS[0], |r| *KNOBS.iter().find(|k| k.key == r.key).expect("knob"));
         let rounds = profile.confirm_rounds();
-        let (decode_rounds, decode_tokens) = interleave_pair(farm, &first_knob, &set_args, base_args, "set", "default", rounds, KnobKind::Decode, profile, signal, say)?;
+        let (decode_rounds, _decode_ms, decode_tokens) = interleave_pair(farm, &first_knob, &set_args, base_args, "set", "default", rounds, KnobKind::Decode, profile, signal, say)?;
         tokens_measured += decode_tokens;
-        let (prompt_rounds, prompt_tokens) = interleave_pair(farm, &first_knob, &set_args, base_args, "set", "default", rounds, KnobKind::Prefill, profile, signal, say)?;
+        let (prompt_rounds, prompt_ms, prompt_tokens) = interleave_pair(farm, &first_knob, &set_args, base_args, "set", "default", rounds, KnobKind::Prefill, profile, signal, say)?;
         tokens_measured += prompt_tokens;
-        let (_, decode_gain) = kind_verdict(&decode_rounds);
-        let (_, prompt_gain) = kind_verdict(&prompt_rounds);
-        let (surviving, kept) = decide_set(&settings, &decode_rounds, &prompt_rounds);
+        let (decode_verdict, decode_gain) = kind_verdict(&decode_rounds);
+        let (prompt_verdict, prompt_gain) = prompt_set_verdict(&prompt_ms);
+        let (surviving, kept) = decide_set_verdicts(&settings, decode_verdict, prompt_verdict);
         let set_result = SetResult { decode: decode_rounds, prompt: prompt_rounds, decode_gain, prompt_gain, kept };
         say(&format!(
             "  set: kept {} (decode {:+.1}%, prompt {:+.1}% fresh)",
@@ -1292,6 +1502,20 @@ pub fn report_text(calibration: &Calibration) -> String {
             for (candidate, rates) in &knob.confirm {
                 let line: Vec<String> = rates.iter().map(|v| format!("{v:.1}")).collect();
                 out.push_str(&format!("  confirm {}: median {:.1} tok/s [{}]\n", candidate, median(rates), line.join(", ")));
+            }
+        }
+        // Prompt confirmations also carry their length classes (the decision
+        // judged every class on its own).
+        for (candidate, ms) in &knob.confirm_classes {
+            let mut words: Vec<usize> = ms.iter().flat_map(|m| m.classes.iter().map(|(w, _)| *w)).collect();
+            words.sort_unstable();
+            words.dedup();
+            for w in &words {
+                let rates: Vec<f64> = ms.iter().filter_map(|m| m.classes.iter().find(|(cw, _)| cw == w).map(|(_, r)| *r)).collect();
+                if !rates.is_empty() {
+                    let line: Vec<String> = rates.iter().map(|v| format!("{v:.1}")).collect();
+                    out.push_str(&format!("  confirm {} {}-word class: median {:.1} tok/s [{}]\n", candidate, w, median(&rates), line.join(", ")));
+                }
             }
         }
         out.push_str(&format!("  kept: {} ({:+.1}%)\n", knob.kept, knob.gain * 100.0));
@@ -1598,33 +1822,57 @@ impl ServeFarm {
                 }
             }
             KnobKind::Prefill | KnobKind::PrefillThreads => {
-                self.counter += 1;
-                let text = prefill_prompt(profile, self.counter);
-                let response = client
-                    .post(format!("{base}/v1/chat/completions"))
-                    .json(&json!({
-                        "model": served_id,
-                        "messages": [{"role": "user", "content": text}],
-                        "max_tokens": 1,
-                        "temperature": 0,
-                    }))
-                    .send()
-                    .map_err(|e| format!("the measurement request failed: {e}"))?;
-                if !response.status().is_success() {
-                    let status = response.status();
-                    return Err(format!("the engine answered {status} to the measurement request"));
+                // One prompt round: every length class of the profile, several
+                // requests at the short lengths (stable timings), each class's
+                // rate from the server's own `timings` kept separately. The
+                // total is the token-weighted sum over all classes.
+                let mut class_rates: Vec<(usize, f64)> = Vec::new();
+                for class in profile.prompt_classes() {
+                    let (mut ctokens, mut csecs) = (0usize, 0.0f64);
+                    for _ in 0..class.requests {
+                        if signal.load(Ordering::Relaxed) {
+                            return Err("cancelled".into());
+                        }
+                        self.counter += 1;
+                        let text = prefill_prompt_words(class.words, self.counter);
+                        let response = client
+                            .post(format!("{base}/v1/chat/completions"))
+                            .json(&json!({
+                                "model": served_id,
+                                "messages": [{"role": "user", "content": text}],
+                                "max_tokens": 1,
+                                "temperature": 0,
+                            }))
+                            .send()
+                            .map_err(|e| format!("the measurement request failed: {e}"))?;
+                        if !response.status().is_success() {
+                            let status = response.status();
+                            return Err(format!("the engine answered {status} to the measurement request"));
+                        }
+                        let reply: Value = response.json().map_err(|e| format!("the measurement reply was not JSON: {e}"))?;
+                        let (count, secs) = server_rate(&reply, kind).ok_or("the server answered without timings (a cached reply is not a measurement)")?;
+                        ctokens += count;
+                        csecs += secs;
+                    }
+                    if ctokens == 0 || csecs <= 0.0 {
+                        return Err("the measurement produced no tokens".into());
+                    }
+                    tokens += ctokens;
+                    seconds += csecs;
+                    class_rates.push((class.words, ctokens as f64 / csecs));
                 }
-                let reply: Value = response.json().map_err(|e| format!("the measurement reply was not JSON: {e}"))?;
-                let (count, secs) = server_rate(&reply, kind).ok_or("the server answered without timings (a cached reply is not a measurement)")?;
-                tokens += count;
-                seconds += secs;
+                if seconds <= 0.0 || tokens == 0 {
+                    return Err("the measurement produced no tokens".into());
+                }
+                self.measured_requests += 1;
+                return Ok(Measurement { tokens, seconds, classes: class_rates });
             }
         }
         if seconds <= 0.0 || tokens == 0 {
             return Err("the measurement produced no tokens".into());
         }
         self.measured_requests += 1;
-        Ok(Measurement { tokens, seconds })
+        Ok(Measurement { tokens, seconds, classes: Vec::new() })
     }
 }
 
@@ -1675,6 +1923,12 @@ pub fn decode_requests() -> Vec<DecodeRequest> {
 /// count from a seed-dependent offset. One repeated sentence is never used: MoE
 /// routing and prefix effects depend on the text.
 pub fn prefill_prompt(profile: Profile, seed: u64) -> String {
+    prefill_prompt_words(profile.prompt_tokens(), seed)
+}
+
+/// Varied prose of about `target_words` words (a rotating passage corpus,
+/// seed-dependent offset), for one length class of a prompt round.
+pub fn prefill_prompt_words(target_words: usize, seed: u64) -> String {
     const PASSAGES: &[&str] = &[
         "The river bends around the mountain and runs through the valley before it reaches the harbour. Barges carry grain down the current in spring when the water is high. In summer the level falls and the gravel bars appear, white in the sun. Fishermen mend their nets on the bank and argue about the weather.",
         "A good workshop keeps its tools in order and its benches clear at the end of the day. Sharp edges cut cleanly; dull ones crush the fibres and leave a ragged line. The apprentice learns to listen for the change in pitch that tells him the blade is ready. Oil the plane sole before planing resinous pine.",
@@ -1689,7 +1943,7 @@ pub fn prefill_prompt(profile: Profile, seed: u64) -> String {
         "Orchards on the north slope ripen later than those in the sheltered valley. Frost settles in the hollow in April and can take the blossom in a single night. Growers run wind machines when the temperature falls below freezing. The fruit that survives is usually smaller but keeps better.",
         "A ledger of the lighthouse keepers runs from 1874 to 1931 in the archive box. Storms, rescues, and long monotonous weeks fill the pages in different hands. The oil consumption is recorded daily in pints and fractions. One keeper noted the comet of 1882 in pencil, underlined twice.",
     ];
-    let target = profile.prompt_tokens();
+    let target = target_words;
     let start = (seed as usize) % PASSAGES.len();
     let mut text = String::new();
     let mut idx = start;
@@ -1802,22 +2056,35 @@ pub fn aa_battery(
             return Err("cancelled".into());
         }
         for (kind, kept) in [(KnobKind::Decode, &mut kept_decode), (KnobKind::Prefill, &mut kept_prompt)] {
-            let mut side_a: Vec<f64> = Vec::new();
-            let mut side_b: Vec<f64> = Vec::new();
+            let mut side_a: Vec<Measurement> = Vec::new();
+            let mut side_b: Vec<Measurement> = Vec::new();
             for round in 0..rounds {
                 // Alternating A B / B A, one measurement per side per round.
-                let order: [(usize, &mut Vec<f64>); 2] = if round % 2 == 0 {
+                let order: [(usize, &mut Vec<Measurement>); 2] = if round % 2 == 0 {
                     [(0, &mut side_a), (1, &mut side_b)]
                 } else {
                     [(1, &mut side_b), (0, &mut side_a)]
                 };
-                for (slot, rates) in order {
+                for (slot, ms) in order {
                     let measurement = farm.measure_one_on(args, slot, kind, profile, signal)?;
-                    rates.push(measurement.rate());
+                    ms.push(measurement);
                 }
             }
-            let fresh = BTreeMap::from([("a".to_string(), side_a), ("b".to_string(), side_b)]);
-            let (kept_value, _) = decide_confirmed(&fresh, "b", "a");
+            // The same decision a real knob faces: decode by its total, prompt
+            // per length class (the battery's prompt arm is the new round).
+            let (kept_value, _) = match kind {
+                KnobKind::Decode => {
+                    let fresh = BTreeMap::from([
+                        ("a".to_string(), side_a.iter().map(|m| m.rate()).collect::<Vec<_>>()),
+                        ("b".to_string(), side_b.iter().map(|m| m.rate()).collect::<Vec<_>>()),
+                    ]);
+                    decide_confirmed(&fresh, "b", "a")
+                }
+                _ => {
+                    let fresh = BTreeMap::from([("a".to_string(), side_a), ("b".to_string(), side_b)]);
+                    decide_confirmed_classes(&fresh, "b", "a")
+                }
+            };
             if kept_value == "a" {
                 *kept += 1;
             }
@@ -2063,7 +2330,7 @@ mod tests {
             let rates = self.script.get(&key).cloned().unwrap_or_else(|| vec![100.0]);
             let rate = rates[(*n).min(rates.len() - 1)];
             *n += 1;
-            Ok(Measurement { tokens: 100, seconds: 100.0 / rate })
+            Ok(Measurement::single(rate))
         }
     }
 
@@ -2118,12 +2385,69 @@ mod tests {
     impl EngineFarm for Farm2 {
         fn measure_one(&mut self, args: &[String], kind: KnobKind, _profile: Profile, _signal: &AtomicBool) -> Result<Measurement, String> {
             let rate = self.rate_for(args, kind);
-            Ok(Measurement { tokens: 100, seconds: 100.0 / rate })
+            Ok(Measurement::single(rate))
         }
     }
 
     fn knob(key: &str) -> &'static Knob {
         KNOBS.iter().find(|k| k.key == key).expect("knob")
+    }
+
+    /// Point 3: a prompt round is a fixed set of length classes (about 32, 128,
+    /// 512 and the profile's long prompt; several requests for the short ones so
+    /// the timing is stable), every candidate answers the same classes, and a
+    /// value is kept only when the total wins by the margin **and no length
+    /// class loses by more than its margin**. A fake farm that gains 7 % at the
+    /// long class and loses 10 % at the short ones (the measured shape of a
+    /// larger prefill pool: short prompts pay the pool's overhead) must store
+    /// nothing, although its total wins.
+    #[test]
+    fn prompt_lengths_are_judged_per_class() {
+        struct LengthFarm;
+        impl EngineFarm for LengthFarm {
+            fn measure_one(&mut self, args: &[String], kind: KnobKind, _profile: Profile, _signal: &AtomicBool) -> Result<Measurement, String> {
+                let candidate = args.windows(2).any(|w| w == ["--prefill-threads", "6"]) || args.iter().any(|a| a == "--prefill-threads");
+                let mut m = Measurement::single(100.0);
+                if kind != KnobKind::Decode {
+                    // Per-class recipes: the candidate loses 10 % at 32 and 128,
+                    // gains 7 % at 512 and at the long prompt. The total (token
+                    // weighted) is dominated by the long class and wins.
+                    let recipe: [(usize, f64, f64); 4] = [(32, 800.0, 720.0), (128, 1000.0, 900.0), (512, 1000.0, 1070.0), (2048, 900.0, 963.0)];
+                    m = Measurement::prompt_round(
+                        if candidate { recipe.map(|(w, _, c)| (w, c)) } else { recipe.map(|(w, d, _)| (w, d)) },
+                        2048,
+                    );
+                }
+                Ok(m)
+            }
+        }
+        let mut farm = LengthFarm;
+        let signal = AtomicBool::new(false);
+        let mut sink = |s: &str| eprintln!("{s}");
+        let candidates = vec![Candidate { text: "2".into(), is_default: true }, Candidate { text: "6".into(), is_default: false }];
+        let result = sweep_knob(&mut farm, knob("prefill-threads"), &candidates, &[], Profile::Default, None, &signal, &mut sink).unwrap();
+        assert_eq!(result.kept, "2", "a long-prompt gain that loses short prompts must not be stored: {result:?}");
+    }
+
+    /// Point 3 (classes): the prompt round's shape is fixed by the profile —
+    /// 32, 128 and 512 words plus the profile's long prompt, several requests
+    /// at the short lengths so their timings are stable.
+    #[test]
+    fn prompt_round_classes_are_fixed_by_the_profile() {
+        for profile in [Profile::Quick, Profile::Default, Profile::Thorough] {
+            let classes = profile.prompt_classes();
+            let words: Vec<usize> = classes.iter().map(|c| c.words).collect();
+            assert!(words.contains(&32) && words.contains(&128) && words.contains(&512), "{words:?}");
+            assert_eq!(*words.last().unwrap(), profile.prompt_tokens(), "{words:?}");
+            let short = classes.iter().find(|c| c.words == 32).expect("32-word class");
+            assert!(short.requests >= 4, "several requests at the short length: {:?}", short);
+            for class in &classes {
+                assert!(class.requests >= 1 && class.words >= 1, "{class:?}");
+            }
+        }
+        // The classes are the same for every candidate (the round is built from
+        // the profile alone, never from the arguments).
+        assert_eq!(Profile::Quick.prompt_classes(), Profile::Quick.prompt_classes());
     }
 
     /// Point 1: the decode measurement is a fixed prompt set at natural end,
@@ -2268,7 +2592,7 @@ mod tests {
                 } else {
                     30.0 + 20.0 * self.peak as f64 - 25.0 * (threads - self.peak) as f64
                 };
-                Ok(Measurement { tokens: 100, seconds: 100.0 / rate.max(1.0) })
+                Ok(Measurement::single(rate.max(1.0)))
             }
         }
         let cap = thread_cap();
@@ -2554,7 +2878,7 @@ mod tests {
                 self.state ^= self.state << 17;
                 let unit = (self.state % 10000) as f64 / 10000.0;
                 let rate = 100.0 * (0.95 + 0.10 * unit);
-                Ok(Measurement { tokens: 100, seconds: 100.0 / rate })
+                Ok(Measurement::single(rate))
             }
         }
         let mut stored = 0usize;
@@ -2597,7 +2921,7 @@ mod tests {
             let is_candidate = args.windows(2).any(|w| w == ["--threads", "3"]);
             let base = if is_candidate { 100.0 * self.gain } else { 100.0 };
             let rate = base * drift * (0.98 + 0.04 * self.noise());
-            Ok(Measurement { tokens: 100, seconds: 100.0 / rate })
+            Ok(Measurement::single(rate))
         }
     }
 
@@ -2657,6 +2981,7 @@ mod tests {
                 kept: "2".into(),
                 gain: 0.05,
                 confirm: BTreeMap::from([("2".into(), vec![105.0]), ("4".into(), vec![100.0])]),
+                confirm_classes: BTreeMap::new(),
                 tokens_measured: 480,
                 measurements: 12,
                 rounds_configured: 3,

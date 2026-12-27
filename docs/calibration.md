@@ -38,7 +38,14 @@ same round, so rounds pair up prompt for prompt, and the rate is the sum of toke
 sum of seconds from the server's own `timings`. A reply without `timings` (a cached reply
 answers exactly that way) is a measurement error, never a skipped sample: calibration
 servers start with both caches off through the real switches (`FLLM_OUTPUT_CACHE=off`,
-`FLLM_PREFIX_CACHE=off`), so a repeated prompt is computed again. The prompt-rate text is
+`FLLM_PREFIX_CACHE=off`), so a repeated prompt is computed again. A prompt round is a
+fixed set of length classes — about 32, 128 and 512 words plus the profile's long
+prompt (several requests at the short lengths, so their timings are stable) — because a
+larger prefill pool routinely wins on long prompts while losing on short ones (measured
+on the quiet host used below: 16 threads against 8 lost 12.7 % on 30-token prompts and
+won 6.6 % on 1500-token ones). Every class is judged on its own: a value is kept only
+when the total wins by its margin and no length class loses by more than its margin; the
+whole-set check judges the prompt kind the same way. The prompt-rate text is
 varied prose (distinct sentences, rotating passages), because MoE routing and prefix
 structure depend on the text. Rounds alternate between candidates one measurement at a
 time (`A B B A …`, the farm measures one round of one candidate per call), so machine drift
