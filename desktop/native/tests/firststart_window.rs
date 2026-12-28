@@ -190,29 +190,33 @@ fn an_unconfirmed_swap_from_the_last_start_opens_its_page_and_both_buttons_work(
     let root = fllm_app::firststart::engine_root(&path);
     let vdir = fllm_app::firststart::variant_dir(&root, Variant::Cuda);
     std::fs::create_dir_all(&vdir).unwrap();
-    std::fs::write(vdir.join("fllm-rs"), b"new-engine").unwrap();
-    std::fs::write(vdir.join("fllm-rs.fllm-old"), b"old-engine").unwrap();
+    let exe = fllm_app::firststart::engine_binary(&vdir);
+    let exe_name = exe.file_name().unwrap().to_str().unwrap().to_string();
+    let old_exe = std::path::PathBuf::from(format!("{}{}", exe.display(), fllm_app::selfupdate::OLD));
+    std::fs::write(&exe, b"new-engine").unwrap();
+    std::fs::write(&old_exe, b"old-engine").unwrap();
     std::fs::write(vdir.join("version.txt"), "0.2.6").unwrap();
-    std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), r#"{"from_version":"0.2.5","to_version":"0.2.6","variant":"CUDA","exe_existed":true,"added":[],"replaced":["fllm-rs"],"state":"installed"}"#).unwrap();
+    let journal = format!(r#"{{"from_version":"0.2.5","to_version":"0.2.6","variant":"CUDA","exe_existed":true,"added":[],"replaced":["{exe_name}"],"state":"installed"}}"#);
+    std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), &journal).unwrap();
     // the real start: recovery in App::with finds the unconfirmed swap
     let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path.clone());
     assert!(matches!(app.fs.state, FsState::SwapPending { .. }), "the swap page is open from the start: {:?}", app.fs.state);
     assert!(app.fs_open());
     // Go back: the old engine file is restored byte for byte, journal gone
     let _ = app.update(Message::Fs(FsEvent::SwapBack));
-    assert_eq!(std::fs::read(vdir.join("fllm-rs")).unwrap(), b"old-engine", "previous engine back");
+    assert_eq!(std::fs::read(&exe).unwrap(), b"old-engine", "previous engine back");
     assert!(!vdir.join(fllm_app::firststart::ENGINE_PENDING).exists(), "journal removed after rollback");
     // and the Keep direction on a fresh copy of the same setup
-    std::fs::write(vdir.join("fllm-rs"), b"new-engine").unwrap();
-    std::fs::write(vdir.join("fllm-rs.fllm-old"), b"old-engine").unwrap();
-    std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), r#"{"from_version":"0.2.5","to_version":"0.2.6","variant":"CUDA","exe_existed":true,"added":[],"replaced":["fllm-rs"],"state":"installed"}"#).unwrap();
+    std::fs::write(&exe, b"new-engine").unwrap();
+    std::fs::write(&old_exe, b"old-engine").unwrap();
+    std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), &journal).unwrap();
     let _ = std::fs::remove_file(vdir.join("engine-seen"));
     let (mut app2, _t2) = App::with("http://127.0.0.1:9".into(), path.clone());
     assert!(matches!(app2.fs.state, FsState::SwapPending { .. }));
     let _ = app2.update(Message::Fs(FsEvent::SwapKeep));
-    assert_eq!(std::fs::read(vdir.join("fllm-rs")).unwrap(), b"new-engine", "new engine kept");
+    assert_eq!(std::fs::read(&exe).unwrap(), b"new-engine", "new engine kept");
     assert!(!vdir.join(fllm_app::firststart::ENGINE_PENDING).exists(), "journal removed after keep");
-    assert!(!vdir.join("fllm-rs.fllm-old").exists(), "previous copy deleted on keep");
+    assert!(!old_exe.exists(), "previous copy deleted on keep");
 }
 
 #[test]
@@ -240,7 +244,7 @@ fn no_download_is_offered_when_the_recommended_engine_is_the_installed_one() {
     let root = fllm_app::firststart::engine_root(&path);
     let vdir = fllm_app::firststart::variant_dir(&root, Variant::Base);
     std::fs::create_dir_all(&vdir).unwrap();
-    std::fs::write(vdir.join("fllm-rs"), b"stored").unwrap();
+    std::fs::write(fllm_app::firststart::engine_binary(&vdir), b"stored").unwrap();
     std::fs::write(vdir.join("version.txt"), env!("CARGO_PKG_VERSION")).unwrap();
     let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path);
     // the real way there: machine answer, then release answer (Build inside)
@@ -287,4 +291,89 @@ fn a_failed_download_can_be_resumed_and_a_finished_one_ends_ready() {
     assert_eq!(app.fs.state, FsState::Testing, "the staged engine is started once before it replaces anything");
     let mut ui = sim(&app);
     assert!(ui.find(fllm_app::firststart_strings::testing()).is_ok());
+}
+
+fn stored_swap(dir: &tempfile::TempDir) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let path = dir.path().join("chats.json");
+    fllm_app::store::Store { theme: "light".into(), ..Default::default() }.save(&path).unwrap();
+    let root = fllm_app::firststart::engine_root(&path);
+    let vdir = fllm_app::firststart::variant_dir(&root, Variant::Cuda);
+    std::fs::create_dir_all(&vdir).unwrap();
+    let exe = fllm_app::firststart::engine_binary(&vdir);
+    let old_exe = std::path::PathBuf::from(format!("{}{}", exe.display(), fllm_app::selfupdate::OLD));
+    std::fs::write(&exe, b"new-engine").unwrap();
+    std::fs::write(&old_exe, b"old-engine").unwrap();
+    std::fs::write(vdir.join("version.txt"), "0.2.6").unwrap();
+    let exe_name = exe.file_name().unwrap().to_str().unwrap().to_string();
+    let journal = format!(r#"{{"from_version":"0.2.5","to_version":"0.2.6","variant":"CUDA","exe_existed":true,"added":[],"replaced":["{exe_name}"],"state":"installed"}}"#);
+    std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), journal).unwrap();
+    let journal_path = vdir.join(fllm_app::firststart::ENGINE_PENDING);
+    (path, exe, old_exe)
+}
+
+#[test]
+fn an_answer_from_the_started_engine_confirms_the_swap_and_closes_the_page() {
+    // After a normal swap the new engine answers (Connected Ok, and for
+    // another run Connected Err(NO_MODEL)); the journal is committed and
+    // the page is closed. A start alone never confirms. "Page closed" here
+    // means all of: `fs_open()` is false, the journal is gone and the
+    // previous copy is deleted (the state field itself stays `SwapPending`
+    // with `dismissed`, exactly as the swap-keep path leaves it).
+    let dir = tempfile::tempdir().unwrap();
+    let (path, exe, old_exe) = stored_swap(&dir);
+    let journal_path = exe.parent().unwrap().join(fllm_app::firststart::ENGINE_PENDING);
+    let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path.clone());
+    assert!(matches!(app.fs.state, FsState::SwapPending { .. }), "first start: page open: {:?}", app.fs.state);
+    assert!(journal_path.exists(), "a start alone never confirms");
+    assert!(old_exe.exists(), "a start alone never deletes the previous engine");
+    // the app started exactly this binary: only then does its answer confirm
+    app.remember_owned_binary(exe.clone());
+    let _ = app.update(Message::Connected(Ok(ModelInfo::new("qwen", 8192))));
+    assert!(!app.fs_open(), "the page is closed after the answer");
+    assert!(!journal_path.exists(), "the answer commits the swap: journal gone");
+    assert!(!old_exe.exists(), "the answer deletes the previous engine");
+    // NO_MODEL is an answer too
+    let dir2 = tempfile::tempdir().unwrap();
+    let (path2, exe2, old_exe2) = stored_swap(&dir2);
+    let journal2 = exe2.parent().unwrap().join(fllm_app::firststart::ENGINE_PENDING);
+    let (mut app2, _t2) = App::with("http://127.0.0.1:9".into(), path2);
+    assert!(matches!(app2.fs.state, FsState::SwapPending { .. }));
+    app2.remember_owned_binary(exe2.clone());
+    let _ = app2.update(Message::Connected(Err(fllm_app::models::NO_MODEL.into())));
+    assert!(!app2.fs_open(), "NO_MODEL from the started engine closes the page");
+    assert!(!journal2.exists(), "NO_MODEL commits: journal gone");
+    assert!(!old_exe2.exists(), "NO_MODEL deletes the previous engine");
+}
+
+#[test]
+fn a_broken_engine_survives_two_starts_and_never_deletes_the_previous_engine() {
+    // (b): the started engine never answers (Down): the page stands on the
+    // first start and on the second, and the previous engine file stays.
+    let dir = tempfile::tempdir().unwrap();
+    let (path, exe, old_exe) = stored_swap(&dir);
+    let journal_path = exe.parent().unwrap().join(fllm_app::firststart::ENGINE_PENDING);
+    let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path.clone());
+    assert!(matches!(app.fs.state, FsState::SwapPending { .. }), "first start: {:?}", app.fs.state);
+    let _ = app.update(Message::Connected(Err("connection refused".into())));
+    assert!(matches!(app.fs.state, FsState::SwapPending { .. }), "no answer, no confirmation: {:?}", app.fs.state);
+    assert!(journal_path.exists(), "journal stays while nothing answered");
+    drop(app);
+    let (app2, _t2) = App::with("http://127.0.0.1:9".into(), path);
+    assert!(matches!(app2.fs.state, FsState::SwapPending { .. }), "second start still shows the page (a start alone never commits): {:?}", app2.fs.state);
+    assert!(old_exe.exists(), "the previous engine file is still there after two starts");
+}
+
+#[test]
+fn an_answer_from_another_server_does_not_confirm_the_swap() {
+    // a foreign server on the port (app started none) must not confirm
+    let dir = tempfile::tempdir().unwrap();
+    let (path, exe, old_exe) = stored_swap(&dir);
+    let journal_path = exe.parent().unwrap().join(fllm_app::firststart::ENGINE_PENDING);
+    let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path);
+    assert!(matches!(app.fs.state, FsState::SwapPending { .. }));
+    let _ = app.update(Message::Connected(Ok(ModelInfo::new("qwen", 8192))));
+    assert!(matches!(app.fs.state, FsState::SwapPending { .. }), "foreign answer does not close the page: {:?}", app.fs.state);
+    assert!(app.fs_open(), "the page is still open after a foreign answer");
+    assert!(journal_path.exists(), "foreign answer does not commit");
+    assert!(old_exe.exists(), "previous engine stays after a foreign answer");
 }

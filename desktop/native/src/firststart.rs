@@ -39,8 +39,9 @@ use std::time::Duration;
 /// states are the same words (`installing`, `installed`, `keeping`,
 /// `rolling-back`) and the recovery rule is the same.
 pub const ENGINE_PENDING: &str = "engine-pending.json";
-/// The marker that a healthy start already saw a pending engine swap (the
-/// engine twin of `update-seen`).
+/// The marker an older start wrote when it first saw a pending engine swap.
+/// A start alone never confirms a swap now: the marker is only cleared with
+/// the journal, so journals and markers written on disk are still read.
 const ENGINE_SEEN: &str = "engine-seen";
 /// The journal state while the previous engine files are deleted.
 const KEEPING: &str = "keeping";
@@ -132,8 +133,9 @@ pub fn snooze_offer(data_file: &Path, version: &str) {
 
 /// After an interrupted engine swap: a journal in `installing` (or
 /// `rolling-back`) puts the previous engine back; one in `keeping` goes on
-/// deleting; one in `installed` waits for the user on this run and is kept
-/// by the next healthy start (the `selfupdate` rule, for `fllm-rs`).
+/// deleting; one in `installed` waits until the engine that was swapped in
+/// answers (the app commits it then) or the user decides on the page. A
+/// start alone never confirms and never deletes the previous engine.
 pub fn recover_engine(root: &Path, variant: selfupdate::Variant) -> Result<Option<EnginePending>, String> {
     let dir = variant_dir(root, variant);
     match engine_pending(&dir) {
@@ -146,11 +148,6 @@ pub fn recover_engine(root: &Path, variant: selfupdate::Variant) -> Result<Optio
             Ok(None)
         }
         Some(p) => {
-            if dir.join(ENGINE_SEEN).is_file() {
-                commit_engine(&dir)?;
-                return Ok(None);
-            }
-            let _ = std::fs::write(dir.join(ENGINE_SEEN), b"");
             if !engine_binary(&dir).is_file() && p.exe_existed {
                 rollback_engine(&dir, &p)?;
                 return Ok(None);

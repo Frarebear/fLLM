@@ -609,6 +609,9 @@ pub struct App {
     sidecar: Option<crate::sidecar::Sidecar>,
     sidecar_stdin: Option<std::process::ChildStdin>,
     sidecar_note: Option<String>,
+    /// The binary of the server this app started (which variant folder, which
+    /// file): only an answer of exactly that server confirms an engine swap.
+    owned_binary: Option<std::path::PathBuf>,
     /// A load, unload or restart is under way: the server is away for a moment and the window says so instead of "no server".
     switching: bool,
     /// What a switch of the model waits for (`waitForRestart` of the Studio): the old engine goes away and the new one answers.
@@ -1404,11 +1407,10 @@ struct ScheduleAsk {
 impl App {
     pub fn new() -> (App, Task<Message>) {
         let data = store::data_file();
-        let (base, sidecar, sidecar_stdin, note) = crate::sidecar::choose_managed(&data.with_file_name("server.log"));
-        let (mut app, task) = App::with(base, data);
-        app.sidecar = sidecar;
-        app.sidecar_stdin = sidecar_stdin;
-        app.sidecar_note = note;
+        let chosen = crate::sidecar::choose_managed(&data.with_file_name("server.log"));
+        let url_for_app = chosen.url.clone();
+        let (mut app, task) = App::with(url_for_app, data);
+        app.take_chosen(chosen);
         // the first-start engine page opens when this installation has no engine
         // that fits the card (no stored engine, or the stored one is older than
         // the release the offer comes from); it is armed here and read by the
@@ -1680,6 +1682,7 @@ impl App {
             sidecar: None,
             sidecar_stdin: None,
             sidecar_note: None,
+            owned_binary: None,
             fs: crate::firststart::FirstStart::default(),
             fs_ctl: std::sync::Arc::new(crate::firststart::RunControl::default()),
             fs_stage_root: data_file_stage.with_file_name("engine-stage"),
@@ -2101,12 +2104,14 @@ impl App {
                 self.server = Server::Ready(model);
                 self.switching = false;
                 self.models.busy = None;
+                self.confirm_swap_from_answer();
                 self.server_first_answer()
             }
             Message::Connected(Err(e)) if e == models::NO_MODEL => {
                 self.server = Server::NoModel;
                 self.switching = false;
                 self.models.busy = None;
+                self.confirm_swap_from_answer();
                 self.server_first_answer()
             }
             Message::Create(msg) => create::update(&mut self.create, &self.base, msg),
@@ -6020,6 +6025,7 @@ impl App {
                 if let Some(s) = self.sidecar.as_mut() {
                     if !s.running() {
                         self.sidecar = None;
+                        self.owned_binary = None;
                         if !(self.switching || self.switch_wait.is_some()) {
                             self.switching = false;
                             self.sidecar_note = Some(format!("The server that the app started has ended. Its output is in {}.", self.data_file.with_file_name("server.log").display()));
@@ -6656,11 +6662,9 @@ impl App {
             }
             Message::StartLocalServer => {
                 let log = self.data_file.with_file_name("server.log");
-                let (base, sidecar, sidecar_stdin, note) = crate::sidecar::choose_managed(&log);
-                self.base = base;
-                self.sidecar = sidecar;
-                self.sidecar_stdin = sidecar_stdin;
-                self.sidecar_note = note;
+                let chosen = crate::sidecar::choose_managed(&log);
+                self.base = chosen.url.clone();
+                self.take_chosen(chosen);
                 if self.sidecar.is_some() || self.sidecar_note.is_none() {
                     self.switching = true;
                     self.server = Server::Connecting;
@@ -10379,6 +10383,52 @@ impl App {
         Task::none()
     }
 
+    /// Takes the result of `sidecar::choose_managed`: the sidecar this app
+    /// started (if any) and the binary it runs, which is how the app knows
+    /// that an answer really came from the server it started.
+    pub(crate) fn take_chosen(&mut self, chosen: crate::sidecar::Chosen) {
+        self.owned_binary = chosen.sidecar.as_ref().map(|s| s.binary.clone());
+        self.sidecar = chosen.sidecar;
+        self.sidecar_stdin = chosen.stdin;
+        self.sidecar_note = chosen.note;
+    }
+
+    /// Records the binary of a server this app started (the tests hold a
+    /// real `Sidecar`; the app path goes through `take_chosen`).
+    #[doc(hidden)]
+    pub fn remember_owned_binary(&mut self, binary: std::path::PathBuf) {
+        self.owned_binary = Some(binary);
+    }
+
+    /// Whether the server that answered is the one this app started from
+    /// exactly the swapped engine's folder: only that answer confirms.
+    pub(crate) fn answer_confirms_swap(&self) -> bool {
+        let (Some(pending), Some(owned)) = (&self.fs_pending, &self.owned_binary) else { return false };
+        let want = crate::firststart::engine_binary(&crate::firststart::variant_dir(&crate::firststart::engine_root(&self.data_file), pending.variant));
+        owned == &want
+    }
+
+    /// The started engine answered (Connected Ok, or Err(NO_MODEL)): the
+    /// swap is confirmed, the journal goes and the page closes if open.
+    pub(crate) fn confirm_swap_from_answer(&mut self) {
+        if !self.answer_confirms_swap() {
+            return;
+        }
+        let Some(pending) = self.fs_pending.clone() else { return };
+        let root = crate::firststart::engine_root(&self.data_file);
+        let dir = crate::firststart::variant_dir(&root, pending.variant);
+        if let Err(e) = crate::firststart::commit_engine(&dir) {
+            self.toast = Some(e);
+            return;
+        }
+        self.fs_pending = None;
+        self.dk.engine_pending = None;
+        if matches!(self.fs.state, crate::firststart::FsState::SwapPending { .. }) {
+            self.fs.dismissed = true;
+        }
+        let _ = self.release_waiting_tour();
+    }
+
     /// The first answer of the server decides the start: the engine offer
     /// (when the best build is not in use) and, on a fresh installation, the
     /// tour behind it. Called by Ready, NoModel and Down alike, because a
@@ -10560,6 +10610,8 @@ impl App {
                 Task::none()
             }
             Some("swap-keep") => {
+                self.fs.dismissed = false;
+                self.fs.done = false;
                 let root = crate::firststart::engine_root(&self.data_file);
                 match &self.fs_pending {
                     Some(p) => {
@@ -10581,6 +10633,8 @@ impl App {
                 }
             }
             Some("swap-back") => {
+                self.fs.dismissed = false;
+                self.fs.done = false;
                 let root = crate::firststart::engine_root(&self.data_file);
                 match self.fs_pending.clone() {
                     Some(p) => {
@@ -10695,12 +10749,11 @@ impl App {
                 }
                 self.sidecar = None;
                 self.sidecar_stdin = None;
+                self.owned_binary = None;
                 let log = self.data_file.with_file_name("server.log");
-                let (base, sidecar, sidecar_stdin, note) = crate::sidecar::choose_managed(&log);
-                self.base = base;
-                self.sidecar = sidecar;
-                self.sidecar_stdin = sidecar_stdin;
-                self.sidecar_note = note;
+                let chosen = crate::sidecar::choose_managed(&log);
+                self.base = chosen.url.clone();
+                self.take_chosen(chosen);
                 if self.sidecar.is_some() || self.sidecar_note.is_none() {
                     self.switching = true;
                     self.server = Server::Connecting;

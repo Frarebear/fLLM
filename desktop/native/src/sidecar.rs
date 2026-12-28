@@ -15,6 +15,9 @@ pub const DEFAULT_URL: &str = "http://127.0.0.1:8080";
 pub struct Sidecar {
     child: Child,
     pub url: String,
+    /// The binary this process started: an answer from this server proves
+    /// that this engine answered, whatever else listens on the same port.
+    pub binary: PathBuf,
 }
 
 impl std::fmt::Debug for Sidecar {
@@ -119,7 +122,7 @@ impl Sidecar {
         }
         let mut child = cmd.spawn()?;
         let pipe = child.stdin.take();
-        Ok((Sidecar { child, url: format!("http://127.0.0.1:{port}") }, pipe))
+        Ok((Sidecar { child, url: format!("http://127.0.0.1:{port}"), binary: binary.to_path_buf() }, pipe))
     }
 
     /// Whether the process still runs (it ends by itself when the binary refuses its arguments).
@@ -141,22 +144,41 @@ impl Drop for Sidecar {
 
 /// What the app does at start: the server to use, the sidecar it started (if any), and a sentence for the "no server" screen.
 pub fn choose(log: &Path) -> (String, Option<Sidecar>, Option<String>) {
-    let (url, sidecar, _, note) = choose_managed(log);
-    (url, sidecar, note)
+    let c = choose_managed(log);
+    (c.url, c.sidecar, c.note)
 }
 
-pub fn choose_managed(log: &Path) -> (String, Option<Sidecar>, Option<ChildStdin>, Option<String>) {
-    if let Ok(url) = std::env::var("FLLM_URL") {
-        return (url.trim_end_matches('/').to_string(), None, None, None);
+pub fn choose_managed(log: &Path) -> Chosen {
+    choose_from(env_url(), answers(DEFAULT_URL), locate(), log)
+}
+
+fn env_url() -> Option<String> {
+    std::env::var("FLLM_URL").ok().map(|u| u.trim_end_matches('/').to_string())
+}
+
+/// What the app starts with: the server to talk to, the sidecar it started
+/// (if any), its stdin pipe and a note for the "no server" screen. The binary
+/// the sidecar runs is on the sidecar itself, so an answer can be told
+/// apart from a foreign server on the same port.
+pub struct Chosen {
+    pub url: String,
+    pub sidecar: Option<Sidecar>,
+    pub stdin: Option<ChildStdin>,
+    pub note: Option<String>,
+}
+
+pub fn choose_from(explicit_url: Option<String>, eighty_answers: bool, binary: Option<PathBuf>, log: &Path) -> Chosen {
+    if let Some(url) = explicit_url.filter(|u| !u.is_empty()) {
+        return Chosen { url, sidecar: None, stdin: None, note: None };
     }
-    if answers(DEFAULT_URL) {
-        return (DEFAULT_URL.to_string(), None, None, None);
+    if eighty_answers {
+        return Chosen { url: DEFAULT_URL.to_string(), sidecar: None, stdin: None, note: None };
     }
-    match locate() {
-        None => (DEFAULT_URL.to_string(), None, None, Some(format!("The app did not find `{}` next to itself or on the PATH, so it could not start a server of its own.", binary_name()))),
+    match binary {
+        None => Chosen { url: DEFAULT_URL.to_string(), sidecar: None, stdin: None, note: Some(format!("The app did not find `{}` next to itself or on the PATH, so it could not start a server of its own.", binary_name())) },
         Some(binary) => match Sidecar::start_managed(&binary, free_port(), log) {
-            Ok((s, pipe)) => (s.url.clone(), Some(s), pipe, None),
-            Err(e) => (DEFAULT_URL.to_string(), None, None, Some(format!("The app could not start {}: {e}.", binary.display()))),
+            Ok((s, pipe)) => Chosen { url: s.url.clone(), sidecar: Some(s), stdin: pipe, note: None },
+            Err(e) => Chosen { url: DEFAULT_URL.to_string(), sidecar: None, stdin: None, note: Some(format!("The app could not start {}: {e}.", binary.display())) },
         },
     }
 }
