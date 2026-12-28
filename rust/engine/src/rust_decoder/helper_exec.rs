@@ -45,6 +45,8 @@ type PoolClassPlan = (Vec<ExpertPoolClass>, Vec<usize>, Vec<usize>, Vec<[u32; 3]
 
 /// One cloned helper-pool cell for a running batch (buffer handles; the pool
 /// lock is released before any compute).
+pub(super) type HelperInstall = (Option<HelperTables>, HelperOptTables, HelperOptTables, bool, [crate::backend::QuantType; 3], usize);
+
 pub(super) type HelperOptTables = (Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>);
 
 type HelperCell = (
@@ -359,7 +361,7 @@ impl RustDecoder {
     /// conversion, `expert_device_part`, so a BF16 file lands as the helper
     /// stores it, exactly like a first upload there). Returns the tables, the
     /// helper kinds (from that conversion) and the layer width.
-    pub(super) fn install_helper_layer(&self, layer: usize, moe: &Moe, _primary_backend: &Arc<dyn crate::backend::Backend>, primary_grouped: bool) -> Result<(Option<HelperTables>, HelperOptTables, HelperOptTables, bool, [crate::backend::QuantType; 3], usize), String> {
+    pub(super) fn install_helper_layer(&self, layer: usize, moe: &Moe, _primary_backend: &Arc<dyn crate::backend::Backend>, primary_grouped: bool) -> Result<HelperInstall, String> {
         let shared = self.gpu_experts().ok_or("expert helper layer without a policy")?;
         let pos = self.gpu_policy_pos_of(layer).ok_or("expert helper layer not in the policy")?;
         let backend = self.helper_backend.clone().ok_or("expert helper without a backend")?;

@@ -3573,7 +3573,6 @@ mod tests {
     fn expert_helper_parts_run_at_the_same_time() {
         let _one = crate::gpu_expert_cache::test_lock();
         std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
-        use crate::backend::Backend;
         let dir = scratch("moe-helper-concurrent");
         let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
@@ -3648,7 +3647,6 @@ mod tests {
     fn expert_helper_grouped_batch_uploads_once_per_layer() {
         let _one = crate::gpu_expert_cache::test_lock();
         std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
-        use crate::backend::Backend;
         let dir = scratch("moe-helper-grouped");
         let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
@@ -3777,7 +3775,6 @@ mod tests {
         let _one = crate::gpu_expert_cache::test_lock();
         std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
         use crate::backend::cpu::CpuBackend;
-        use crate::backend::Backend;
         let dir = scratch("moe-helper-gateoff");
         let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
