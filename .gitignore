@@ -20,6 +20,8 @@ target/
 !rust/engine/tests/fixtures/asr-parity/*.bin
 # tiny llama.cpp-converted fixtures of the GGUF parity test (llama_cpp_fixtures.rs)
 !rust/engine/tests/fixtures/llama-cpp/*.gguf
+# tiny direct-load fixtures of the seven mixture/hybrid families (hybrid_tests.rs)
+!rust/engine/testdata/hybrid7/*/model.safetensors
 *.bin
 !rust/engine/tests/fixtures/asr-parity/*.bin
 *.pt
