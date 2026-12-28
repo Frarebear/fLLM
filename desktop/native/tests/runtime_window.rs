@@ -92,6 +92,8 @@ fn answer(turbo: bool, enabled: bool) -> Status {
 /// The three cards with the lines of that answer, and the boxes with the numbers in it.
 #[test]
 fn the_three_cards_say_what_the_server_said() {
+    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fllm_app::i18n::set_language("en");
     let (mut app, _dir) = app("dark");
     let _ = app.update(Message::Go(View::Settings));
     let _ = app.update(Message::RuntimeLoaded(Ok(answer(false, false))));

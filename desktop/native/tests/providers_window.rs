@@ -124,6 +124,8 @@ fn the_two_cards_say_what_the_server_said() {
 /// A provider in the list with its line and its actions, and the question before it is removed.
 #[test]
 fn a_provider_row_says_what_it_is_and_asks_before_it_is_removed() {
+    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fllm_app::i18n::set_language("en");
     let (mut app, _dir) = app("light");
     let _ = app.update(Message::Go(View::Settings));
     let _ = app.update(Message::ProvLoaded(Ok(list(true))));

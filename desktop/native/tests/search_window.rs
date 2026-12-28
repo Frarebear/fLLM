@@ -57,6 +57,8 @@ fn the_pane_starts_the_way_the_page_builds_it() {
 /// The list follows its answer, Add takes what the checks allow, and Remove takes one out.
 #[test]
 fn the_list_follows_its_answer_and_the_buttons_work_on_it() {
+    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fllm_app::i18n::set_language("en");
     let (mut app, _dir) = app("light");
     let _ = app.update(Message::Go(View::Settings));
 
