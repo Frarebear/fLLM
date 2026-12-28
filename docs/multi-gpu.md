@@ -196,7 +196,12 @@ buffer from the wire. Every other model sends no extra message — the hand-off 
 
 A failed step on any rank aborts the group: the leader's step fails with a comm error (it never hangs waiting for a rank that
 looped on), the requests in flight fail with that error, `/health` and `/ready` turn red at once and the process ends, so a
-supervisor restarts it. Before this, a recurrent model on two stages with suffix speculation hung forever (LFM2-350M measured:
+supervisor restarts it. Between steps there is no deadline at all: a worker waits for its next step or state operation however
+long that takes (idle server, paused stream, unload), ended only by the stop message at shutdown, an abort, or a disconnect.
+The receive deadline (`FLLM_COMM_TIMEOUT_SECS`, 600 s by default) applies inside a step, where a message is owed at once.
+Socket connections carry TCP keepalive (30 s idle, three probes) so a peer machine that dies without closing is noticed and
+ends the wait instead of hanging it forever; measured with a 5 s deadline and 9 s idle, the fixed server answers normally
+afterwards and still ends at once on SIGTERM, while the build before answered HTTP 500 with `/health` still "ok". Before this, a recurrent model on two stages with suffix speculation hung forever (LFM2-350M measured:
 no answer, SIGTERM did not end the server) and the server could answer "ok" with a dead group.
 
 What the clients see after such a failure (measured with a hook that fails one worker step on a running two-stage server):
