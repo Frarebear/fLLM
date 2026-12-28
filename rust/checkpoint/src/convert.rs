@@ -4860,7 +4860,7 @@ mod bitnet_weight_quant_tests {
 
     fn read_f32(t: &Tensor) -> Vec<f32> {
         let data = t.payload.as_slice();
-        data.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+        data.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
     }
 
     #[test]
