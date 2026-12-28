@@ -17,7 +17,7 @@ fllm-rs devices --split M.gguf --device cuda:0,vulkan:1,cpu    # dry run: which 
 | --- | --- | --- | --- |
 | **Layer split** (pipeline stages), `--device a,b,c` | any mix of CUDA, HIP, Vulkan, Metal, wgpu, SYCL and the CPU; every device once | each stage holds a contiguous range of layers and the KV cache of exactly those layers; the residual stream goes down to host memory at the end of a stage and up to the next device (no peer path needed); one decode step flows through the stages | **runs on real hardware** (below); equal to the single-device result on CPU stages (tests) |
 | **Tensor parallelism**, `--tensor-parallel N` (or `auto`) | N devices of the **same backend** per group | every layer is cut into N shards; the row-parallel projections give partial sums that are added with the group's all-reduce: for CUDA and HIP a device-pointer collective on the compute stream (NCCL / RCCL, or the one-shot kernel with `FLLM_CUSTOM_ALLREDUCE=1`), else host memory; the output head is cut by vocabulary rows. `auto` asks the planner (`parallel/cluster_plan.rs`) when the model and identical GPUs are known | **runs on real hardware** with two Vulkan devices (host all-reduce). On CUDA: NCCL 2.30.7 ran with **one** rank; a real model through the device path ran once with two ranks sharing one RTX 2000 Ada (`FLLM_ALLOW_SHARED_DEVICE=1`) and then deadlocked in repeated runs of that arrangement (see [datacenter-gap.md](datacenter-gap.md)); NCCL / peer-to-peer between several cards and RCCL **never run** |
-| **Expert helper**, `--moe-expert-helper` | any two devices (mixed backends allowed) | the primary device keeps attention, router, norms, KV cache and the hottest experts; a second, disjoint expert cache on the helper computes its experts at the same time as the processor computes the rest; rows go over, reduced partial sums come back, added in the fixed order primary, helper, processor | built and tested on CPU stand-ins (below, for checks only and very slow - about 10 s per token on a real model); **not yet measured on real hardware** - `auto` stays off until a card run shows a gain |
+| **Expert helper**, `--moe-expert-helper` | any two devices (mixed backends allowed) | the primary device keeps attention, router, norms, KV cache and the hottest experts; a second, disjoint expert cache on the helper computes its experts at the same time as the processor computes the rest; rows go over, reduced partial sums come back, added in the fixed order primary, helper, processor | measured on one card with two pools (below); two real cards are not measured yet - `auto` stays off until that run shows a gain |
 | **Expert parallelism**, `--expert-parallel` with tensor parallelism | N same-backend devices | experts are distributed over the group (or every expert is cut), routing is replicated on every rank, the partial results are added with the all-reduce; the all-to-all dispatch runs its experts through the host path | the device path of the experts is **unverified** (the CPU backend that stands in for a device in the tests has no expert kernels); only the host-computed experts are proven |
 
 ## A second card as expert helper (`--moe-expert-helper`)
@@ -78,12 +78,18 @@ at load (logged once) and runs primary-plus-processor. After every promotion the
 bytes in a slot are its own device's conversion of the file weights; copies are
 compared by content, never by assuming one layout fits the other.
 
-**The measured gate.** While the helper runs, the engine compares the measured
-helper time of a batch with what the same experts would cost on the processor
-(the policy's host-miss price). If the smoothed ratio crosses 1 - the helper
-stops paying - the policy switches it off by itself, one log line says so, and
-the experts continue on the processor. Nothing about the answers changes: the
-fixed-order sum is the same with the helper on, off, or gated off.
+**The measured gate.** While the helper runs, the engine asks the step
+question - is a step faster with the helper than without? For every layer it
+times both finish clocks (the helper thread and the processor part, from the
+same layer start) and prices the helper's rows at what the processor part of
+this run really took for its own rows. What counts is the excess: the part of
+the helper batch that ends after the processor part, which is exactly the
+time it adds to the step. The first batches are discarded as warm-up; if the
+smoothed excess ratio crosses the safety factor, the policy switches the
+helper off by itself, one log line says so (with the ratio, both times, the
+batch count and the rows), and the experts continue on the processor. Nothing
+about the answers changes: the fixed-order sum is the same with the helper
+on, off, or gated off.
 `FLLM_MOE_EXPERT_HELPER_GATE=off` disables the switch-off (batches are still
 measured and counted; the dead-helper switch-off after consecutive failures
 stays active) - for measurements that must run the helper to the end.
@@ -115,6 +121,31 @@ start failing mid-run leaves the logits exact and counts fallbacks, with no
 leaked slots). What only two real cards can show - the rows transfer over the
 bus, the helper's own kernel speed, and whether the gate keeps it on - is the
 card plan in `docs/helper-card-plan.md`.
+
+**Measured on a card (one card, two pools).** Tesla T4, OLMoE-1B-7B Q4_K_M,
+build of 2026-12-28, 128 generated tokens per prompt, the median of five
+alternating rounds; a quarter of the 1024 routed experts on the primary pool
+and a quarter in the helper pool, both on the same card (`cuda:0` +
+`cuda:0:256`), the rest on the processor. The helper arm's text is identical
+to keeping every expert on the card for all three prompts (one token against
+the processor arm is a near tie, -1.0826 against -1.1101 nats, and the
+all-on-card arm agrees with the helper).
+
+| prompt | helper (gate off) | primary quarter alone | gated (first gate) | everything on the card |
+|---|---|---|---|---|
+| code | 43.9 | 42.3 | 29.7 | 197.6 |
+| prose | 36.1 | 23.4 | 23.2 | 211.0 |
+| german | 62.9 | 35.9 | 45.2 | 292.6 |
+
+(tokens/s, median.)
+
+Plainly: this is one card with two pools. It shows the CUDA path is right
+and that the helper beats the processor there (1.04x to 1.75x over the primary
+quarter alone). Two real cards with their own PCIe links are still not
+measured. And everything on one card is 4 to 6 times faster than the helper
+split, so the helper is only for models that do not fit. The gated column is
+the first gate's wrong verdict (it priced the processor by a byte model and
+charged the whole helper duration); the step gate above replaced it.
 
 What the layers get is decided by the memory planner (`backend/memory.rs::plan_pipeline`, `parallel/split.rs`): the weights are shared out
 in proportion to each device's **speed** (reported or measured memory bandwidth, else a rough figure for the class of device: 300 GB/s for a
