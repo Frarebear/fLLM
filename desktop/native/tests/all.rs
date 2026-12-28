@@ -1,7 +1,7 @@
 //! All window and logic tests of the app in one program. Every file in `tests/` used to be a program of its own, and each of them linked the
 //! whole app: that was most of the time of the CI job. A new test file gets a `mod` line here (the test below fails when it is missing).
 //!
-//! Three files stay programs of their own (`[[test]]` in Cargo.toml): they set `FLLM_EXPORT_DIR`, which belongs to the whole process.
+//! Three files stay programs of their own (`[[test]]` in Cargo.toml): they set `FLLM_EXPORT_DIR`, which belongs to the whole process. The stand-in engine (`fake_engine`, a `[[bin]]`) is a program of its own the same way: the window tests copy it into the variant folders.
 
 #[path = "i18n.rs"]
 mod i18n;
