@@ -576,16 +576,22 @@ impl RustDecoder {
                 crate::parallel::helper::note_batch(0, rows_total as u64, 0, 0, bytes, bytes_in, bytes_out, helper_s, cpu_price);
                 // The measured gate (the policy switches the helper off itself
                 // when it stops paying; the log line is printed once here).
+                // The guard is dropped before the release: releasing refreshes
+                // layer views from the policy and would re-lock it.
                 if let Some(shared) = self.gpu_experts() {
-                    let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
-                    policy.note_helper_success();
-                    let switched = policy.note_helper_batch(helper_s, cpu_price);
+                    let switched = {
+                        let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
+                        policy.note_helper_success();
+                        let switched = policy.note_helper_batch(helper_s, cpu_price);
+                        if !switched && helper_s > 0.0 && bytes > 0 {
+                            policy.note_helper_prices(0.0, helper_s / (rows_total.max(1) as f64 * bytes as f64));
+                        }
+                        switched
+                    };
                     if switched {
                         crate::parallel::helper::note_switched_off("expert helper slower than the processor on measured batches");
                         eprintln!("[fllm-rs] expert helper switched off: measured helper batches are slower than computing the same experts on the processor (its experts are missing again and run on the processor beside the primary cache)");
                         self.release_helper_pool();
-                    } else if helper_s > 0.0 && bytes > 0 {
-                        policy.note_helper_prices(0.0, helper_s / (rows_total.max(1) as f64 * bytes as f64));
                     }
                 }
                 Ok(host_out)

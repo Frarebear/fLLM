@@ -3756,4 +3756,61 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+
+    /// The measured gate switching the helper off mid-decode must complete:
+    /// releasing the pool refreshes layer views from the policy, so the
+    /// release must not run under the policy guard (it deadlocked the serve
+    /// start on the first gate-off). A sleeping helper (50 ms per batch)
+    /// loses every judged batch against the processor price; after the gate
+    /// switches it off the answers stay exact and the helper stays off.
+    #[test]
+    fn expert_helper_gate_switch_off_releases_without_deadlock() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        use crate::backend::cpu::CpuBackend;
+        use crate::backend::Backend;
+        let dir = scratch("moe-helper-gateoff");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &PROMPT, STEPS, None).unwrap();
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _batches, _fail, _uploads, _fu, sleep_ms, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        let offs_before = crate::parallel::helper::snapshot().switch_offs;
+        sleep_ms.store(60, std::sync::atomic::Ordering::Relaxed);
+        // 16 steps x 2 layers of judged slow batches: the gate must fire and
+        // the decode must finish (the regression hung here).
+        let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
+        sleep_ms.store(0, std::sync::atomic::Ordering::Relaxed);
+        let offs_after = crate::parallel::helper::snapshot().switch_offs;
+        eprintln!("expert-helper gate-off: switch-offs {offs_before} -> {offs_after}");
+        assert!(offs_after > offs_before, "the gate never switched the slow helper off");
+        let mut worst = 0f32;
+        for (g, w) in got.logits.iter().zip(&reference.logits) {
+            worst = worst.max(relative_difference(g, w).0);
+        }
+        assert!(worst < 1e-4, "logits after the gate-off differ by {worst:.3e}");
+        assert_eq!(got.tokens, reference.tokens);
+        // And it stays off: a second decode runs no helper batches.
+        let batches_before = crate::parallel::helper::snapshot().batches;
+        let got2 = decode(&dec, &model, &PROMPT, 4, Some(&reference.tokens[..4.min(reference.tokens.len())])).unwrap();
+        let batches_after = crate::parallel::helper::snapshot().batches;
+        eprintln!("expert-helper gate-off: second decode helper batches {} -> {}", batches_before, batches_after);
+        assert_eq!(batches_after, batches_before, "the helper ran again after the gate switched it off");
+        let _ = got2;
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }

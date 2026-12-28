@@ -497,6 +497,94 @@ fn wait_for_replaced_pid() {
 
 /// The Studio must stay usable when its model cannot be loaded (unsupported architecture, broken file, not enough memory): it then
 /// serves the model page with the reason instead of ending, so the app never sits in front of a window that stays empty.
+
+/// Wire the expert slot plan (and the expert-helper split) into the decoder's
+/// slot globals. Shared by the device branch and the CPU stand-in branch
+/// (`--device cpu` with an explicit helper or slot cache), so both starts run
+/// the same wiring. `plan` is the finished primary plan.
+fn wire_expert_slots(
+    plan: &fllm_engine::backend::memory::MemoryPlan,
+    selected_backend: &str,
+    selected_index: usize,
+    gpu_memory_utilization: f64,
+) -> Result<(), String> {
+    // The slot pool replaces the whole-layer cut: attention, norms, routers,
+    // shared experts, the head and the KV of every layer are on the device, and
+    // the experts that have no slot run on the processor beside the device work.
+    tracing::info!(
+        "GPU expert cache: {} slots ({:.0} % of {} routed experts, {:.2} GiB) across {} layers; {:.2} GiB of experts stay in host memory (the processor computes the ones without a slot beside the device); adaptation {}; CUDA graphs off while a slot pool exists",
+        plan.expert_slots,
+        plan.expert_share * 100.0,
+        plan.expert_total,
+        plan.expert_slot_bytes as f64 / (1u64 << 30) as f64,
+        plan.total_layers,
+        plan.host_expert_bytes as f64 / (1u64 << 30) as f64,
+        if fllm_engine::gpu_expert_cache::adapt_enabled() { "on" } else { "off (fixed set)" }
+    );
+    if plan.offload_layers >= plan.total_layers {
+        tracing::info!(
+            "GPU expert cache: the model fits on the device completely, but the explicit --gpu-expert-cache size was taken: only {} of {} experts have a slot and the rest run on the processor beside the device (use --gpu-expert-cache auto or off to keep every expert on the card)",
+            plan.expert_slots,
+            plan.expert_total
+        );
+    }
+    {
+        // The expert helper (docs/multi-gpu.md): the primary keeps
+        // the plan's slot count (primary-first); the helper takes
+        // the remainder up to its budget. An explicit helper that
+        // cannot be planned is an error (never a silent fall-back);
+        // a helper with zero slots is not created, and the log
+        // says so.
+        let helper_switch = fllm_engine::parallel::helper::switch();
+        let mut helper_slots = 0usize;
+        let mut helper_device = String::new();
+        if helper_switch.is_on() {
+            let primary_spec = format!("{selected_backend}:{selected_index}");
+            match fllm_engine::backend::memory::helper_split(&plan, &primary_spec, &helper_switch, gpu_memory_utilization) {
+                Ok(Some((hp, prim, help))) => {
+                    if let Some(refusal) = fllm_engine::backend::memory::helper_combined_refusal(&plan, &hp, prim, help) {
+                        return Err(refusal);
+                    }
+                    helper_slots = help;
+                    helper_device = hp.device.clone();
+                    if help == 0 {
+                        tracing::info!(
+                            "expert helper not created: the primary cache already holds {} of {} experts (or the helper does not pay at its measured speed); the primary runs alone",
+                            prim, plan.expert_total
+                        );
+                    } else {
+                        tracing::info!(
+                            "expert helper: {} slots on {primary_spec}, {} slots ({:.2} GiB) on {} (the primary is filled first; the helper takes the remainder; one expert lives on one device)",
+                            prim,
+                            help,
+                            hp.bytes as f64 / (1u64 << 30) as f64,
+                            hp.device
+                        );
+                        fllm_engine::rust_decoder::set_gpu_expert_slots(plan.total_layers, prim);
+                        fllm_engine::rust_decoder::set_gpu_expert_helper(plan.total_layers, helper_slots, &helper_device);
+                    }
+                }
+                Ok(None) => {
+                    tracing::info!(
+                        "expert helper not created: the helper device does not pay at its measured speed ({} GB/s known or below the processor read rate); the primary cache runs alone",
+                        fllm_engine::parallel::helper::CPU_EXPERT_READ_GBS
+                    );
+                    fllm_engine::rust_decoder::set_gpu_expert_slots(plan.total_layers, plan.expert_slots);
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            if matches!(helper_switch, fllm_engine::parallel::helper::HelperSwitch::Auto) {
+                tracing::info!("expert helper: {}", fllm_engine::parallel::helper::HelperSwitch::auto_note());
+            }
+            fllm_engine::rust_decoder::set_gpu_expert_slots(plan.total_layers, plan.expert_slots);
+        }
+        let _ = (helper_slots, helper_device);
+    }
+    Ok(())
+}
+
+
 fn main() {
     let result = run();
     if let Err(error) = &result {
@@ -2331,79 +2419,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             );
                         }
                         if plan.uses_slots {
-                            // The slot pool replaces the whole-layer cut: attention, norms, routers,
-                            // shared experts, the head and the KV of every layer are on the device, and
-                            // the experts that have no slot run on the processor beside the device work.
-                            tracing::info!(
-                                "GPU expert cache: {} slots ({:.0} % of {} routed experts, {:.2} GiB) across {} layers; {:.2} GiB of experts stay in host memory (the processor computes the ones without a slot beside the device); adaptation {}; CUDA graphs off while a slot pool exists",
-                                plan.expert_slots,
-                                plan.expert_share * 100.0,
-                                plan.expert_total,
-                                plan.expert_slot_bytes as f64 / (1u64 << 30) as f64,
-                                plan.total_layers,
-                                plan.host_expert_bytes as f64 / (1u64 << 30) as f64,
-                                if fllm_engine::gpu_expert_cache::adapt_enabled() { "on" } else { "off (fixed set)" }
-                            );
-                            if plan.offload_layers >= plan.total_layers {
-                                tracing::info!(
-                                    "GPU expert cache: the model fits on the device completely, but the explicit --gpu-expert-cache size was taken: only {} of {} experts have a slot and the rest run on the processor beside the device (use --gpu-expert-cache auto or off to keep every expert on the card)",
-                                    plan.expert_slots,
-                                    plan.expert_total
-                                );
-                            }
-                            {
-                                // The expert helper (docs/multi-gpu.md): the primary keeps
-                                // the plan's slot count (primary-first); the helper takes
-                                // the remainder up to its budget. An explicit helper that
-                                // cannot be planned is an error (never a silent fall-back);
-                                // a helper with zero slots is not created, and the log
-                                // says so.
-                                let helper_switch = fllm_engine::parallel::helper::switch();
-                                let mut helper_slots = 0usize;
-                                let mut helper_device = String::new();
-                                if helper_switch.is_on() {
-                                    let primary_spec = format!("{selected_backend}:{selected_index}");
-                                    match fllm_engine::backend::memory::helper_split(&plan, &primary_spec, &helper_switch, gpu_memory_utilization) {
-                                        Ok(Some((hp, prim, help))) => {
-                                            if let Some(refusal) = fllm_engine::backend::memory::helper_combined_refusal(&plan, &hp, prim, help) {
-                                                return Err(refusal.into());
-                                            }
-                                            helper_slots = help;
-                                            helper_device = hp.device.clone();
-                                            if help == 0 {
-                                                tracing::info!(
-                                                    "expert helper not created: the primary cache already holds {} of {} experts (or the helper does not pay at its measured speed); the primary runs alone",
-                                                    prim, plan.expert_total
-                                                );
-                                            } else {
-                                                tracing::info!(
-                                                    "expert helper: {} slots on {primary_spec}, {} slots ({:.2} GiB) on {} (the primary is filled first; the helper takes the remainder; one expert lives on one device)",
-                                                    prim,
-                                                    help,
-                                                    hp.bytes as f64 / (1u64 << 30) as f64,
-                                                    hp.device
-                                                );
-                                                fllm_engine::rust_decoder::set_gpu_expert_slots(plan.total_layers, prim);
-                                                fllm_engine::rust_decoder::set_gpu_expert_helper(plan.total_layers, helper_slots, &helper_device);
-                                            }
-                                        }
-                                        Ok(None) => {
-                                            tracing::info!(
-                                                "expert helper not created: the helper device does not pay at its measured speed ({} GB/s known or below the processor read rate); the primary cache runs alone",
-                                                fllm_engine::parallel::helper::CPU_EXPERT_READ_GBS
-                                            );
-                                            fllm_engine::rust_decoder::set_gpu_expert_slots(plan.total_layers, plan.expert_slots);
-                                        }
-                                        Err(e) => return Err(e.into()),
-                                    }
-                                } else {
-                                    if matches!(helper_switch, fllm_engine::parallel::helper::HelperSwitch::Auto) {
-                                        tracing::info!("expert helper: {}", fllm_engine::parallel::helper::HelperSwitch::auto_note());
-                                    }
-                                    fllm_engine::rust_decoder::set_gpu_expert_slots(plan.total_layers, plan.expert_slots);
-                                }
-                                let _ = (helper_slots, helper_device);
-                            }
+                            wire_expert_slots(&plan, &selected_backend, selected_index, gpu_memory_utilization)?;
                             #[cfg(feature = "cuda")]
                             fllm_engine::backend::cuda::set_pin_model_bytes(plan.estimated_model_bytes);
                         } else {
@@ -2440,6 +2456,49 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     single_device_plan = Some(plan);
                 }
+            }
+        }
+    }
+    // The CPU stand-in (`slot_plan_supported_for` lists "cpu"): `--device cpu`
+    // with an explicit expert-cache size or expert helper runs the same slot
+    // planning and wiring as a card, against host memory, so the serve wiring
+    // is exercised end to end without a GPU. A plain `--device cpu` start
+    // stays backend-less host compute.
+    if device == "cpu" {
+        let helper_on = fllm_engine::parallel::helper::switch().is_on();
+        let explicit_cache = matches!(
+            fllm_engine::gpu_expert_cache::switch(),
+            fllm_engine::gpu_expert_cache::Switch::Bytes(_) | fllm_engine::gpu_expert_cache::Switch::Percent(_)
+        );
+        if helper_on || explicit_cache {
+            let host_free = fllm_engine::devices::host_free_memory_bytes();
+            let host_total = fllm_engine::devices::host_total_memory_bytes();
+            let plan = fllm_engine::backend::memory::MemoryPlan::plan_for_device(
+                &model,
+                host_free,
+                host_total,
+                gpu_memory_utilization,
+                Some("auto"),
+                max_batched_tokens,
+                "cpu",
+            )?;
+            if plan.uses_slots {
+                tracing::info!(
+                    "CPU stand-in slot plan: {} primary slots on cpu (host memory), expert helper {}",
+                    plan.expert_slots,
+                    if helper_on { "as requested" } else { "off" }
+                );
+                wire_expert_slots(&plan, "cpu", 0, gpu_memory_utilization)?;
+                single_device_plan = Some(plan);
+            } else if helper_on {
+                return Err(format!(
+                    "the expert helper was requested on --device cpu but the plan took no expert slots ({} of {} experts would run beside the pools); give an explicit --gpu-expert-cache size so the stand-in pools exist",
+                    plan.expert_total.saturating_sub(plan.expert_slots),
+                    plan.expert_total
+                )
+                .into());
+            } else {
+                tracing::info!("GPU expert cache off on the CPU stand-in: the plan took no slots ({} routed experts); the host computes them", plan.expert_total);
             }
         }
     }

@@ -544,6 +544,12 @@ pub fn assess(
             total_layers = p.total_layers;
             kv_blocks = p.kv_block_count;
             kv_bytes = p.kv_cache_bytes;
+            // The same expert figures as the device branch, so `plan` with a
+            // CPU helper prints the real split (the stand-in pools are sized
+            // from the host-memory plan exactly like a card's).
+            primary_slots = p.expert_slots;
+            expert_total = p.expert_total;
+            expert_avg_bytes = if p.expert_slots > 0 { p.expert_slot_bytes / p.expert_slots as u64 } else if p.expert_total > 0 { p.expert_bytes_total / p.expert_total as u64 } else { 0 };
         }
         host_needed = Some(facts.size_bytes);
         if facts.size_bytes <= budget {

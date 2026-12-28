@@ -5991,6 +5991,31 @@ impl RustDecoder {
                     }
                     crate::placement::note_whole_model_on_cpu(name, kind, why);
                 }
+                // A planned expert helper on the CPU stand-in (`--device cpu
+                // --moe-expert-helper cpu:...`): attach a CPU backend as the
+                // primary stand-in and the helper backend by spec, exactly as
+                // `attach_accelerator` does for a card, so the slot wiring runs
+                // end to end through serve. Without a helper plan the CPU path
+                // stays backend-less host compute, as before.
+                if let Some((helper_slots, helper_spec)) = gpu_expert_helper(self.layers.len()) {
+                    if helper_slots > 0 && !helper_spec.is_empty() {
+                        let helper_backend = crate::devices::create_backend(&helper_spec)
+                            .map_err(|e| format!("the expert helper device {helper_spec} cannot be created ({e}); the start stops here"))?;
+                        self.attach_helper_backend(helper_backend, &helper_spec)?;
+                        self.note_helper_staging_backend();
+                        let backend = crate::devices::create_backend("cpu")
+                            .map_err(|e| format!("the CPU stand-in backend cannot be created ({e})"))?;
+                        self.init_backend(backend)?;
+                        self.note_helper_staging_backend();
+                        if let Some(shared) = self.gpu_experts() {
+                            let (prim, help) = {
+                                let policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
+                                (policy.slot_count(), policy.helper_slot_count())
+                            };
+                            crate::parallel::helper::note_loaded(&shared.helper_device.clone(), prim, help);
+                        }
+                    }
+                }
                 return Ok(());
             }
             match self.attach_accelerator(&backend, index) {
