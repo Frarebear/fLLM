@@ -119,3 +119,8 @@ fn nanochat_tiny_matches_recorded_logits() {
 fn vaultgemma_tiny_matches_recorded_logits() {
     check_arch("vaultgemma");
 }
+
+#[test]
+fn baichuan_m1_tiny_matches_recorded_logits() {
+    check_arch("baichuan_m1");
+}
