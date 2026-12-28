@@ -82,6 +82,24 @@ pub fn check_model(mapping: &MappedGguf, cfg: &ModelConfig, par: &ParallelConfig
     let mut problems: Vec<String> = Vec::new();
     let mut check = ModelCheck::default();
     let tp = par.tp;
+    // the nanochat variant's smear/backout path runs every layer in one host pass over
+    // the whole-model stream, and Baichuan-M1's K/V convolution history is per-sequence
+    // host state: neither survives a split or a stage boundary, so refuse by name
+    // before any weight is read instead of answering wrongly
+    if par.tp > 1 || par.pp > 1 {
+        if cfg.nanochat.is_some() {
+            problems.push(format!(
+                "{} uses the nanochat smear/value-residual/backout path, which runs all layers in one host pass and cannot be split or staged; use one rank",
+                cfg.arch
+            ));
+        }
+        if cfg.kv_conv_window > 0 {
+            problems.push(format!(
+                "{} uses the Baichuan-M1 K/V convolution, whose history is per-sequence host state and cannot be split across ranks or stages; use one rank",
+                cfg.arch
+            ));
+        }
+    }
     if par.pp > cfg.layers {
         problems.push(format!("--pipeline-parallel-size {} is larger than the {} layers of the model", par.pp, cfg.layers));
     }
@@ -287,5 +305,31 @@ mod tests {
         assert_eq!(vocab_range(10, 4, 1, 0), 0..3);
         assert_eq!(vocab_range(10, 4, 1, 3), 9..10);
         assert_eq!(vocab_range(9, 4, 1, 3), 9..9);
+    }
+
+    /// The nanochat variant runs all its layers in one host pass (the smear needs the
+    /// whole-model stream) and Baichuan-M1's K/V convolution history is per-sequence
+    /// host state: neither may be split or staged silently. `check_model` refuses both
+    /// by name for tensor and pipeline parallelism, before any weight is read.
+    #[test]
+    fn whole_model_state_families_are_refused_for_parallelism_by_name() {
+        use crate::hybrid_tests::{baichuan_m1_specs, nanochat_variant_specs, scratch, write_checkpoint};
+        use crate::GgufModel;
+        for (kind, cfg_json, specs) in [
+            ("nanochat", nanochat_variant_specs().0, nanochat_variant_specs().1),
+            ("baichuan_m1", baichuan_m1_specs().0, baichuan_m1_specs().1),
+        ] {
+            let dir = scratch(&format!("par-refuse-{kind}"));
+            write_checkpoint(&dir, cfg_json, &specs, 0x5eed_0009);
+            let gguf = dir.join("model.gguf");
+            fllm_checkpoint::convert_checkpoint(&dir, &gguf, fllm_checkpoint::ConvertOptions { output_dtype: fllm_checkpoint::OutputDType::F32, overwrite: true, spec_head: None }).unwrap();
+            let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+            for (tp, pp) in [(2, 1), (1, 2)] {
+                let par = ParallelConfig { tp, pp, ..ParallelConfig::default() };
+                let err = check_model(model.mapping(), model.config(), &par, false).unwrap_err();
+                assert!(err.contains("cannot run with"), "{kind} tp={tp} pp={pp}: {err}");
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
