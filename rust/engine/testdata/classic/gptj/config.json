@@ -1,0 +1,26 @@
+{
+  "activation_function": "gelu_new",
+  "architectures": [
+    "GPTJForCausalLM"
+  ],
+  "attn_pdrop": 0.0,
+  "bos_token_id": 50256,
+  "dtype": "float32",
+  "embd_pdrop": 0.0,
+  "eos_token_id": 50256,
+  "initializer_range": 0.02,
+  "layer_norm_epsilon": 1e-05,
+  "model_type": "gptj",
+  "n_embd": 48,
+  "n_head": 6,
+  "n_inner": 96,
+  "n_layer": 2,
+  "n_positions": 256,
+  "pad_token_id": null,
+  "resid_pdrop": 0.0,
+  "rotary_dim": 8,
+  "tie_word_embeddings": false,
+  "transformers_version": "5.27.1",
+  "use_cache": true,
+  "vocab_size": 320
+}

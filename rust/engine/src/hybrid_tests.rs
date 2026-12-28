@@ -115,7 +115,17 @@ pub(crate) struct Runner {
 
 impl Runner {
     pub(crate) fn open(gguf: &Path) -> Self {
-        let mut model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        Self::open_ctx(gguf, 64)
+    }
+
+    /// Like `open` with a wide block table, for tests that run two sequences through
+    /// one decoder in disjoint block ranges.
+    pub(crate) fn open_wide(gguf: &Path) -> Self {
+        Self::open_ctx(gguf, 4096)
+    }
+
+    fn open_ctx(gguf: &Path, max_context: usize) -> Self {
+        let mut model = GgufModel::load(gguf.to_str().unwrap(), max_context, 1, 2).unwrap();
         model.set_kv_kind(1);
         let decoder = RustDecoder::load(&model, "cpu").unwrap();
         let table = (0..model.table_stride()).map(|n| n as i64).collect();
@@ -139,6 +149,18 @@ impl Runner {
     /// The same tokens one forward pass each.
     pub(crate) fn one_by_one(&mut self, tokens: &[i64], start: usize) -> Vec<f32> {
         tokens.iter().enumerate().flat_map(|(i, t)| self.forward(&[*t], start + i)).collect()
+    }
+
+    /// Like `forward`, but the sequence's KV blocks start at `block0` in its table (a
+    /// second sequence sharing this decoder's cache buffers).
+    pub(crate) fn forward_at(&mut self, tokens: &[i64], start: usize, block0: usize) -> Vec<f32> {
+        let stride = self.table.len();
+        let lengths: Vec<i64> = (0..tokens.len()).map(|i| (start + i + 1) as i64).collect();
+        let tables: Vec<i64> = (0..tokens.len())
+            .flat_map(|_| (block0..block0 + stride).map(|b| b as i64))
+            .collect();
+        let rows: Vec<usize> = (0..tokens.len()).collect();
+        self.decoder.forward(tokens, &lengths, &tables, &mut self.key, &mut self.value, &rows, false).unwrap()
     }
 
     pub(crate) fn first_block(&self) -> i64 {
@@ -485,4 +507,292 @@ pub(crate) fn zamba2_specs() -> (Value, Vec<Spec>) {
 fn zamba2_decodes_incrementally_and_rolls_back() {
     let (config, specs) = zamba2_specs();
     exercise_state(config, &specs, 0x5eed_0003);
+}
+
+/// nanochat of the authors' gpt.py family (GPT-2 tensor names): per-layer residual
+/// scalars, smear/backout scalars, value embedding on layer 1, window pattern.
+pub(crate) fn nanochat_variant_specs() -> (Value, Vec<Spec>) {
+    let (hidden, layers, heads, kv, head_dim, inter) = (32usize, 2usize, 2usize, 1usize, 16usize, 128usize);
+    let config = json!({
+        "model_type": "nanochat", "architectures": ["NanoChatForCausalLM"],
+        "hidden_size": hidden, "num_hidden_layers": layers, "num_attention_heads": heads,
+        "num_key_value_heads": kv, "head_dim": head_dim, "intermediate_size": inter,
+        "hidden_act": "relu2", "vocab_size": VOCAB, "max_position_embeddings": 256,
+        "rms_norm_eps": 1e-6, "rope_theta": 10000.0, "tie_word_embeddings": false,
+        "final_logit_softcapping": 15.0, "window_pattern": "SSSL", "ve_gate_channels": 12
+    });
+    let mut s = vec![
+        spec("transformer.wte.weight", &[VOCAB, hidden], Init::Small),
+        spec("lm_head.weight", &[VOCAB, hidden], Init::Small),
+        spec("resid_lambdas", &[layers], Init::Small),
+        spec("x0_lambdas", &[layers], Init::Small),
+        spec("smear_gate.weight", &[1, 24], Init::Small),
+        spec("smear_lambda", &[1], Init::Small),
+        spec("backout_lambda", &[1], Init::Small),
+    ];
+    for l in 0..layers {
+        let p = format!("transformer.h.{l}");
+        s.extend([
+            spec(&format!("{p}.attn.c_q.weight"), &[heads * head_dim, hidden], Init::Small),
+            spec(&format!("{p}.attn.c_k.weight"), &[kv * head_dim, hidden], Init::Small),
+            spec(&format!("{p}.attn.c_v.weight"), &[kv * head_dim, hidden], Init::Small),
+            spec(&format!("{p}.attn.c_proj.weight"), &[hidden, heads * head_dim], Init::Small),
+            spec(&format!("{p}.mlp.c_fc.weight"), &[inter, hidden], Init::Small),
+            spec(&format!("{p}.mlp.c_proj.weight"), &[hidden, inter], Init::Small),
+        ]);
+        if l == 1 {
+            s.push(spec(&format!("{p}.attn.ve_gate.weight"), &[kv, 12], Init::Small));
+            s.push(spec("value_embeds.1.weight", &[VOCAB, kv * head_dim], Init::Small));
+        }
+    }
+    (config, s)
+}
+
+/// Baichuan-M1: layer 0 global (4 heads / 1 kv, head_dim 16), layer 1 sliding
+/// (8 heads / 2 kv, head_dim 8), window-2 K/V convolution on both layers.
+pub(crate) fn baichuan_m1_specs() -> (Value, Vec<Spec>) {
+    let (hidden, layers, inter) = (64usize, 2usize, 128usize);
+    let config = json!({
+        "model_type": "baichuan_m1", "architectures": ["BaichuanM1ForCausalLM"],
+        "hidden_size": hidden, "num_hidden_layers": layers,
+        "num_attention_heads": 4, "num_key_value_heads": 1,
+        "num_swa_attention_heads": 8, "num_swa_key_value_heads": 2,
+        "intermediate_size": inter, "vocab_size": VOCAB, "max_position_embeddings": 256,
+        "rms_norm_eps": 1e-6, "rope_theta": 1000000.0, "sliding_window": 128,
+        "sliding_window_layers": [1], "conv_window": 2, "tie_word_embeddings": false,
+        "hidden_act": "silu"
+    });
+    let mut s = vec![
+        spec("model.embed_tokens.weight", &[VOCAB, hidden], Init::Small),
+        spec("lm_head.weight", &[VOCAB, hidden], Init::Small),
+        spec("model.norm.weight", &[hidden], Init::Norm),
+    ];
+    for l in 0..layers {
+        let (heads, kv, hd) = if l == 1 { (8usize, 2usize, 8usize) } else { (4usize, 1usize, 16usize) };
+        let p = format!("model.layers.{l}");
+        s.extend([
+            spec(&format!("{p}.input_layernorm.weight"), &[hidden], Init::Norm),
+            spec(&format!("{p}.post_attention_layernorm.weight"), &[hidden], Init::Norm),
+            spec(&format!("{p}.self_attn.W_pack.weight"), &[hidden + 2 * kv * hd, hidden], Init::Small),
+            spec(&format!("{p}.self_attn.o_proj.weight"), &[hidden, heads * hd], Init::Small),
+            spec(&format!("{p}.self_attn.conv_k"), &[1, 1, kv, 1, 2], Init::Small),
+            spec(&format!("{p}.self_attn.conv_v"), &[1, 1, kv, 1, 2], Init::Small),
+            spec(&format!("{p}.mlp.gate_proj.weight"), &[inter, hidden], Init::Small),
+            spec(&format!("{p}.mlp.up_proj.weight"), &[inter, hidden], Init::Small),
+            spec(&format!("{p}.mlp.down_proj.weight"), &[hidden, inter], Init::Small),
+        ]);
+    }
+    (config, s)
+}
+
+/// Two sequences interleaved token by token through one decoder must give the same
+/// logits as each sequence run alone (the per-sequence state must not mix).
+fn exercise_two_sequences(config: Value, specs: &[Spec], seed: u64) {
+    let dir = scratch("two-seq");
+    write_checkpoint(&dir, config, specs, seed);
+    let gguf = dir.join("model.gguf");
+    convert_checkpoint(&dir, &gguf, ConvertOptions { output_dtype: OutputDType::F32, overwrite: false, spec_head: None })
+        .unwrap_or_else(|e| panic!("conversion failed: {e}"));
+    let tokens_a: Vec<i64> = vec![5, 9, 3, 17, 40, 8, 21, 2, 30, 12, 7, 19];
+    let tokens_b: Vec<i64> = vec![41, 4, 33, 26, 1, 44, 15, 38, 6, 22, 10, 29];
+
+    // alone, token by token
+    let mut solo_a = Runner::open(&gguf);
+    let alone_a = solo_a.one_by_one(&tokens_a, 0);
+    let mut solo_b = Runner::open(&gguf);
+    let alone_b = solo_b.one_by_one(&tokens_b, 0);
+
+    // interleaved through one decoder, in separate KV block ranges
+    let mut run = Runner::open_wide(&gguf);
+    let stride = run.table.len();
+    assert!(stride >= 32, "test needs two block ranges");
+    let mut mixed_a = Vec::new();
+    let mut mixed_b = Vec::new();
+    for i in 0..tokens_a.len() {
+        mixed_a.extend(run.forward_at(&tokens_a[i..i + 1], i, 0));
+        mixed_b.extend(run.forward_at(&tokens_b[i..i + 1], i, stride / 2));
+    }
+    close(&mixed_a, &alone_a, 1e-4, "sequence A interleaved vs alone");
+    close(&mixed_b, &alone_b, 1e-4, "sequence B interleaved vs alone");
+
+    // a prompt cut in two, with the other sequence's pass between the pieces
+    run.decoder.forget_state(0);
+    run.decoder.forget_state(stride as i64 / 2);
+    let mut cut_a = run.forward_at(&tokens_a[..5], 0, 0);
+    let _ = run.forward_at(&tokens_b[..7], 0, stride / 2);
+    cut_a.extend(run.forward_at(&tokens_a[5..], 5, 0));
+    close(&cut_a, &alone_a[..cut_a.len()], 1e-4, "sequence A cut around B vs token by token");
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Dense LFM2 with ShortConv: layer 0 a convolution block, layer 1 attention. The
+/// control for the per-sequence state work (ShortConv history is the same kind of state).
+pub(crate) fn lfm2_specs() -> (Value, Vec<Spec>) {
+    let (hidden, heads, kv, hd, inter) = (64usize, 4usize, 2usize, 16usize, 128usize);
+    let config = json!({
+        "model_type": "lfm2", "architectures": ["Lfm2ForCausalLM"],
+        "hidden_size": hidden, "num_hidden_layers": 2, "num_attention_heads": heads,
+        "num_key_value_heads": kv, "intermediate_size": inter, "vocab_size": VOCAB,
+        "max_position_embeddings": 256, "norm_eps": 1e-5, "tie_embedding": false,
+        "conv_L_cache": 4, "block_auto_adjust_ff_dim": false,
+        "layer_types": ["conv", "full_attention"]
+    });
+    let mut s = vec![
+        spec("model.embed_tokens.weight", &[VOCAB, hidden], Init::Small),
+        spec("lm_head.weight", &[VOCAB, hidden], Init::Small),
+        spec("model.norm.weight", &[hidden], Init::Norm),
+    ];
+    // layer 0: ShortConv block (in_proj -> depthwise conv -> out_proj) + gated FFN
+    s.extend([
+        spec("model.layers.0.operator_norm.weight", &[hidden], Init::Norm),
+        spec("model.layers.0.conv.in_proj.weight", &[3 * hidden, hidden], Init::Small),
+        spec("model.layers.0.conv.conv.weight", &[hidden, 4], Init::Small),
+        spec("model.layers.0.conv.out_proj.weight", &[hidden, hidden], Init::Small),
+        spec("model.layers.0.ffn_norm.weight", &[hidden], Init::Norm),
+        spec("model.layers.0.feed_forward.w1.weight", &[inter, hidden], Init::Small),
+        spec("model.layers.0.feed_forward.w2.weight", &[hidden, inter], Init::Small),
+        spec("model.layers.0.feed_forward.w3.weight", &[inter, hidden], Init::Small),
+    ]);
+    // layer 1: attention block + gated FFN
+    s.extend([
+        spec("model.layers.1.operator_norm.weight", &[hidden], Init::Norm),
+        spec("model.layers.1.self_attn.q_proj.weight", &[heads * hd, hidden], Init::Small),
+        spec("model.layers.1.self_attn.k_proj.weight", &[kv * hd, hidden], Init::Small),
+        spec("model.layers.1.self_attn.v_proj.weight", &[kv * hd, hidden], Init::Small),
+        spec("model.layers.1.self_attn.out_proj.weight", &[hidden, heads * hd], Init::Small),
+        spec("model.layers.1.self_attn.q_layernorm.weight", &[hd], Init::Norm),
+        spec("model.layers.1.self_attn.k_layernorm.weight", &[hd], Init::Norm),
+        spec("model.layers.1.ffn_norm.weight", &[hidden], Init::Norm),
+        spec("model.layers.1.feed_forward.w1.weight", &[inter, hidden], Init::Small),
+        spec("model.layers.1.feed_forward.w2.weight", &[hidden, inter], Init::Small),
+        spec("model.layers.1.feed_forward.w3.weight", &[inter, hidden], Init::Small),
+    ]);
+    (config, s)
+}
+
+#[test]
+fn nanochat_variant_decodes_incrementally_and_rolls_back() {
+    let (config, specs) = nanochat_variant_specs();
+    exercise_state(config.clone(), &specs, 0x5eed_0004);
+    exercise_two_sequences(config, &specs, 0x5eed_0004);
+}
+
+#[test]
+fn baichuan_m1_decodes_incrementally_and_rolls_back() {
+    let (config, specs) = baichuan_m1_specs();
+    exercise_state(config.clone(), &specs, 0x5eed_0005);
+    exercise_two_sequences(config, &specs, 0x5eed_0005);
+}
+
+/// Doge Q/K norms are both-or-none per model: the transformers class builds both in every
+/// layer, the released remote-code checkpoints carry neither. A file with only one of them
+/// (or in only some layers) must fail to load instead of answering wrongly.
+#[test]
+fn doge_qk_norms_are_both_or_none_per_model() {
+    let doge_specs = |norms: &[(bool, bool)]| -> (Value, Vec<Spec>) {
+        let mut specs = Vec::new();
+        let layer = |specs: &mut Vec<Spec>, i: usize, qn: bool, kn: bool| {
+            let p = format!("model.layers.{i}");
+            specs.push(spec(&format!("{p}.input_layernorm.weight"), &[32], Init::Norm));
+            specs.push(spec(&format!("{p}.input_residual"), &[32], Init::Small));
+            specs.push(spec(&format!("{p}.post_attention_layernorm.weight"), &[32], Init::Norm));
+            specs.push(spec(&format!("{p}.post_attention_residual"), &[32], Init::Small));
+            specs.push(spec(&format!("{p}.self_attn.q_proj.weight"), &[32, 32], Init::Small));
+            specs.push(spec(&format!("{p}.self_attn.k_proj.weight"), &[16, 32], Init::Small));
+            specs.push(spec(&format!("{p}.self_attn.v_proj.weight"), &[16, 32], Init::Small));
+            specs.push(spec(&format!("{p}.self_attn.o_proj.weight"), &[32, 32], Init::Small));
+            if qn {
+                specs.push(spec(&format!("{p}.self_attn.q_norm.weight"), &[8], Init::Norm));
+            }
+            if kn {
+                specs.push(spec(&format!("{p}.self_attn.k_norm.weight"), &[8], Init::Norm));
+            }
+            specs.push(spec(&format!("{p}.self_attn.A"), &[2], Init::Small));
+            specs.push(spec(&format!("{p}.self_attn.dt_proj.weight"), &[2, 16], Init::Small));
+            specs.push(spec(&format!("{p}.mlp.gate_proj.weight"), &[64, 32], Init::Small));
+            specs.push(spec(&format!("{p}.mlp.up_proj.weight"), &[64, 32], Init::Small));
+            specs.push(spec(&format!("{p}.mlp.down_proj.weight"), &[32, 64], Init::Small));
+        };
+        for (i, &(qn, kn)) in norms.iter().enumerate() {
+            layer(&mut specs, i, qn, kn);
+        }
+        specs.push(spec("model.embed_tokens.weight", &[VOCAB, 32], Init::Small));
+        specs.push(spec("model.norm.weight", &[32], Init::Norm));
+        specs.push(spec("lm_head.weight", &[VOCAB, 32], Init::Small));
+        let cfg = json!({
+            "model_type": "doge", "hidden_size": 32, "num_hidden_layers": norms.len(),
+            "num_attention_heads": 4, "num_key_value_heads": 2, "intermediate_size": 64,
+            "vocab_size": VOCAB, "rms_norm_eps": 1e-6, "keep_window_size": 8,
+            "rope_parameters": {"rope_theta": 10000.0, "rope_type": "default"},
+            "tie_word_embeddings": false, "attention_bias": false, "mlp_bias": false,
+        });
+        (cfg, specs)
+    };
+    let try_load = |label: &str, norms: &[(bool, bool)]| -> Result<(), String> {
+        let (cfg, specs) = doge_specs(norms);
+        let dir = scratch(label);
+        write_checkpoint(&dir, cfg, &specs, 0x5eed_0010);
+        let model = GgufModel::load(dir.to_str().unwrap(), 64, 1, 2)?;
+        RustDecoder::load(&model, "cpu").map(|_| ())
+    };
+    // both norms in every layer loads; neither anywhere (the released files) loads too
+    assert!(try_load("doge-qk-both", &[(true, true), (true, true)]).is_ok(), "both norms must load");
+    assert!(try_load("doge-qk-none", &[(false, false), (false, false)]).is_ok(), "no norms (released files) must load");
+    // one missing tensor refuses, in either layer position
+    let err = try_load("doge-qk-missing-k", &[(true, true), (true, false)]).expect_err("one missing k_norm must refuse");
+    assert!(err.contains("Doge layer 1"), "error must name the layer: {err}");
+    let err = try_load("doge-qk-missing-q", &[(false, true), (true, true)]).expect_err("one missing q_norm must refuse");
+    assert!(err.contains("Doge layer 0"), "error must name the layer: {err}");
+    // norms in only some layers refuse as well
+    let err = try_load("doge-qk-partial", &[(true, true), (false, false)]).expect_err("norms in only some layers must refuse");
+    assert!(err.contains("disagrees"), "error must name the disagreement: {err}");
+}
+
+/// The seven mixture/hybrid families loaded directly from their safetensors folders
+/// (`testdata/hybrid7/<arch>`, tiny random checkpoints from `scripts/hf_golden.py`):
+/// batch and token-by-token logits must equal the recorded transformers rows in
+/// `golden.json` by token id, at prompt lengths 1, 2, 4, 12 and 40 (each row is the
+/// last-position logits of that prompt). The direct path is the one
+/// `serve --model <folder>` takes; no GGUF file is written.
+#[test]
+fn hybrid7_families_load_directly_and_match_transformers_logits() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/hybrid7");
+    for arch in ["flex_olmo", "jetmoe", "lfm2_moe", "doge", "nemotron_h", "olmo_hybrid", "jamba"] {
+        let dir = root.join(arch);
+        let golden: Value = serde_json::from_str(&fs::read_to_string(dir.join("golden.json")).unwrap()).unwrap();
+        let ids: Vec<i64> = golden["ids"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+        let mut model = GgufModel::load(dir.to_str().unwrap(), 128, 1, 2).unwrap();
+        model.set_kv_formats(crate::kv_format::KvFormat::F32, crate::kv_format::KvFormat::F32);
+        let dec = RustDecoder::load(&model, "cpu").unwrap();
+        let table: Vec<i64> = (0..model.table_stride()).map(|n| n as i64).collect();
+        let vocab = model.vocab_size();
+        for len in [1usize, 2, 4, 12, 40] {
+            let want: Vec<f32> = golden["rows"][len.to_string()]
+                .as_array()
+                .unwrap_or_else(|| panic!("{arch}: golden row for length {len}"))
+                .iter()
+                .map(|v| v.as_f64().unwrap() as f32)
+                .collect();
+            assert_eq!(want.len(), vocab, "{arch}: golden row width at length {len}");
+            let prompt = &ids[..len];
+            let lengths: Vec<i64> = (1..=len).map(|n| n as i64).collect();
+            let rows: Vec<usize> = (0..len).collect();
+            let mut key = vec![0u16; model.key_buffer_len().unwrap()];
+            let mut value = vec![0u16; model.value_buffer_len().unwrap()];
+            let batched = dec.forward(prompt, &lengths, &table.repeat(len), &mut key, &mut value, &rows, false).unwrap();
+            let last = vocab;
+            let diff = batched[batched.len() - last..].iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            assert!(diff <= 1e-4, "{arch}: direct safetensors batch differs from transformers by {diff} at length {len}");
+            // token by token on a fresh decoder (recurrent state must match the batch pass)
+            let dec2 = RustDecoder::load(&model, "cpu").unwrap();
+            let mut key2 = vec![0u16; model.key_buffer_len().unwrap()];
+            let mut value2 = vec![0u16; model.value_buffer_len().unwrap()];
+            let mut step_logits = Vec::new();
+            for (n, id) in prompt.iter().enumerate() {
+                step_logits = dec2.forward(&[*id], &[n as i64 + 1], &table, &mut key2, &mut value2, &[0], false).unwrap();
+            }
+            let diff2 = step_logits.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            assert!(diff2 <= 1e-4, "{arch}: direct safetensors token-by-token differs from transformers by {diff2} at length {len}");
+        }
+    }
 }

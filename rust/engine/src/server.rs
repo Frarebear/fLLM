@@ -62,6 +62,9 @@ struct Metrics {
     /// Milliseconds since `started` at which the worker loop last made progress (it also wakes once a second when idle).
     heartbeat_ms: AtomicU64,
     worker_panics: AtomicU64,
+    /// A parallel group error ended the group for good: `/health` and
+    /// `/ready` go red at once and the worker loop stops the process.
+    group_dead: AtomicBool,
     queue_rejections: AtomicU64,
     /// How long the worker may go without progress before `/ready` reports 503 (`WORKER_STALL_MS`).
     stall_ms: AtomicU64,
@@ -789,6 +792,7 @@ fn build_state(
         started: Instant::now(),
         heartbeat_ms: AtomicU64::new(0),
         worker_panics: AtomicU64::new(0),
+        group_dead: AtomicBool::new(false),
         queue_rejections: AtomicU64::new(0),
         stall_ms: AtomicU64::new(WORKER_STALL_MS),
         #[cfg(test)]
@@ -973,7 +977,13 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
         .route("/", get(webui).head(api::ollama_extra::head_root))
         .route("/studio/runner.js", get(|| async { crate::webui::runner() }))
         .route("/studio/catalogue/{lang}", get(catalogue))
-        .route("/health", get(health))
+        .route("/health", get({
+            let st = state.clone();
+            move || {
+                let st = st.clone();
+                async move { health_app(&st).await }
+            }
+        }))
         .route("/ready", get(ready_check))
         .route("/metrics", get(metrics))
         .route("/v1/telemetry", get(telemetry_snapshot))
@@ -1818,6 +1828,12 @@ fn run_worker_loop(
                     let _ = output.send(Err(error.clone()));
                     let _ = catch_unwind(AssertUnwindSafe(|| runtime.cancel_request(&request_id)));
                 }
+                if runtime.group_dead() {
+                    // the parallel group is gone for good: /health and /ready
+                    // turn red and the process ends, so a supervisor restarts it
+                    metrics.group_dead.store(true, Ordering::Relaxed);
+                    return Err(format!("the parallel group failed and cannot continue; stopping (last error: {error})"));
+                }
                 consecutive_panics += 1;
                 if consecutive_panics >= 3 {
                     return Err(format!("three consecutive model steps failed; stopping (last error: {error})"));
@@ -2507,12 +2523,21 @@ async fn health() -> Json<Value> {
     Json(json!({"status":"ok"}))
 }
 
+/// `/health` of the main router: never "ok" with a dead parallel group —
+/// a supervisor reading /health must restart the process, not keep routing to it.
+async fn health_app(state: &AppState) -> Response {
+    if state.metrics.group_dead.load(Ordering::Relaxed) {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"status": "dead", "reason": "parallel group failed"}))).into_response();
+    }
+    Json(json!({"status": "ok"})).into_response()
+}
+
 /// Readiness: 200 only while the listener is up, the model is loaded and the worker thread keeps making progress
 /// (it wakes at least once a second when idle); 503 during start-up, shutdown or when the worker is stuck.
 async fn ready_check(State(state): State<Arc<AppState>>) -> Response {
     let now = state.metrics.started.elapsed().as_millis() as u64;
     let idle_ms = now.saturating_sub(state.metrics.heartbeat_ms.load(Ordering::Relaxed));
-    let serving = state.ready.load(Ordering::Relaxed) && !state.draining.load(Ordering::Relaxed);
+    let serving = state.ready.load(Ordering::Relaxed) && !state.draining.load(Ordering::Relaxed) && !state.metrics.group_dead.load(Ordering::Relaxed);
     let responsive = idle_ms < state.metrics.stall_ms.load(Ordering::Relaxed);
     let status = if serving && responsive { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
     let reason = if state.draining.load(Ordering::Relaxed) { "draining" } else if !serving { "starting or shutting down" } else if !responsive { "worker not responding" } else { "ready" };

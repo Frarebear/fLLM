@@ -686,6 +686,7 @@ extern "C" {
     fn fllm_cuda_head_gate_mul(st: *mut RawStream, dt: c_int, x: *mut c_void, g: *const c_void, n: usize, dv: usize, beta: f32) -> c_int;
     fn fllm_cuda_scale(st: *mut RawStream, x: *mut f32, n: usize, factor: f32) -> c_int;
     fn fllm_cuda_logit_cap(st: *mut RawStream, x: *mut f32, n: usize, scale: f32, cap: f32) -> c_int;
+    fn fllm_cuda_logit_row_scale(st: *mut RawStream, x: *mut f32, scales: *const f32, rows: usize, cols: usize) -> c_int;
     fn fllm_cuda_glu_ext(st: *mut RawStream, gate: *const f32, up: *const f32, out: *mut f32, n: usize, kind: c_int, p0: f32, p1: f32) -> c_int;
     #[allow(clippy::too_many_arguments)]
     fn fllm_cuda_hc_mix(
@@ -7335,7 +7336,7 @@ impl Stream for CudaStream {
         if q.size < rows * heads * dk * 4 || out.size < rows * heads * dv * 4 || !matches!(kv.kv_kind, 1 | 2) || dk > MAX_ATTENTION_DIM || dv > MAX_ATTENTION_DIM {
             return Err(invalid("Doge attention buffers or cache format outside what the kernel reads"));
         }
-        if dt.len() < params.num_kv_heads + params.num_kv_heads * params.num_kv_heads * dv {
+        if dt.len() < params.num_heads + params.num_heads * params.num_kv_heads * dv {
             return Err(invalid("Doge decay weights shorter than the layer needs"));
         }
         let slots = kv.slots();
@@ -7673,6 +7674,18 @@ impl Stream for CudaStream {
     }
 
     fn supports_logit_cap(&self) -> bool {
+        true
+    }
+
+    fn logit_row_scale_inplace(&mut self, x: &mut DeviceBuffer, scales: &DeviceBuffer, rows: usize, cols: usize) -> Result<(), BackendError> {
+        if x.size != rows * cols * 4 || scales.size != cols * 4 {
+            return Err(invalid("logit row scale shape mismatch"));
+        }
+        // SAFETY: both buffers are whole numbers of floats of the checked sizes.
+        check(unsafe { fllm_cuda_logit_row_scale(self.raw, dev_ptr(x)?.cast(), dev_ptr(scales)?.cast(), rows, cols) })
+    }
+
+    fn supports_logit_row_scale(&self) -> bool {
         true
     }
 

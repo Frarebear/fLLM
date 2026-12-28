@@ -174,6 +174,271 @@ pub fn check_config(root: &Path) -> Result<ConfigCheck, CheckpointError> {
     })
 }
 
+/// The 1bitLLM authors' `weight_quant`: round each linear weight to
+/// {-1, 0, 1} times the mean absolute value of its tensor (clamped at
+/// 1e-5), applied per tensor. llama.cpp's converter folds the same
+/// transform; doing it here makes the dense checkpoint run identically
+/// without the straight-through estimator path.
+fn bitnet_weight_quant(
+    dense: Vec<Tensor>,
+    options: &ConvertOptions,
+) -> Result<Vec<Tensor>, CheckpointError> {
+    let targets = [
+        ".q_proj.weight", ".k_proj.weight", ".v_proj.weight", ".o_proj.weight",
+        ".gate_proj.weight", ".up_proj.weight", ".down_proj.weight",
+    ];
+    let read = |t: &Tensor| -> Result<Vec<f32>, CheckpointError> {
+        let w = match t.dtype.as_str() {
+            "F32" => 4,
+            "F16" | "BF16" => 2,
+            other => {
+                return Err(CheckpointError::Invalid(format!(
+                    "BitNet weight quantization cannot read {} (dtype {other}); refusing to pass it through unquantized",
+                    t.name
+                )))
+            }
+        };
+        let data = t.payload.as_slice();
+        let n = data.len() / w;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            out.push(
+                crate::gguf::to_f32(&t.dtype, &data[i * w..i * w + w])
+                    .map_err(|e| CheckpointError::Invalid(e.to_string()))?,
+            );
+        }
+        Ok(out)
+    };
+    let fold = |t: Tensor| -> Result<Tensor, CheckpointError> {
+        let is_target = t.shape.len() == 2 && targets.iter().any(|&tg| t.name.ends_with(tg));
+        if is_target {
+            let vals = read(&t)?;
+            if !vals.is_empty() {
+                // Accumulate in f64: a sequential f32 sum over millions of
+                // weights drifts by about 0.1% (measured on the real
+                // bitnet_b1_58-large q_proj), which scales every ternary
+                // weight and shows in the logits.
+                let mean_abs = (vals.iter().map(|&v| f64::from(v.abs())).sum::<f64>() / vals.len() as f64) as f32;
+                let scale = mean_abs.max(1e-5);
+                let iscale = 1.0 / scale;
+                // Folded ternary weights are stored in F32 unless F16 was
+                // asked for: the scale itself rounds in F16 storage
+                // (relative 2.4e-4), scaling every folded weight.
+                let src = if options.output_dtype == OutputDType::Preserve { "F32" } else { &t.dtype };
+                let od = output_dtype(src, options.output_dtype)?;
+                let mut bytes = Vec::with_capacity(vals.len() * 4);
+                for &w in &vals {
+                    let qv = (w * iscale).round_ties_even().clamp(-1.0, 1.0) / iscale;
+                    crate::gguf::append_converted(&mut bytes, &od, qv)
+                        .map_err(|e| CheckpointError::Invalid(e.to_string()))?;
+                }
+                let bytes_len = bytes.len();
+                return Ok(Tensor {
+                    name: t.name.clone(),
+                    dtype: od,
+                    shape: t.shape.clone(),
+                    payload: safetensors::Payload::Owned(std::sync::Arc::new(bytes), 0..bytes_len),
+                });
+            }
+        }
+        Ok(t)
+    };
+    use rayon::prelude::*;
+    dense.into_par_iter().map(fold).collect()
+}
+
+/// `rows x proj` times `proj x hidden`, summed in f64 over `proj` in ascending order. One matrix row is added at a time,
+/// so memory is read in sequence, and the rows are spread over the thread pool (opt-350m: 50272 x 512 x 1024, twice).
+fn fold_rows(vals: &[f32], matrix: &[f32], proj: usize, hidden: usize) -> Vec<f32> {
+    use rayon::prelude::*;
+    let mut out = vec![0f32; vals.len() / proj * hidden];
+    out.par_chunks_mut(hidden).zip(vals.par_chunks_exact(proj)).for_each_init(
+        || vec![0f64; hidden],
+        |acc, (out, row)| {
+            acc.fill(0.0);
+            for (&v, column) in row.iter().zip(matrix.chunks_exact(hidden)) {
+                for (a, &m) in acc.iter_mut().zip(column) {
+                    *a += f64::from(v) * f64::from(m);
+                }
+            }
+            for (o, &a) in out.iter_mut().zip(acc.iter()) {
+                *o = a as f32;
+            }
+        },
+    );
+    out
+}
+
+/// OPT projected embeddings: fold `project_in` into the embedding table and
+/// `project_out` into the output head, so the engine keeps one width. The
+/// tied case (no `lm_head.weight`) folds both into the table and drops the
+/// head, which then reads the folded table. Returns the rewritten tensors.
+/// The folds accumulate in f64: the folded table is read by every token and
+/// post-norm LayerNorms amplify its rounding (measured 2.2e-4 on the real
+/// opt-350m embedding stream with f32 accumulation, against a reference that
+/// applies the two projections at inference).
+fn opt_fold_projections(
+    dense: Vec<Tensor>,
+    cfg: &Value,
+    options: &ConvertOptions,
+) -> Result<Vec<Tensor>, CheckpointError> {
+    let hidden = num(cfg, "hidden_size", None).map_err(CheckpointError::Invalid)? as usize;
+    let proj = num(cfg, "word_embed_proj_dim", None).unwrap_or(hidden as u64) as usize;
+    if proj == hidden {
+        return Ok(dense);
+    }
+    let vwidth = |t: &Tensor| -> Result<usize, CheckpointError> {
+        Ok(match t.dtype.as_str() {
+            "F32" => 4,
+            "F16" | "BF16" => 2,
+            other => {
+                return Err(format!(
+                    "OPT projection folding needs float weights, got {other}"
+                )
+                .into())
+            }
+        })
+    };
+    let read = |t: &Tensor| -> Result<Vec<f32>, CheckpointError> {
+        let w = vwidth(t)?;
+        let data = t.payload.as_slice();
+        let n = data.len() / w;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            out.push(
+                crate::gguf::to_f32(&t.dtype, &data[i * w..i * w + w])
+                    .map_err(|e| CheckpointError::Invalid(e.to_string()))?,
+            );
+        }
+        Ok(out)
+    };
+    let write = |vals: &[f32], dtype: &str| -> Result<Tensor, CheckpointError> {
+        // Folded tensors are stored in F32 unless the caller asked for F16:
+        // the fold is exact in f64, and keeping the source dtype (F16)
+        // rounds the folded table by up to ~2e-4 (measured on the real
+        // opt-350m embedding stream), which the post-norm LayerNorms then
+        // amplify through every layer.
+        let src = if options.output_dtype == OutputDType::Preserve { "F32" } else { dtype };
+        let od = output_dtype(src, options.output_dtype)?;
+        let mut bytes = Vec::with_capacity(vals.len() * 4);
+        for &v in vals {
+            crate::gguf::append_converted(&mut bytes, &od, v)
+                .map_err(|e| CheckpointError::Invalid(e.to_string()))?;
+        }
+        let bytes_len = bytes.len();
+        Ok(Tensor {
+            name: String::new(),
+            dtype: od,
+            shape: Vec::new(),
+            payload: safetensors::Payload::Owned(std::sync::Arc::new(bytes), 0..bytes_len),
+        })
+    };
+    let mut by_name: std::collections::HashMap<String, usize> = Default::default();
+    for (i, t) in dense.iter().enumerate() {
+        by_name.insert(t.name.clone(), i);
+    }
+    let get = |name: &str| -> Result<Option<&Tensor>, CheckpointError> {
+        Ok(by_name.get(name).map(|&i| &dense[i]))
+    };
+    let proj_in = match get("model.decoder.project_in.weight")?.or_else(|| get("transformer.project_in.weight").ok().flatten()).or_else(|| get("decoder.project_in.weight").ok().flatten()) {
+        Some(t) => t.clone(),
+        None => return Err("OPT checkpoint with word_embed_proj_dim != hidden_size has no project_in.weight".into()),
+    };
+    let proj_out = get("model.decoder.project_out.weight")?.or_else(|| get("transformer.project_out.weight").ok().flatten()).or_else(|| get("decoder.project_out.weight").ok().flatten()).cloned();
+    if proj_in.shape != [hidden as u64, proj as u64] {
+        return Err(format!("OPT project_in.weight has shape {:?}, expected [{hidden}, {proj}]", proj_in.shape).into());
+    }
+    if let Some(t) = &proj_out {
+        if t.shape != [proj as u64, hidden as u64] {
+            return Err(format!("OPT project_out.weight has shape {:?}, expected [{proj}, {hidden}]", t.shape).into());
+        }
+    }
+    // stored `[hidden, proj]`; the fold reads both projections as `[proj, hidden]`
+    let stored_in = read(&proj_in)?;
+    let mut pin = vec![0f32; stored_in.len()];
+    for (c, row) in stored_in.chunks_exact(proj).enumerate() {
+        for (k, &v) in row.iter().enumerate() {
+            pin[k * hidden + c] = v;
+        }
+    }
+    let pout = match &proj_out {
+        Some(t) => read(t)?,
+        None => Vec::new(),
+    };
+    let tied_head = !dense.iter().any(|x| x.name == "lm_head.weight");
+    let mut out: Vec<Tensor> = Vec::with_capacity(dense.len());
+    for t in dense {
+        let is_emb = t.name.ends_with("embed_tokens.weight") || t.name.ends_with("wte.weight");
+        let is_head = t.name == "lm_head.weight";
+        let is_pin = t.name.ends_with("project_in.weight");
+        let is_pout = t.name.ends_with("project_out.weight");
+        if is_pin || is_pout {
+            continue;
+        }
+        if is_emb || is_head {
+            let vals = read(&t)?;
+            let rows = vals.len() / proj;
+            if proj_out.is_some() && is_head {
+                // head: [vocab, proj] x project_out^T [proj, hidden]
+                let folded = fold_rows(&vals, &pout, proj, hidden);
+                let mut nt = write(&folded, &t.dtype)?;
+                nt.name = t.name.clone();
+                nt.shape = vec![rows as u64, hidden as u64];
+                out.push(nt);
+            } else if is_emb {
+                // embedding: [vocab, proj] x project_in^T [proj, hidden]
+                let folded = fold_rows(&vals, &pin, proj, hidden);
+                let mut nt = write(&folded, &t.dtype)?;
+                nt.name = t.name.clone();
+                nt.shape = vec![rows as u64, hidden as u64];
+                out.push(nt);
+                // Tied head through project_out cannot share the folded table
+                // (embedding needs E @ Pin^T, head needs E @ Pout^T): untie by
+                // emitting the folded output explicitly.
+                if tied_head && proj_out.is_some() {
+                    let head = fold_rows(&vals, &pout, proj, hidden);
+                    let mut ht = write(&head, &t.dtype)?;
+                    ht.name = "lm_head.weight".into();
+                    ht.shape = vec![rows as u64, hidden as u64];
+                    out.push(ht);
+                }
+            } else {
+                out.push(t);
+            }
+        } else {
+            out.push(t);
+        }
+    }
+    Ok(out)
+}
+
+/// MPT grouped-query shape rule: the authors' `GroupedQueryAttention`
+/// projects `hidden + 2 * kv_n_heads * head_dim` rows, transformers' class
+/// always `3 * hidden`. A tensor with the grouped width keeps the config
+/// kv head count, a full-width tensor means full-width keys, a missing
+/// tensor keeps the config value, anything else is refused by name.
+fn mpt_kv_heads_from_shape(
+    w: u64,
+    want_v: u64,
+    heads: u64,
+    hidden: u64,
+    head_dim: u64,
+) -> Result<u64, String> {
+    let gqa = hidden + 2 * want_v * head_dim;
+    let full = 3 * hidden;
+    if w == gqa && gqa != full {
+        Ok(want_v)
+    } else if w == full {
+        Ok(heads)
+    } else if w == 0 {
+        Ok(want_v)
+    } else {
+        Err(format!(
+            "MPT attn.Wqkv.weight has {w} rows; expected {gqa} for kv_n_heads {want_v} or {full} for full-width keys"
+        ))
+    }
+}
+
 #[allow(clippy::type_complexity)]
 pub fn prepare_checkpoint(
     input: &Path,
@@ -340,6 +605,14 @@ pub fn prepare_checkpoint(
         let split = row_permutation(arch, "blk.0.attn_q.weight", 1, 1, 4)?.is_none();
         meta.push((format!("{arch}.rope.neox"), Meta::Bool(split)));
     }
+    if (arch == "baichuan" && crate::plan::baichuan_norm_head(&cfg)) || arch == "baichuan_m1" {
+        // Baichuan2's NormHead rows are normalized by the engine at load (see ModelConfig); this
+        // file carries the raw rows like the checkpoint does, and the marker says so. llama.cpp
+        // files carry no marker and read with the raw rows, like its own graph runs them.
+        let key = format!("{arch}.output.norm_rows");
+        meta.retain(|(k, _)| *k != key);
+        meta.push((key, Meta::Bool(true)));
+    }
     if let Some(vision) = &vision {
         meta.extend(vision.meta.iter().cloned());
     }
@@ -352,7 +625,15 @@ pub fn prepare_checkpoint(
     let tie = cfg
         .get("tie_word_embeddings")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        // the gemma configuration classes tie by default; the released vaultgemma
+        // configs omit the key
+        .unwrap_or(matches!(arch, "gemma" | "gemma2" | "gemma3" | "gemma3_text" | "vaultgemma"))
+        // Projected OPT: the folded head (through project_out) is not the
+        // folded embedding table (through project_in), so the explicit
+        // output must be kept even for tied checkpoints.
+        && !(arch == "opt"
+            && cfg.get("word_embed_proj_dim").and_then(Value::as_u64)
+                != cfg.get("hidden_size").and_then(Value::as_u64));
     if !crate::dspine::is_dspine_arch(arch) {
         let (_real_token_count, tokenmeta) = tokenizer(root, vocab, &cfg)?;
         meta.extend(tokenmeta);
@@ -387,10 +668,58 @@ pub fn prepare_checkpoint(
     } else {
         all
     };
+    // MPT grouped-query attention: the authors' `GroupedQueryAttention` projects
+    // `hidden + 2 * kv_n_heads * head_dim` rows, transformers' class always
+    // `3 * hidden`. The first layer's tensor shape decides; a shape that agrees
+    // with neither the config value nor the full width is refused by name.
+    let kv_heads = if arch == "mpt" {
+        let w = all
+            .iter()
+            .find(|t| t.name.ends_with("attn.Wqkv.weight") || t.name.ends_with("blocks.0.attn.Wqkv.weight"))
+            .and_then(|t| t.shape.first().copied())
+            .unwrap_or(0);
+        mpt_kv_heads_from_shape(w, kv_heads, heads, hidden, head_dim).map_err(CheckpointError::Invalid)?
+    } else {
+        kv_heads
+    };
+    if arch == "mpt" {
+        // `meta` was cloned before the tensors were read; apply both shape
+        // decisions (KV heads above, FFN width here) to it now.
+        for (k, v) in meta.iter_mut() {
+            if k.ends_with(".attention.head_count_kv") {
+                *v = Meta::U32(kv_heads as u32);
+            }
+        }
+        if let Some(t) = all.iter().find(|t| t.name.ends_with("ffn.up_proj.weight")) {
+            if let Some(&rows) = t.shape.first() {
+                for (k, v) in meta.iter_mut() {
+                    if k.ends_with(".feed_forward_length") {
+                        *v = Meta::U32(rows as u32);
+                    }
+                }
+            }
+        }
+    }
     let scales = crate::hybrid::weight_scales(&cfg)?;
     let fp8_block = fp8_block_size(&cfg);
     // mlx-lm writes the bits and group sizes as `quantization` and, in the same form, as `quantization_config`
     let mlx_config = cfg.get("quantization").filter(|q| q.is_object()).or_else(|| cfg.get("quantization_config").filter(|q| q.is_object())).unwrap_or(&Value::Null);
+    let all = if arch == "opt" {
+        opt_fold_projections(all, &cfg, &options)?
+    } else {
+        all
+    };
+    // Original 1bitLLM checkpoints (dense float weights, BitLinear modules):
+    // the authors' forward applies weight_quant (ternary, one scale per
+    // tensor) to every linear weight at inference, so the converter folds
+    // it into the stored weights. Driven by the config keys the authors
+    // ship (`weight_bits`), not by the architecture name, so the packed
+    // `quant_method: "bitnet"` layout is untouched.
+    let all = if cfg.get("weight_bits").and_then(Value::as_u64) == Some(1) && cfg.get("input_bits").is_some() {
+        bitnet_weight_quant(all, &options)?
+    } else {
+        all
+    };
     let (dense, packed_groups) = if arch == "nemochonk" {
         crate::nemochonk::split(all, &plan, &|n| {
             Ok(match plan.map(n)? {
@@ -1278,7 +1607,14 @@ pub fn prepare_checkpoint(
     } else {
         for required in ["token_embd.weight", "output_norm.weight"] {
             if !seen.contains(required) {
-                return Err(format!("missing required tensor {required}").into());
+                // OPT post-norm checkpoints carry no final norm (the reference
+                // model builds one only for pre-norm blocks); the loader
+                // supplies the identity for `opt.post_norms` files.
+                let opt_post = arch == "opt"
+                    && cfg.get("do_layer_norm_before").and_then(Value::as_bool) == Some(false);
+                if !(opt_post && required == "output_norm.weight") {
+                    return Err(format!("missing required tensor {required}").into());
+                }
             }
         }
         // A config that says nothing (every Gemma 2 and Gemma 3) follows the default of its class,
@@ -1288,7 +1624,15 @@ pub fn prepare_checkpoint(
             return Err("missing lm_head.weight while tie_word_embeddings is false".into());
         }
     }
+    // a synthesized tensor the checkpoint already provided (the implementation's `model.norm.weight`
+    // beside nanochat's parameter-free norms) keeps the checkpoint's own values: appending the
+    // synthesized copy as well would leave two index entries under one name, and the reader,
+    // which finds the first, would slice the synthesized bytes out of the checkpoint mapping
+    let provided: std::collections::HashSet<String> = outs.iter().map(|t| t.name.clone()).collect();
     for (name, values) in &plan.synthesized {
+        if provided.contains(name.as_str()) {
+            continue;
+        }
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
         outs.push(OutTensor {
             name: name.clone(),
@@ -1692,7 +2036,7 @@ pub fn prepare_checkpoint(
                 "ssm_out.weight",
             ]);
         } else if matches!(plan.family, Family::Phi3 | Family::Neox)
-            || matches!(arch, "dbrx" | "internlm2" | "persimmon" | "chatglm" | "qwen" | "baichuan")
+            || matches!(arch, "dbrx" | "internlm2" | "persimmon" | "chatglm" | "qwen" | "baichuan" | "baichuan_m1")
             || (arch == "bailing_moe" && byname.contains_key(format!("blk.{i}.attn_qkv.weight").as_str()))
         {
             required.push("attn_qkv.weight");
@@ -3141,6 +3485,10 @@ fn expected_shape(
         "output.bias" => vec![vocab],
         "output.weight" => vec![vocab, h],
         "hc_head_read.weight" => vec![3],
+        "resid_lambdas.weight" | "x0_lambdas.weight" => return Ok(None),
+        "smear_gate.weight" => return Ok(None),
+        "smear_lambda.weight" | "backout_lambda.weight" => vec![1],
+        _ if n.starts_with("value_embeds.") => return Ok(None),
         "zaya_input_scale.weight" | "zaya_input_bias.weight" => vec![h],
         _ => {
             let tail = n.strip_prefix("blk.").ok_or("bad mapped tensor")?;
@@ -3158,6 +3506,7 @@ fn expected_shape(
                 // per-head or full-width depending on the architecture
                 "attn_q_norm.weight" | "attn_k_norm.weight" => return Ok(None),
                 "attn_q.weight" => vec![heads * hd, h],
+                "attn_conv_k.weight" | "attn_conv_v.weight" => return Ok(None),
                 "attn_k.weight" | "attn_v.weight" => vec![kv * hd, h],
                 "attn_output.weight" => vec![h, heads * hd],
                 "ffn_gate.weight" | "ffn_up.weight" => vec![inter, h],
@@ -4499,3 +4848,90 @@ mod tokenizer_decoder_tests {
     }
 }
 
+#[cfg(test)]
+mod mpt_shape_tests {
+    use super::mpt_kv_heads_from_shape;
+
+    #[test]
+    fn mpt_shape_rule_three_outcomes() {
+        // hidden 96, heads 6, head_dim 16, config kv_n_heads 3: grouped width 192, full 288.
+        assert_eq!(mpt_kv_heads_from_shape(192, 3, 6, 96, 16), Ok(3), "grouped shape keeps the config kv heads");
+        assert_eq!(mpt_kv_heads_from_shape(288, 3, 6, 96, 16), Ok(6), "full-width tensor means full-width keys");
+        assert_eq!(mpt_kv_heads_from_shape(0, 3, 6, 96, 16), Ok(3), "no tensor keeps the config value");
+        let err = mpt_kv_heads_from_shape(200, 3, 6, 96, 16).unwrap_err();
+        assert!(err.contains("200 rows") && err.contains("192") && err.contains("288"), "other shapes are refused by name: {err}");
+        // kv_n_heads == heads: grouped and full widths coincide at 3*hidden.
+        assert_eq!(mpt_kv_heads_from_shape(288, 6, 6, 96, 16), Ok(6));
+    }
+}
+
+#[cfg(test)]
+mod opt_fold_tests {
+    use super::fold_rows;
+
+    #[test]
+    fn the_fold_has_the_bits_of_the_plain_triple_loop() {
+        let (rows, proj, hidden) = (37usize, 13usize, 24usize);
+        let value = |i: usize| ((i * 7919 % 1009) as f32 - 504.0) * 1.37e-3;
+        let vals: Vec<f32> = (0..rows * proj).map(value).collect();
+        let matrix: Vec<f32> = (0..proj * hidden).map(|i| value(i + 5)).collect();
+        let mut want = vec![0f32; rows * hidden];
+        for r in 0..rows {
+            for c in 0..hidden {
+                let mut acc = 0f64;
+                for k in 0..proj {
+                    acc += f64::from(vals[r * proj + k]) * f64::from(matrix[k * hidden + c]);
+                }
+                want[r * hidden + c] = acc as f32;
+            }
+        }
+        let got = fold_rows(&vals, &matrix, proj, hidden);
+        assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    }
+}
+
+#[cfg(test)]
+mod bitnet_weight_quant_tests {
+    use super::{bitnet_weight_quant, ConvertOptions};
+    use crate::safetensors::{Payload, Tensor};
+
+    fn f32_tensor(name: &str, shape: Vec<u64>, vals: &[f32]) -> Tensor {
+        let bytes: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+        Tensor {
+            name: name.into(),
+            dtype: "F32".into(),
+            shape,
+            payload: Payload::Owned(std::sync::Arc::new(bytes), 0..vals.len() * 4),
+        }
+    }
+
+    fn read_f32(t: &Tensor) -> Vec<f32> {
+        let data = t.payload.as_slice();
+        data.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
+    }
+
+    #[test]
+    fn weight_quant_rounds_ties_to_even() {
+        // mean_abs of [2.5, 0.5, -0.5, 1.5, 0.5, 0.5] is 1.0 by construction.
+        // Scaled by 1/mean_abs = 1: 2.5->2->clamp 1, 0.5->0 (away from zero
+        // would give 1), -0.5->0 (away would give -1), 1.5->2->clamp 1.
+        let t = f32_tensor(
+            "blk.0.attn_q.weight",
+            vec![2, 3],
+            &[2.5, 0.5, -0.5, 1.5, 0.5, 0.5],
+        );
+        let mut t = t;
+        t.name = "model.layers.0.self_attn.q_proj.weight".into();
+        let out = bitnet_weight_quant(vec![t], &ConvertOptions::default()).unwrap();
+        assert_eq!(read_f32(&out[0]), vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn unknown_dtype_is_refused_by_name_not_passed_through() {
+        let mut t = f32_tensor("model.layers.0.self_attn.q_proj.weight", vec![1, 2], &[1.0, 2.0]);
+        t.dtype = "I8".into();
+        let err = bitnet_weight_quant(vec![t], &ConvertOptions::default()).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("q_proj.weight") && msg.contains("I8"), "refusal names tensor and dtype: {msg}");
+    }
+}

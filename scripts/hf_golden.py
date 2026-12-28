@@ -156,7 +156,7 @@ def write_sentencepiece_model(out: Path, tok: Tokenizer) -> None:
 
 
 # architectures whose llama.cpp converter reads the SentencePiece `tokenizer.model`
-SPM_TOKENIZER_ARCHS = {"gemma", "gemma2", "ernie4_5", "phi3"}
+SPM_TOKENIZER_ARCHS = {"gemma", "gemma2", "ernie4_5", "phi3", "jamba"}
 
 
 def make_tokenizer(out: Path, vocab: int) -> Tokenizer:
@@ -286,11 +286,13 @@ def _g9_config(vocab):
     )
 
 
-def _baichuan_config(vocab: int):
+def _baichuan_config(vocab: int, hidden: int = 64):
+    # Baichuan2-7B-Chat: its reference code is the one with the NormHead, and its saved
+    # rotary caches stay finite on reload (the first-generation Baichuan-7B caches do not).
     from transformers import AutoConfig
-    cfg = AutoConfig.from_pretrained("baichuan-inc/baichuan-7B", trust_remote_code=True)
+    cfg = AutoConfig.from_pretrained("baichuan-inc/Baichuan2-7B-Chat", trust_remote_code=True)
     cfg.vocab_size = vocab
-    cfg.hidden_size = 64
+    cfg.hidden_size = hidden
     cfg.num_hidden_layers = 2
     cfg.num_attention_heads = 4
     cfg.intermediate_size = 128
@@ -319,13 +321,13 @@ def _qwen_config(vocab: int):
     return cfg
 
 
-def config_for(arch: str, vocab: int):
+def config_for(arch: str, vocab: int, hidden: int = 64):
     """Smallest configuration that still exercises every code path of the architecture."""
     import transformers as T
 
     common = dict(
         vocab_size=vocab,
-        hidden_size=64,
+        hidden_size=hidden,
         num_hidden_layers=3,
         initializer_range=0.08,
         bos_token_id=1,
@@ -354,11 +356,11 @@ def config_for(arch: str, vocab: int):
     cfg = {
         "dbrx": dbrx_config,
         "lfm2_moe": lambda: T.Lfm2MoeConfig(
-            **{**common, "num_hidden_layers": 4}, **{**dense, "tie_word_embeddings": True}, norm_eps=1e-5,
+            **{**common, "num_hidden_layers": 4, "tie_word_embeddings": True, "hidden_size": 32}, **{**dense, "intermediate_size": 64}, norm_eps=1e-5,
             layer_types=["conv", "full_attention", "conv", "full_attention"],
             conv_L_cache=4, conv_bias=False, num_dense_layers=1,
-            num_experts=4, num_experts_per_tok=2, moe_intermediate_size=48,
-            use_expert_bias=True, norm_topk_prob=True, routed_scaling_factor=1.7,
+            num_experts=4, num_experts_per_tok=2, moe_intermediate_size=24,
+            use_expert_bias=True, norm_topk_prob=True, routed_scaling_factor=1.0,
             rope_parameters={"rope_type": "default", "rope_theta": 10000.0},
         ),
         "lfm2": lambda: T.Lfm2Config(
@@ -654,12 +656,11 @@ def config_for(arch: str, vocab: int):
             mamba_expand=2, rope_theta=10000.0,
         ),
         "nemotron_h": lambda: T.NemotronHConfig(
-            vocab_size=vocab, hidden_size=64, layers_block_type=[
-                "linear_attention", "full_attention", "mlp", "moe", "linear_attention"],
-            num_attention_heads=4, num_key_value_heads=2, head_dim=16, intermediate_size=96,
-            mamba_num_heads=8, mamba_head_dim=16, ssm_state_size=16, conv_kernel=4, n_groups=2,
-            n_routed_experts=4, num_experts_per_tok=2, moe_intermediate_size=32,
-            moe_shared_expert_intermediate_size=48, routed_scaling_factor=1.5, n_group=1,
+            vocab_size=vocab, hidden_size=32, hybrid_override_pattern="M*EEM",
+            num_attention_heads=4, num_key_value_heads=2, head_dim=8, intermediate_size=48,
+            mamba_num_heads=8, mamba_head_dim=8, ssm_state_size=16, conv_kernel=4, n_groups=2,
+            n_routed_experts=4, num_experts_per_tok=2, moe_intermediate_size=16,
+            moe_shared_expert_intermediate_size=24, routed_scaling_factor=1.5, n_group=1,
             topk_group=1, norm_topk_prob=True, layer_norm_epsilon=1e-5, mlp_hidden_act="relu2",
             bos_token_id=1, eos_token_id=2, pad_token_id=3, tie_word_embeddings=False,
             max_position_embeddings=256, initializer_range=0.08,
@@ -704,8 +705,8 @@ def config_for(arch: str, vocab: int):
             rope_parameters={"rope_type": "default", "rope_theta": 10000.0},
         ),
         "jamba": lambda: T.JambaConfig(
-            **{**common, "num_hidden_layers": 4},
-            intermediate_size=96,
+            **{**common, "num_hidden_layers": 3, "hidden_size": 32},
+            intermediate_size=48,
             num_attention_heads=4,
             num_key_value_heads=2,
             rms_norm_eps=1e-6,
@@ -754,14 +755,14 @@ def config_for(arch: str, vocab: int):
         "g9v3": lambda: _g9_config(vocab),
         "internlm2": lambda: _il2_config(vocab),
         "jetmoe": lambda: T.JetMoeConfig(
-            vocab_size=vocab, hidden_size=64, num_hidden_layers=2, num_key_value_heads=2, kv_channels=16, intermediate_size=96,
+            vocab_size=vocab, hidden_size=32, num_hidden_layers=2, num_key_value_heads=2, kv_channels=8, intermediate_size=48,
             max_position_embeddings=256, activation_function="silu", num_local_experts=4, num_experts_per_tok=2, num_attention_heads=4,
             rms_norm_eps=1e-6, bos_token_id=1, eos_token_id=2, tie_word_embeddings=True,
         ),
         "diffllama": lambda: T.DiffLlamaConfig(**common, **dense, rms_norm_eps=1e-5, lambda_std_dev=0.1),
         # dynamic mask attention keeping 8 keys per query; the MoE variant has 16 product-key experts (4 x 4), 2 of them per token
         "doge": lambda: T.DogeConfig(
-            vocab_size=vocab, hidden_size=64, intermediate_size=128, num_hidden_layers=3, num_attention_heads=4, num_key_value_heads=2,
+            vocab_size=vocab, hidden_size=32, intermediate_size=64, num_hidden_layers=3, num_attention_heads=4, num_key_value_heads=2,
             keep_window_size=8, max_position_embeddings=256, rms_norm_eps=1e-6, bos_token_id=1, eos_token_id=2, pad_token_id=3,
             tie_word_embeddings=False,
         ),
@@ -788,7 +789,7 @@ def config_for(arch: str, vocab: int):
             bos_token_id=1, eos_token_id=2, pad_token_id=3, tie_word_embeddings=False,
         ),
         "doge_moe": lambda: T.DogeConfig(
-            vocab_size=vocab, hidden_size=64, intermediate_size=128, num_hidden_layers=3, num_attention_heads=4, num_key_value_heads=2,
+            vocab_size=vocab, hidden_size=32, intermediate_size=64, num_hidden_layers=3, num_attention_heads=4, num_key_value_heads=2,
             keep_window_size=8, max_position_embeddings=256, rms_norm_eps=1e-6, bos_token_id=1, eos_token_id=2, pad_token_id=3,
             tie_word_embeddings=False, is_moe=True, num_experts=16, num_experts_per_tok=3, norm_topk_prob=True,
         ),
@@ -852,7 +853,7 @@ def config_for(arch: str, vocab: int):
             logits_scaling=0.5, residual_multiplier=0.7, attention_multiplier=0.09,
         ),
         "flex_olmo": lambda: T.FlexOlmoConfig(
-            **common, num_attention_heads=4, num_key_value_heads=2, intermediate_size=48,
+            **{**common, "hidden_size": 32}, num_attention_heads=4, num_key_value_heads=2, intermediate_size=32,
             rms_norm_eps=1e-6, num_experts=4, num_experts_per_tok=2,
         ),
         "nanochat": lambda: T.NanoChatConfig(
@@ -895,8 +896,8 @@ def config_for(arch: str, vocab: int):
             use_qk_norm=True, rms_norm_eps=1e-5, rope_parameters={"rope_type": "default", "rope_theta": 50000.0},
         ),
         "olmo_hybrid": lambda: T.OlmoHybridConfig(
-            **common, num_attention_heads=4, num_key_value_heads=2, intermediate_size=96,
-            head_dim=16, rms_norm_eps=1e-6,
+            **{**common, "hidden_size": 32}, num_attention_heads=4, num_key_value_heads=2, intermediate_size=64,
+            head_dim=8, rms_norm_eps=1e-6,
             layer_types=["linear_attention", "full_attention", "linear_attention"],
             linear_conv_kernel_dim=3, linear_key_head_dim=8, linear_value_head_dim=8,
             linear_num_key_heads=2, linear_num_value_heads=4, linear_allow_neg_eigval=True,
@@ -977,7 +978,7 @@ def config_for(arch: str, vocab: int):
             attention_multiplier=0.1,
         ),
         "vaultgemma": lambda: T.VaultGemmaConfig(
-            vocab_size=vocab, hidden_size=64, intermediate_size=96, num_hidden_layers=4,
+            vocab_size=vocab, hidden_size=hidden, intermediate_size=96, num_hidden_layers=4,
             num_attention_heads=4, num_key_value_heads=2, head_dim=16,
             sliding_window=4, query_pre_attn_scalar=16,
             attn_logit_softcapping=50.0, final_logit_softcapping=30.0,
@@ -1253,7 +1254,7 @@ def config_for(arch: str, vocab: int):
             },
         ),
         "helium": lambda: T.HeliumConfig(
-            **common, **dense, head_dim=16, rms_norm_eps=1e-8, rope_theta=20000.0,
+            **common, **dense, head_dim=hidden // 4, rms_norm_eps=1e-8, rope_theta=20000.0,
         ),
         "bitnet": lambda: T.BitNetConfig(
             **common, **dense, hidden_act="relu2", rms_norm_eps=1e-5, rope_theta=500000.0,
@@ -1285,7 +1286,7 @@ def config_for(arch: str, vocab: int):
         ),
         "olmo2": lambda: T.Olmo2Config(**common, **dense, rms_norm_eps=1e-6, rope_theta=500000.0),
         "qwen": lambda: _qwen_config(vocab),
-        "baichuan": lambda: _baichuan_config(vocab),
+        "baichuan": lambda: _baichuan_config(vocab, hidden),
         "granite": lambda: T.GraniteConfig(
             **common, **dense, rms_norm_eps=1e-5, rope_theta=10000.0, embedding_multiplier=3.0,
             attention_multiplier=0.07, residual_multiplier=0.4, logits_scaling=4.0,
@@ -1560,7 +1561,7 @@ def _longcat_ngram_config():
     return importlib.import_module("lc_ngram.configuration_longcat_ngram").LongcatFlashNgramConfig
 
 
-def build(arch: str, out: Path, vocab: int = 320, seed: int = 1234) -> dict:
+def build(arch: str, out: Path, vocab: int = 320, seed: int = 1234, hidden: int = 64) -> dict:
     import transformers as T
 
     if arch in ("rwkv6", "rwkv7"):
@@ -1581,7 +1582,7 @@ def build(arch: str, out: Path, vocab: int = 320, seed: int = 1234) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     tok = make_tokenizer(out, vocab)
     vocab = tok.get_vocab_size()
-    cfg = config_for(arch, vocab)
+    cfg = config_for(arch, vocab, hidden)
     torch.manual_seed(seed)
     if arch == "step3":
         modeling = _step3_modules()[1]
@@ -1933,13 +1934,37 @@ def build(arch: str, out: Path, vocab: int = 320, seed: int = 1234) -> dict:
     return golden
 
 
+CLASSIC_FAMILIES = ("gpt_neo", "gptj", "opt", "opt_postnorm", "mpt", "persimmon",
+                     "diffllama", "mosaicgpt", "mosaicgpt_qkln", "bitnet_orig")
+
+
+def build_classic(name: str, out: Path, authors: Path | None = None) -> None:
+    """The scaled-down classic-family fixtures (hidden 48, 2 layers, 6 heads)
+    with recorded last-row logits for prompt lengths 1, 2, 4, 12 and 40,
+    written by the reference implementations; see
+    scripts/make_classic_fixtures.py (--authors takes the folder holding
+    the authors' code packages mosaicgpt/, replit15/, bitnet/)."""
+    import subprocess
+    here = Path(__file__).resolve().parent
+    cmd = [sys.executable, str(here / "make_classic_fixtures.py"), str(out)]
+    if authors is not None:
+        cmd += ["--authors", str(authors)]
+    subprocess.run(cmd, check=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("arch")
+    parser.add_argument("arch", help="architecture, or `classic`/`classic-all` for the classic family fixtures")
     parser.add_argument("output")
     parser.add_argument("--vocab", type=int, default=320)
+    parser.add_argument("--hidden", type=int, default=64)
+    parser.add_argument("--authors", type=Path, default=None)
     args = parser.parse_args()
-    golden = build(args.arch, Path(args.output), args.vocab)
+    if args.arch in ("classic", "classic-all"):
+        build_classic(args.arch, Path(args.output), args.authors)
+        print(f"classic fixtures written to {args.output}")
+        return 0
+    golden = build(args.arch, Path(args.output), args.vocab, hidden=args.hidden)
     print(f"{args.arch}: {golden['shape']} logits written to {args.output}")
     return 0
 
