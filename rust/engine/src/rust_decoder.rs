@@ -39,6 +39,7 @@ mod inkling2_device;
 mod inkling_device;
 mod minimax3;
 mod nemochonk;
+mod nanochat;
 mod qwen4;
 mod state_api;
 mod zamba;
@@ -777,6 +778,10 @@ pub(crate) struct Layer {
     xielu: Option<[f32; 4]>,
     /// Learned per-head logit that joins the softmax denominator (GPT-OSS).
     sinks: Option<Vec<f32>>,
+    /// Baichuan-M1: window-2 convolution kernels over the K and V projections
+    /// (`kv_heads x conv_window` each).
+    conv_k: Option<Vec<f32>>,
+    conv_v: Option<Vec<f32>>,
     /// RMS norm over the attention output in front of the output projection (BitNet).
     attn_sub_norm: Option<Vec<f32>>,
     /// RMS norm over `act(gate) * up` in front of the down projection (BitNet).
@@ -2282,6 +2287,12 @@ pub struct RustDecoder {
     embedding: Embedding,
     layers: Vec<Layer>,
     head: Linear,
+    /// Baichuan2 NormHead: per-row factor 1/|w_i| applied to the logits after the head product
+    /// (`None` for every other head). The head itself stays packed; only this vocab-sized
+    /// vector is materialized at load, and the rows it is computed from are read once.
+    head_scales: Option<Vec<f32>>,
+    /// Device copy of `head_scales` for the in-place row scaling on the card.
+    head_scales_dev: std::sync::Mutex<Option<crate::backend::DeviceBuffer>>,
     /// The output norm, or `None` when the reference model has none
     /// (post-norm OPT): every caller skips the norm then, instead of
     /// applying an identity-weight LayerNorm that still centres/scales.
@@ -2376,6 +2387,8 @@ pub struct RustDecoder {
     ngram_store: std::sync::Mutex<NgramStore>,
     /// Inkling weights.
     inkling: Option<Box<inkling::InklingModel>>,
+    /// nanochat variant weights (value embeddings and the smear gate).
+    nanochat: Option<Box<nanochat::NanoModel>>,
     /// Inkling 2 / Inkling2-Loop weights.
     inkling2: Option<Box<inkling2::Ink2Model>>,
     /// Hyper-connection weights of Hy4 and GLM-5-Next.
@@ -2882,6 +2895,84 @@ fn act_rows(stream: &dyn crate::backend::Stream, buf: &crate::backend::DeviceBuf
 #[allow(clippy::type_complexity)]
 type KvSparseAttn = dyn Fn(&mut dyn crate::backend::Stream, &mut crate::backend::DeviceBuffer, &crate::backend::DeviceBuffer, &crate::backend::DeviceKvCache, &[i64], usize, &crate::backend::DeviceBuffer, usize, &crate::backend::AttentionParams) -> Result<(), String>;
 impl RustDecoder {
+    /// Baichuan-M1's window-2 convolution over the K and V projections of one layer, in
+    /// place: out[t] = w0[h] * in[t-1] + w1[h] * in[t] per KV head h (the authors'
+    /// `custom_convolution` with zero padding, and their decode step which carries the
+    /// previous raw projection). Runs are grouped exactly like the recurrent state:
+    /// consecutive rows with the same first table entry and lengths rising by one.
+    #[allow(clippy::too_many_arguments)]
+    fn m1_conv(
+        &self,
+        layer_idx: usize,
+        layer: &Layer,
+        k: &mut [f32],
+        v: &mut [f32],
+        kv_heads: usize,
+        dk: usize,
+        positions: &[usize],
+        tables: &[i64],
+        lengths: &[i64],
+    ) -> Result<(), String> {
+        let (Some(ck), Some(cv)) = (&layer.conv_k, &layer.conv_v) else {
+            return Err("Baichuan-M1 layer without its convolution kernels".into());
+        };
+        let rows = positions.len();
+        let kv_dim = kv_heads * dk;
+        // per-sequence state, as for every recurrent layer: `conv` holds the previous
+        // token's raw K followed by its raw V, `len` the tokens folded in. A run that
+        // starts a sequence (position 0) resets the slot, so a new request that reuses
+        // the first block never inherits the last K/V of an older one, and forget /
+        // snapshot / restore cover this state like every other.
+        let mut store = self.states.lock().map_err(|_| "recurrent state lock poisoned")?;
+        let mut start = 0usize;
+        while start < rows {
+            let first = tables[start * self.stride];
+            let position = lengths[start] as usize - 1;
+            let mut end = start + 1;
+            while end < rows && tables[end * self.stride] == first && lengths[end] == lengths[end - 1] + 1 {
+                end += 1;
+            }
+            store.clock += 1;
+            let clock = store.clock;
+            if !store.map.contains_key(&first) && store.map.len() >= self.state_capacity {
+                if let Some(oldest) = store.map.iter().min_by_key(|(_, s)| s.used).map(|(k, _)| *k) {
+                    store.map.remove(&oldest);
+                }
+            }
+            let layers = self.cfg.layers;
+            let seq = store.map.entry(first).or_insert_with(|| SeqState { used: clock, layers: (0..layers).map(|_| None).collect() });
+            seq.used = clock;
+            if position == 0 {
+                seq.layers[layer_idx] = None;
+            }
+            let state = seq.layers[layer_idx].get_or_insert_with(|| LayerState { len: 0, conv: vec![0.0; 2 * kv_dim], rec: Vec::new() });
+            if state.len != position {
+                return Err(format!("Baichuan-M1 convolution state out of sync (holds {} tokens, got position {position})", state.len));
+            }
+            let mut run_k: Vec<f32> = state.conv[..kv_dim].to_vec();
+            let mut run_v: Vec<f32> = state.conv[kv_dim..].to_vec();
+            for r in start..end {
+                for (proj, kernel, prev) in [(&mut *k, ck, &mut run_k), (&mut *v, cv, &mut run_v)] {
+                    let cur: Vec<f32> = proj[r * kv_dim..(r + 1) * kv_dim].to_vec();
+                    for head in 0..kv_heads {
+                        let w0 = kernel[head * 2];
+                        let w1 = kernel[head * 2 + 1];
+                        for d in 0..dk {
+                            let at = head * dk + d;
+                            proj[r * kv_dim + at] = w0 * prev[at] + w1 * cur[at];
+                        }
+                    }
+                    prev.copy_from_slice(&cur);
+                }
+            }
+            state.len += end - start;
+            state.conv[..kv_dim].copy_from_slice(&run_k);
+            state.conv[kv_dim..].copy_from_slice(&run_v);
+            start = end;
+        }
+        Ok(())
+    }
+
     /// The pool for a step of `rows` rows: single rows (decoding) use the decode pool.
     fn pool_for(&self, rows: usize) -> &rayon::ThreadPool {
         match &self.prefill_pool {
@@ -3564,6 +3655,21 @@ impl RustDecoder {
             } else {
                 None
             };
+            // Baichuan-M1's K/V convolution kernels (kv_heads x window each); a layer
+            // either carries both or the file is refused at load through vector()'s size
+            let conv_k = if has_tensor(mapping, &format!("{p}.attn_conv_k.weight")) {
+                Some(vector(mapping, &format!("{p}.attn_conv_k.weight"), kv_heads * cfg.kv_conv_window)?)
+            } else {
+                None
+            };
+            let conv_v = if has_tensor(mapping, &format!("{p}.attn_conv_v.weight")) {
+                Some(vector(mapping, &format!("{p}.attn_conv_v.weight"), kv_heads * cfg.kv_conv_window)?)
+            } else {
+                None
+            };
+            if cfg.kv_conv_window > 0 && conv_k.is_none() != conv_v.is_none() {
+                return Err(format!("Baichuan-M1 layer {i} carries only one of its K/V convolution kernels"));
+            }
             let diff = if has_tensor(mapping, &format!("{p}.attn_lambda_q1.weight")) {
                 let dot = |a: &str, b: &str| -> Result<f32, String> {
                     let (a, b) = (vector(mapping, &format!("{p}.{a}.weight"), dk)?, vector(mapping, &format!("{p}.{b}.weight"), dk)?);
@@ -3930,6 +4036,8 @@ impl RustDecoder {
                 value_moe,
                 xielu,
                 sinks,
+                conv_k,
+                conv_v,
                 attn_sub_norm: if has_tensor(mapping, &format!("{p}.attn_sub_norm.weight")) {
                     Some(vector(mapping, &format!("{p}.attn_sub_norm.weight"), cfg.layer_heads(i) * cfg.layer_value_dim(i))?)
                 } else {
@@ -3995,19 +4103,62 @@ impl RustDecoder {
             par_shard::shard_embedding(ctx, &mut embedding)?;
         }
         let load_head = || -> Result<Linear, String> {
-            if cfg.inkling2.as_ref().is_some_and(|i2| i2.vocab_padded > cfg.vocab) {
+            let head = if cfg.inkling2.as_ref().is_some_and(|i2| i2.vocab_padded > cfg.vocab) {
                 let mut l = Linear::load_rows(mapping, &format!("{head_name}.weight"), None, 0, cfg.vocab, hidden)?;
                 l.enable_fast_cpu();
-                Ok(l)
+                l
             } else {
-                linear(&head_name, cfg.vocab, hidden)
+                linear(&head_name, cfg.vocab, hidden)?
+            };
+            Ok(head)
+        };
+        // Baichuan2's NormHead: logit_i = (w_i . h) / |w_i|. The rows stay as stored (packed
+        // or not); only the per-row factor 1/|w_i| is computed here, reading each row once
+        // through row_f32 (a packed row costs one row's dequantization, never a full copy).
+        // llama.cpp files read with head_norm_rows clear (its graph uses the raw rows).
+        let head_scales_full: Option<Vec<f32>> = if cfg.head_norm_rows {
+            let head_full = load_head()?;
+            let mut scales = Vec::with_capacity(head_full.rows);
+            for i in 0..head_full.rows {
+                let row = head_full.row_f32(i).map_err(|e| format!("{head_name}.weight row {i}: {e}"))?;
+                let norm: f64 = row.iter().map(|&v| {
+                    let v = v as f64;
+                    v * v
+                }).sum::<f64>().sqrt();
+                if !norm.is_finite() || norm == 0.0 {
+                    return Err(format!("{head_name}.weight has a zero or non-finite row {i} for the NormHead"));
+                }
+                scales.push((1.0 / norm) as f32);
             }
+            Some(scales)
+        } else {
+            None
         };
         let head = match &par {
             // the output head lives on the last pipeline stage, cut by vocabulary rows over the tensor-parallel group
             Some(ctx) if !ctx.is_last_stage() => par_shard::dummy_linear(),
             Some(ctx) => par_shard::shard_head(ctx, load_head()?, cfg.vocab)?,
             None => load_head()?,
+        };
+        // a tensor-parallel rank keeps only its vocabulary rows of the scales (the same range
+        // shard_head cut the head to); other stages hold none
+        let head_scales: Option<Vec<f32>> = match (&par, &head_scales_full) {
+            (Some(ctx), Some(full)) if ctx.is_last_stage() => {
+                if ctx.tp_size() <= 1 {
+                    Some(full.clone())
+                } else {
+                    // shard_head aligns the cut to the head's tile alignment; the scale slice
+                    // must name the same rows, so recompute the alignment the same way
+                    let n = match head.packed_storage() {
+                        Some((kind, _)) => par_shard::head_align_n(kind, ctx.gpu),
+                        None => 1,
+                    };
+                    let range = crate::parallel::plan::vocab_range(cfg.vocab, ctx.tp_size(), n, ctx.tp_rank);
+                    Some(full[range].to_vec())
+                }
+            }
+            (Some(_), _) => None,
+            (None, full) => full.clone(),
         };
         let cfg = match &par {
             Some(ctx) => par_shard::localize_cfg(ctx, &cfg)?,
@@ -4034,6 +4185,7 @@ impl RustDecoder {
         let nemo = if cfg.nemochonk.is_some() && mtp_prefix.is_none() { Some(Box::new(nemochonk::NemoModel::load_with_cache(model, &cfg, expert_cache.as_ref())?)) } else { None };
         let hc = if cfg.hc.is_some() { Some(Box::new(hc::HcModel::load(mapping, &cfg)?)) } else { None };
         let inkling = if cfg.inkling.is_some() { Some(Box::new(inkling::InklingModel::load(model, &cfg)?)) } else { None };
+        let nanochat = if cfg.nanochat.is_some() { Some(Box::new(nanochat::NanoModel::load(model, &cfg)?)) } else { None };
         let inkling2 = if cfg.inkling2.is_some() { Some(Box::new(inkling2::Ink2Model::load(model, &cfg)?)) } else { None };
         let minimax3 = if cfg.minimax3.is_some() { Some(Box::new(minimax3::Minimax3Model::load(model, &cfg)?)) } else { None };
         let qwen4 = if cfg.qwen4.is_some() { Some(Box::new(qwen4::Qwen4Model::load(model, &cfg)?)) } else { None };
@@ -4082,6 +4234,8 @@ impl RustDecoder {
             embedding,
             layers,
             head,
+            head_scales,
+            head_scales_dev: std::sync::Mutex::new(None),
             final_norm: match load_norm(mapping, &final_norm_name, hidden)? {
                 Some(norm) => Some(norm),
                 // Qwen3.8-Flash-Next has no output norm (its last hyper-connection mixer is one); llama.cpp files omit the tensor.
@@ -4174,6 +4328,7 @@ impl RustDecoder {
             v4,
             nemo,
             inkling,
+            nanochat,
             inkling2,
             output_res,
             minimax3,
@@ -6286,6 +6441,16 @@ impl RustDecoder {
         if self.groups != 1 && !grouped_rms_norm_ok {
             missing.push("grouped RMSNorm");
         }
+        // the nanochat variant's smear/value-residual/backout path and Baichuan-M1's K/V
+        // convolution have no device kernels; naming them here makes `set_device` keep
+        // the model on the processor ("cannot run on the ... backend yet") instead of
+        // failing the first forward pass
+        if cfg.nanochat.is_some() {
+            missing.push("nanochat smear/value-residual/backout");
+        }
+        if cfg.kv_conv_window > 0 {
+            missing.push("Baichuan-M1 K/V convolution");
+        }
         missing
     }
 
@@ -6954,6 +7119,8 @@ impl RustDecoder {
             .unwrap_or((false, false, false, false));
         // The hot-expert slot check (`moe_slots_ok`) and the staging conversion read the backend
         // before the upload finishes; publish it now (it is replaced by the same Arc below).
+        // A fresh backend needs its own copy of the NormHead row factors.
+        *self.head_scales_dev.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         *self.gpu_stage.backend.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&backend));
         self.backend = Some(Arc::clone(&backend));
         let caps = backend.capabilities();
@@ -9380,6 +9547,14 @@ impl RustDecoder {
         mut graph: GraphMode<'_>,
     ) -> Result<Vec<f32>, String> {
         use crate::backend::{AttentionParams, RopeParams};
+        // The nanochat variant's smear, value residuals and backout have no device kernels
+        // yet; refuse instead of answering without those tensors.
+        if self.cfg.nanochat.is_some() {
+            return Err("nanochat variant (value embeddings, smear, backout) runs on the host only".into());
+        }
+        if self.cfg.kv_conv_window > 0 {
+            return Err("Baichuan-M1 K/V convolution runs on the host only".into());
+        }
         let rows = ids.len();
         // Visible lengths as i64, built once for this pass: the CUDA library caches host length
         // arrays by their address during a step, so a fresh vector per layer defeats that cache.
@@ -11503,14 +11678,23 @@ impl RustDecoder {
         stream
             .quantized_linear_wide(&mut head_out, picked.as_ref().unwrap_or(&final_normed), head, head.bias.as_ref())
             .map_err(err)?;
+        // Baichuan2 NormHead row factors, on the device when the stream has the operation; the
+        // device sampler, argmax and recorded graphs below are only taken on scaled logits
+        let head_scaled = self.apply_head_scales_device(&mut **stream, &mut head_out, selected)?;
         // the final-logit transform (scale, Gemma's soft cap) runs on the device when the stream has it: the device sampler, the greedy argmax
         // and a recorded graph then read the transformed logits, and the host does not repeat it
         let capped = (cfg.logit_scale != 1.0 || cfg.logit_softcap.is_some()) && stream.supports_logit_cap();
         if capped {
             stream.logit_cap_inplace(&mut head_out, cfg.logit_scale, cfg.logit_softcap).map_err(err)?;
         }
-
+        // when the head rows could not be scaled on the device, everything from here to the
+        // download must expect unscaled logits: no device sampling, no device argmax, and a
+        // captured graph is refused (its launcher decides sample/argmax from the same flags)
+        let device_logits_ready = head_scaled;
         if let GraphMode::Capture(io) = &mut graph {
+            if !device_logits_ready {
+                return Err("NormHead row scaling is not supported on this backend for CUDA graph capture".into());
+            }
             // the logits stay in the graph's buffer; the caller downloads them (or takes their argmax) after every launch
             io.head_out = Some(head_out);
             if let Some(picked) = picked {
@@ -11519,7 +11703,7 @@ impl RustDecoder {
             scratch.recycle(final_normed);
             return Ok(Vec::new());
         }
-        if self.par.is_none() && (capped || (cfg.logit_scale == 1.0 && cfg.logit_softcap.is_none())) && run_device_sample(&mut **stream, &head_out, cfg.vocab, selected) {
+        if self.par.is_none() && device_logits_ready && (capped || (cfg.logit_scale == 1.0 && cfg.logit_softcap.is_none())) && run_device_sample(&mut **stream, &head_out, cfg.vocab, selected) {
             scratch.recycle(head_out);
             if let Some(picked) = picked {
                 scratch.recycle(picked);
@@ -11528,7 +11712,7 @@ impl RustDecoder {
             scratch.recycle(final_normed);
             return Ok(Vec::new());
         }
-        if self.par.is_none() && GREEDY_IDS_REQUEST.swap(false, std::sync::atomic::Ordering::Relaxed) && (capped || (cfg.logit_scale > 0.0 && cfg.logit_softcap.is_none())) {
+        if self.par.is_none() && device_logits_ready && GREEDY_IDS_REQUEST.swap(false, std::sync::atomic::Ordering::Relaxed) && (capped || (cfg.logit_scale > 0.0 && cfg.logit_softcap.is_none())) {
             // argmax commutes with a positive scale and with the monotonic soft cap; only the ids travel to the host
             if let Ok(ids) = stream.argmax_rows(&head_out, selected, cfg.vocab) {
                 *GREEDY_IDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ids);
@@ -11541,7 +11725,7 @@ impl RustDecoder {
                 return Ok(Vec::new());
             }
         }
-        if self.par.is_none() && ARGMAX_PROB_REQUEST.replace(false) {
+        if self.par.is_none() && device_logits_ready && ARGMAX_PROB_REQUEST.replace(false) {
             // The probability is taken on the transformed logits (after scale/cap), exactly as the
             // host confidence is taken on the returned logits.
             match stream.argmax_prob_rows(&head_out, selected, cfg.vocab) {
@@ -11578,6 +11762,12 @@ impl RustDecoder {
         }
         scratch.recycle(x_buf);
         scratch.recycle(final_normed);
+        if !head_scaled {
+            // the device could not apply the NormHead row factors: the fast paths above were
+            // skipped and the downloaded rows are raw, so scale this rank's slice here,
+            // before the gather joins the vocabulary pieces
+            self.apply_head_scales_host(&mut logits, selected);
+        }
         let mut logits = self.par_head_gather(logits, selected)?;
 
         if !capped && cfg.logit_scale != 1.0 {
@@ -15347,6 +15537,76 @@ impl RustDecoder {
         Ok(out)
     }
 
+    /// The packed storage of the output head, if it is packed (`kind`, byte length); a test and
+    /// load-time invariant hook proving the NormHead path never unpacks the head.
+    #[allow(dead_code)]
+    pub(crate) fn head_is_packed(&self) -> Option<(u32, usize)> {
+        self.head.packed_weights().map(|(k, b)| (k, b.len()))
+    }
+
+    /// Baichuan2 NormHead row factors 1/|w_i| for this decoder's head rows, or `None` when the
+    /// head needs no row scaling.
+    #[allow(dead_code)]
+    pub(crate) fn head_logit_scales(&self) -> Option<&[f32]> {
+        self.head_scales.as_deref()
+    }
+
+    /// Multiply host logits (`rows x head rows`, row-major) by the NormHead row factors.
+    fn apply_head_scales_host(&self, logits: &mut [f32], rows: usize) {
+        if let Some(scales) = &self.head_scales {
+            let cols = scales.len();
+            if cols > 0 && logits.len() == rows * cols {
+                for row in logits.chunks_exact_mut(cols) {
+                    for (v, &s) in row.iter_mut().zip(scales.iter()) {
+                        *v *= s;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Upload (once) and return the device copy of the NormHead row factors.
+    fn head_scales_on_device(
+        &self,
+        stream: &mut dyn crate::backend::Stream,
+    ) -> Result<Option<crate::backend::DeviceBuffer>, String> {
+        let Some(scales) = &self.head_scales else { return Ok(None) };
+        let mut slot = self.head_scales_dev.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(buf) = slot.as_ref() {
+            // the buffer belongs to the backend that uploaded it; callers use one backend per
+            // decoder, and a backend switch re-uploads through init_backend clearing the slot
+            return Ok(Some(buf.clone()));
+        }
+        let backend = self.backend.as_ref().ok_or("accelerator backend is not initialised")?;
+        let mut buf = backend.allocate_buffer(scales.len() * 4).map_err(|e| e.to_string())?;
+        stream.upload(&mut buf, cast_f32_to_u8(scales)).map_err(|e| e.to_string())?;
+        *slot = Some(buf.clone());
+        Ok(Some(buf))
+    }
+
+    /// Scale device logits (`rows x head rows`) by the NormHead row factors on the device when
+    /// the stream supports it; `Ok(false)` means the caller must scale on the host after the
+    /// download (and must not sample or argmax on the device before that).
+    fn apply_head_scales_device(
+        &self,
+        stream: &mut dyn crate::backend::Stream,
+        logits: &mut crate::backend::DeviceBuffer,
+        rows: usize,
+    ) -> Result<bool, String> {
+        if self.head_scales.is_none() {
+            return Ok(true);
+        }
+        if !stream.supports_logit_row_scale() {
+            return Ok(false);
+        }
+        let cols = self.head_scales.as_ref().unwrap().len();
+        let Some(scales) = self.head_scales_on_device(stream)? else { return Ok(true) };
+        stream
+            .logit_row_scale_inplace(logits, &scales, rows, cols)
+            .map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
     pub(crate) fn head_logits(&self, hidden: &[f32]) -> Result<Vec<f32>, String> {
         let h = self.cfg.hidden;
         if hidden.is_empty() || !hidden.len().is_multiple_of(h) {
@@ -15372,10 +15632,13 @@ impl RustDecoder {
                 stream.download(cast_f32_to_u8_mut(&mut logits), &out_buf).map_err(err)?;
                 scratch.recycle(in_buf);
                 scratch.recycle(out_buf);
+                self.apply_head_scales_host(&mut logits, rows);
                 return Ok(logits);
             }
         }
-        self.head.forward(hidden)
+        let mut logits = self.head.forward(hidden)?;
+        self.apply_head_scales_host(&mut logits, rows);
+        Ok(logits)
     }
 
     /// Runs the target LM head directly on a device hidden buffer (`rows x hidden`), returning `Ok(argmax_ids)` when `greedy`
@@ -15397,7 +15660,24 @@ impl RustDecoder {
             stream
                 .quantized_linear_wide(&mut out_buf, hidden_buf, &weights.head, weights.head.bias.as_ref())
                 .map_err(err)?;
-            return Ok(Ok(out_buf));
+            // NormHead rows: scale on the device when the stream can; otherwise the caller
+            // must take the host logits (the device buffer would be unscaled)
+            if self.apply_head_scales_device(stream, &mut out_buf, rows)? {
+                return Ok(Ok(out_buf));
+            }
+            scratch.recycle(out_buf);
+            let mut host_hidden = vec![0.0f32; rows * h];
+            if stream.act_dtype().is_narrow() {
+                let mut wide = scratch.acquire(rows * h * 4).map_err(err)?;
+                stream.widen_activations(&mut wide, hidden_buf).map_err(err)?;
+                stream.download(cast_f32_to_u8_mut(&mut host_hidden), &wide).map_err(err)?;
+                scratch.recycle(wide);
+            } else {
+                stream.download(cast_f32_to_u8_mut(&mut host_hidden), hidden_buf).map_err(err)?;
+            }
+            let mut logits = self.head.forward(&host_hidden)?;
+            self.apply_head_scales_host(&mut logits, rows);
+            return Ok(Err(logits));
         }
         let mut host_hidden = vec![0.0f32; rows * h];
         if stream.act_dtype().is_narrow() {
@@ -15408,7 +15688,8 @@ impl RustDecoder {
         } else {
             stream.download(cast_f32_to_u8_mut(&mut host_hidden), hidden_buf).map_err(err)?;
         }
-        let logits = self.head.forward(&host_hidden)?;
+        let mut logits = self.head.forward(&host_hidden)?;
+        self.apply_head_scales_host(&mut logits, rows);
         Ok(Err(logits))
     }
 
@@ -15430,7 +15711,10 @@ impl RustDecoder {
             stream
                 .quantized_linear_wide(&mut out_buf, hidden_buf, &weights.head, weights.head.bias.as_ref())
                 .map_err(err)?;
-            if greedy {
+            // NormHead: scale on the device first; without device scaling neither the argmax
+            // nor a returned host row may be handed out unscaled
+            let scaled = self.apply_head_scales_device(stream, &mut out_buf, rows)?;
+            if greedy && scaled {
                 match stream.argmax_rows(&out_buf, rows, weights.head.rows) {
                     Ok(ids) => {
                         scratch.recycle(out_buf);
@@ -15446,6 +15730,9 @@ impl RustDecoder {
             let mut logits = vec![0.0f32; rows * weights.head.rows];
             stream.download(cast_f32_to_u8_mut(&mut logits), &out_buf).map_err(err)?;
             scratch.recycle(out_buf);
+            if !scaled {
+                self.apply_head_scales_host(&mut logits, rows);
+            }
             return Ok(Err(logits));
         }
         let mut host_hidden = vec![0.0f32; rows * h];
@@ -15673,6 +15960,8 @@ impl RustDecoder {
                 x = self.qwen4_layers(&x, ids, &positions, tables, lengths, key, value)?;
             } else if cfg.nemochonk.is_some() {
                 x = self.nemo_layers(&x, &positions, tables, lengths, key, value)?;
+            } else if cfg.nanochat.is_some() {
+                self.nano_layers(&mut x, ids, &positions, tables, lengths, key, value)?;
             } else if cfg.hc.is_some() {
                 x = self.hc_layers(&x, &positions, tables, lengths, key, value)?;
             } else {
@@ -15719,6 +16008,7 @@ impl RustDecoder {
             let head_span = crate::cpu_profile::ops::span(crate::cpu_profile::ops::HEAD);
             let mut logits = self.head.forward(&selected)?;
             drop(head_span);
+            self.apply_head_scales_host(&mut logits, logit_rows.len());
             logits = self.par_head_gather(logits, logit_rows.len())?;
             trace.mark(9);
             if cfg.logit_scale != 1.0 {
@@ -15948,6 +16238,12 @@ impl RustDecoder {
                             }
                             if cfg.value_norm && !layer.kv_shared {
                                 rms(v, &vec![1.0; dv], cfg.eps);
+                            }
+                            if cfg.kv_conv_window == 2 && layer.conv_k.is_some() && layer.conv_v.is_some() {
+                                // Baichuan-M1: convolve K and V with the learned window-2
+                                // kernel (causal, zero-padded at a sequence's first token;
+                                // the previous token's raw K/V carry across decode steps)
+                                self.m1_conv(i, layer, k, v, kv_heads, dk, positions, tables, lengths)?;
                             }
                             trace.mark(2);
                             if let Some(clip) = cfg.qkv_clip {
@@ -16532,6 +16828,17 @@ impl RustDecoder {
     fn graph_eligible(&self) -> bool {
         if self.kv_resident_on() {
             // resolve decisions and host-device copies happen outside capture
+            return false;
+        }
+        // Baichuan2 NormHead row factors are applied inside the captured step only when the
+        // stream has the row-scale operation; without it a recorded graph would hand out
+        // unscaled logits to the sampler and the argmax, so graphs stay off for such models
+        if self.head_scales.is_some()
+            && !self
+                .backend_stream
+                .as_ref()
+                .is_some_and(|s| s.lock().map(|s| s.supports_logit_row_scale()).unwrap_or(false))
+        {
             return false;
         }
         let (Some(weights), Some(stream)) = (self.backend_weights.as_ref(), self.backend_stream.as_ref()) else {

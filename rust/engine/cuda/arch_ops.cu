@@ -145,6 +145,19 @@ int fllm_logit_cap_launch(cudaStream_t s, float *x, size_t n, float scale, float
     return fllm_check_launch("logit_cap");
 }
 
+// Baichuan2 NormHead: x[r * cols + c] *= scales[c] over a rows x cols logit matrix.
+__global__ void arch_logit_row_scale_kernel(float *__restrict__ x, const float *__restrict__ scales, size_t n, size_t cols) {
+    for (size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (size_t)gridDim.x * blockDim.x) {
+        x[i] *= scales[i % cols];
+    }
+}
+int fllm_logit_row_scale_launch(cudaStream_t s, float *x, const float *scales, size_t rows, size_t cols) {
+    const size_t n = rows * cols;
+    if (n == 0 || cols == 0) return 0;
+    arch_logit_row_scale_kernel<<<arch_grid(n), 256, 0, s>>>(x, scales, n, cols);
+    return fllm_check_launch("logit_row_scale");
+}
+
 // DiffLlama (differential attention): the value of key head g is [v[g % m], v[m + g % m]] with m = kv_heads / 2 value heads of width d.
 __global__ void diff_expand_v_kernel(const float *__restrict__ v, float *__restrict__ out, size_t rows, int kv_heads, int d) {
     const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;

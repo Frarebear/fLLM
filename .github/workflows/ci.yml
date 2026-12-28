@@ -71,6 +71,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      # the parser fuzzing and small builds leave the default features out
+      - name: Clippy without default features
+        run: cargo clippy --locked -p fllm-engine --no-default-features --all-targets -- -D warnings
+
   test:
     name: unit tests (CPU build)
     runs-on: ubuntu-26.04

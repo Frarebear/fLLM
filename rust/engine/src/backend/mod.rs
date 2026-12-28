@@ -2550,6 +2550,24 @@ pub trait Stream: Send {
         false
     }
 
+    /// In-place per-row scaling of a logit matrix (`rows x cols` floats, row-major):
+    /// `x[r * cols + c] *= scales[c]` (Baichuan2's NormHead factors 1/|w_i|). With it the
+    /// device sampler and the greedy argmax read the scaled logits without a download.
+    fn logit_row_scale_inplace(
+        &mut self,
+        _x: &mut DeviceBuffer,
+        _scales: &DeviceBuffer,
+        _rows: usize,
+        _cols: usize,
+    ) -> Result<(), BackendError> {
+        Err(BackendError::UnsupportedOperation("logit_row_scale_inplace".into()))
+    }
+
+    /// Does this stream implement [`Stream::logit_row_scale_inplace`]?
+    fn supports_logit_row_scale(&self) -> bool {
+        false
+    }
+
     /// Does this stream implement [`Stream::head_gate_mul`] and [`Stream::scale_inplace`]?
     fn supports_head_gate(&self) -> bool {
         false

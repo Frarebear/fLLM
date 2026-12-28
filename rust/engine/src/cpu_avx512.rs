@@ -50,6 +50,20 @@ pub const fn compiled() -> bool {
     cfg!(all(target_arch = "x86_64", feature = "avx512"))
 }
 
+/// Whether the batch-one codebook kernel of an AVX-VNNI CPU adds the bias of the unsigned product (no AVX-VNNI-INT8). The exact
+/// pass follows it to give the same bits. Builds without the extension kernels run the AVX2 kernel there, which has no bias.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn codebook_biased() -> bool {
+    #[cfg(feature = "avx512")]
+    {
+        !ident::features().avx_vnni_int8
+    }
+    #[cfg(not(feature = "avx512"))]
+    {
+        false
+    }
+}
+
 /// One line about the CPU class, features and policy for logs and `selftest-cpu`; `None` when
 /// the extension kernels are not compiled in.
 pub fn describe() -> Option<String> {

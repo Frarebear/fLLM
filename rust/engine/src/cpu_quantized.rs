@@ -792,7 +792,7 @@ fn linear_x86(
                 unsafe {
                     for blk0 in (0..nb).step_by(x86::EXACT_CLASSIC_BLOCKS) {
                         let count = (nb - blk0).min(x86::EXACT_CLASSIC_BLOCKS);
-                        let biased = vnni && !crate::cpu_avx512::ident::features().avx_vnni_int8;
+                        let biased = vnni && crate::cpu_avx512::codebook_biased();
                         x86::decode_codebook_panel(p.weights, kind, biased, first, valid, nb, (blk0, count), panel);
                         if biased {
                             x86::exact_codebook_vnni_panel(kind, panel, valid, &packed, nb, batch, (blk0, count), partial, out);
@@ -4758,10 +4758,13 @@ mod tests {
                             let valid = (rows - first).min(4);
                             // SAFETY: features checked above; weights hold complete rows.
                             unsafe {
-                                if vnni {
-                                    let done = crate::cpu_avx512::codebook::panel(&weights, kind, first, valid, &packed[t * nb..(t + 1) * nb], nb, 1, out);
-                                    assert!(done, "the batch-one VNNI codebook kernel applies");
-                                } else {
+                                // the batch-one kernel of this build, as in `linear_x86`
+                                #[cfg(feature = "avx512")]
+                                let done = vnni && crate::cpu_avx512::codebook::panel(&weights, kind, first, valid, &packed[t * nb..(t + 1) * nb], nb, 1, out);
+                                #[cfg(not(feature = "avx512"))]
+                                let done = false;
+                                assert!(done == (vnni && cfg!(feature = "avx512")), "the batch-one VNNI codebook kernel applies");
+                                if !done {
                                     super::x86::codebook_avx2(&weights, kind, first, valid, &packed[t * nb..(t + 1) * nb], nb, 1, out);
                                 }
                             }
@@ -4786,7 +4789,7 @@ mod tests {
                             unsafe {
                                 for blk0 in (0..nb).step_by(super::x86::EXACT_CLASSIC_BLOCKS) {
                                     let count = (nb - blk0).min(super::x86::EXACT_CLASSIC_BLOCKS);
-                                    let biased = vnni && !crate::cpu_avx512::ident::features().avx_vnni_int8;
+                                    let biased = vnni && crate::cpu_avx512::codebook_biased();
                                     super::x86::decode_codebook_panel(&weights, kind, biased, first, valid, nb, (blk0, count), panel);
                                     if biased {
                                         super::x86::exact_codebook_vnni_panel(kind, panel, valid, &packed, nb, batch, (blk0, count), partial, out);

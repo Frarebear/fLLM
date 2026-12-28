@@ -728,9 +728,39 @@ pub struct ModelConfig {
     pub bitnet_activation_quant: bool,
     /// Gemma 4 / Gemma 3n extensions (per-layer embeddings, layer scalars, AltUp ...).
     pub gemma: Option<GemmaConfig>,
+    /// nanochat of the authors' gpt.py family: per-layer residual scalars, value
+    /// embeddings with their gates, the smear and backout scalars, and the sliding
+    /// window pattern (`None` for the plain transformers-class nanochat).
+    pub nanochat: Option<NanoChatConfig>,
+    /// Baichuan-M1: K and V projections are convolved with a window-`n` kernel per layer
+    /// (`blk.N.attn_conv_k.weight` / `attn_conv_v.weight`); 0 for every other model.
+    pub kv_conv_window: usize,
     /// `false` for the non-causal decision graphs (`<arch>.attention.causal = false`): llama.cpp reads
     /// the whole prompt in one pass with bidirectional attention (see `rust_decoder::decision_pass`).
     pub causal: bool,
+    /// The output head rows are unit-normalized at load (Baichuan2's NormHead). Files of this
+    /// converter and direct safetensors loads carry the raw rows and read with this set; llama.cpp
+    /// files carry the raw rows too but its graph never normalizes them, so they read with it clear.
+    pub head_norm_rows: bool,
+}
+
+/// nanochat (authors' gpt.py family): the block input is `resid[i] * x + x0[i] * x0`, the
+/// values of the layers with a value embedding gain `3 * sigmoid(ve_gate(x[:channels]))`
+/// times that embedding, the previous token's embedding is smeared into the current one
+/// after the embedding norm, and the stream after layer `layers / 2` is subtracted scaled
+/// by `backout` before the final norm.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NanoChatConfig {
+    pub resid: Vec<f32>,
+    pub x0: Vec<f32>,
+    pub smear_lambda: f32,
+    /// Layers that carry a value embedding.
+    pub value_layers: Vec<bool>,
+    /// Input channels of the value gate (12 in the released checkpoints).
+    pub ve_gate_channels: usize,
+    pub backout: f32,
+    /// Sliding window of the `S` layers of the pattern, `None` when every layer is full.
+    pub window: Option<usize>,
 }
 
 /// Features of the Gemma 4 and Gemma 3n text models beyond the common decoder.
@@ -1414,6 +1444,11 @@ impl ModelConfig {
             None => layer_geoms,
         };
         let gemma_cfg = parse_gemma(meta, a, mapping, layers);
+        let (nanochat_cfg, nanochat_window) = parse_nanochat(meta, a, mapping, layers)?;
+        let (sliding_window, window_flags) = match nanochat_window {
+            Some((w, flags)) => (Some(w), Some(flags)),
+            None => (sliding_window, window_flags),
+        };
         let alibi_slopes = match mkey(mapping, a, "attention.alibi_slopes") {
             Some(Value::Array(values)) if values.len() == heads => Some(
                 values
@@ -1425,6 +1460,14 @@ impl ModelConfig {
             // llama.cpp's converter writes no slopes: its BLOOM graph sets the maximum bias to 8, its
             // MPT files name the maximum bias, and both derive the slopes from the head count
             _ if a == "bloom" => Some(fllm_checkpoint::alibi_slopes(heads, 8.0)),
+            // llama.cpp's Baichuan graph derives the slopes for the released 13B shape (40 layers)
+            // from `f_max_alibi_bias = 8`; files of this converter name the slopes above.
+            _ if a == "baichuan"
+                && layers == 40
+                && fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta) =>
+            {
+                Some(fllm_checkpoint::alibi_slopes(heads, 8.0))
+            }
             _ if a == "mpt" => mfloat(mapping, a, "attention.max_alibi_bias").filter(|&b| b > 0.0).map(|b| fllm_checkpoint::alibi_slopes(heads, f64::from(b))),
             _ => mfloat(mapping, a, "attention.max_alibi_bias").filter(|&b| b > 0.0).map(|b| fllm_checkpoint::alibi_slopes(heads, f64::from(b))),
         };
@@ -1538,6 +1581,11 @@ impl ModelConfig {
                 "arcee" | "bitnet" | "nemotron" | "nemotron_h" | "nemotron_h_moe" | "jais2" | "nanochat"
                 | "persimmon" | "ergo" => Activation::ReluSquared,
                 "gptneox" => Activation::GeluErf,
+                // cwm takes the activation from its config (gelu in the tiny-random repo,
+                // silu in the released checkpoints); gelu is the exact erf form here
+                "cwm" if mkey(mapping, a, "hidden_act").and_then(Value::as_str) == Some("gelu") => {
+                    Activation::GeluErf
+                }
                 _ => Activation::Silu,
             },
             gated_ffn,
@@ -1661,6 +1709,17 @@ impl ModelConfig {
                 _ if matches!(a, "granite" | "granitemoe" | "granitehybrid") && mkey(mapping, a, "rope.scaling.finetuned").and_then(Value::as_bool) == Some(false) => {
                     Some(vec![false; layers])
                 }
+                // llama.cpp's Baichuan loader enables rotary positions only for the released 7B
+                // shape (32 layers; `load_arch_hparams` in src/models/baichuan.cpp): the 13B shape
+                // (40 layers) uses ALiBi instead, and any other layer count gets neither. Files of
+                // this converter and direct loads name the variant with `rope.layer_flags` above,
+                // so only llama.cpp files (no such key) take this rule.
+                _ if a == "baichuan"
+                    && fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta)
+                    && layers != 32 =>
+                {
+                    Some(vec![false; layers])
+                }
                 // A file that carries ALiBi slopes (or names only the maximum bias)
                 // positions its attention with the bias; rotating it as well would
                 // move every key twice. Files of this converter write the flags
@@ -1721,7 +1780,12 @@ impl ModelConfig {
             bitnet_activation_quant: mkey(mapping, a, "bitnet_activation_quant").and_then(Value::as_bool) == Some(true)
                 || mkey(mapping, a, "bitnet_activation_quant").and_then(Value::as_u64) == Some(1),
             gemma: gemma_cfg,
+            nanochat: nanochat_cfg,
+            kv_conv_window: muint(mapping, a, "attention.conv_window").unwrap_or(0),
             causal: key(meta, a, "attention.causal").and_then(Value::as_bool).unwrap_or(true),
+            head_norm_rows: (a == "baichuan" || a == "baichuan_m1")
+                && !fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta)
+                && mkey(mapping, a, "output.norm_rows").and_then(Value::as_bool).unwrap_or(false),
         };
         if cfg.num_loops > 1 {
             if !cfg.uniform_geometry() {
@@ -1922,6 +1986,136 @@ fn parse_geometry(
 
 /// Gemma 4 / Gemma 3n extras: `embedding_length_per_layer_input`, `altup.num_inputs`, `altup.active_idx`,
 /// `altup.coef_clip`, `altup.correct_scale`, `laurel_rank`, `activation_sparsity_scale` (per layer).
+/// nanochat of the authors' gpt.py family, recognised by its tensors: the scalar set
+/// (`resid_lambdas.weight`, `x0_lambdas.weight`, `smear_gate.weight`,
+/// `smear_lambda.weight`, `backout_lambda.weight`) and the value embeddings either
+/// appear together or the file is refused, never silently answered without them. The
+/// sliding layers of the window pattern get ceil(sequence_len / 4) rounded up to a
+/// multiple of 128, the final layer is always full, exactly as the authors compute it.
+/// Returns the config and, for a pattern with sliding layers, the (window, flags) pair
+/// the caller stores in `sliding_window` / `window_flags`.
+#[allow(clippy::type_complexity)]
+fn parse_nanochat(
+    meta: &Map<String, Value>,
+    arch: &str,
+    mapping: &MappedGguf,
+    layers: usize,
+) -> Result<(Option<NanoChatConfig>, Option<(usize, Vec<bool>)>), String> {
+    if arch != "nanochat" {
+        return Ok((None, None));
+    }
+    let scalars = [
+        "resid_lambdas.weight",
+        "x0_lambdas.weight",
+        "smear_gate.weight",
+        "smear_lambda.weight",
+        "backout_lambda.weight",
+    ];
+    let present: Vec<bool> = scalars.iter().map(|n| has(mapping, n)).collect();
+    let value_layers: Vec<bool> = (0..layers)
+        .map(|i| has(mapping, &format!("value_embeds.{i}.weight")))
+        .collect();
+    if !present.iter().any(|p| *p) && !value_layers.iter().any(|v| *v) {
+        return Ok((None, None));
+    }
+    if !present.iter().all(|p| *p) {
+        let missing: Vec<&str> = scalars
+            .iter()
+            .zip(&present)
+            .filter(|(_, p)| !**p)
+            .map(|(n, _)| *n)
+            .collect();
+        return Err(format!(
+            "nanochat file carries part of the gpt.py scalar set (missing {}); refusing it instead of answering without those tensors",
+            missing.join(", ")
+        ));
+    }
+    // value layers come in pairs: a gate without its embedding (or the reverse) is broken
+    for (i, &has_ve) in value_layers.iter().enumerate() {
+        let gate = has(mapping, &format!("blk.{i}.attn_ve_gate.weight"));
+        if gate != has_ve {
+            return Err(format!(
+                "nanochat layer {i} carries {} value gate but {} the value embedding; refusing the file",
+                if gate { "a" } else { "no" },
+                if has_ve { "has" } else { "lacks" }
+            ));
+        }
+    }
+    let read_vec = |name: &str, size: usize| -> Result<Vec<f32>, String> {
+        let t = crate::compute::Tensor::load(mapping, name)?;
+        if t.data.len() < size {
+            return Err(format!("nanochat tensor {name} has {} values, expected at least {size}", t.data.len()));
+        }
+        // a trimmed checkpoint can carry the full-length vector of the released file;
+        // the authors' GPT takes the first `n_layer` entries
+        Ok(t.data[..size].to_vec())
+    };
+    let resid = read_vec("resid_lambdas.weight", layers)?;
+    let x0 = read_vec("x0_lambdas.weight", layers)?;
+    let smear_lambda = read_vec("smear_lambda.weight", 1)?[0];
+    let backout = read_vec("backout_lambda.weight", 1)?[0];
+    // the smear gate reads the first 24 channels of the normed embeddings
+    let smear_gate = crate::compute::Tensor::load(mapping, "smear_gate.weight")?;
+    if smear_gate.shape.first().copied().unwrap_or(0) != 24 {
+        return Err(format!(
+            "nanochat smear_gate.weight reads {} channels, expected 24",
+            smear_gate.shape.first().copied().unwrap_or(0)
+        ));
+    }
+    let ve_gate_channels = match value_layers.iter().position(|v| *v) {
+        None => 0,
+        Some(i) => {
+            let t = crate::compute::Tensor::load(mapping, &format!("blk.{i}.attn_ve_gate.weight"))?;
+            let channels = t.shape.first().copied().unwrap_or(0);
+            if channels == 0 || channels > 24 {
+                return Err(format!("nanochat value gate of layer {i} reads {channels} channels"));
+            }
+            channels
+        }
+    };
+    // window pattern: characters tile over the layers, the final layer is always full
+    let window = match key(meta, arch, "attention.window_pattern").and_then(Value::as_str) {
+        None => None,
+        Some("") => None,
+        Some(pattern) => {
+            let sequence = uint(meta, arch, "context_length").unwrap_or(0);
+            if sequence == 0 {
+                return Err("nanochat names a window_pattern without a context length".into());
+            }
+            let short = sequence.div_ceil(4).div_ceil(128) * 128;
+            let mut flags = vec![false; layers];
+            for (i, flag) in flags.iter_mut().enumerate() {
+                match pattern.as_bytes()[i % pattern.len()] {
+                    b'L' | b'l' => {}
+                    b'S' | b's' => *flag = true,
+                    other => {
+                        return Err(format!(
+                            "nanochat window_pattern character {:?} is not S or L",
+                            other as char
+                        ))
+                    }
+                }
+            }
+            if layers > 0 {
+                flags[layers - 1] = false;
+            }
+            flags.iter().any(|f| *f).then_some((short, flags))
+        }
+    };
+    Ok((
+        Some(NanoChatConfig {
+            resid,
+            x0,
+            smear_lambda,
+            value_layers,
+            ve_gate_channels,
+            backout,
+            window: window.as_ref().map(|(w, _)| *w),
+        }),
+        window,
+    ))
+}
+
 fn parse_gemma(meta: &Map<String, Value>, arch: &str, mapping: &MappedGguf, layers: usize) -> Option<GemmaConfig> {
     if !matches!(arch, "gemma4" | "gemma3n") {
         return None;
@@ -2417,7 +2611,10 @@ pub(crate) mod tests_support {
             value_scale: 1.0,
             bitnet_activation_quant: false,
             gemma: None,
+            nanochat: None,
+            kv_conv_window: 0,
             causal: true,
+            head_norm_rows: false,
             hybrid: Default::default(),
         }
     }
@@ -2482,6 +2679,37 @@ mod tests {
         meta.retain(|(k, _)| !extra.iter().any(|(e, _)| e == k));
         meta.extend(extra.into_iter().map(|(k, v)| (k.to_owned(), v)));
         ModelConfig::from_gguf(&write_test_gguf(meta, vec![f32_tensor("token_embd.weight", vec![32, 16], &vec![0.0f32; 32 * 16])])).unwrap()
+    }
+
+    /// nanochat files of the gpt.py family whose lambda vectors outlive a trimmed layer
+    /// count: the authors' GPT builds its scalars from the first `n_layer` entries, so the
+    /// engine takes the first `layers` and refuses a vector that is shorter.
+    #[test]
+    fn nanochat_lambda_vectors_are_taken_at_the_layer_count() {
+        let long = vec![0.5f32, 0.25, 0.125, 0.0625];
+        let tensors = vec![
+            f32_tensor("token_embd.weight", vec![32, 8], &vec![0.0f32; 256]),
+            f32_tensor("resid_lambdas.weight", vec![4], &long),
+            f32_tensor("x0_lambdas.weight", vec![4], &long),
+            f32_tensor("smear_gate.weight", vec![24, 1], &[0.0f32; 24]),
+            f32_tensor("smear_lambda.weight", vec![1], &[0.1]),
+            f32_tensor("backout_lambda.weight", vec![1], &[0.2]),
+        ];
+        let cfg = ModelConfig::from_gguf(&write_test_gguf(base_meta("nanochat"), tensors)).unwrap();
+        let nc = cfg.nanochat.expect("gpt.py scalar set present");
+        assert_eq!(nc.resid, vec![0.5, 0.25]);
+        assert_eq!(nc.x0, vec![0.5, 0.25]);
+        // a vector shorter than the layer count is refused, not padded
+        let short_tensors = vec![
+            f32_tensor("token_embd.weight", vec![32, 8], &vec![0.0f32; 256]),
+            f32_tensor("resid_lambdas.weight", vec![1], &[0.5]),
+            f32_tensor("x0_lambdas.weight", vec![4], &long),
+            f32_tensor("smear_gate.weight", vec![24, 1], &[0.0f32; 24]),
+            f32_tensor("smear_lambda.weight", vec![1], &[0.1]),
+            f32_tensor("backout_lambda.weight", vec![1], &[0.2]),
+        ];
+        let err = ModelConfig::from_gguf(&write_test_gguf(base_meta("nanochat"), short_tensors)).unwrap_err();
+        assert!(err.contains("resid_lambdas"), "unexpected refusal: {err}");
     }
 
     /// Files of llama.cpp and of this converter use the same names for other rotary pairs and other defaults.
@@ -2609,6 +2837,33 @@ mod tests {
         named.push(("jamba.ssm.dt_b_c_rms_eps", Meta::F32(1e-3)));
         let own = config_of(arch, named);
         assert_eq!(own.mamba1.as_ref().unwrap().bc_rms_eps, Some(1e-3), "an explicit key is kept");
+    }
+
+    /// llama.cpp's Baichuan loader runs rotary positions only for the released 7B shape (32
+    /// layers) and ALiBi only for the 13B shape (40 layers); any other layer count of a
+    /// llama.cpp file gets neither, while files of this converter name the variant explicitly.
+    #[test]
+    fn baichuan_llama_cpp_files_follow_the_released_layer_counts() {
+        let marks = || vec![("general.file_type", Meta::U32(15)), ("general.quantization_version", Meta::U32(2))];
+        // 2 layers (the tiny fixture shape): no rotary in a llama.cpp file, rotary in ours.
+        let foreign = config_of("baichuan", marks());
+        assert!((0..foreign.layers).all(|l| !foreign.layer_rotates(l)), "llama.cpp 2-layer baichuan must not rotate");
+        assert_eq!(foreign.alibi_slopes, None);
+        let own = config_of("baichuan", vec![]);
+        assert!((0..own.layers).all(|l| own.layer_rotates(l)), "own 2-layer baichuan rotates (explicit key in real files)");
+        // 32 layers: rotary in a llama.cpp file.
+        let mut seven = marks();
+        seven.push(("baichuan.block_count", Meta::U32(32)));
+        let seven = config_of("baichuan", seven);
+        assert!((0..seven.layers).all(|l| seven.layer_rotates(l)), "llama.cpp 32-layer baichuan rotates");
+        assert_eq!(seven.alibi_slopes, None);
+        // 40 layers with a head count that is no power of two: ALiBi, no rotary.
+        let mut thirteen = marks();
+        thirteen.push(("baichuan.block_count", Meta::U32(40)));
+        thirteen.push(("baichuan.attention.head_count", Meta::U32(6)));
+        let thirteen = config_of("baichuan", thirteen);
+        assert!((0..thirteen.layers).all(|l| !thirteen.layer_rotates(l)), "llama.cpp 40-layer baichuan must not rotate");
+        assert_eq!(thirteen.alibi_slopes, Some(fllm_checkpoint::alibi_slopes(thirteen.heads, 8.0)));
     }
 
     #[test]
