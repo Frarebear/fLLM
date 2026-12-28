@@ -97,7 +97,10 @@ pub(crate) fn write_checkpoint(dir: &Path, mut config: Value, specs: &[Spec], se
 
 pub(crate) fn scratch(label: &str) -> std::path::PathBuf {
     let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let p = std::env::temp_dir().join(format!("fllm-hybrid-{label}-{}-{n}", std::process::id()));
+    // the clock alone is not unique (Windows counts in steps of 100 ns, macOS in microseconds)
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let p = std::env::temp_dir().join(format!("fllm-hybrid-{label}-{}-{n}-{count}", std::process::id()));
     fs::create_dir_all(&p).unwrap();
     p
 }
