@@ -6616,3 +6616,66 @@ async fn the_telemetry_snapshot_carries_slot_rows_and_placement() {
     assert!(engine["placement"]["layers_total"].is_number(), "layers total: {}", engine["placement"]);
     assert!(engine["placement"]["weight_format"].is_string() || engine["placement"]["weight_format"].is_null(), "weight format: {}", engine["placement"]);
 }
+
+/// The committed variant/M1 tiny fixtures converted to GGUF once (temp dir).
+fn recurrent_variant_gguf(kind: &str) -> &'static PathBuf {
+    static NANO: OnceLock<PathBuf> = OnceLock::new();
+    static M1: OnceLock<PathBuf> = OnceLock::new();
+    let cell = if kind == "nanochat" { &NANO } else { &M1 };
+    cell.get_or_init(|| {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("testdata/{}_tiny", if kind == "nanochat" { "nanochat_variant" } else { kind }));
+        let out = crate::hybrid_tests::scratch(&format!("server-{kind}")).join("model.gguf");
+        fllm_checkpoint::convert_checkpoint(&dir, &out, fllm_checkpoint::ConvertOptions { output_dtype: fllm_checkpoint::OutputDType::F32, overwrite: true, spec_head: None }).unwrap();
+        Box::leak(Box::new(out)).to_path_buf()
+    })
+}
+
+async fn greedy_text(h: &Harness, prompt: &str) -> String {
+    let reply = h
+        .post("/v1/chat/completions", json!({"model": "tiny", "messages": [{"role": "user", "content": prompt}], "max_tokens": 24, "temperature": 0}))
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let v = reply.json();
+    v["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_owned()
+}
+
+/// Per-sequence recurrent state through the real server: the same prompts alone,
+/// four at once, twice in a row with the prefix cache on, must give identical greedy
+/// texts. Before the state moved into the per-sequence store, the nanochat smear
+/// predecessor was one global slot and the M1 convolution history one map keyed by
+/// first block, so concurrent/cut/prefixed requests mixed predecessors.
+#[tokio::test]
+async fn recurrent_variant_models_keep_per_sequence_state_through_the_server() {
+    for kind in ["nanochat", "baichuan_m1"] {
+        let gguf = recurrent_variant_gguf(kind).clone();
+        let mut settings = Settings::default();
+        settings.prefix_cache = true;
+        settings.max_seqs = 4;
+        settings.ctx = 512;
+        let h = start_with(gguf, settings);
+        let prompts = ["Die Hauptstadt von Frankreich ist Paris", "def add(a, b) bitte", "Emoji test mit Ümläuten und Café", "The quick brown fox jumps over"];
+        let mut solo = Vec::new();
+        for p in prompts {
+            solo.push(greedy_text(&h, p).await);
+        }
+        // four at once
+        let mut handles = Vec::new();
+        for p in prompts {
+            let state = h.state.clone();
+            let router = h.router.clone();
+            handles.push(tokio::spawn(async move {
+                let hh = Harness { router, state: state.clone() };
+                greedy_text(&hh, p).await
+            }));
+        }
+        let mut mixed = Vec::new();
+        for handle in handles {
+            mixed.push(handle.await.unwrap());
+        }
+        assert_eq!(mixed, solo, "{kind}: concurrent completions differ from solo ones");
+        // same prompt again (prefix cache hit path), then a cancelled one and a fresh one
+        assert_eq!(greedy_text(&h, prompts[0]).await, solo[0], "{kind}: repeated prompt differs");
+        let _ = h.post("/v1/chat/completions", json!({"model": "tiny", "messages": [{"role": "user", "content": "cancel me please now"}], "max_tokens": 64, "temperature": 0})).await;
+        assert_eq!(greedy_text(&h, prompts[1]).await, solo[1], "{kind}: after cancel differs");
+    }
+}
