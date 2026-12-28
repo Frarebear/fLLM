@@ -3767,7 +3767,7 @@ mod tests {
     /// The measured gate switching the helper off mid-decode must complete:
     /// releasing the pool refreshes layer views from the policy, so the
     /// release must not run under the policy guard (it deadlocked the serve
-    /// start on the first gate-off). A sleeping helper (50 ms per batch)
+    /// start on the first gate-off). A sleeping helper (300 ms per batch)
     /// loses every judged batch against the processor price; after the gate
     /// switches it off the answers stay exact and the helper stays off.
     #[test]
@@ -3794,7 +3794,7 @@ mod tests {
         crate::rust_decoder::clear_gpu_expert_helper();
         crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
         let offs_before = crate::parallel::helper::snapshot().switch_offs;
-        sleep_ms.store(60, std::sync::atomic::Ordering::Relaxed);
+        sleep_ms.store(300, std::sync::atomic::Ordering::Relaxed);
         // 16 steps x 2 layers of judged slow batches: the gate must fire and
         // the decode must finish (the regression hung here).
         let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
