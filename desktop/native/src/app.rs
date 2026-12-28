@@ -10562,13 +10562,9 @@ impl App {
             Ok(()) => {
                 self.take_fs_pending(p.variant);
                 self.dk.engine_pending = self.fs_pending_current().cloned();
-                if matches!(self.fs.state, crate::firststart::FsState::SwapPending { .. }) && self.fs_pending_current().is_some() {
-                    Task::none()
-                } else {
-                    let task = self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)));
-                    self.dk.status = "The previous engine is running again.".into();
-                    task
-                }
+                let task = self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)));
+                self.dk.status = "The previous engine is running again.".into();
+                task
             }
             Err(e) => {
                 let task = self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)));
@@ -10599,11 +10595,9 @@ impl App {
             Ok(()) => {
                 self.take_fs_pending(p.variant);
                 self.after_swap_decided();
-                if matches!(self.fs.state, crate::firststart::FsState::SwapPending { .. }) && self.fs_pending_current().is_some() {
-                    Task::none()
-                } else {
-                    self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)))
-                }
+                // the engine was stopped above: one is started again even
+                // when another swap takes the page next
+                self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)))
             }
             Err(e) => {
                 // start whatever is there again and show the error

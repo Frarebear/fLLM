@@ -567,3 +567,57 @@ fn go_back_stops_the_started_engine_rolls_back_and_starts_the_previous_one() {
     assert!(ans.is_some(), "the previous engine answers after Go back (base {base}, last error: {last_err}; owned: {:?})", app.owned_binary());
     assert_eq!(app.owned_binary(), Some(exe.clone()), "the app now runs the previous engine binary");
 }
+
+#[cfg(unix)]
+#[test]
+fn two_waiting_swaps_end_with_a_running_engine() {
+    // Two variants pending at once: Back on the first page, Keep on the
+    // second -- after both decisions an engine answers. (The first decision
+    // stops the started engine; nothing may be left unstarted.)
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chats.json");
+    fllm_app::store::Store { theme: "light".into(), ..Default::default() }.save(&path).unwrap();
+    let root = fllm_app::firststart::engine_root(&path);
+    // both variants: new engine answers, previous engine also present
+    let mut exes = Vec::new();
+    for variant in [Variant::Cuda, Variant::Amd] {
+        let vdir = fllm_app::firststart::variant_dir(&root, variant);
+        std::fs::create_dir_all(&vdir).unwrap();
+        let exe = fllm_app::firststart::engine_binary(&vdir);
+        let exe_name = exe.file_name().unwrap().to_str().unwrap().to_string();
+        let old_exe = std::path::PathBuf::from(format!("{}{}", exe.display(), fllm_app::selfupdate::OLD));
+        let new_bin = fake_engine(&vdir, &exe_name, true);
+        let old_bin = fake_engine(&vdir, &format!("{exe_name}.prev"), true);
+        std::fs::copy(&old_bin, &old_exe).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&old_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(vdir.join("version.txt"), env!("CARGO_PKG_VERSION")).unwrap();
+        let label = variant.label();
+        let journal = format!(r#"{{"from_version":"0.2.5","to_version":"0.2.6","variant":"{label}","exe_existed":true,"added":[],"replaced":["{exe_name}"],"state":"installed"}}"#);
+        std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), journal).unwrap();
+        let _ = new_bin;
+        exes.push((variant, exe, old_exe));
+    }
+    let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path);
+    assert_eq!(app.fs_pending_count(), 2, "both swaps wait");
+    // Back on the current page (the newest pending), then Keep on the next
+    let _ = app.update(Message::Fs(FsEvent::SwapBack));
+    let _ = app.update(Message::Fs(FsEvent::SwapKeep));
+    assert_eq!(app.fs_pending_count(), 0, "both decisions are done");
+    assert!(!app.fs_open(), "the page is closed after both decisions");
+    // an engine answers without an app restart
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let base = app.base_url().to_string();
+    let mut last_err = String::new();
+    let ans = rt.block_on(async {
+        for _ in 0..40 {
+            match fllm_app::api::fetch_model(&base).await {
+                Ok(r) => return Some(r),
+                Err(e) => last_err = e,
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        None
+    });
+    assert!(ans.is_some(), "an engine answers after Back then Keep (base {base}, last error: {last_err}; owned: {:?})", app.owned_binary());
+}
