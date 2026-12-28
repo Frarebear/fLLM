@@ -2815,7 +2815,6 @@ async fn admin_config(State(state): State<Arc<AppState>>) -> Response {
         },
         "telemetry": state.tracer.stats(),
         "coalescing": state.coalesce.stats(),
-        "sandbox": crate::server::api::agent_sandbox::status_json(),
     }))
     .into_response()
 }

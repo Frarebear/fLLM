@@ -397,20 +397,12 @@ the *Test* button shows how many numbers an embedding has and how close two sent
 stays keyword-only and says so — the chat server itself does not embed. The setting lives in `embeddings.json` next to
 `studio.json`; routes `GET`/`POST /api/studio/embeddings` and `POST /api/studio/embed`.
 
-## Sandbox and turbo
+## Turbo (Runtime)
 
-Settings > *Runtime* decides how freely the app may work, and the choice is kept in `runtime.json`:
-
-- **sandbox** — `workspace` (system read-only, workspace writable, private `/tmp`, own PID namespace), `strict` (also no
-  network) or `off` (a plain shell). On Linux it needs `bwrap`; Windows (low-integrity token in a job object, no `strict`) and
-  macOS (Seatbelt) are implemented but not yet verified on real machines and default to `off`. Without a working mechanism the
-  command runs unwrapped and the page lists what is enforced, what is not and why instead of pretending. `FLLM_SANDBOX` in the
-  service file wins over the page.
-- **turbo** — no permission questions at all: every tool call runs, deny rules and the sandbox included. It is a loud red
-  switch with a confirmation, it stays off until somebody turns it on, and `/turbo on|off` does the same from the agent.
-  `/sandbox off|workspace|strict` shows or sets the mode.
-
-The agent reads both from the server (`GET /api/studio/runtime`), so page and process cannot disagree.
+Settings > *Runtime* holds the **turbo** switch: no permission questions at all — every tool call runs, deny rules
+included. It is a loud red switch with a confirmation, it stays off until somebody turns it on, and the choice is kept
+in `runtime.json` (`FLLM_TURBO` in the service file wins over the page). The command sandbox of the removed coding
+agent is gone with it; an old `runtime.json` with a `sandbox` key still loads and the key is ignored.
 
 ## Computer use and the browser: removed
 

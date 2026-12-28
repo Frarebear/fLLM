@@ -1014,7 +1014,6 @@ pub enum Message {
     /// The answer of that read.
     RuntimeLoaded(Result<crate::runtime::Status, String>),
     /// One of the three sandbox modes was chosen (`rtSandbox`).
-    RuntimeSandbox(&'static str),
     /// Turbo goes on (the Studio asks first) or off (`rtTurbo`).
     RuntimeTurbo(bool),
     /// The question before a switch goes on (`confirmDialog` of `runtime.js`).
@@ -3769,10 +3768,6 @@ impl App {
                 self.runtime_say = format!("Could not read the setting: {e}");
                 Task::none()
             }
-            Message::RuntimeSandbox(mode) => Task::perform(
-                models::post_runtime(self.base.clone(), serde_json::json!({ "sandbox": mode })),
-                Message::RuntimeSaved,
-            ),
             Message::RuntimeTurbo(true) => {
                 // the question of `runtime.js` before the switch goes on
                 self.runtime_confirm = Some(crate::runtime::Confirm::Turbo);
