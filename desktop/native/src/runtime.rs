@@ -4,7 +4,7 @@
 //! before the turbo switch goes on.
 
 use crate::app::Message;
-use crate::models::{bold, card};
+use crate::models::bold;
 use crate::theme::{self, Tokens};
 use iced::widget::{button, column, container, row, text, Space};
 use iced::{Alignment, Element, Font, Length};
@@ -15,8 +15,6 @@ pub struct Status {
     #[serde(default)]
     pub turbo: bool,
 }
-
-
 
 /// What the settings page needs to draw the two cards. Every field is a borrow, so the view
 /// is copied into each of the two cards.
@@ -110,14 +108,8 @@ fn switch<'a>(t: Tokens, on: bool, enabled: bool, when_on: Message, when_off: Me
         .into()
 }
 
-
-/// The description of the first card (the `<div class="app-item-desc">` of `runtime.js`, with
-
-
 /// The description of the turbo card.
 pub const TURBO_HELP: &str = "No permission questions at all: every tool call runs, and nothing stops to ask. Meant for a machine you trust and work you can throw away. Deny rules are ignored too, because that is what \u{201c}no restrictions\u{201d} means \u{2014} turn it off again when the job is done.";
-
-
 
 fn turbo_card<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
     let turbo = v.status.is_some_and(|d| d.turbo);
@@ -159,16 +151,4 @@ pub fn confirm_window<'a>(t: Tokens, kind: Confirm) -> Element<'a, Message> {
     .width(460)
     .style(theme::card(t, theme::R_LG, false));
     container(iced::widget::opaque(window)).center_x(Length::Fill).center_y(Length::Fill).width(Length::Fill).height(Length::Fill).padding(24).into()
-}
-
-
-
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-
-
-
 }
