@@ -621,3 +621,42 @@ fn two_waiting_swaps_end_with_a_running_engine() {
     });
     assert!(ans.is_some(), "an engine answers after Back then Keep (base {base}, last error: {last_err}; owned: {:?})", app.owned_binary());
 }
+
+#[cfg(unix)]
+#[test]
+fn an_answer_confirms_the_swap_of_the_started_variant_not_only_the_last_one() {
+    // Two swaps wait; the app started the CUDA engine (not the newest
+    // pending, AMD): its answer confirms the CUDA swap exactly.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chats.json");
+    fllm_app::store::Store { theme: "light".into(), ..Default::default() }.save(&path).unwrap();
+    let root = fllm_app::firststart::engine_root(&path);
+    let mut dirs = Vec::new();
+    for variant in [Variant::Cuda, Variant::Amd] {
+        let vdir = fllm_app::firststart::variant_dir(&root, variant);
+        std::fs::create_dir_all(&vdir).unwrap();
+        let exe = fllm_app::firststart::engine_binary(&vdir);
+        let exe_name = exe.file_name().unwrap().to_str().unwrap().to_string();
+        let old_exe = std::path::PathBuf::from(format!("{}{}", exe.display(), fllm_app::selfupdate::OLD));
+        std::fs::write(&exe, b"new-engine").unwrap();
+        std::fs::write(&old_exe, b"old-engine").unwrap();
+        std::fs::write(vdir.join("version.txt"), env!("CARGO_PKG_VERSION")).unwrap();
+        let label = variant.label();
+        let journal = format!(r#"{{"from_version":"0.2.5","to_version":"0.2.6","variant":"{label}","exe_existed":true,"added":[],"replaced":["{exe_name}"],"state":"installed"}}"#);
+        std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), journal).unwrap();
+        dirs.push((variant, vdir, exe, old_exe));
+    }
+    let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path);
+    assert_eq!(app.fs_pending_count(), 2);
+    // the app started the CUDA engine (the first pending, not the last)
+    let (cuda, cuda_dir, _e, cuda_old) = &dirs[0];
+    let _ = cuda;
+    app.remember_owned_binary(dirs[0].2.clone());
+    let _ = app.update(Message::Connected(Ok(ModelInfo::new("qwen", 8192))));
+    assert!(cuda_dir.join(fllm_app::firststart::ENGINE_PENDING).exists() == false, "the CUDA swap is committed by its answer");
+    assert!(!cuda_old.exists(), "the CUDA previous copy is deleted");
+    let (_amd, amd_dir, _e2, amd_old) = &dirs[1];
+    assert!(amd_dir.join(fllm_app::firststart::ENGINE_PENDING).exists(), "the AMD swap still waits");
+    assert!(amd_old.exists(), "the AMD previous copy stays");
+    assert_eq!(app.fs_pending_count(), 1, "exactly the answered swap was confirmed");
+}

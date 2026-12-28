@@ -10514,19 +10514,23 @@ impl App {
 
     /// Whether the server that answered is the one this app started from
     /// exactly the swapped engine's folder: only that answer confirms.
-    pub(crate) fn answer_confirms_swap(&self) -> bool {
-        let (Some(pending), Some(owned)) = (self.fs_pending.last(), &self.owned_binary) else { return false };
-        let want = crate::firststart::engine_binary(&crate::firststart::variant_dir(&crate::firststart::engine_root(&self.data_file), pending.variant));
-        owned == &want
+    /// The pending swap whose engine the app started (its binary is the
+    /// owned one), if any: with several waiting, exactly that one is
+    /// confirmed by an answer.
+    pub(crate) fn started_pending(&self) -> Option<crate::firststart::EnginePending> {
+        let owned = self.owned_binary.as_ref()?;
+        let root = crate::firststart::engine_root(&self.data_file);
+        self.fs_pending.iter().find(|p| {
+            let want = crate::firststart::engine_binary(&crate::firststart::variant_dir(&root, p.variant));
+            owned == &want
+        }).cloned()
     }
+
 
     /// The started engine answered (Connected Ok, or Err(NO_MODEL)): the
     /// swap is confirmed, the journal goes and the page closes if open.
     pub(crate) fn confirm_swap_from_answer(&mut self) {
-        if !self.answer_confirms_swap() {
-            return;
-        }
-        let Some(pending) = self.fs_pending_current().cloned() else { return };
+        let Some(pending) = self.started_pending() else { return };
         let root = crate::firststart::engine_root(&self.data_file);
         let dir = crate::firststart::variant_dir(&root, pending.variant);
         if let Err(e) = crate::firststart::commit_engine(&dir) {
@@ -10535,15 +10539,7 @@ impl App {
         }
         let variant = pending.variant;
         self.take_fs_pending(variant);
-        if let Some(next) = self.fs_pending_current().cloned() {
-            self.fs.state = crate::firststart::FsState::SwapPending { from_version: next.from_version.clone(), to_version: next.to_version.clone(), variant: next.variant };
-            self.dk.engine_pending = Some(next);
-        } else {
-            self.dk.engine_pending = None;
-            if matches!(self.fs.state, crate::firststart::FsState::SwapPending { .. }) {
-                self.fs.dismissed = true;
-            }
-        }
+        self.after_swap_decided();
         let _ = self.release_waiting_tour();
     }
 
