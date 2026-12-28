@@ -263,9 +263,10 @@ jobs:
               check_engine_follows() { # $1 = signal (TERM|KILL), $2 = the binary to start
                 echo "engine-follows check ($1): starting $2"
                 setsid timeout 60 "$2" >/tmp/follows-run.log 2>&1 & wrap_pid=$!
-                sleep 1
-                app_pid=$(pgrep -x fllm-app | head -n 1 || true)
-                [ -n "$app_pid" ] || { echo "FAULT: no fllm-app process after starting $2"; cat /tmp/follows-run.log; exit 1; }
+                # an AppImage may need longer to unpack: wait for the process up to a limit
+                app_pid=""
+                for i in $(seq 1 30); do app_pid=$(pgrep -x fllm-app | head -n 1 || true); [ -n "$app_pid" ] && break; sleep 1; done
+                [ -n "$app_pid" ] || { echo "FAULT: no fllm-app process within 30 s after starting $2"; cat /tmp/follows-run.log; exit 1; }
                 answered=0
                 for i in $(seq 1 20); do curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1 && { answered=1; break; }; kill -0 "$app_pid" 2>/dev/null || break; sleep 1; done
                 [ "$answered" = 1 ] || { echo "FAULT: engine never answered for $2 ($1 check)"; cat /tmp/follows-run.log; exit 1; }
