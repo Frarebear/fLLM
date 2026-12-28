@@ -1421,14 +1421,20 @@ fn resolve_eos_bos(
             let template_uses = chat_template.is_some_and(|tpl| tpl.contains(token.as_str()));
             if !had_explicit_eos || template_uses {
                 if let Ok(id) = u32::try_from(id) {
-                    // With an explicit EOS these are end-of-turn tokens (chat only); without one they
-                    // are the only stop tokens the file names, so they keep stopping everything.
-                    if had_explicit_eos {
-                        if !eot_ids.contains(&id) && !eos_ids.contains(&id) {
-                            eot_ids.push(id);
+                    // An explicit eot_token_id from the metadata wins over this scan.
+                    if eot_ids.contains(&id) {
+                        continue;
+                    }
+                    // A token the chat template itself ends turns with stays an EOS (the template's
+                    // own stop rule). Other end-of-generation tokens beside an explicit EOS are
+                    // end-of-turn only (chat), so raw completions do not stop on them; without an
+                    // explicit EOS they are the only stop tokens the file names.
+                    if template_uses || !had_explicit_eos {
+                        if !eos_ids.contains(&id) {
+                            eos_ids.push(id);
                         }
-                    } else if !eos_ids.contains(&id) {
-                        eos_ids.push(id);
+                    } else if !eot_ids.contains(&id) && !eos_ids.contains(&id) {
+                        eot_ids.push(id);
                     }
                 }
             }
