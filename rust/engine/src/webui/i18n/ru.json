@@ -1321,5 +1321,8 @@
   "The key \"fllm\" is a placeholder: this server accepts any value.": "Ключ «fllm» — это заглушка: этот сервер принимает любое значение.",
   "Type {0} in the message box to list them, pick one with the arrow keys and Enter, or keep typing to filter by title.": "Введите {0} в поле сообщения, чтобы перечислить их, выберите стрелками и Enter или продолжайте вводить для фильтра по заголовку.",
   "Run": "Выполнить",
-  "Type": "Тип"
+  "Type": "Тип",
+  "Has not run yet.": "Ещё не запускалась.",
+  "\n({0} more: call the skill tool with action \"list\")": "\n({0} ещё: вызовите инструмент навыков с action \"list\")",
+  "Search (for example github, postgres, files)": "Поиск (например github, postgres, файлы)"
 }

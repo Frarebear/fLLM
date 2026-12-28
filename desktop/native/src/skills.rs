@@ -257,7 +257,7 @@ pub fn task_runs_line(task: &Task) -> String {
                 }
             ));
         }
-        None => out.push_str("Has not run yet."),
+        None => out.push_str(&crate::i18n::tr("Has not run yet.", &[])),
     }
     out
 }
@@ -499,9 +499,8 @@ pub fn index_text(skills: &[Skill]) -> String {
         shown += 1;
     }
     if shown < list.len() {
-        out.push_str("\n(");
-        out.push_str(&(list.len() - shown).to_string());
-        out.push_str(" more: call the skill tool with action \"list\")");
+        out.push_str(&crate::i18n::tr("\n({0} more: call the skill tool with action \"list\")", &[(list.len() - shown).to_string()]));
+
     }
     out
 }

@@ -1321,5 +1321,8 @@
   "The key \"fllm\" is a placeholder: this server accepts any value.": "המפתח \"fllm\" הוא רק מציין מקום: שרת זה מקבל כל ערך.",
   "Type {0} in the message box to list them, pick one with the arrow keys and Enter, or keep typing to filter by title.": "הקלד {0} בתיבת ההודעה כדי לרשום אותם, בחר בחצים וב־Enter, או המשך להקליד כדי לסנן לפי כותרת.",
   "Run": "הפעלה",
-  "Type": "סוג"
+  "Type": "סוג",
+  "Has not run yet.": "עדיין לא הופעלה.",
+  "\n({0} more: call the skill tool with action \"list\")": "\n({0} נוספים: קרא לכלי המיומנויות עם action \"list\")",
+  "Search (for example github, postgres, files)": "חיפוש (למשל github, postgres, קבצים)"
 }

@@ -1319,5 +1319,8 @@
   "Run on (device)": "Run on (device)",
   "Type {0} in the message box to list them, pick one with the arrow keys and Enter, or keep typing to filter by title.": "Type {0} in the message box to list them, pick one with the arrow keys and Enter, or keep typing to filter by title.",
   "Run": "Run",
-  "Type": "Type"
+  "Type": "Type",
+  "Has not run yet.": "Has not run yet.",
+  "\n({0} more: call the skill tool with action \"list\")": "\n({0} more: call the skill tool with action \"list\")",
+  "Search (for example github, postgres, files)": "Search (for example github, postgres, files)"
 }

@@ -241,6 +241,7 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
   // with reasons; everything else is red.
   const KEEP = {
     ' · saved to {0}': 'a trailing tag on the built-records line',
+    '\n({0} more: call the skill tool with action "list")': 'a continuation line of the skills list answer (model-visible, byte-identical in English)',
     'About me and how to answer': 'a settings tab title (begins with a capitalised heading word)',
     'After the first answer the model gives a new chat a short title.': 'a complete sentence whose first word is capitalised',
     'After this time a saved answer is dropped.': 'a complete sentence whose first word is capitalised',

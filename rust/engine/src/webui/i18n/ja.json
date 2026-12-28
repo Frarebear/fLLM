@@ -1319,5 +1319,8 @@
   "The key \"fllm\" is a placeholder: this server accepts any value.": "キー「fllm」はプレースホルダーです。このサーバーはどんな値でも受け付けます。",
   "Type {0} in the message box to list them, pick one with the arrow keys and Enter, or keep typing to filter by title.": "メッセージ欄に {0} と入力すると一覧が出て、矢印キーと Enter で選ぶか、入力を続けてタイトルで絞り込めます。",
   "Run": "実行",
-  "Type": "種類"
+  "Type": "種類",
+  "Has not run yet.": "まだ実行されていません。",
+  "\n({0} more: call the skill tool with action \"list\")": "\n（あと {0} 件：スキルツールを action \"list\" で呼び出してください）",
+  "Search (for example github, postgres, files)": "検索（例：github、postgres、ファイル）"
 }

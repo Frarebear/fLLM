@@ -1319,5 +1319,8 @@
   "The key \"fllm\" is a placeholder: this server accepts any value.": "“fllm” 키는 자리 표시자입니다. 이 서버는 어떤 값이든 받습니다.",
   "Type {0} in the message box to list them, pick one with the arrow keys and Enter, or keep typing to filter by title.": "메시지 상자에 {0}을(를) 입력하면 목록이 나오고, 방향키와 Enter로 선택하거나 계속 입력해 제목으로 필터링할 수 있습니다.",
   "Run": "실행",
-  "Type": "유형"
+  "Type": "유형",
+  "Has not run yet.": "아직 실행되지 않았습니다.",
+  "\n({0} more: call the skill tool with action \"list\")": "\n({0}개 더: 스킬 도구를 action \"list\"로 호출하세요)",
+  "Search (for example github, postgres, files)": "검색(예: github, postgres, 파일)"
 }

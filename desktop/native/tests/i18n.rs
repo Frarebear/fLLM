@@ -189,7 +189,6 @@ fn every_key_is_used_and_every_used_key_exists() {
     let skip_rs = ["i18n.rs"];
     for f in &files {
         let name = f.file_name().unwrap().to_string_lossy().into_owned();
-        let rel = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().replace('\\', "/");
         if skip_web.contains(&name.as_str()) || skip_rs.contains(&name.as_str()) { continue; }
         let src = std::fs::read_to_string(f).unwrap_or_default();
         for pat in ["tr(\"", "trPlural(\"", "tr_plural(\"", "tr('"] {
@@ -241,8 +240,7 @@ fn every_key_is_used_and_every_used_key_exists() {
         let mut tr_helpers: BTreeSet<String> = BTreeSet::new();
         for f in &files {
             let name = f.file_name().unwrap().to_string_lossy().into_owned();
-            let rel = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().replace('\\', "/");
-            if rel.starts_with("desktop/native/src/code/") || rel.contains("/code/") || skip_web.contains(&name.as_str()) || skip_rs.contains(&name.as_str()) { continue; }
+            if skip_web.contains(&name.as_str()) || skip_rs.contains(&name.as_str()) { continue; }
             let src = std::fs::read_to_string(f).unwrap_or_default();
             let mut rest = src.as_str();
             while let Some(i) = rest.find("fn ") {
@@ -276,8 +274,7 @@ fn every_key_is_used_and_every_used_key_exists() {
         }
         for f in &files {
             let name = f.file_name().unwrap().to_string_lossy().into_owned();
-            let rel = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().replace('\\', "/");
-            if rel.starts_with("desktop/native/src/code/") || rel.contains("/code/") || skip_web.contains(&name.as_str()) || skip_rs.contains(&name.as_str()) { continue; }
+            if skip_web.contains(&name.as_str()) || skip_rs.contains(&name.as_str()) { continue; }
             let src = std::fs::read_to_string(f).unwrap_or_default();
             for h in &tr_helpers {
                 let pat = format!("{h}(");
@@ -375,8 +372,7 @@ fn every_key_is_used_and_every_used_key_exists() {
         let keys: BTreeSet<String> = english().keys().cloned().collect();
         for f in &files {
             let name = f.file_name().unwrap().to_string_lossy().into_owned();
-            let rel = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().replace('\\', "/");
-            if rel.starts_with("desktop/native/src/code/") || rel.contains("/code/") || skip_web.contains(&name.as_str()) || skip_rs.contains(&name.as_str()) { continue; }
+            if skip_web.contains(&name.as_str()) || skip_rs.contains(&name.as_str()) { continue; }
             let src = std::fs::read_to_string(f).unwrap_or_default();
             let mut rest = src.as_str();
             while let Some(i) = rest.find('"') {

@@ -1319,5 +1319,8 @@
   "The key \"fllm\" is a placeholder: this server accepts any value.": "La clave «fllm» es un marcador de posición: este servidor acepta cualquier valor.",
   "Type {0} in the message box to list them, pick one with the arrow keys and Enter, or keep typing to filter by title.": "Escribe {0} en el cuadro de mensaje para enumerarlos, elige con las flechas e Intro, o sigue escribiendo para filtrar por título.",
   "Run": "Ejecutar",
-  "Type": "Tipo"
+  "Type": "Tipo",
+  "Has not run yet.": "Aún no ejecutada.",
+  "\n({0} more: call the skill tool with action \"list\")": "\n({0} más: llama a la herramienta de habilidades con action \"list\")",
+  "Search (for example github, postgres, files)": "Buscar (por ejemplo github, postgres, archivos)"
 }

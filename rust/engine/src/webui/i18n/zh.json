@@ -1319,5 +1319,8 @@
   "The key \"fllm\" is a placeholder: this server accepts any value.": "密钥“fllm”只是一个占位符：此服务器接受任何值。",
   "Type {0} in the message box to list them, pick one with the arrow keys and Enter, or keep typing to filter by title.": "在消息框中输入 {0} 以列出它们，用方向键和回车选择，或继续输入按标题筛选。",
   "Run": "运行",
-  "Type": "类型"
+  "Type": "类型",
+  "Has not run yet.": "尚未运行。",
+  "\n({0} more: call the skill tool with action \"list\")": "\n（还有 {0} 个：用 action \"list\" 调用技能工具）",
+  "Search (for example github, postgres, files)": "搜索（例如 github、postgres、文件）"
 }

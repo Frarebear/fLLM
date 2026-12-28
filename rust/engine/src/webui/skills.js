@@ -56,7 +56,7 @@
         out += line;
         shown++;
       }
-      if (shown < list.length) out += `\n(${list.length - shown} more: call the skill tool with action "list")`;
+      if (shown < list.length) out += tr("\n({0} more: call the skill tool with action \"list\")", list.length - shown);
       return out;
     }
 
@@ -410,7 +410,7 @@
               <button class="btn btn-xs btn-ghost" data-sc-act="edit">Edit</button>
               <button class="btn btn-xs btn-ghost" data-sc-act="remove">Delete</button>
             </div>
-            <div class="app-item-desc">${t.next_run ? `Next run: ${escapeHtml(scWhen(t.next_run))}. ` : ''}${t.last ? `Last run: ${escapeHtml(scWhen(t.last.time))} (${t.last.ok ? 'ok' : 'failed'}${t.last.delivery ? `; delivery ${escapeHtml(t.last.delivery)}` : ''}).` : 'Has not run yet.'}${t.mode === 'agent' ? ` Folder: <code>${escapeHtml(t.folder)}</code>` : ''}</div>
+            <div class="app-item-desc">${t.next_run ? `Next run: ${escapeHtml(scWhen(t.next_run))}. ` : ''}${t.last ? `Last run: ${escapeHtml(scWhen(t.last.time))} (${t.last.ok ? 'ok' : 'failed'}${t.last.delivery ? `; delivery ${escapeHtml(t.last.delivery)}` : ''}).` : tr('Has not run yet.')}${t.mode === 'agent' ? ` Folder: <code>${escapeHtml(t.folder)}</code>` : ''}</div>
             <div class="sc-results" style="display:none;"></div>
           </div>`).join('') : '<div class="app-item-desc">No scheduled tasks yet.</div>';
         window.__scTasks = data.tasks;

@@ -573,7 +573,7 @@ fn area<'a>(
 /// A labelled field of the form (`app-card-item column` of the page).
 fn field<'a>(t: Tokens, title: &'a str, control: Element<'a, Message>) -> Element<'a, Message> {
     column![
-        text(title)
+        text(crate::i18n::tr(title, &[]))
             .size(13)
             .color(t.fg)
             .font(Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT }),
