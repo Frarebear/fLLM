@@ -150,8 +150,11 @@ pub fn write_checkpoint(dir: &Path, options: &Options) -> Result<(), String> {
 
 /// Builds the tiny model and converts it to a GGUF at `out`.
 pub fn write_gguf(out: &Path, options: &Options) -> Result<(), String> {
+    // the counter keeps two calls of one process apart that read the same clock value
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let scratch = std::env::temp_dir().join(format!(
-        "fllm-tiny-model-{}-{}",
+        "fllm-tiny-model-{}-{}-{count}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
