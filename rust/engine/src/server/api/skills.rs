@@ -1,7 +1,8 @@
 //! Skills: procedural memory as Markdown files. A skill is a folder `<name>/SKILL.md` with a small front matter
-//! (`name`, `description`, `when`) followed by the steps. Two places hold them: the user's own folder `skills/` next
-//! to `studio.json` (`scope` "user") and `.fllm/skills/` inside a workspace folder (`scope` "workspace"). The routes
-//! list, read, write and delete them; a name is a short lowercase slug, so no request can leave the skills folder.
+//! (`name`, `description`, `when`) followed by the steps, in the user's own folder `skills/` next to
+//! `studio.json`. The routes list, read, write and delete them; a name is a short lowercase slug, so no
+//! request can leave the skills folder. (The folder scope of the removed coding agent - skills under a
+//! workspace's `.fllm/skills/` - is gone; such folders stay on disk, unread.)
 use super::*;
 use axum::extract::Query;
 use std::collections::{BTreeMap, HashMap};
@@ -148,19 +149,14 @@ fn user_base() -> PathBuf {
     crate::hub::studio_data_file("skills")
 }
 
-/// The folder of the skills of a scope. A workspace is an absolute folder path given by the page.
-fn base_for(scope: &str, workspace: Option<&str>) -> Result<PathBuf, String> {
+/// The folder of the skills: the user's own, the only scope there is. The `workspace` parameter an old
+/// client may still send is ignored (the folders stay on disk unread); `scope=workspace` is refused
+/// with a sentence instead of being silently mapped.
+fn base_for(scope: &str) -> Result<PathBuf, String> {
     match scope {
         "" | "user" => Ok(user_base()),
-        "workspace" => {
-            let given = workspace.map(str::trim).filter(|w| !w.is_empty()).ok_or("choose a workspace folder first")?;
-            let path = PathBuf::from(given);
-            if !path.is_absolute() || !path.is_dir() {
-                return Err("the workspace must be an existing absolute folder".into());
-            }
-            Ok(path.join(".fllm").join("skills"))
-        }
-        other => Err(format!("unknown scope '{other}' (user or workspace)")),
+        "workspace" => Err("the workspace scope was removed with the coding agent; skills live in the user folder".into()),
+        other => Err(format!("unknown scope '{other}'")),
     }
 }
 
@@ -168,42 +164,25 @@ fn bad(message: &str) -> Response {
     api_error(StatusCode::BAD_REQUEST, message)
 }
 
-/// `GET /api/studio/skills?workspace=<folder>`: the skills of the user and, when a folder is given, of that workspace.
-pub(in crate::server) async fn list(Query(query): Query<HashMap<String, String>>) -> Response {
+/// `GET /api/studio/skills`: the skills of the user.
+pub(in crate::server) async fn list() -> Response {
+    let base = user_base();
     let mut skills: Vec<Value> = Vec::new();
-    for scope in ["user", "workspace"] {
-        let Ok(base) = base_for(scope, query.get("workspace").map(String::as_str)) else { continue };
-        for mut skill in list_in(&base) {
-            skill["scope"] = json!(scope);
-            skills.push(skill);
-        }
-    }
-    // skills of plugins come last and cannot shadow your own
-    for (plugin, base) in super::plugins::skill_bases() {
-        let scope = format!("plugin:{plugin}");
-        for mut skill in list_in(&base) {
-            let name = skill["name"].as_str().unwrap_or("");
-            if skills.iter().any(|s| s["name"].as_str() == Some(name)) {
-                continue;
-            }
-            skill["scope"] = json!(scope);
-            skill["read_only"] = json!(true);
-            skills.push(skill);
-        }
+    for mut skill in list_in(&base) {
+        skill["scope"] = json!("user");
+        skills.push(skill);
     }
     Json(json!({"skills": skills, "user_folder": user_base().display().to_string()})).into_response()
 }
 
-/// `GET /api/studio/skills/read?name=&scope=&workspace=`: `{name, scope, content}`.
+/// `GET /api/studio/skills/read?name=&scope=`: `{name, scope, content}`.
 pub(in crate::server) async fn read(Query(query): Query<HashMap<String, String>>) -> Response {
     let scope = query.get("scope").map_or("user", String::as_str);
     let name = query.get("name").map_or("", String::as_str);
-    let found = match scope.strip_prefix("plugin:") {
-        Some(plugin) => super::plugins::folder(plugin)
-            .map(|path| path.join("skills"))
-            .ok_or_else(|| format!("there is no plugin '{plugin}'"))
-            .and_then(|base| read_in(&base, name)),
-        None => base_for(scope, query.get("workspace").map(String::as_str)).and_then(|base| read_in(&base, name)),
+    let found = if scope.starts_with("plugin:") {
+        Err("plugins were removed with the coding agent".into())
+    } else {
+        base_for(scope).and_then(|base| read_in(&base, name))
     };
     match found {
         Ok(content) => Json(json!({"name": name, "scope": scope, "content": content})).into_response(),
@@ -211,10 +190,10 @@ pub(in crate::server) async fn read(Query(query): Query<HashMap<String, String>>
     }
 }
 
-/// `POST /api/studio/skills` `{name, scope?, workspace?, content}` creates or replaces a skill.
+/// `POST /api/studio/skills` `{name, scope?, content}` creates or replaces a skill.
 pub(in crate::server) async fn write(Json(body): Json<Value>) -> Response {
     let scope = body["scope"].as_str().unwrap_or("user");
-    let result = base_for(scope, body["workspace"].as_str())
+    let result = base_for(scope)
         .and_then(|base| write_in(&base, body["name"].as_str().unwrap_or_default(), body["content"].as_str().unwrap_or_default()));
     match result {
         Ok(()) => Json(json!({"ok": true})).into_response(),
@@ -222,11 +201,11 @@ pub(in crate::server) async fn write(Json(body): Json<Value>) -> Response {
     }
 }
 
-/// `DELETE /api/studio/skills?name=&scope=&workspace=`.
+/// `DELETE /api/studio/skills?name=&scope=`.
 pub(in crate::server) async fn remove(Query(query): Query<HashMap<String, String>>) -> Response {
     let scope = query.get("scope").map_or("user", String::as_str);
     let name = query.get("name").map_or("", String::as_str);
-    match base_for(scope, query.get("workspace").map(String::as_str)).and_then(|base| delete_in(&base, name)) {
+    match base_for(scope).and_then(|base| delete_in(&base, name)) {
         Ok(()) => Json(json!({"ok": true})).into_response(),
         Err(e) => api_error(StatusCode::NOT_FOUND, &e),
     }
@@ -316,7 +295,7 @@ pub(in crate::server) async fn github_list(Query(query): Query<HashMap<String, S
         Err(e) => return bad(&e),
     };
     let tree_url = format!("https://api.github.com/repos/{owner}/{repo}/git/trees/HEAD?recursive=1");
-    let text = match super::agent_net::fetch_public_text_up_to(&tree_url).await {
+    let text = match super::webnet::fetch_public_text_up_to(&tree_url).await {
         Ok(text) => text,
         Err(e) => return api_error(StatusCode::BAD_GATEWAY, &format!("GitHub did not answer for {owner}/{repo}: {e}")),
     };
@@ -343,7 +322,7 @@ pub(in crate::server) async fn github_list(Query(query): Query<HashMap<String, S
     let mut tasks = tokio::task::JoinSet::new();
     for (index, (path, _)) in found.iter().enumerate().take(40) {
         let url = format!("https://raw.githubusercontent.com/{owner}/{repo}/HEAD/{path}");
-        tasks.spawn(async move { (index, super::agent_net::fetch_public_text(&url).await.ok()) });
+        tasks.spawn(async move { (index, super::webnet::fetch_public_text(&url).await.ok()) });
     }
     let mut descriptions: HashMap<usize, String> = HashMap::new();
     while let Some(Ok((index, text))) = tasks.join_next().await {
@@ -543,7 +522,7 @@ pub(in crate::server) async fn import(Json(body): Json<Value>) -> Response {
     let Ok(url) = clean_skill_url(body.get("url").and_then(Value::as_str).unwrap_or("")) else {
         return api_error(StatusCode::BAD_REQUEST, "give an http(s) address of a SKILL.md");
     };
-    let fetched = match super::agent_net::fetch_public_text(&url).await {
+    let fetched = match super::webnet::fetch_public_text(&url).await {
         Ok(text) => text,
         Err(e) => return api_error(StatusCode::BAD_GATEWAY, &e),
     };
@@ -656,13 +635,14 @@ mod tests {
     }
 
     #[test]
-    fn workspace_scope_needs_an_existing_absolute_folder() {
-        assert!(base_for("workspace", None).is_err());
-        assert!(base_for("workspace", Some("relative")).is_err());
-        assert!(base_for("elsewhere", None).is_err());
-        let dir = temp();
-        let base = base_for("workspace", Some(dir.to_str().unwrap())).unwrap();
-        assert!(base.ends_with(Path::new(".fllm").join("skills")));
+    fn the_workspace_scope_was_removed_and_says_so() {
+        // the folder scope read the removed Code page's workspace; with no page left to name one,
+        // the scope is refused by name instead of silently meaning the user folder
+        let err = base_for("workspace").unwrap_err();
+        assert!(err.contains("removed with the coding agent"), "{err}");
+        assert!(base_for("elsewhere").is_err());
+        assert!(base_for("user").is_ok());
+        assert!(base_for("").is_ok());
     }
 
     #[cfg(unix)]

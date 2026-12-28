@@ -201,7 +201,11 @@
       const el = $('ssInfo');
       if (!el) return;
       $('chkSessionIndex').checked = ssEnabled();
-      el.textContent = `${ssLocalDocs().length} chats and code sessions in this browser, ${Object.keys(ssSent()).length} copied to the computer. ${ssEnabled() ? '' : 'The copy is switched off.'}`;
+      const chats = (state.threads || []).filter((t) => !t.temporary).length;
+      const all = ssCodeSessions();
+      const codeSessions = Object.keys(all).reduce((n, root) => n + (all[root] || []).length, 0);
+      const indexed = codeSessions > 0 ? `${chats} chats and ${codeSessions} saved sessions of the removed Code page in this browser` : `${chats} chats in this browser`;
+      el.textContent = `${indexed}, ${Object.keys(ssSent()).length} copied to the computer. ${ssEnabled() ? '' : 'The copy is switched off.'}`;
     };
 
     // ---- the pane: a search box and the switch --------------------------------------------------------------
@@ -225,7 +229,7 @@
         const btn = e.target.closest('[data-ss-hit]');
         const hit = btn && $('ssResults')._hits[Number(btn.dataset.ssHit)];
         if (hit && hit.kind === 'chat' && hit.source === 'browser' && typeof openThread === 'function') { switchSurface('chat'); openThread(hit.id); }
-        else if (hit) toast(hit.source === 'server' ? 'This session is only in the copy on the computer; it is not in this browser.' : 'Open the Code page to continue this session.');
+        else if (hit) toast(hit.source === 'server' ? 'This session is only in the copy on the computer; it is not in this browser.' : 'A saved session of the Code page: the page is removed, the file stays on disk.');
       });
       $('chkSessionIndex').addEventListener('change', (e) => { localStorage.setItem(SS_ON_KEY, e.target.checked ? 'true' : 'false'); window.fllmSessionIndexInfo(); if (e.target.checked) ssPush(); });
       $('btnSessionIndexNow').addEventListener('click', async () => { const n = await window.fllmSessionIndexNow(); toast(`${n} sessions copied`); window.fllmSessionIndexInfo(); });
