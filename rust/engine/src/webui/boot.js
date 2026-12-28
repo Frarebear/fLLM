@@ -3,11 +3,11 @@
     // ==========================================================================
     function toggleSidebar() {
       const collapsed = $('appShell').classList.toggle('sidebar-collapsed');
-      ['btnExpandSidebarChat', 'btnExpandSidebarCode', 'btnExpandSidebarCreate', 'btnExpandSidebarHub', 'btnExpandSidebarSettings'].forEach((id) => {
+      ['btnExpandSidebarChat', 'btnExpandSidebarCreate', 'btnExpandSidebarHub', 'btnExpandSidebarSettings'].forEach((id) => {
         $(id).style.display = collapsed ? 'inline-flex' : 'none';
       });
     }
-    ['btnCollapseSidebar', 'btnExpandSidebarChat', 'btnExpandSidebarCode', 'btnExpandSidebarCreate', 'btnExpandSidebarHub', 'btnExpandSidebarSettings'].forEach((id) => $(id).addEventListener('click', toggleSidebar));
+    ['btnCollapseSidebar', 'btnExpandSidebarChat', 'btnExpandSidebarCreate', 'btnExpandSidebarHub', 'btnExpandSidebarSettings'].forEach((id) => $(id).addEventListener('click', toggleSidebar));
 
     // On a phone the sidebar is a drawer over the page: closed at the start, closed again after a choice or a tap on the dimmed page.
     const narrowScreen = window.matchMedia('(max-width: 760px)');
@@ -128,17 +128,14 @@
       { id: 'search', keys: 'Mod+K', desc: 'Search chats and settings' },
       { id: 'focusComposer', keys: 'Shift+Escape', desc: 'Put the cursor in the message field' },
       { id: 'toggleSidebar', keys: 'Mod+B', desc: 'Show or hide the sidebar' },
-      { id: 'stop', keys: 'Escape', desc: 'Stop the answer or the agent, close a window' },
+      { id: 'stop', keys: 'Escape', desc: 'Stop the answer, close a window' },
       { id: 'surfaceChat', keys: 'Alt+1', desc: 'Go to Chat' },
-      { id: 'surfaceCode', keys: 'Alt+2', desc: 'Go to Code' },
       { id: 'openModels', keys: 'Alt+3', desc: 'Open Models' },
       { id: 'openSettings', keys: 'Mod+,', desc: 'Open Settings' },
       { id: 'nextChat', keys: 'Alt+ArrowDown', desc: 'Next chat in the list' },
       { id: 'prevChat', keys: 'Alt+ArrowUp', desc: 'Previous chat in the list' },
       { id: 'regenerate', keys: 'Alt+R', desc: 'Regenerate the last answer' },
       { id: 'shortcuts', keys: 'Mod+/', desc: 'This overview (also ? outside a text field)' },
-      { id: 'codeAgent', keys: 'Alt+B', desc: 'Code: switch between the build and the plan agent' },
-      { id: 'codeSessions', keys: 'Alt+L', desc: 'Code: pick an earlier session of this folder' },
     ];
     /** Keys with a fixed meaning that no shortcut may take. */
     const FIXED_KEYS = [
@@ -285,7 +282,7 @@
       renderShortcutsPanel();
     });
 
-    function surfaceTab(tab) { if (state.surface !== tab) switchSurface(tab); else setTimeout(() => $(tab === 'code' ? 'codeTextarea' : 'chatTextarea').focus(), 0); }
+    function surfaceTab(tab) { if (state.surface !== tab) switchSurface(tab); else setTimeout(() => $('chatTextarea').focus(), 0); }
     function stepChat(delta) {
       const list = state.threads.slice().sort((a, b) => b.updatedAt - a.updatedAt);
       if (!list.length) return;
@@ -302,25 +299,21 @@
       shortcutCapture = null;
     }
     const SHORTCUT_ACTIONS = {
-      newChat: () => { if (state.surface === 'code') newCodeSession(); else startNewChat(); },
+      newChat: () => startNewChat(),
       search: () => window.openSearchModal(),
-      focusComposer: () => { if (state.surface === 'code') $('codeTextarea').focus(); else if (state.surface === 'chat') $('chatTextarea').focus(); else switchSurface('chat'); },
+      focusComposer: () => { if (state.surface === 'chat') $('chatTextarea').focus(); else switchSurface('chat'); },
       toggleSidebar,
       stop: () => {
         closeOverlays();
         if (state.surface === 'chat' && state.abortController) state.abortController.abort();
-        if (state.surface === 'code' && code.running) stopAgent();
       },
       surfaceChat: () => surfaceTab('chat'),
-      surfaceCode: () => surfaceTab('code'),
       openModels: () => switchSurface('hub'),
       openSettings: () => switchSurface('settings'),
       nextChat: () => stepChat(1),
       prevChat: () => stepChat(-1),
       regenerate: regenerateLast,
       shortcuts: openShortcuts,
-      codeAgent: () => { if (state.surface !== 'code') switchSurface('code'); toggleAgent(); },
-      codeSessions: () => { if (state.surface !== 'code') switchSurface('code'); runCodeCommand('/resume'); },
     };
 
     window.addEventListener('keydown', (e) => {
@@ -374,21 +367,14 @@
     updateRouteTesterSample();
     refreshStudioStatus().then(() => {
       if (state.setup) return;
-      loadWorkspace();
       // the message that asked for the model to be loaded (models.js: loadLastModelFor) goes out now
       let pending = null;
       try { pending = JSON.parse(sessionStorage.getItem('fllm.pendingSend') || 'null'); } catch { /* not ours */ }
       if (!pending || !pending.text) return;
       sessionStorage.removeItem('fllm.pendingSend');
       setTimeout(() => {
-        if (pending.surface === 'code') {
-          switchSurface('code');
-          $('codeTextarea').value = pending.text;
-          $('btnCodeSend').click();
-        } else {
-          $('chatTextarea').value = pending.text;
-          sendChatPrompt();
-        }
+        $('chatTextarea').value = pending.text;
+        sendChatPrompt();
       }, 400);
     });
     setTimeout(() => { state.updateChecked = true; checkUpdate().then(() => { if (state.update?.newer) toast(`Version ${state.update.latest} is available: see Models.`); }); }, 4000);

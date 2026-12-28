@@ -24,6 +24,26 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  studio:
+    name: Studio page tests (node)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Run every test of the page
+        run: |
+          node --version
+          failed=0
+          for f in rust/engine/src/webui/tests/*.test.js; do
+            echo "--- $f"
+            node "$f" || failed=1
+          done
+          exit "$failed"
+
   clippy:
     name: clippy (CPU build)
     runs-on: ubuntu-26.04

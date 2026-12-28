@@ -189,20 +189,21 @@ fn a_keyboard_event_gives_the_combination_of_boot_js() {
     }
 }
 
-/// The list itself: fifteen shortcuts with their keys and four fixed rows, and the `?` that the
-/// overview leaves out (the filter of `renderShortcutsPanel`).
+/// The list itself: twelve shortcuts with their keys and four fixed rows, and the `?` that the
+/// overview leaves out (the filter of `renderShortcutsPanel`). The three Code shortcuts are gone
+/// with the Code page.
 #[test]
 fn the_list_is_the_one_of_boot_js() {
     use fllm_app::shortcuts::{Shortcut, FIXED_KEYS, MOD_ORDER, SHORTCUTS};
-    assert_eq!(SHORTCUTS.len(), 15, "the fifteen shortcuts of the Studio");
+    assert_eq!(SHORTCUTS.len(), 12, "the twelve shortcuts without the Code ones");
     assert_eq!(SHORTCUTS[0].id, "newChat");
     assert_eq!(SHORTCUTS[0].keys, "Mod+N");
     assert_eq!(
         SHORTCUTS[0].desc,
-        "New chat (new session in Code)",
+        "New chat",
         "what the list says about the first one"
     );
-    assert_eq!(SHORTCUTS[14].id, "codeSessions");
+    assert_eq!(SHORTCUTS[11].id, "shortcuts");
     // every id is unique and every default parses
     let mut ids: Vec<&str> = SHORTCUTS.iter().map(|s: &Shortcut| s.id).collect();
     ids.sort_unstable();
