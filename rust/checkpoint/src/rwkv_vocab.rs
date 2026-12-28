@@ -123,7 +123,7 @@ pub(crate) fn meta(dir: &Path, model_vocab: u64) -> Result<Option<TokenizerMeta>
         ("tokenizer.ggml.eos_token_id".to_owned(), Meta::U32(0)),
         // "\n\n" ends a chat turn
         ("tokenizer.ggml.eot_token_id".to_owned(), Meta::U32(261)),
-        ("tokenizer.chat_template".to_owned(), Meta::Str("rwkv-world".into())),
+        ("tokenizer.chat_template".to_owned(), Meta::Str("{% for m in messages %}{{ m.role | capitalize }}: {{ m.content }}\n\n{% endfor %}Assistant:".into())),
     ];
     Ok(Some((target, meta)))
 }
@@ -131,6 +131,23 @@ pub(crate) fn meta(dir: &Path, model_vocab: u64) -> Result<Option<TokenizerMeta>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn world_template_renders_user_assistant_turns() {
+        // The converter must write a real template, not the name "rwkv-world": the server renders
+        // the string as jinja, so a name becomes the literal prompt text and every chat collapses
+        // to the same degenerate continuation. World format: `User: …\n\nAssistant: …`.
+        let dir = std::env::temp_dir().join(format!("fllm-rwkv-tpl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), "1 b'\\x00' 1\n2 '\\n' 1\n3 'ab' 2\n").unwrap();
+        let (_, meta) = meta(&dir, 6).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let tpl = meta.iter().find(|(k, _)| k == "tokenizer.chat_template").map(|(_, v)| v.clone()).unwrap();
+        let Meta::Str(tpl) = tpl else { panic!("template must be text") };
+        assert!(tpl.contains("role | capitalize"), "world template labels turns by role: {tpl}");
+        assert!(tpl.contains("Assistant:"), "world template ends with the assistant label: {tpl}");
+        assert_ne!(tpl, "rwkv-world");
+    }
 
     #[test]
     fn python_literals_become_bytes_and_back() {
