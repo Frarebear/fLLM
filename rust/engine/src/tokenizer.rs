@@ -174,10 +174,8 @@ fn llama_derived_flags(metadata: &serde_json::Map<String, Value>, lit: &str) -> 
     (false, false)
 }
 
-/// The bundle's one tokenizer keeps special added tokens unsplit (the crate's
-/// `encode_special_tokens=true`): `encode`/`encode_without_bos` split them by hand, so the
-/// crate must not split them again in the gaps — and must not split them at all in
-/// `encode_plain`, where typed markers stay plain text. Set once at build; never cloned per call.
+/// Makes the tokenizer read special tokens as ordinary text (`encode_special_tokens`): `encode_with_bos` finds them itself, from the list of
+/// the bundle, and in `encode_plain` a typed marker has to stay text. Set once when the bundle is built.
 fn plain_ready(mut tk: Tokenizer) -> Tokenizer {
     tk.set_encode_special_tokens(true);
     tk
@@ -278,7 +276,12 @@ impl TokenizerBundle {
                 ));
             }
         };
-        let special_ids = special_ids(metadata, &tokens)?;
+        let mut special_ids = special_ids(metadata, &tokens)?;
+        // An embedded tokenizer.json names its special tokens itself; the token types of the file may be missing or wrong. The tokenizer
+        // leaves special tokens to the split below (`plain_ready`), so every one of them has to be known here.
+        let known: HashSet<u32> = special_ids.iter().copied().collect();
+        special_ids.extend(tokenizer.get_added_tokens_decoder().iter().filter(|(id, t)| t.special && !known.contains(id)).map(|(id, _)| *id));
+        special_ids.sort_unstable();
         // Flags: from the stored tokenizer.json when the file carries one, else the rule llama.cpp derives by model name.
         let hf_flags = metadata
             .get("tokenizer.huggingface.json")
@@ -591,11 +594,7 @@ impl TokenizerBundle {
         let text = sentencepiece_text.as_deref().unwrap_or(text);
         // GGUF flags control BOS insertion in TokenizerBundle; disabling the HF
         // post-processor here prevents serialized templates from inserting it twice.
-        // encode_special_tokens=true (set once at build) keeps special literals unsplit
-        // here, so a typed marker stays plain text pieces and the splitter's rejected
-        // matches (single_word) are never re-matched. Added tokens that are not special
-        // still split in the crate; encode_with_bos handles `self.special` before calling
-        // this, so gaps contain no special literal by construction.
+        // Special tokens are text here (`plain_ready`); added tokens that are not special are still found by the tokenizer.
         self.tokenizer
             .encode(text, false)
             .map(|encoding| encoding.get_ids().to_vec())
@@ -2355,6 +2354,33 @@ mod tests {
         assert!(!plain.contains(&special_id), "encode_plain must not yield the special id, got {plain:?}");
         assert!(plain.len() > 1, "typed marker must fall back to plain pieces, got {plain:?}");
         assert_eq!(bundle.encode_without_bos("<|im_start|>").unwrap(), vec![special_id]);
+    }
+
+    /// A GGUF that carries the tokenizer.json but no usable token types: the special tokens are the ones the tokenizer.json names.
+    #[test]
+    fn special_tokens_of_an_embedded_tokenizer_are_found_without_token_types() {
+        let tokens = ["a", "b", "<", "s", ">", "<s>", "<tag>"];
+        let vocab: serde_json::Map<String, Value> = tokens.iter().enumerate().map(|(i, t)| ((*t).to_owned(), json!(i))).collect();
+        let added = |id: usize, special: bool| json!({"id": id, "content": tokens[id], "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": special});
+        let text = json!({
+            "version": "1.0", "truncation": null, "padding": null, "added_tokens": [added(5, true), added(6, false)],
+            "normalizer": null, "pre_tokenizer": null, "post_processor": null, "decoder": {"type": "Fuse"},
+            "model": {"type": "BPE", "vocab": vocab, "merges": []}
+        })
+        .to_string();
+        for types in [None, Some([1; 7])] {
+            let mut metadata: serde_json::Map<String, Value> = serde_json::from_value(json!({
+                "tokenizer.huggingface.json": text, "tokenizer.ggml.model": "gpt2", "tokenizer.ggml.tokens": tokens,
+            }))
+            .unwrap();
+            if let Some(types) = types {
+                metadata.insert("tokenizer.ggml.token_type".into(), json!(types));
+            }
+            let bundle = TokenizerBundle::from_metadata(&metadata).unwrap();
+            assert_eq!(bundle.encode_with_bos("a<s>b<tag>", false).unwrap(), [0, 5, 1, 6], "types {types:?}");
+            assert_eq!(bundle.encode_plain("a<s>b").unwrap(), [0, 2, 3, 4, 1], "types {types:?}");
+            assert_eq!(bundle.decode(&[0, 5, 1, 6], true).unwrap(), "ab<tag>", "types {types:?}");
+        }
     }
 
     #[test]
