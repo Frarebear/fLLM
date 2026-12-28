@@ -462,15 +462,36 @@ pub fn run_limited(program: &str, args: &[&str], secs: u64) -> Option<std::proce
         }
     };
     if status.is_none() {
-        // over the limit: kill, reap, and the closed pipe ends the reader
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = reader.join();
+        // Over the limit: return at once and leave the rest to a detached
+        // thread. Waiting here could hang for ever twice over: a child in
+        // uninterruptible sleep (a dead network mount under `df`) ignores
+        // SIGKILL until the mount answers, so wait() would block; and a
+        // grandchild holding the inherited pipe keeps the reader blocked
+        // after the child is gone, so join() would block. The detached
+        // thread kills, reaps and joins in the background; its result is
+        // deliberately dropped.
+        std::thread::spawn(move || {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+        });
         return None;
     }
     let status = status?;
-    let stdout = reader.join().ok()?;
-    Some(std::process::Output { status, stdout, stderr: Vec::new() })
+    // The program ended, but a grandchild may still hold the pipe: give the
+    // reader only what is left of the limit, never for ever. Past it, the
+    // answer is None and the reader is left to its detached thread (the
+    // child itself has ended and been reaped by try_wait above... except
+    // that try_wait reaps it, so nothing is owed there).
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(reader.join());
+    });
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    match rx.recv_timeout(remaining) {
+        Ok(Ok(stdout)) => Some(std::process::Output { status, stdout, stderr: Vec::new() }),
+        _ => None,
+    }
 }
 
 /// functions; each one is tested against canned text, and [`decide`] is
@@ -910,6 +931,65 @@ mod tests {
         assert!(out.is_none());
         let took = t0.elapsed();
         assert!(took < std::time::Duration::from_secs(10), "gave up at the limit, took {took:?}");
+    }
+
+    /// A helper program on every system: this test binary re-invoked with a
+    /// magic argument (no python3 on Windows runners).
+    fn helper_program() -> (String, Vec<String>) {
+        // the real app binary next to the test binary (target/debug/fllm-app):
+        // its main checks the magic argument before opening any window
+        let exe = std::env::current_exe().unwrap();
+        let name = if cfg!(windows) { "fllm-app.exe" } else { "fllm-app" };
+        // test binary lives in target/<profile>/deps/, the app in target/<profile>/
+        let mut found = None;
+        let mut dir = exe.parent().unwrap().to_path_buf();
+        for _ in 0..6 {
+            let c = dir.join(name);
+            if c.exists() { found = Some(c); break; }
+            let c2 = dir.join("deps").join(name);
+            if c2.exists() { found = Some(c2); break; }
+            if !dir.pop() { break; }
+        }
+        let exe = found.unwrap_or(exe);
+        (exe.to_string_lossy().into_owned(), vec!["--run-limited-helper".into()])
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_limited_returns_at_the_limit_when_a_grandchild_holds_the_pipe() {
+        // the shell exits at once but its `sleep` grandchild inherits the
+        // pipe: joining the reader would wait for the grandchild
+        let t0 = std::time::Instant::now();
+        let out = run_limited("sh", &["-c", "sleep 60 & echo done"], 1);
+        let took = t0.elapsed();
+        assert!(took < std::time::Duration::from_secs(6), "returned at the limit, took {took:?}");
+        assert!(out.is_none(), "a pipe held by a grandchild past the limit is no answer");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_limited_killed_child_is_gone_from_proc() {
+        let (exe, args) = helper_program();
+        let mut args = args;
+        args.push("sleep".into());
+        let out = run_limited(&exe, &args.iter().map(|a| a.as_str()).collect::<Vec<_>>(), 1);
+        assert!(out.is_none());
+        // give the detached reaper its moment, then the pid must be gone
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let mut found = false;
+        if let Ok(entries) = std::fs::read_dir("/proc") {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.chars().all(|c| c.is_ascii_digit()) {
+                    if let Ok(cmdline) = std::fs::read_to_string(format!("/proc/{name}/cmdline")) {
+                        if cmdline.contains("--run-limited-helper") && cmdline.contains("sleep") {
+                            found = true;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(!found, "the killed helper (and its zombie) must be gone from /proc");
     }
 
     #[test]
