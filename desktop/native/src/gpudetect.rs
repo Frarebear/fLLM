@@ -735,7 +735,8 @@ fn nvidia_smi_driver_text() -> ((u64, u64, u64), String) {
 /// `nvidia-smi` when it is there.
 #[cfg(windows)]
 fn probe_windows() -> Vec<Card> {
-    windows_cards(&reg_query_display(), &windows_present_vendors(), nvidia_smi_driver())
+    let (driver, driver_text) = nvidia_smi_driver_text();
+    windows_cards(&reg_query_display(), &windows_present_vendors(), if driver == (0, 0, 0) { None } else { Some(driver) }, &driver_text)
 }
 
 #[cfg(not(windows))]
@@ -753,7 +754,7 @@ fn reg_query_display() -> String {
 #[cfg(windows)]
 fn windows_present_vendors() -> Vec<String> {
     let out = run_limited("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_VideoController | ForEach-Object { $_.PNPDeviceID }"], 10);
-    let Ok(out) = out else { return Vec::new() };
+    let Some(out) = out else { return Vec::new() };
     vendor_ids_in(&String::from_utf8_lossy(&out.stdout))
 }
 
@@ -782,7 +783,7 @@ pub fn vendor_ids_in(text: &str) -> Vec<String> {
 /// the NVIDIA driver: a card whose vendor Windows no longer reports is
 /// dropped only when both makers are listed (the taken-out-card case);
 /// otherwise the registry answer stands.
-pub fn windows_cards(reg_text: &str, present: &[String], driver: Option<(u64, u64, u64)>) -> Vec<Card> {
+pub fn windows_cards(reg_text: &str, present: &[String], driver: Option<(u64, u64, u64)>, driver_text: &str) -> Vec<Card> {
     let mut devices: Vec<(String, String)> = Vec::new();
     let lower = reg_text.to_ascii_lowercase();
     let mut at = 0;
@@ -823,7 +824,7 @@ pub fn windows_cards(reg_text: &str, present: &[String], driver: Option<(u64, u6
             target: if kind == CardKind::Amd { amd_target_windows(vendor, device).map(str::to_string) } else { None },
             compute: if kind == CardKind::Nvidia { compute_of_device(device) } else { None },
             driver: if kind == CardKind::Nvidia { driver } else { None },
-            driver_text: String::new(),
+            driver_text: if kind == CardKind::Nvidia { driver_text.to_string() } else { String::new() }.to_string(),
             hip_runtime: None,
             device: device.clone(),
         }
@@ -1070,14 +1071,14 @@ mod tests {
     #[test]
     fn windows_registry_text_gives_the_present_cards() {
         let reg = "MatchingDeviceId    REG_SZ    PCI\\VEN_10DE&DEV_2684\nMatchingDeviceId    REG_SZ    PCI\\VEN_8086&DEV_A788\n";
-        let cards = windows_cards(reg, &[], Some((575, 1, 0)));
+        let cards = windows_cards(reg, &[], Some((575, 1, 0)), "575.51.02");
         assert_eq!(cards.len(), 2);
         assert_eq!(cards[0].kind, CardKind::Nvidia);
         assert_eq!(cards[0].driver, Some((575, 1, 0)));
         assert_eq!(cards[1].kind, CardKind::Intel);
         // both makers listed, only AMD present now: the taken-out NVIDIA card drops
         let reg2 = "PCI\\VEN_10DE&DEV_1\nPCI\\VEN_1002&DEV_2\n";
-        let kept = windows_cards(reg2, &["1002".into()], None);
+        let kept = windows_cards(reg2, &["1002".into()], None, "");
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].kind, CardKind::Amd);
         assert_eq!(vendor_ids_in("VEN_10DE x VEN_1002 VEN_10DE"), vec!["10de", "1002"]);
