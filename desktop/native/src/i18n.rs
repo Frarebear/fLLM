@@ -408,7 +408,7 @@ pub fn format_number(lang: &str, n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(sep);
         }
         out.push(ch);
@@ -533,9 +533,6 @@ pub fn clean_font_database() -> Vec<String> {
                     slice.to_vec()
                 }
                 fontdb::Source::File(path) => std::fs::read(path).unwrap_or_default(),
-                #[cfg(all(target_os = "windows", feature = "memmap"))]
-                fontdb::Source::SharedFile(path, _) => std::fs::read(path).unwrap_or_default(),
-                #[cfg(not(all(target_os = "windows", feature = "memmap")))]
                 fontdb::Source::SharedFile(path, _) => std::fs::read(path).unwrap_or_default(),
             };
             (f.id, f.families.first().map(|(n, _)| n.clone()).unwrap_or_default(), bytes, f.index)
