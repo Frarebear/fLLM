@@ -169,44 +169,48 @@ impl RustDecoder {
                 self.write_cache(value, value_region, slot, &v[r * kv_dim..(r + 1) * kv_dim], fmt_v);
             }
             let owner = crate::kv_geometry::KvPoolLayout::owner(cfg, i);
-            let att = match crate::cpu_attention::attention_with(
-                &q,
-                crate::cpu_attention::Cache {
-                    data: &key[key_region.0..key_region.0 + self.kvl.key_words[owner]],
-                    slots: self.pool_blocks * self.block_size,
-                    kv_heads,
-                    dim: hd,
-                    q8: self.kv_kind == 2,
-                },
-                crate::cpu_attention::Cache {
-                    data: &value[value_region.0..value_region.0 + self.kvl.value_words[owner]],
-                    slots: self.pool_blocks * self.block_size,
-                    kv_heads,
-                    dim: hd,
-                    q8: self.kv_kind == 2,
-                },
-                tables,
-                lengths,
-                heads,
-                self.block_size,
-                self.stride,
-                &crate::cpu_attention::Options {
-                    scale: cfg.layer_attention_scale(i),
-                    window: layer.window,
-                    visible: self.row_visible_lengths().filter(|v| v.len() == rows).as_deref(),
-                },
-            ) {
-                // the tiled kernel takes head widths that are multiples of 32; smaller
-                // widths go through the generic host attention
+            // the tiled kernel reads F16/Q8_0 cache words (kv_kind 1 or 2) and applies
+            // no attention soft cap; the generic host path refuses it in both cases too.
+            // Smaller head widths than a multiple of 32 also go through the generic
+            // host attention.
+            let att = if cfg.attention_softcap.is_none() && matches!(self.kv_kind, 1 | 2) {
+                crate::cpu_attention::attention_with(
+                    &q,
+                    crate::cpu_attention::Cache {
+                        data: &key[key_region.0..key_region.0 + self.kvl.key_words[owner]],
+                        slots: self.pool_blocks * self.block_size,
+                        kv_heads,
+                        dim: hd,
+                        q8: self.kv_kind == 2,
+                    },
+                    crate::cpu_attention::Cache {
+                        data: &value[value_region.0..value_region.0 + self.kvl.value_words[owner]],
+                        slots: self.pool_blocks * self.block_size,
+                        kv_heads,
+                        dim: hd,
+                        q8: self.kv_kind == 2,
+                    },
+                    tables,
+                    lengths,
+                    heads,
+                    self.block_size,
+                    self.stride,
+                    &crate::cpu_attention::Options {
+                        scale: cfg.layer_attention_scale(i),
+                        window: layer.window,
+                        visible: self.row_visible_lengths().filter(|v| v.len() == rows).as_deref(),
+                    },
+                )
+            } else {
+                None
+            };
+            let att = match att {
                 Some(att) => att,
                 None => self.attention_selected(i, &q, key, value, tables, lengths, None),
             };
             let projected = layer.out.forward(&att)?;
             for (dst, src) in x.iter_mut().zip(&projected) {
                 *dst += src * cfg.residual_scale;
-            }
-            if i == cfg.layers / 2 {
-                backout_snapshot = Some(x.to_vec());
             }
             let mut normed = x.to_vec();
             if let Some(norm) = &layer.ffn_norm {
@@ -215,6 +219,11 @@ impl RustDecoder {
             let ffn = self.ffn_forward(i, layer, &normed, &mut workspace)?;
             for (dst, src) in x.iter_mut().zip(&ffn) {
                 *dst += src * cfg.residual_scale;
+            }
+            // the backout snapshot is the stream after the whole block (the authors
+            // cache `x` after `block(x, ...)` returns), not midway through it
+            if i == cfg.layers / 2 {
+                backout_snapshot = Some(x.to_vec());
             }
         }
         if let Some(snap) = &backout_snapshot {
