@@ -28,6 +28,10 @@ behaviour between versions).
 
 ### Added
 - **Seven dense families run from their Hub folder as-is:** point `fllm-rs serve --model owner/repo` at a baichuan (incl. M1), cwm, ministral, helium, hyperclovax, nanochat (both layouts) or vaultgemma checkpoint and it starts — no conversion step for you to run first. Each family reads its settings from the checkpoint's own config. Tiny recorded-logit fixtures for each family run in CI. See [docs/model-coverage.md](docs/model-coverage.md).
+- **Seven mixture and hybrid families start directly, with no conversion:** FlexOlmo, JetMoE, LFM2-MoE, Doge, Nemotron-H, OLMo Hybrid and Jamba load from their safetensors folders (`fllm-rs serve --model <folder or owner/repo>`).
+  Before this change Nemotron-H answered wrongly from the released files, released Doge checkpoints were refused, and Jamba Reasoning was refused; all three now match transformers (first layers measured; see [docs/model-coverage.md](docs/model-coverage.md)).
+  Nemotron-H files converted with fLLM before this change carry a wrong dt clamp; the loader now ignores that key for this family, so they answer correctly without reconverting.
+  Measured numbers per family stand in [docs/model-coverage.md](docs/model-coverage.md).
 - **Elastic VRAM (`--vram-elastic`, `POST /v1/vram`):** the running server gives device memory
   back to other programs and takes it again, without a restart and without a changed answer.
   The hot-expert pool lives in 512 MiB segments; a shrink releases the coldest segments above
@@ -63,6 +67,11 @@ behaviour between versions).
   eleven minutes for a small model; `launch` offers a quick
   one before a first
   start. See [docs/calibration.md](docs/calibration.md).
+- **Classic families start directly by token id (GPT-Neo, GPT-J, OPT including Galactica, MPT including MosaicGPT/Replit, Persimmon, BitNet, DiffLlama):**
+  `fllm-rs serve --model owner/repo` now loads them without conversion and matches transformers token for token
+  (permanent fixtures in `rust/engine/testdata/classic/`). Before, GPT-Neo was refused (released causal-mask
+  buffers), opt-350m was refused and Galactica answered with ReLU instead of its gelu, ALiBi files rotated
+  twice, post-norm OPT got an invented final norm, and the original 1bitLLM BitNet checkpoints did not run. See `docs/model-coverage.md`.
 - **CPU share, large pieces and grouped ternary experts for MoE prompts that do not fit:** while the card computes the resident experts of a prompt piece, the processor computes the missing experts few tokens route to from the mapped file (`--moe-cpu-share auto|off|0..1`), decided per layer from measured prices (a two-term processor price fitted per model, and a split that stops at the balance of the CPU and streamed parts); prompt pieces grow to 8192 rows when the free memory after weights and KV pays for the wider scratch (never at the cost of expert slots, and capped while another user streams by a prompt-rate average that only prompt steps move, never below the piece before the raise); TQ1_0/TQ2_0 experts can run through the grouped prompt kernels (`FLLM_MOE_GROUPED_TERNARY=1`, off until it is measured on a card). Counters on /metrics prove each part ran. See [docs/moe-prompt.md](docs/moe-prompt.md) (Strata, MIT, reimplemented).
 - **Speech recogniser beside a chat model (`--asr-model`) and realtime speech input:** `fllm-rs serve
   --model CHAT --asr-model ASR [--asr-mmproj FILE] [--asr-ctx N]` runs a Qwen3-ASR engine in the same

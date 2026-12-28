@@ -117,9 +117,10 @@ int fllm_attention_launch(cudaStream_t s, const float *q, const uint16_t *kpool,
 }
 
 // ---- Doge: dynamic mask attention (see Stream::doge_attention) -------------------------------------------------------------------------------------
-// One block (4 warps) per (row, head). Every key of the row gets the decay dt = exp(A[kh] * softplus(w[kh] . value row of all key heads)) (kept in dynamic shared
+// One block (4 warps) per (row, head). Every key of the row gets the decay dt = exp(A[h] * softplus(w[h] . value row of all key heads)) (kept in dynamic shared
 // memory), it is added to the score, and only the `keep` keys with the largest dt (ties: the lower position) are attended to: the threshold is found by bisection on
-// the float bits (dt > 0), the tie cut by bisection on the position.
+// the float bits (dt > 0), the tie cut by bisection on the position. `dtw` packs A (heads floats, one per query head; a file with kv_heads decays repeats each
+// key head across its query group in the Rust packing) and the dt projection (heads x kv_heads * value_dim).
 #define DOGE_BLOCK 128
 #define DOGE_MAX_CONTEXT 8192
 
@@ -150,14 +151,14 @@ __global__ void __launch_bounds__(DOGE_BLOCK) doge_attention_kernel(AttnArgs a, 
     const int n = (int)a.lengths[r];
     const int64_t *table = a.tables + (size_t)r * a.stride;
     const int kvdv = a.kv_heads * a.dv;
-    const float *w = dtw + a.kv_heads + (size_t)kh * kvdv;
+    const float *w = dtw + a.heads + (size_t)h * kvdv;
     for (int t = threadIdx.x; t < n; t += blockDim.x) {
         const size_t slot = (size_t)table[t / a.block_size] * a.block_size + t % a.block_size;
         float logit = 0.f;
         for (int g = 0; g < a.kv_heads; g++)
             for (int d = 0; d < a.dv; d++) logit = fmaf(w[g * a.dv + d], value_at(a, slot, g, d), logit);
         const float sp = logit > 20.f ? logit : log1pf(expf(logit));
-        dt_s[t] = expf(dtw[kh] * sp);
+        dt_s[t] = expf(dtw[h] * sp);
     }
     __syncthreads();
     const bool select_keys = n > keep;

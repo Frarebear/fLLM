@@ -23,8 +23,8 @@
 #define DMAX 512
 #endif
 #define ACC (DMAX / 64)
-// DOGE = 1 (f16 cache, one split): Doge's dynamic mask attention. Per key the decay dt = exp(A[kh] * softplus(w[kh] . value row of all kv heads)) is added to the score and only
-// the `keep` (= window field) keys with the largest dt (ties: lower position) are attended to. `bias` holds A (kv_heads floats) then w (kv_heads x kv_heads * dv); at most DOGE_N keys.
+// DOGE = 1 (f16 cache, one split): Doge's dynamic mask attention. Per key the decay dt = exp(A[h] * softplus(w[h] . value row of all kv heads)) is added to the score and only
+// the `keep` (= window field) keys with the largest dt (ties: lower position) are attended to. `bias` holds A (heads floats, one per query head) then w (heads x kv_heads * dv); at most DOGE_N keys.
 #ifndef DOGE
 #define DOGE 0
 #endif
@@ -225,11 +225,11 @@ void main() {
     const uint kvdv = p.kv_heads * p.dv;
     for (uint t = lane; t < n; t += WG) {
         const uint slot0 = uint(meta[tab + t / p.block_size]) * p.block_size + t % p.block_size;
-        const uint wbase = p.kv_heads + kh * kvdv;
+        const uint wbase = p.heads + h * kvdv;
         float logit = 0.0;
         for (uint c = 0u; c < kvdv; c++) logit += bias_tab[wbase + c] * val_at(slot0, c);
         const float spv = logit > 20.0 ? logit : log(1.0 + exp(logit));
-        dt_s[t] = exp(bias_tab[kh] * spv);
+        dt_s[t] = exp(bias_tab[h] * spv);
     }
     barrier();
     const bool select_keys = n > p.window;
