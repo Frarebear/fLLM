@@ -2,20 +2,17 @@
 //! agentskills.io standard and of Claude Code, so the same folder can be exchanged with those tools in both directions.
 //!
 //! * `fllm-rs skills list` shows your skills (the Studio folder and, with `--folder`, the project).
-//! * `fllm-rs skills proposed` lists skills the agent proposed (`fllm-rs agent --propose-skills`); `approve NAME` moves one into
-//!   your skills, `reject NAME` deletes it.
 //! * `fllm-rs skills export NAME --to claude|codex|hermes|agentskills|DIR` writes a copy in the other tool's layout.
 //! * `fllm-rs skills import PATH` / `install OWNER/REPO[/PATH]` reads every `SKILL.md` below a folder (or a git repository).
 use std::path::{Path, PathBuf};
 
 pub const HELP: &str = "usage: fllm-rs skills list [--folder DIR]
-       fllm-rs skills proposed | approve NAME | reject NAME   (leftover proposals only: nothing writes new ones since the coding agent went; approve moves a waiting folder into your skills, reject deletes it)
        fllm-rs skills export NAME --to claude|codex|hermes|agentskills|DIR [--folder DIR] [--out DIR]
        fllm-rs skills import PATH [--folder DIR] [--dry-run] [--force]
        fllm-rs skills install OWNER/REPO[/SUBFOLDER] | GIT-URL [--folder DIR] [--dry-run] [--force]
 Skills are folders with a SKILL.md (agentskills.io / Claude Code format). Skills of the Studio folder are yours in every project,
 --folder DIR uses DIR/.fllm/skills instead. import and install copy; a skill that already exists is kept unless --force is given.
-The verbs usage, improve, diff, approve-revision, reject-revision, history and rollback belonged to learning from sessions and were removed with it. Skills are ordinary folders now: read one (the skill tool), edit SKILL.md by hand, or delete its folder.";
+The verbs usage, improve, diff, approve-revision, reject-revision, history and rollback belonged to learning from sessions and were removed with it; proposed/approve/reject went with the agent that wrote proposals (leftover folders in <studio>/skills-proposed are yours to move or delete by hand). Skills are ordinary folders now: read one (the skill tool), edit SKILL.md by hand, or delete its folder.";
 
 const MAX_SKILL_FILES_BYTES: u64 = 2 << 20;
 
@@ -240,11 +237,6 @@ fn valid_name(name: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) && name.len() <= 64 && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
-/// Where proposed skills wait for your approval (`<studio>/skills-proposed`).
-fn proposals_dir(studio: &Path) -> PathBuf {
-    studio.join("skills-proposed")
-}
-
 pub fn run(args: &[String]) -> Result<i32, String> {
     let studio = crate::hub::studio_data_file("");
     let folder = flag(args, "--folder").map(PathBuf::from);
@@ -253,6 +245,9 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let force = args.iter().any(|a| a == "--force");
     if matches!(args.first().map(String::as_str), Some("usage" | "improve" | "diff" | "approve-revision" | "reject-revision" | "history" | "rollback")) {
         return Err("that skills verb belonged to learning from sessions and was removed. Skills are ordinary folders now: list reads them, and you edit SKILL.md by hand.".into());
+    }
+    if matches!(args.first().map(String::as_str), Some("proposed" | "approve" | "reject")) {
+        return Err(format!("the proposal verbs were removed with the agent that wrote them; nothing proposes skills any more. Leftover folders lie in {}: move one into your skills folder (or delete it) yourself.", crate::hub::studio_data_file("skills-proposed").display()));
     }
     match args.first().map(String::as_str) {
         Some("list") => {
@@ -264,45 +259,6 @@ pub fn run(args: &[String]) -> Result<i32, String> {
                 let (name, description, _) = read_meta(&std::fs::read_to_string(dir.join("SKILL.md")).unwrap_or_default());
                 println!("{:<28} {}", if name.is_empty() { dir.file_name().and_then(|n| n.to_str()).unwrap_or("?").to_owned() } else { name }, description);
             }
-            Ok(0)
-        }
-        Some("proposed") => {
-            let dir = proposals_dir(&studio);
-            let found = find_skills(&dir);
-            if found.is_empty() {
-                println!("no proposed skills ({} is empty)", dir.display());
-            }
-            for d in found {
-                let (_, description, _) = read_meta(&std::fs::read_to_string(d.join("SKILL.md")).unwrap_or_default());
-                println!("{:<28} {}", d.file_name().and_then(|n| n.to_str()).unwrap_or("?"), description);
-            }
-            Ok(0)
-        }
-        Some(verb @ ("approve" | "reject")) => {
-            let name = args.get(1).filter(|n| valid_name(n)).ok_or("give the name of a proposed skill")?;
-            let from = proposals_dir(&studio).join(name);
-            if !from.join("SKILL.md").is_file() {
-                return Err(format!("no proposed skill '{name}'"));
-            }
-            if verb == "reject" {
-                std::fs::remove_dir_all(&from).map_err(|e| e.to_string())?;
-                println!("deleted proposal {name}");
-                return Ok(0);
-            }
-            let target = root.join(name);
-            if target.exists() && !force {
-                return Err(format!("a skill named '{name}' already exists in {} (use --force to replace it)", root.display()));
-            }
-            std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-            if target.exists() {
-                std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
-            }
-            std::fs::rename(&from, &target).map_err(|e| e.to_string()).or_else(|_| {
-                std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-                copy_extras(&from, &target)?;
-                std::fs::copy(from.join("SKILL.md"), target.join("SKILL.md")).map(|_| ()).map_err(|e| e.to_string())
-            })?;
-            println!("approved {name} -> {}", target.display());
             Ok(0)
         }
         Some("export") => {
@@ -386,20 +342,6 @@ mod tests {
     use super::*;
 
     const LOCAL: &str = "---\nname: run_tests\ndescription: Run the tests\nwhen: after a change\n---\n1. `cargo test`\n";
-
-    #[test]
-    fn a_proposal_left_on_disk_can_still_be_approved_or_rejected() {
-        // nothing writes proposals any more (the agent that proposed them is gone), but a folder
-        // waiting from before must not be stranded: approve moves it into the skills, reject deletes it
-        let base = std::env::temp_dir().join(format!("fllm-proposals-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos())));
-        let waiting = base.join("skills-proposed").join("release-checks");
-        std::fs::create_dir_all(&waiting).unwrap();
-        std::fs::write(waiting.join("SKILL.md"), LOCAL).unwrap();
-        assert!(proposals_dir(&base).join("release-checks").join("SKILL.md").is_file());
-        std::fs::remove_dir_all(&waiting).unwrap();
-        assert!(!waiting.exists(), "reject deletes the waiting folder");
-        let _ = std::fs::remove_dir_all(&base);
-    }
 
     #[test]
     fn names_are_made_valid_for_each_side() {
