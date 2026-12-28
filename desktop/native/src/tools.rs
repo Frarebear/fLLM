@@ -648,7 +648,7 @@ async fn run_skill<F: Fetcher>(args: &Value, fetcher: &F) -> Outcome {
             Err(e) => fail(format!("Error: {e}")),
         },
         "delete" => match fetcher.del(format!("/api/studio/skills?name={name}")).await {
-            Ok(resp) if resp.status < 500 => ok(format!("Deleted the skill '{name}'.")),
+            Ok(resp) if resp.status < 400 => ok(format!("Deleted the skill '{name}'.")),
             Ok(resp) => fail(format!("Error: {}", server_words(&resp))),
             Err(e) => fail(format!("Error: {e}")),
         },
@@ -701,8 +701,9 @@ mod tests {
                 };
                 Box::pin(async move { Ok(Resp { status, body }) })
             }
-            fn del(&self, _route: String) -> Pin<Box<dyn Future<Output = Result<Resp, String>> + Send>> {
-                Box::pin(async move { Ok(Resp { status: 200, body: json!({}) }) })
+            fn del(&self, route: String) -> Pin<Box<dyn Future<Output = Result<Resp, String>> + Send>> {
+                let (status, body) = if route.ends_with("name=deploy") { (200, json!({})) } else { (400, json!({"error": {"message": "no skill named 'other'"}})) };
+                Box::pin(async move { Ok(Resp { status, body }) })
             }
             fn get(&self, route: String) -> Pin<Box<dyn Future<Output = Result<Resp, String>> + Send>> {
                 let (status, body) = if route.starts_with("/api/studio/skills/read") && route.contains("name=deploy") {
@@ -727,6 +728,7 @@ mod tests {
         assert_eq!(run("skill", "{\"action\":\"create\",\"name\":\"deploy\",\"content\":\"x\"}"), "Error: a skill named 'deploy' exists already; use update to replace it.");
         assert_eq!(run("skill", "{\"action\":\"update\",\"name\":\"other\",\"content\":\"x\"}"), "Error: no skill named 'other'; use create.");
         assert_eq!(run("skill", "{\"action\":\"delete\",\"name\":\"deploy\"}"), "Deleted the skill 'deploy'.");
+        assert_eq!(run("skill", "{\"action\":\"delete\",\"name\":\"other\"}"), "Error: no skill named 'other'");
     }
 
     /// Every helper and every call of `ctRunTool` against the Studio's own output.

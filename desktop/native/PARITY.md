@@ -88,7 +88,7 @@ checks at the bottom pass.
 | Worktrees | removed |
 | Language servers, diagnostics view | removed with the coding agent (the diagnostics tool was part of its tool set) |
 | Notebooks, MCP resources | split: notebook editing removed with the coding agent; MCP resources stay (the MCP page lists and reads a server's resources, in the chat and on the server) |
-| Browser view (live page) | removed — browser use went with the coding agent was taken out with browser and computer use; for that work use PrimeCortex or another agent with fLLM as its server |
+| Browser view (live page) | removed — for browser work use PrimeCortex or another agent with fLLM as its server |
 | Computer use | removed — an old `runtime.json` with computer keys still loads and the keys are ignored |
 | Terminal view (background jobs) | removed |
 | Learning from sessions | removed — no background learning step; a skill it wrote stays an ordinary skill, the old memory files stay unread |

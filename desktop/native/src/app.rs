@@ -570,9 +570,13 @@ pub struct App {
     /// The skill index text for the system prompt (the Studio's `fllmSkillIndex`): refreshed
     /// when the app starts and whenever the Skills page reads its list.
     skill_index: String,
-    /// A `schedule` call of the running round, waiting for the user's confirmation
-    /// (the Studio asks before it saves): its slot in `tool_hold`, the call id and the arguments.
-    pending_schedule: Option<(usize, String, serde_json::Value)>,
+    /// The `schedule` calls of the running round that wait for the user (the Studio asks before
+    /// it saves), in the order of the calls: the first one is the question on the screen.
+    schedule_asks: std::collections::VecDeque<ScheduleAsk>,
+    /// The number of the last question, so that a late answer of the server finds its own one.
+    schedule_serial: u64,
+    /// Whether the server still works on calls of the running round.
+    tool_jobs_running: bool,
     /// The chip in the composer: the question becomes a research project (btnToggleResearch).
     research: bool,
     /// Whether the server refused the JSON schema of the plan (the run asks plainly then).
@@ -1132,8 +1136,8 @@ pub enum Message {
     ScheduleToolOk,
     ScheduleToolCancel,
     /// The when-check of a confirmed schedule call, and its save.
-    ScheduleToolChecked(serde_json::Value, Result<crate::skills::CheckAnswer, String>),
-    ScheduleToolSaved(serde_json::Value, Result<serde_json::Value, String>),
+    ScheduleToolChecked(u64, Result<crate::skills::CheckAnswer, String>),
+    ScheduleToolSaved(u64, Result<serde_json::Value, String>),
     Dk(crate::desktopcards::DkMsg),
     /// The clock the hotkey and the tray are looked at with.
     ShellTick,
@@ -1348,6 +1352,20 @@ pub struct ToolRoundResult {
     pub results: Vec<(usize, String, String, crate::memory::ToolCard)>,
     pub budget_left: usize,
     pub sources: Vec<tools::Source>,
+    /// A skill call went through and may have changed the list: the system prompt's copy is read again.
+    pub skills_changed: bool,
+}
+
+/// A `schedule` call of the model that waits for the user's yes.
+#[derive(Debug, Clone)]
+struct ScheduleAsk {
+    serial: u64,
+    /// The place of the call in `tool_hold`.
+    slot: usize,
+    call_id: String,
+    args: serde_json::Value,
+    /// The user said yes and the server is checking or saving: a second click does nothing.
+    busy: bool,
 }
 
 impl App {
@@ -1592,7 +1610,9 @@ impl App {
             tool_hold: Vec::new(),
             tool_web_jobs: Vec::new(),
             skill_index: String::new(),
-            pending_schedule: None,
+            schedule_asks: std::collections::VecDeque::new(),
+            schedule_serial: 0,
+            tool_jobs_running: false,
             research: false,
             research_no_schema: false,
             research_sources: None,
@@ -3120,8 +3140,10 @@ impl App {
                     }
                 }
                 // a call the server never answered gets an error line, so the round can close
-                for slot in self.tool_hold.iter_mut() {
-                    if slot.is_none() {
+                // (a call that waits for the user is not one of them)
+                let asked: Vec<usize> = self.schedule_asks.iter().map(|ask| ask.slot).collect();
+                for (index, slot) in self.tool_hold.iter_mut().enumerate() {
+                    if slot.is_none() && !asked.contains(&index) {
                         *slot = Some((
                             String::new(),
                             "Error: the web request failed.".to_string(),
@@ -3129,13 +3151,13 @@ impl App {
                         ));
                     }
                 }
-                match self.live.as_ref().map(|l| l.chat) {
-                    Some(chat) => self.tool_round_finalize(chat).unwrap_or_else(Task::none),
-                    None => {
-                        self.finish();
-                        Task::none()
-                    }
+                self.tool_jobs_running = false;
+                let next = self.tool_round_close();
+                if result.skills_changed {
+                    let index = Task::perform(models::fetch_skills(self.base.clone()), Message::SkillsIndexLoaded);
+                    return Task::batch([next, index]);
                 }
+                next
             }
             Message::ImportChats => {
                 let base = self.base.clone();
@@ -4544,53 +4566,55 @@ impl App {
                 Task::none()
             }
             Message::SkillsIndexLoaded(Err(_)) => Task::none(),
-            Message::ScheduleToolCancel => {
-                let _ = self.schedule_tool_finish("The user declined to schedule the task.".into(), false);
-                Task::none()
-            }
-            Message::ScheduleToolOk => match self.pending_schedule.take() {
-                Some((slot, call_id, args)) => {
-                    let when = args.get("when").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
-                    self.pending_schedule = Some((slot, call_id, args.clone()));
-                    Task::perform(models::check_schedule(self.base.clone(), when), move |r| Message::ScheduleToolChecked(args.clone(), r))
+            Message::ScheduleToolCancel => match self.schedule_asks.front().filter(|ask| !ask.busy).map(|ask| ask.serial) {
+                Some(serial) => self.schedule_answered(serial, "The user declined to schedule the task.".into(), false),
+                None => Task::none(),
+            },
+            Message::ScheduleToolOk => match self.schedule_asks.front_mut().filter(|ask| !ask.busy) {
+                Some(ask) => {
+                    ask.busy = true;
+                    let serial = ask.serial;
+                    let when = ask.args.get("when").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+                    Task::perform(models::check_schedule(self.base.clone(), when), move |r| Message::ScheduleToolChecked(serial, r))
                 }
                 None => Task::none(),
             },
-            Message::ScheduleToolChecked(args, Ok(check)) if check.ok => {
+            Message::ScheduleToolChecked(serial, result) => {
+                // the answer was stopped in the meantime: nothing is saved any more
+                let Some(ask) = self.schedule_asks.iter().find(|ask| ask.serial == serial) else {
+                    return Task::none();
+                };
+                let problem = match result {
+                    Ok(check) if check.ok => None,
+                    Ok(check) => Some(check.error.unwrap_or_else(|| "the schedule does not work".into())),
+                    Err(e) => Some(e),
+                };
+                if let Some(problem) = problem {
+                    return self.schedule_answered(serial, format!("Error: {problem}"), false);
+                }
+                let text = |key: &str| ask.args.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
                 let body = serde_json::json!({
-                    "name": args.get("name").and_then(serde_json::Value::as_str).unwrap_or(""),
-                    "prompt": args.get("prompt").and_then(serde_json::Value::as_str).unwrap_or(""),
-                    "when": args.get("when").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "name": text("name"),
+                    "prompt": text("prompt"),
+                    "when": text("when"),
                     "mode": "chat",
                     "folder": "",
-                    "notify": args.get("notify").and_then(serde_json::Value::as_bool).unwrap_or(false),
-                    "deliver": args.get("deliver").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "notify": ask.args.get("notify").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                    "deliver": text("deliver"),
                 });
-                Task::perform(models::save_schedule(self.base.clone(), body), move |r| Message::ScheduleToolSaved(args.clone(), r))
+                Task::perform(models::save_schedule(self.base.clone(), body), move |r| Message::ScheduleToolSaved(serial, r))
             }
-            Message::ScheduleToolChecked(_, Ok(check)) => {
-                let error = check.error.unwrap_or_else(|| "the schedule does not work".into());
-                match self.schedule_tool_finish(format!("Error: {error}"), true) {
-                    Some(task) => task,
+            Message::ScheduleToolSaved(serial, Ok(_)) => {
+                let line = self.schedule_asks.iter().find(|ask| ask.serial == serial).map(|ask| {
+                    let text = |key: &str| ask.args.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
+                    format!("Scheduled \"{}\" ({}).", text("name"), text("when"))
+                });
+                match line {
+                    Some(line) => self.schedule_answered(serial, line, true),
                     None => Task::none(),
                 }
             }
-            Message::ScheduleToolChecked(_, Err(e)) => match self.schedule_tool_finish(format!("Error: {e}"), true) {
-                Some(task) => task,
-                None => Task::none(),
-            },
-            Message::ScheduleToolSaved(args, Ok(_)) => {
-                let name = args.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
-                let when = args.get("when").and_then(serde_json::Value::as_str).unwrap_or("");
-                match self.schedule_tool_finish(format!("Scheduled \"{name}\" ({when})."), true) {
-                    Some(task) => task,
-                    None => Task::none(),
-                }
-            }
-            Message::ScheduleToolSaved(_, Err(e)) => match self.schedule_tool_finish(format!("Error: {e}"), true) {
-                Some(task) => task,
-                None => Task::none(),
-            },
+            Message::ScheduleToolSaved(serial, Err(e)) => self.schedule_answered(serial, format!("Error: {e}"), false),
             Message::Dk(m) => self.dk.update(m, self.shell.as_mut()),
             Message::ShellTick => {
                 if self.shell.is_none() {
@@ -6870,22 +6894,41 @@ impl App {
 
     /// The calls of the answer run here (the window offers the memory tool only), the model is told
     /// what happened and the answer continues (the Studio's ctGenerate with `env.memory`).
-    /// Fills the parked schedule call's slot with its answer text and closes the round
-    /// (the next model round starts). None when no call is parked.
-    fn schedule_tool_finish(&mut self, text: String, done: bool) -> Option<Task<Message>> {
-        let (slot, id, args) = self.pending_schedule.take()?;
+    /// A question about a schedule has its answer: the text goes into the slot of its call, and the
+    /// next round starts once no other question is open and the server owes nothing. A question
+    /// that is gone (the answer was stopped) changes nothing.
+    fn schedule_answered(&mut self, serial: u64, text: String, saved: bool) -> Task<Message> {
+        let Some(at) = self.schedule_asks.iter().position(|ask| ask.serial == serial) else {
+            return Task::none();
+        };
+        let Some(ask) = self.schedule_asks.remove(at) else {
+            return Task::none();
+        };
         let card = crate::memory::ToolCard {
-            label: tools::label("schedule", &args, done),
-            status: if done { "done".into() } else { "error".into() },
+            label: tools::label("schedule", &ask.args, saved),
+            status: if saved { "done".into() } else { "error".into() },
             change: None,
             undone: false,
             quiet: false,
         };
-        if let Some(entry) = self.tool_hold.get_mut(slot) {
-            *entry = Some((id, text, card));
+        if let Some(entry) = self.tool_hold.get_mut(ask.slot) {
+            *entry = Some((ask.call_id, text, card));
         }
-        let chat = self.live.as_ref().map(|l| l.chat)?;
-        self.tool_round_finalize(chat)
+        self.tool_round_close()
+    }
+
+    /// Starts the next round when every call of this one has its answer.
+    fn tool_round_close(&mut self) -> Task<Message> {
+        if self.tool_jobs_running || !self.schedule_asks.is_empty() {
+            return Task::none();
+        }
+        match self.live.as_ref().map(|l| l.chat) {
+            Some(chat) => self.tool_round_finalize(chat).unwrap_or_else(Task::none),
+            None => {
+                self.finish();
+                Task::none()
+            }
+        }
     }
 
     fn run_tool_round(&mut self) -> Option<Task<Message>> {
@@ -6928,25 +6971,35 @@ impl App {
         let now = store::now_millis();
         self.tool_hold = Vec::new();
         self.tool_web_jobs = Vec::new();
+        self.schedule_asks.clear();
+        self.tool_jobs_running = false;
         let fetcher = api::EngineFetcher { base: self.base.clone() };
         for (index, (id, name, raw_args)) in jobs.into_iter().enumerate() {
+            if (name == "schedule" && !flags.schedule) || (name == "skill" && !flags.skills) {
+                // this chat did not offer the tool (a private or temporary chat, a small model)
+                let card = crate::memory::ToolCard { label: name.clone(), status: "error".into(), change: None, undone: false, quiet: false };
+                self.tool_hold.push(Some((id, format!("Error: unknown tool '{name}'."), card)));
+                continue;
+            }
             if name == "schedule" {
                 // the user confirms before anything is saved (fllmScheduleToolRun): park the
                 // call, show the question, and only then check and save (ScheduleToolOk)
                 let args = tools::parse_args(&raw_args).unwrap_or(serde_json::json!({}));
                 let problem = tools::schedule_check(&args);
                 if !problem.is_empty() {
-                    let card = crate::memory::ToolCard { label: tools::label("schedule", &args, true), status: "error".into(), change: None, undone: false, quiet: false };
+                    let card = crate::memory::ToolCard { label: tools::label("schedule", &args, false), status: "error".into(), change: None, undone: false, quiet: false };
                     self.tool_hold.push(Some((id, format!("Error: {problem}"), card)));
                 } else {
-                    self.pending_schedule = Some((index, id, args));
+                    self.schedule_serial += 1;
+                    self.schedule_asks.push_back(ScheduleAsk { serial: self.schedule_serial, slot: index, call_id: id, args, busy: false });
                     self.tool_hold.push(None);
                 }
                 continue;
             }
             let memory_here = name == "memory" && flags.memory;
-            let web_here = name == "web_search" || name == "web_fetch";
-            if !web_here {
+            // these ask the server, so they run beside the window and never on its own thread
+            let server_here = matches!(name.as_str(), "web_search" | "web_fetch" | "skill");
+            if !server_here {
                 // the memory calls are answered in this window (they need no server); a call of a
                 // tool this chat does not have gets the Studio's line about it
                 let mem_list = std::sync::Arc::new(std::sync::Mutex::new(self.store.prefs.personal.memories.clone()));
@@ -6986,13 +7039,15 @@ impl App {
             }
         }
         if self.tool_web_jobs.is_empty() {
-            if self.pending_schedule.is_some() {
-                return None; // the question stands open; ScheduleToolOk/Cancel finishes the round
+            self.answer_sources = sources;
+            if !self.schedule_asks.is_empty() {
+                return None; // the question stands open; its answer closes the round
             }
             // everything of the round is answered here: the next round starts at once
             return self.tool_round_finalize(chat);
         }
-        // the web calls go to the server, one after the other (the Studio awaits them in order)
+        // these calls go to the server, one after the other (the Studio awaits them in order)
+        self.tool_jobs_running = true;
         let jobs = std::mem::take(&mut self.tool_web_jobs);
         let base = self.base.clone();
         let task = Task::perform(
@@ -7000,8 +7055,10 @@ impl App {
                 let fetcher = api::EngineFetcher { base };
                 let mut env = tools::Env { budget, sources, memory: None };
                 let mut results = Vec::new();
+                let mut skills_changed = false;
                 for (index, id, name, raw_args) in jobs {
                     let outcome = tools::run(&name, &raw_args, &mut env, &fetcher).await;
+                    skills_changed |= name == "skill" && outcome.card.status == "done";
                     let card = crate::memory::ToolCard {
                         label: outcome.card.label,
                         status: outcome.card.status.to_string(),
@@ -7011,7 +7068,7 @@ impl App {
                     };
                     results.push((index, id, outcome.text, card));
                 }
-                ToolRoundResult { results, budget_left: env.budget.left, sources: env.sources }
+                ToolRoundResult { results, budget_left: env.budget.left, sources: env.sources, skills_changed }
             },
             Message::ToolRound,
         );
@@ -7077,6 +7134,9 @@ impl App {
 
     /// The reply is over (finished, stopped or failed): save it and free the composer.
     fn finish(&mut self) {
+        // an open question of a stopped answer goes with it, and nothing is saved for it later
+        self.schedule_asks.clear();
+        self.tool_jobs_running = false;
         if let Some(live) = self.live.take() {
             let ms = live.started.elapsed().as_millis() as u64;
             self.sync_current();
@@ -7341,7 +7401,7 @@ impl App {
                 .push(backdrop(Message::McpRemoveCancel))
                 .push(crate::mcp::remove_window(t, name));
         }
-        if let Some((_, _, args)) = self.pending_schedule.as_ref() {
+        if let Some(args) = self.schedule_asks.front().map(|ask| &ask.args) {
             // `askDialog` of `fllmScheduleToolRun`: the summary over the running answer
             let summary = format!(
                 "Name: {}\nWhen: {}\nMode: chat answer\nPrompt: {}\nIt runs only while the app is open.",
@@ -11737,6 +11797,110 @@ async fn switch_probe(base: String) -> Result<models::Status, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An app with one saved skill whose user just asked `question`, and the model answered with `calls`.
+    fn after_calls(dir: &std::path::Path, question: &str, calls: &[(&str, &str, &str)]) -> App {
+        let path = dir.join("chats.json");
+        crate::store::Store::default().save(&path).unwrap();
+        let (mut app, _task) = App::with("http://127.0.0.1:9".into(), path);
+        let _ = app.update(Message::Connected(Ok(crate::api::ModelInfo::new("qwen", 32768))));
+        let _ = app.update(Message::SkillsIndexLoaded(Ok(serde_json::from_value(serde_json::json!({
+            "skills": [{"name": "deploy", "description": "Ship it", "when": "", "scope": "user"}], "user_folder": "/m/skills"
+        })).unwrap())));
+        app.use_web = true;
+        let text = std::sync::Arc::new(question.to_string());
+        let _ = app.update(Message::Edit(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(text))));
+        let _ = app.update(Message::Send);
+        let chat = app.live.as_ref().expect("the answer runs").chat;
+        for (index, (id, name, args)) in calls.iter().enumerate() {
+            let _ = app.update(Message::Stream(
+                chat,
+                crate::api::StreamEvent::ToolCall { index, id: Some((*id).into()), name: Some((*name).into()), arguments: (*args).into() },
+            ));
+        }
+        let _ = app.update(Message::Stream(chat, crate::api::StreamEvent::Done));
+        app
+    }
+
+    fn tool_answers(app: &App) -> Vec<(String, String)> {
+        app.messages.iter().filter(|m| matches!(m.role, Role::Tool)).map(|m| (m.tool_call_id.clone().unwrap_or_default(), m.content.clone())).collect()
+    }
+
+    const TEA: &str = r#"{"name":"Tea","prompt":"Remind me of the tea","when":"daily 8:00"}"#;
+    const WALK: &str = r#"{"name":"Walk","prompt":"Remind me to walk","when":"daily 9:00"}"#;
+    const DECLINED: &str = "The user declined to schedule the task.";
+
+    #[test]
+    fn a_declined_schedule_lets_the_answer_go_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = after_calls(dir.path(), "remind me every day", &[("c1", "schedule", TEA)]);
+        assert!(tool_answers(&app).is_empty() && app.schedule_asks.len() == 1, "the question stands");
+        let next = app.update(Message::ScheduleToolCancel);
+        assert!(next.units() > 0, "the next round of the answer starts");
+        assert_eq!(tool_answers(&app), [("c1".to_string(), DECLINED.to_string())]);
+        assert!(app.live.is_some() && app.schedule_asks.is_empty());
+        let card = &app.messages.iter().find(|m| !m.tool_cards.is_empty()).expect("the card").tool_cards[0];
+        assert!(card.label.starts_with("Scheduling") && card.status == "error", "a declined task is not shown as scheduled: {card:?}");
+    }
+
+    #[test]
+    fn two_schedules_of_one_answer_are_asked_one_after_the_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = after_calls(dir.path(), "remind me every day", &[("c1", "schedule", TEA), ("c2", "schedule", WALK)]);
+        assert_eq!(app.schedule_asks.len(), 2);
+        let _ = app.update(Message::ScheduleToolCancel);
+        assert!(tool_answers(&app).is_empty(), "the second question is still open");
+        // a yes counts once: the second click and a cancel during the save do nothing
+        assert!(app.update(Message::ScheduleToolOk).units() > 0);
+        assert_eq!(app.update(Message::ScheduleToolOk).units(), 0, "no second save");
+        assert_eq!(app.update(Message::ScheduleToolCancel).units(), 0);
+        let serial = app.schedule_asks[0].serial;
+        let _ = app.update(Message::ScheduleToolSaved(serial, Ok(serde_json::json!({}))));
+        assert_eq!(tool_answers(&app), [
+            ("c1".to_string(), DECLINED.to_string()),
+            ("c2".to_string(), "Scheduled \"Walk\" (daily 9:00).".to_string()),
+        ]);
+    }
+
+    #[test]
+    fn a_schedule_beside_a_web_search_waits_for_both() {
+        let dir = tempfile::tempdir().unwrap();
+        for user_first in [false, true] {
+            let mut app = after_calls(dir.path(), "remind me every day", &[("w", "web_search", r#"{"query":"tea"}"#), ("c", "schedule", TEA)]);
+            let card = crate::memory::ToolCard { label: "Web".into(), status: "done".into(), change: None, undone: false, quiet: false };
+            let web = Message::ToolRound(ToolRoundResult {
+                results: vec![(0, "w".into(), "found".into(), card)], budget_left: 1000, sources: Vec::new(), skills_changed: false,
+            });
+            let (first, second) = if user_first { (Message::ScheduleToolCancel, web) } else { (web, Message::ScheduleToolCancel) };
+            let _ = app.update(first);
+            assert!(tool_answers(&app).is_empty(), "one of the two is still open");
+            let _ = app.update(second);
+            assert_eq!(tool_answers(&app), [("w".to_string(), "found".to_string()), ("c".to_string(), DECLINED.to_string())]);
+        }
+    }
+
+    #[test]
+    fn a_stopped_answer_takes_its_question_along_and_saves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = after_calls(dir.path(), "remind me every day", &[("c1", "schedule", TEA)]);
+        let _ = app.update(Message::ScheduleToolOk);
+        let serial = app.schedule_asks[0].serial;
+        let _ = app.update(Message::Stop);
+        assert!(app.schedule_asks.is_empty(), "the dialog is gone");
+        let check: crate::skills::CheckAnswer = serde_json::from_value(serde_json::json!({"ok": true, "next": []})).unwrap();
+        assert_eq!(app.update(Message::ScheduleToolChecked(serial, Ok(check))).units(), 0, "the late answer of the server saves nothing");
+    }
+
+    #[test]
+    fn a_skill_call_runs_beside_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        // the address of the server answers nothing: on the thread of the window the error would be here already
+        let app = after_calls(dir.path(), "ship it", &[("s", "skill", r#"{"action":"read","name":"deploy"}"#)]);
+        assert!(app.tool_jobs_running && app.tool_hold.len() == 1 && app.tool_hold[0].is_none(), "the call is under way");
+        // a schedule call of a chat that was not offered the tool is no question
+        let app = after_calls(dir.path(), "ship it", &[("c", "schedule", TEA)]);
+        assert_eq!(tool_answers(&app), [("c".to_string(), "Error: unknown tool 'schedule'.".to_string())]);
+    }
 
     /// The chat offers the model the skill tool (when there is a skill) and the schedule
     /// tool (when the message sounds like a reminder), and names the skills in the system

@@ -271,8 +271,8 @@ cd desktop/native && cargo run --release                    # FLLM_URL=http://ho
   stylesheet instead of typing it. A click beside a dialog still closes it; the two dropdowns of
   the top bar (the assistant menu) are no modals and stay undimmed. One unit
   test. They are layers of the *window*, not of the chat page: the palette, the picker, every
-  dialog and the overlay of a switching server open on every page (the Models and Code pages build
-  their own page and used to return before the stack existed, so `Mod+K` there drew nothing), and
+  dialog and the overlay of a switching server open on every page (the Models page builds
+  its own page and used to return before the stack existed, so `Mod+K` there drew nothing), and
   the dim covers the window, sidebar included, the way the Studio's fixed `.modal-backdrop` does.
   The switching overlay is one of them — a dialog box over the dim whose click does nothing
   (`data-modal-static`). Two window tests.

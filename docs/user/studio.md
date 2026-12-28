@@ -494,7 +494,7 @@ or run it in Docker) and `fllm-rs studio --no-open` does not; `fllm-rs serve` op
 ## Where fLLM keeps its files
 
 fLLM has its own folder (Settings > Models shows the path): `%LOCALAPPDATA%LLM` on Windows, `~/Library/Application Support/fLLM` on macOS and
-`~/.local/share/fllm` elsewhere (`$XDG_DATA_HOME/fllm`). It holds the settings (`studio.json`), `plugins/`, `agents/`, `hooks.json`, notes and prices, and for the agent's browser `browser.json` and the profile folder `browser-profile/`.
+`~/.local/share/fllm` elsewhere (`$XDG_DATA_HOME/fllm`). It holds the settings (`studio.json`), `skills/`, notes and prices. Files of the removed coding agent (`plugins/`, `agents/`, `hooks.json`, `browser.json`, `browser-profile/`) stay there unread; you can delete them.
 `FLLM_HOME` puts it somewhere else. Earlier versions kept these files inside the Hugging Face cache (`~/.cache/huggingface/fllm`); the first start of
 a newer version moves them into the new folder.
 
@@ -508,7 +508,7 @@ Keys made on the Settings page are random (the server makes them, you never type
 deletions, updates, API keys, the engine options) needs, when API keys are in use, a key with the **admin right** (Settings > Server and API: tick
 "Admin"; keys given with `--api-key` have it). A key made for chatting cannot do any of that, so one user cannot change what everybody else uses. Without
 keys the changes are accepted only from the same machine, from the page of this server, addressed by `localhost` or an IP address. Other websites in your
-browser cannot use them. Everything that runs commands or reads files on the server (agent tools, hooks, plugins, MCP servers, providers, the runtime
+browser cannot use them. Everything that runs commands or reads files on the server (MCP servers, providers, the runtime
 switch, the engine options) stays on the machine itself, with or without a key.
 
 ## Docker and Kubernetes
