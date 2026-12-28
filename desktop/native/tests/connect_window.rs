@@ -2,7 +2,7 @@
 //! the server writes for a coding tool (`spane-claude-code`).
 
 use fllm_app::app::{App, Message, View};
-use fllm_app::connect::{snippet, Plan, CONNECT_HELP, SDK_HELP, SHELLS};
+use fllm_app::connect::{snippet, Plan, SDK_HELP, SHELLS};
 use fllm_app::store::Store;
 use iced::Size;
 use iced_test::Simulator;

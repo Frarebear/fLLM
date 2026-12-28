@@ -2,7 +2,7 @@
 //! *Web search engines* card that `searchengines.js` appends to the pane.
 
 use fllm_app::app::{App, Message, View};
-use fllm_app::search::{test_text, TestAnswer, DOC_HELP, ENGINES_HELP};
+use fllm_app::search::{test_text, TestAnswer, ENGINES_HELP};
 use fllm_app::store::Store;
 use iced::Size;
 use iced_test::Simulator;
