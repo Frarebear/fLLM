@@ -233,42 +233,57 @@ jobs:
           # really install and start, in clean containers (no host libraries to hide behind):
           # the AppImage must start from its extracted tree, the deb must install and start.
           # A missing runtime library is found here, not by ldd (the app dlopens several).
+          # The containers get curl + xvfb + a software Vulkan driver and nothing else;
+          # an engine that never answers is an error, the port must be free between runs,
+          # and an app that ends must end its engine (checked explicitly).
+          extract_abs="$extract_dir/squashfs-root"
           for image in debian:13-slim ubuntu:24.04; do
             echo "--- start test in $image"
-            docker run --rm -v "$PWD/dist-installers:/pkg:ro" -v "$PWD/$extract_dir/squashfs-root:/app:ro" "$image" bash -euo pipefail -c '
+            docker run --rm -v "$PWD/dist-installers:/pkg:ro" -v "$extract_abs:/app:ro" "$image" bash -euo pipefail -c '
               apt-get update -qq
-              apt-get install -y -qq xvfb libvulkan1 mesa-vulkan-drivers >/dev/null
-              echo "== AppImage (extracted; bundled small libraries must carry it past startup)"
+              apt-get install -y -qq curl xvfb libvulkan1 mesa-vulkan-drivers >/dev/null
               export DISPLAY=:98
               Xvfb :98 -screen 0 1280x800x24 -ac >/tmp/xvfb.log 2>&1 &
               xvfb_pid=$!
               sleep 2
-              APPIMAGE=/app/fLLM.AppImage timeout 25 /app/AppRun >/tmp/appimage-run.log 2>&1 & app_pid=$!
-              started=0
-              for i in $(seq 1 20); do
-                if curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1 || curl -fs http://127.0.0.1:8080/api/studio/hardware >/dev/null 2>&1; then started=1; break; fi
-                kill -0 "$app_pid" 2>/dev/null || break
-                sleep 1
-              done
-              if ! kill -0 "$app_pid" 2>/dev/null; then echo "AppImage app died at start:"; cat /tmp/appimage-run.log; exit 1; fi
-              echo "AppImage app stayed up (engine answering: $started)"
-              curl -fs http://127.0.0.1:8080/health || true
-              kill "$app_pid" 2>/dev/null || true; kill "$xvfb_pid" 2>/dev/null || true
+              wait_engine() { # $1 = the app pid; echoes 1 when the engine answers
+                for i in $(seq 1 20); do
+                  if curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1; then echo 1; return 0; fi
+                  kill -0 "$1" 2>/dev/null || { echo 0; return 0; }
+                  sleep 1
+                done
+                echo 0
+              }
+              stop_app_and_engine() { # $1 = the timeout wrapper pid (own group thanks to setsid below)
+                kill -TERM -"$1" 2>/dev/null || kill "$1" 2>/dev/null || true
+                for i in $(seq 1 15); do
+                  app_gone=0; kill -0 "$1" 2>/dev/null || app_gone=1
+                  eng_gone=0; pgrep -x fllm-rs >/dev/null 2>&1 || eng_gone=1
+                  if [ "$app_gone" = 1 ] && [ "$eng_gone" = 1 ]; then return 0; fi
+                  sleep 1
+                done
+                echo "FAULT: app $1 and/or its engine did not end after the app was stopped (an engine surviving the app is an app fault):"
+                ps aux 2>/dev/null | grep -E "fllm-app|fllm-rs" | grep -v grep || true
+                return 1
+              }
+              echo "== AppImage (extracted tree; bundled small libraries must carry it past startup)"
+              APPIMAGE=/app/fLLM.AppImage setsid timeout 60 /app/AppRun >/tmp/appimage-run.log 2>&1 & app_pid=$!
+              started=$(wait_engine "$app_pid")
+              if [ "$started" != 1 ]; then echo "AppImage engine never answered:"; cat /tmp/appimage-run.log; exit 1; fi
+              echo "AppImage app up, engine answers"
+              stop_app_and_engine "$app_pid" || exit 1
+              curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1 && { echo "port 8080 still answers after the AppImage app ended (its engine survived)"; exit 1; } || true
               echo "== deb (its Depends must carry startup in a clean system)"
               apt-get install -y ./pkg/fllm_'"$deb_version"'_amd64.deb
               test -x /opt/fllm/fllm-app || { echo "the deb did not install /opt/fllm/fllm-app"; exit 1; }
               grep -q "^Exec=/opt/fllm/fllm-app" /usr/share/applications/fllm.desktop || { echo "the installed menu entry starts nothing"; cat /usr/share/applications/fllm.desktop; exit 1; }
               /opt/fllm/fllm-rs --help >/dev/null
-              timeout 25 /opt/fllm/fllm-app >/tmp/deb-run.log 2>&1 & app_pid=$!
-              started=0
-              for i in $(seq 1 20); do
-                if curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1; then started=1; break; fi
-                kill -0 "$app_pid" 2>/dev/null || break
-                sleep 1
-              done
-              if ! kill -0 "$app_pid" 2>/dev/null; then echo "deb app died at start:"; cat /tmp/deb-run.log; exit 1; fi
-              echo "deb app stayed up (engine answering: $started)"
-              kill "$app_pid" 2>/dev/null || true
+              setsid timeout 60 /opt/fllm/fllm-app >/tmp/deb-run.log 2>&1 & app_pid=$!
+              started=$(wait_engine "$app_pid")
+              if [ "$started" != 1 ]; then echo "deb engine never answered:"; cat /tmp/deb-run.log; exit 1; fi
+              echo "deb app up, engine answers"
+              stop_app_and_engine "$app_pid" || exit 1
+              kill "$xvfb_pid" 2>/dev/null || true
               echo "clean $image start OK"
             '
           done
@@ -381,11 +396,34 @@ jobs:
             kill -0 "$app_pid" 2>/dev/null || break
             sleep 1
           done
-          if ! kill -0 "$app_pid" 2>/dev/null; then echo "the dmg app did not stay up from /"; cat /tmp/fllm-macos-run.log; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; fi
-          echo "the dmg app starts from / and its engine answers ($answered)"
+          if [ "$answered" != 1 ]; then echo "the dmg app's engine never answered:"; cat /tmp/fllm-macos-run.log; exit 1; fi
+          if ! kill -0 "$app_pid" 2>/dev/null; then echo "the dmg app did not stay up from /"; cat /tmp/fllm-macos-run.log; exit 1; fi
+          echo "the dmg app starts from / and its engine answers"
+          # stop app and engine and WAIT until both are really gone before
+          # unmounting (an immediate detach fails with "Resource busy" while
+          # they still run from the image). If the engine survives the app,
+          # that is a fault of the app and the step says so here.
           kill "$app_pid" 2>/dev/null || true
-          pkill -f "fLLM.app/Contents/MacOS/fllm-rs" 2>/dev/null || true
-          hdiutil detach "$mount_dir" >/dev/null
+          gone=0
+          for i in $(seq 1 15); do
+            if ! pgrep -f "fLLM.app/Contents/MacOS/fllm-app" >/dev/null 2>&1 && ! pgrep -f "fLLM.app/Contents/MacOS/fllm-rs" >/dev/null 2>&1; then gone=1; break; fi
+            sleep 1
+          done
+          if [ "$gone" != 1 ]; then
+            echo "FAULT: app and/or its engine did not end after the app was stopped (the engine surviving the app is an app fault):"
+            pgrep -af "fLLM.app" || true
+            pkill -f "fLLM.app/Contents/MacOS/fllm-rs" 2>/dev/null || true
+            pkill -f "fLLM.app/Contents/MacOS/fllm-app" 2>/dev/null || true
+            sleep 3
+            pgrep -f "fLLM.app" >/dev/null 2>&1 && { echo "still running after the kill:"; pgrep -af "fLLM.app" || true; exit 1; }
+          fi
+          curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1 && { echo "FAULT: port 8080 still answers after app+engine ended"; exit 1; } || true
+          detached=0
+          for attempt in 1 2 3 4 5; do
+            if hdiutil detach "$mount_dir" >/dev/null 2>&1; then detached=1; break; fi
+            sleep 2
+          done
+          [ "$detached" = 1 ] || { echo "hdiutil detach kept failing after app and engine were gone"; hdiutil info | head -n 20; exit 1; }
           echo "the dmg mounts, verifies and its app starts"
 
       - name: Keep the dmg as an artifact
