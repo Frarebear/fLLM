@@ -198,6 +198,95 @@ test('english maps every key to itself (the shifted-block guard, point 4)', () =
   assert.deepStrictEqual(bad, [], `en.json: ${bad.length} keys do not map to themselves, e.g. ${bad.slice(0, 3).join('; ')}`);
 });
 
+test('the end punctuation of a translation matches its key (the shifted-block guard)', () => {
+  // A whole block of values once slipped by one key in every language at once; key==value in
+  // English cannot see that in the translations. End punctuation can: a key ending '.' whose
+  // text has no end, or a label ending '…' that became a sentence, betrays the shift.
+  // CJK fullwidth forms count as their ASCII kind. Allow-listed with reasons below.
+  const kind = (s) => {
+    if (typeof s !== 'string') return 'none';
+    const t = s.replace(/\s+$/, '');
+    if (t.endsWith('...')) return 'ellipsis';
+    const last = t.slice(-1);
+    if (last === '.' || last === '。') return 'dot';
+    if (last === '…' ) return 'ellipsis';
+    if (last === ':' || last === '：') return 'colon';
+    if (last === '?' || last === '？') return 'question';
+    if (last === '!' || last === '！') return 'exclaim';
+    return 'none';
+  };
+  // key -> reason the kinds may differ (abbreviations, fragments glued in code, units)
+  const ALLOW = {
+    'Requests/min': 'unit abbreviation: German writes Min. with the dot',
+    'Tokens/min': 'unit abbreviation: German writes Min. with the dot',
+    'catalogue.help': 'the key names the help text, it is not itself a sentence',
+    'Documents are cut into passages and ranked by keyword (BM25) in this browser. With an embeddings server the ranking becomes hybrid: half keyword, half meaning, so a passage is found even when the question uses another word for the same thing. Nothing to install: run': 'the key is a sentence fragment; the code continues it with a command name',
+    // abbreviations in the short labels
+    'Off': 'Russian abbreviation выкл. carries its dot',
+    'On': 'Russian abbreviation вкл. carries its dot',
+    ' off': 'Russian abbreviation выкл. carries its dot',
+    'Memory: off': 'Russian abbreviation выкл. carries its dot',
+    'Personalization: off': 'Russian abbreviation выкл. carries its dot',
+    'Personalization: on': 'Russian abbreviation вкл. carries its dot',
+    'Max seqs': 'Spanish/Portuguese abbreviation Sec./Seq. máx. carries its dot',
+    'Max tokens': 'Spanish/Portuguese abbreviation Tokens máx. carries its dot',
+    '{0} tok': 'French/Russian abbreviation jet./ток. carries its dot',
+    // sentence fragments: the key is glued to code or a following element, so it ends without
+    // punctuation while a whole-sentence translation ends with one (or a CJK colon)
+    ' matches any tail (for example ': 'fragment, Korean continues with a colon',
+    'A pattern is matched against the model name; the longest match wins, ': 'fragment, Japanese closes the sentence',
+    'Already have one? Choose a GGUF file, a Hugging Face model folder (config.json with .safetensors files), or type a Hugging Face name such as': 'fragment, Korean continues with a colon',
+    'Apps that ask for a name like': 'fragment, Korean continues with a colon',
+    'Keeps it in this list; the file stays where it is': 'Japanese/Korean/Hebrew close the sentence with a dot',
+    'Runs natively inside': 'fragment, Japanese/Korean continue with a colon',
+    'Runs real Wan checkpoints through': 'fragment, Japanese/Korean continue with a colon',
+    'Search Hugging Face for GGUF models, or paste a repository such as': 'fragment, Korean continues with a colon',
+    'Search the settings for "{0}"': 'Chinese/Japanese close the sentence with a fullwidth dot',
+    'Takes it off this list; the file stays on disk': 'Japanese/Korean/Hebrew close the sentence with a dot',
+    'The same text comes from ': 'fragment, Japanese/Korean continue with a colon',
+    'This computer always may. Another computer needs an API key with the ': 'fragment, CJK continues with a colon',
+    'with config.json and .safetensors files, or a Hugging Face name like': 'fragment, Japanese/Korean continue with a colon',
+  };
+  const bad = [];
+  for (const lang of LANGS.filter((l) => l !== 'en')) {
+    const cat = flat(cats[lang]);
+    for (const key of enKeys) {
+      if (key.startsWith('_') || ALLOW[key]) continue;
+      for (const text of textsOf(cat[key])) {
+        if (kind(key) !== kind(text)) bad.push(`${lang}: "${key}" (${kind(key)}) -> "${String(text).slice(0, 40)}" (${kind(text)})`);
+      }
+    }
+  }
+  assert.deepStrictEqual(bad, [], `end punctuation differs:\n${bad.slice(0, 8).join('\n')}`);
+});
+
+test('the visible buttons of the repaired block read as themselves in every language', () => {
+  // Fixed pairs for the buttons a person presses most; a shifted value shows another key's
+  // text here (Show read 'Kleiner', Sound read 'Tempo') even when every other test is green.
+  const PAIRS = {
+    'Start': ['Start', 'Démarrer', 'Iniciar', 'Iniciar', 'Запуск', '启动', '開始', '시작', 'התחל'],
+    'Show': ['Anzeigen', 'Afficher', 'Mostrar', 'Mostrar', 'Показать', '显示', '表示', '표시', 'הצגה'],
+    'Sound': ['Ton', 'Son', 'Sonido', 'Som', 'Звук', '声音', 'サウンド', '소리', 'צליל'],
+    'Speed': ['Tempo', 'Vitesse', 'Velocidad', 'Velocidade', 'Скорость', '速度', '速度', '속도', 'מהירות'],
+    'Voice': ['Stimme', 'Voix', 'Voz', 'Voz', 'Голос', '语音', '音声', '음성', 'קול'],
+    'Smaller': ['Kleiner', 'Plus petit', 'Más pequeño', 'Menor', 'Меньше', '更小', '小さく', '더 작게', 'קטן יותר'],
+    'Switch to the dark theme': ['Zum dunklen Design wechseln', 'Passer au thème sombre', 'Cambiar al tema oscuro', 'Mudar para o tema escuro', 'Переключить на тёмную тему', '切换到深色主题', 'ダークテーマに切り替え', '어두운 테마로 전환', 'מעבר לערכת נושא כהה'],
+    'Switch to the light theme': ['Zum hellen Design wechseln', 'Passer au thème clair', 'Cambiar al tema claro', 'Mudar para o tema claro', 'Переключить на светлую тему', '切换到浅色主题', 'ライトテーマに切り替え', '밝은 테마로 전환', 'מעבר לערכת נושא בהירה'],
+    'Try it': ['Probier es aus', 'Essaie', 'Pruébalo', 'Experimente', 'Попробовать', '试一试', '試す', '시도하기', 'נסה זאת'],
+    'Unpin': ['Nicht mehr anheften', 'Désépingler', 'Desanclar', 'Desafixar', 'Открепить', '取消置顶', 'ピン留めを解除', '고정 해제', 'ביטול הצמדה'],
+    'Unarchive': ['Dearchivieren', 'Désarchiver', 'Desarchivar', 'Desarquivar', 'Разархивировать', '取消归档', 'アーカイブを解除', '보관 해제', 'ביטול ארכוב'],
+  };
+  const langs = LANGS.filter((l) => l !== 'en');
+  const bad = [];
+  for (const [key, wants] of Object.entries(PAIRS)) {
+    langs.forEach((lang, i) => {
+      const got = flat(cats[lang])[key];
+      if (got !== wants[i]) bad.push(`${lang}: "${key}" is "${got}", want "${wants[i]}"`);
+    });
+  }
+  assert.deepStrictEqual(bad, [], `button pairs differ:\n${bad.slice(0, 8).join('\n')}`);
+});
+
 test('no multiword entry equals English unless allow-listed with a reason (point 3)', () => {
   // Short reviewed list: product names, formats, units and terms that are the same word in the target.
   const SAME = new Set([
