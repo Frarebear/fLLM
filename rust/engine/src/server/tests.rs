@@ -6722,12 +6722,61 @@ fn char_tokenizer(dir: &std::path::Path) {
     std::fs::write(dir.join("tokenizer_config.json"), json!({"bos_token": "<s>", "eos_token": "</s>", "unk_token": "<unk>"}).to_string()).unwrap();
 }
 
+/// The RWKV-7 tiny answers two prompts differently through the decoder and through
+/// the server, and the server's first token is the decoder's argmax for each prompt:
+/// measured numbers in the assertions below (seed 2: decoder argmax 38 ("8") vs 41
+/// (","), last-row logit difference between the prompts well above 1). The earlier
+/// seed answered "o 0 </s>" for every prompt because its argmax after the chat
+/// template was prompt-independent, not because the prompt missed the state.
+#[tokio::test]
+async fn rwkv_tiny_prompt_reaches_the_state_through_decoder_and_server() {
+    let dir = crate::hybrid_tests::scratch("server-rwkv7-seed2");
+    crate::tiny_models::write_checkpoint(&dir, crate::tiny_models::Arch::Rwkv7, 2);
+    char_tokenizer(&dir);
+    let gguf = dir.join("model.gguf");
+    fllm_checkpoint::convert_checkpoint(&dir, &gguf, fllm_checkpoint::ConvertOptions { output_dtype: fllm_checkpoint::OutputDType::F32, overwrite: true, spec_head: None }).unwrap();
+    let prompts = ["the quick brown fox jumps", "hello world this is a test"];
+    let model = crate::GgufModel::load(gguf.to_str().unwrap(), 512, 1, 2).unwrap();
+    let dec = crate::rust_decoder::RustDecoder::load(&model, "cpu").unwrap();
+    let tok = crate::tokenizer::TokenizerBundle::from_gguf(model.mapping()).unwrap();
+    let mut rows: Vec<Vec<f32>> = Vec::new();
+    let mut argmaxes: Vec<usize> = Vec::new();
+    for p in prompts {
+        let mut ids: Vec<i64> = tok.encode(p).unwrap().iter().map(|&i| i as i64).collect();
+        if ids.first() != Some(&1) {
+            ids.insert(0, 1);
+        }
+        let table = (0..model.table_stride()).map(|n| n as i64).collect::<Vec<_>>();
+        let mut key = vec![0u16; model.key_buffer_len().unwrap()];
+        let mut value = vec![0u16; model.value_buffer_len().unwrap()];
+        let lengths: Vec<i64> = (1..=ids.len()).map(|n| n as i64).collect();
+        let rows_idx: Vec<usize> = (0..ids.len()).collect();
+        let lg = dec.forward(&ids, &lengths, &table.repeat(ids.len()), &mut key, &mut value, &rows_idx, false).unwrap();
+        let vocab = model.vocab_size();
+        let row = lg[(ids.len() - 1) * vocab..ids.len() * vocab].to_vec();
+        argmaxes.push(row.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0);
+        rows.push(row);
+    }
+    let rowdiff = rows[0].iter().zip(&rows[1]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(rowdiff > 1.0, "decoder last rows barely differ between prompts: {rowdiff}");
+    assert_ne!(argmaxes[0], argmaxes[1], "decoder argmax same for both prompts");
+    let settings = Settings { prefix_cache: true, output_cache: false, max_seqs: 2, ctx: 512, ..Settings::default() };
+    let h = start_with(gguf, settings);
+    for (i, p) in prompts.iter().enumerate() {
+        let piece = tok.decode(&[argmaxes[i] as u32], true).unwrap();
+        let r = h.post("/v1/completions", json!({"model": "tiny", "prompt": p, "max_tokens": 4, "temperature": 0, "ignore_eos": true})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        let text = r.json()["choices"][0]["text"].as_str().unwrap().to_owned();
+        assert!(text.starts_with(&piece), "prompt {i}: server first token {text:?} does not start with decoder argmax piece {piece:?} (id {})", argmaxes[i]);
+    }
+}
+
 /// Control for the per-sequence state test above on models that carried such state
-/// before this branch: LFM2 (ShortConv history) and Falcon-H1 (Mamba layers). Same
-/// shape: solo vs concurrent greedy texts identical, response-cache hits stay 0 with
-/// the cache off. A failure here is a defect in main's state handling, not in these
-/// two families. (The RWKV tinies answered every prompt with the same text, so they
-/// cannot serve as this control.)
+/// before this branch: LFM2 (ShortConv history), Falcon-H1 (Mamba layers) and RWKV-7
+/// with a seed whose answers depend on the prompt (see
+/// `rwkv_tiny_prompt_reaches_the_state_through_decoder_and_server`). Same shape: solo
+/// vs concurrent greedy texts identical, response-cache hits stay 0 with the cache off.
+/// A failure here is a defect in main's state handling, not in these families.
 #[tokio::test]
 async fn recurrent_controls_keep_per_sequence_state_through_the_server() {
     let lfm2_gguf: PathBuf = {
@@ -6748,9 +6797,18 @@ async fn recurrent_controls_keep_per_sequence_state_through_the_server() {
         fllm_checkpoint::convert_checkpoint(&dir, &gguf, fllm_checkpoint::ConvertOptions { output_dtype: fllm_checkpoint::OutputDType::F32, overwrite: true, spec_head: None }).unwrap();
         gguf
     };
+    let rwkv_gguf: PathBuf = {
+        let dir = crate::hybrid_tests::scratch("server-rwkv7-seed2");
+        crate::tiny_models::write_checkpoint(&dir, crate::tiny_models::Arch::Rwkv7, 2);
+        char_tokenizer(&dir);
+        let gguf = dir.join("model.gguf");
+        fllm_checkpoint::convert_checkpoint(&dir, &gguf, fllm_checkpoint::ConvertOptions { output_dtype: fllm_checkpoint::OutputDType::F32, overwrite: true, spec_head: None }).unwrap();
+        gguf
+    };
     let cases: Vec<(&str, PathBuf)> = vec![
         ("lfm2", lfm2_gguf),
         ("falcon_h1", falcon_gguf),
+        ("rwkv7", rwkv_gguf),
     ];
     for (kind, gguf) in cases {
         let settings = Settings { prefix_cache: true, output_cache: false, max_seqs: 4, ctx: 512, ..Settings::default() };
