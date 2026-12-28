@@ -596,7 +596,8 @@ impl RustDecoder {
                     };
                     if switched {
                         crate::parallel::helper::note_switched_off("expert helper slower than the processor on measured batches");
-                        eprintln!("[fllm-rs] expert helper switched off: measured helper batches are slower than computing the same experts on the processor (its experts are missing again and run on the processor beside the primary cache)");
+                        let ratio = if cpu_price > 0.0 { helper_s / cpu_price } else { f64::NAN };
+                        eprintln!("[fllm-rs] expert helper switched off: measured helper batches are slower than computing the same experts on the processor (ratio {:.2}, helper {:.3} ms vs processor price {:.3} ms over {} batches, {} helper rows in this batch; its experts are missing again and run on the processor beside the primary cache)", ratio, helper_s * 1e3, cpu_price * 1e3, self.gpu_experts().map_or(0, |s| s.policy.lock().unwrap_or_else(|e| e.into_inner()).helper_gate_verdict().1), rows_total);
                         self.release_helper_pool();
                     }
                 }

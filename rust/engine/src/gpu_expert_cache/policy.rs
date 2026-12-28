@@ -1299,6 +1299,18 @@ impl Policy {
     /// of the run (returns `true` on the batch that switches it off). The verdict
     /// never reopens inside a run: a seeded request must not change its text with
     /// the clock.
+    ///
+    /// Why this switched a paying helper off on the T4 card run (OLMoE Q4_K_M,
+    /// 132 batches, then off): the comparison priced the processor by the
+    /// policy's byte model at the nominal 8.8 GB/s read rate with the per-row
+    /// term still at its zero start, while the host really spends its time
+    /// dequantizing Q4_K experts - on that run the processor part next to the
+    /// helper (about half the routed experts) cost roughly a millisecond per
+    /// layer-token, and the helper finished inside that shadow on most layers.
+    /// The whole helper duration was charged against the step, and prompt
+    /// batches (about 88 rows) and decode batches (1 row) fed one average, so
+    /// the gate answered a question nobody asked. The step question is in
+    /// `note_helper_step`.
     pub fn note_helper_batch(&mut self, helper_s: f64, cpu_s: f64) -> bool {
         if !helper_s.is_finite() || !cpu_s.is_finite() || helper_s <= 0.0 || cpu_s <= 0.0 || self.helper_switched_off {
             return false;
@@ -1320,6 +1332,12 @@ impl Policy {
     #[cfg(test)]
     pub fn helper_batch_count_for_test(&self) -> u64 {
         self.helper_batch_count
+    }
+
+    /// The gate's current verdict numbers for the switch-off line: the
+    /// exponential ratio average and the batches behind it.
+    pub fn helper_gate_verdict(&self) -> (f64, u64) {
+        (self.helper_gate, self.helper_batch_count)
     }
 
     /// Consecutive helper batches that may fail before the helper is treated
