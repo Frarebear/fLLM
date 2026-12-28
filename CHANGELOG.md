@@ -27,7 +27,7 @@ behaviour between versions).
   untouched.
 
 ### Added
-- **Seven dense families run from their Hub folder as-is (baichuan incl. M1, cwm, ministral, helium, hyperclovax, nanochat incl. the gpt.py variant, vaultgemma):** point `fllm-rs serve --model owner/repo` at the checkpoint and it starts — no conversion step for you to run first. Baichuan follows each released shape (rotary or ALiBi positions, its normalized output head), M1 brings its per-layer head counts and K/V convolution, nanochat reads both released layouts and the authors' extra tensors, and the other families take their settings (activation, tied head, soft cap) from the checkpoint's own config. Each family is checked token-for-token against its reference implementation in CI. See [docs/model-coverage.md](docs/model-coverage.md).
+- **Seven dense families run from their Hub folder as-is:** point `fllm-rs serve --model owner/repo` at a baichuan (incl. M1), cwm, ministral, helium, hyperclovax, nanochat (both layouts) or vaultgemma checkpoint and it starts — no conversion step for you to run first. Each family reads its settings from the checkpoint's own config. Tiny recorded-logit fixtures for each family run in CI. See [docs/model-coverage.md](docs/model-coverage.md).
 - **Elastic VRAM (`--vram-elastic`, `POST /v1/vram`):** the running server gives device memory
   back to other programs and takes it again, without a restart and without a changed answer.
   The hot-expert pool lives in 512 MiB segments; a shrink releases the coldest segments above
