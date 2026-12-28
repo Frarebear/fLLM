@@ -3688,6 +3688,7 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
         std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
         std::env::remove_var("FLLM_CPU_MOE_GROUPED");
         let _ = fs::remove_dir_all(&dir);
+        std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
     }
 
     /// The helper policy's cost per token stays flat: the split planner and the
@@ -3701,6 +3702,9 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
     #[test]
     fn expert_helper_with_lossless_weights_matches_the_host() {
         let _one = crate::gpu_expert_cache::test_lock();
+        // Conversion comparison, not the gate: keep the helper on in every arm
+        // so residency cannot differ between the compared runs.
+        std::env::set_var("FLLM_MOE_EXPERT_HELPER_GATE", "off");
         std::env::remove_var("FLLM_CPU_MOE_GROUPED");
         use crate::backend::cpu::{CpuBackend, PROBE_F16_AS_BF16, PROBE_MODE, PROBE_OFF};
         use std::sync::atomic::Ordering::Relaxed;
