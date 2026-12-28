@@ -25,7 +25,8 @@
 # The deb names the Debian package of every one in Depends. The AppImage
 # carries the small ones a desktop may lack (the xkb pair, libXcursor, libXi,
 # the xcb xkb and cursor pieces) in usr/lib, found through AppRun's
-# LD_LIBRARY_PATH for the app binary only; the graphics driver libraries
+# LD_LIBRARY_PATH, which the app restores to the user's own value as its
+# first step so no child inherits it; the graphics driver libraries
 # (libGL, libEGL, libvulkan and their drivers) are deliberately NOT bundled:
 # they must come from the system of the machine that runs the card.
 set -eu
@@ -67,11 +68,13 @@ cp "$DESKTOP" "$APPDIR/fllm.desktop"
 cat > "$APPDIR/AppRun" <<'EOS'
 #!/bin/sh
 # no cd: a path the user gave on the command line must stay valid
-# the bundled small libraries are for the app binary only: LD_LIBRARY_PATH
-# is set for this exec and does not leak into the engine or a file dialog
-# the app starts (they are not children of this shell)
+# the bundled small libraries must be found by the app binary itself at
+# load time; the user's own LD_LIBRARY_PATH is kept in FLLM_APPIMAGE_LIB
+# and the app restores it as its very first step, before any thread or
+# child, so the engine, the probe programs, the file dialog and a browser
+# never see our bundled libraries (lib.rs: restore_library_path)
 HERE=$(dirname "$0")
-exec env LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$HERE/usr/bin/fllm-app" "$@"
+exec env LD_LIBRARY_PATH="$HERE/usr/lib" FLLM_APPIMAGE_LIB="${LD_LIBRARY_PATH:-}" "$HERE/usr/bin/fllm-app" "$@"
 EOS
 chmod +x "$APPDIR/AppRun"
 

@@ -76,6 +76,57 @@ pub mod store;
 pub mod theme;
 
 /// Starts the window.
+/// Restores the user's own `LD_LIBRARY_PATH` at the very start of the
+/// program. Inside the AppImage, AppRun puts our bundled libraries first
+/// (in `$FLLM_APPIMAGE_LIB`, see packaging/build-linux-installers.sh) so the
+/// app binary itself finds them at load time; but that value must not leak
+/// into the engine, the probe programs, the file dialog or a browser the
+/// app starts. Called before any thread or child exists, it puts the
+/// variable back to the user's own value (or removes it), so every child
+/// this process ever starts sees the user's environment, not ours. The
+/// libraries already loaded stay loaded (the dynamic loader has done its
+/// work before main); only the environment is restored.
+pub fn restore_library_path() {
+    if let Ok(ours) = std::env::var("FLLM_APPIMAGE_LIB") {
+        if ours.is_empty() {
+            std::env::remove_var("LD_LIBRARY_PATH");
+        } else {
+            std::env::set_var("LD_LIBRARY_PATH", ours);
+        }
+        std::env::remove_var("FLLM_APPIMAGE_LIB");
+    }
+}
+
 pub fn run() -> iced::Result {
+    restore_library_path();
     app::run()
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_child_sees_the_users_library_path_not_the_appimages() {
+        // what AppRun sets: ours first, the user's kept in FLLM_APPIMAGE_LIB
+        std::env::set_var("LD_LIBRARY_PATH", "/appimage/usr/lib:/home/user/lib");
+        std::env::set_var("FLLM_APPIMAGE_LIB", "/home/user/lib");
+        restore_library_path();
+        assert_eq!(std::env::var("LD_LIBRARY_PATH").unwrap(), "/home/user/lib");
+        assert!(std::env::var_os("FLLM_APPIMAGE_LIB").is_none(), "our marker is gone");
+        // and a child started now inherits the user's value, never ours
+        let out = std::process::Command::new("python3").args(["-c", "import os; print(os.environ.get('LD_LIBRARY_PATH', ''))"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "/home/user/lib");
+        // an empty user value removes the variable entirely
+        std::env::set_var("LD_LIBRARY_PATH", "/appimage/usr/lib");
+        std::env::set_var("FLLM_APPIMAGE_LIB", "");
+        restore_library_path();
+        assert!(std::env::var_os("LD_LIBRARY_PATH").is_none());
+        // no marker (plain install): untouched
+        std::env::set_var("LD_LIBRARY_PATH", "/keep/me");
+        restore_library_path();
+        assert_eq!(std::env::var("LD_LIBRARY_PATH").unwrap(), "/keep/me");
+        std::env::remove_var("LD_LIBRARY_PATH");
+    }
 }
