@@ -15,6 +15,19 @@
 # itself says (in its desktop entry and the README of the package) that it
 # needs FUSE or the extraction flag. Nothing here needs root: the deb is
 # built with dpkg-deb --build from a staging tree.
+#
+# Runtime libraries the app opens at RUN TIME (dlopen, so ldd does not show
+# them; from xkbcommon-dl 0.4.2, x11-dl 2.21.0, wayland-client/sys and wgpu):
+#   libxkbcommon.so.0, libxkbcommon-x11.so.0   (the CI panic that started this)
+#   libX11.so.6, libXext.so.6, libXcursor.so.1, libXfixes.so.3, libXi.so.6,
+#   libXrandr.so.2, libXinerama.so.1, libXrender.so.1 (x11-dl)
+#   libwayland-client.so.0, libwayland-cursor.so.0, libwayland-egl.so.1
+# The deb names the Debian package of every one in Depends. The AppImage
+# carries the small ones a desktop may lack (the xkb pair, libXcursor, libXi,
+# the xcb xkb and cursor pieces) in usr/lib, found through AppRun's
+# LD_LIBRARY_PATH for the app binary only; the graphics driver libraries
+# (libGL, libEGL, libvulkan and their drivers) are deliberately NOT bundled:
+# they must come from the system of the machine that runs the card.
 set -eu
 
 BUNDLE=${1:?usage: build-linux-installers.sh BUNDLE_DIR VERSION OUT_DIR}
@@ -31,7 +44,17 @@ mkdir -p "$OUT"
 # --- the AppImage ---------------------------------------------------------
 APPDIR="$OUT/.AppDir"
 rm -rf "$APPDIR"
-mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/applications"
+mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/applications"
+# the small runtime libraries (see the header): copied from the build machine
+# when present; a missing one is named, never silently skipped -- the CI start
+# test in a clean container is what proves the set is enough
+for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libXcursor.so.1 libXi.so.6 libxcb-xkb.so.1 libxcb-cursor.so.0 libwayland-cursor.so.0 libwayland-egl.so.1; do
+  found=""
+  for d in /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu /usr/lib /lib; do
+    if [ -e "$d/$lib" ]; then found="$d/$lib"; break; fi
+  done
+  if [ -n "$found" ]; then cp -L "$found" "$APPDIR/usr/lib/$lib"; else echo "build-linux-installers.sh: WARNING $lib not found on this machine; the AppImage will need it from the system" >&2; fi
+done
 for f in fllm-app fllm-rs variant.txt README.txt LICENSE NOTICE THIRD_PARTY.md; do
   if [ -e "$BUNDLE/$f" ]; then cp "$BUNDLE/$f" "$APPDIR/usr/bin/$f"; fi
 done
@@ -44,7 +67,11 @@ cp "$DESKTOP" "$APPDIR/fllm.desktop"
 cat > "$APPDIR/AppRun" <<'EOS'
 #!/bin/sh
 # no cd: a path the user gave on the command line must stay valid
-exec "$(dirname "$0")/usr/bin/fllm-app" "$@"
+# the bundled small libraries are for the app binary only: LD_LIBRARY_PATH
+# is set for this exec and does not leak into the engine or a file dialog
+# the app starts (they are not children of this shell)
+HERE=$(dirname "$0")
+exec env LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$HERE/usr/bin/fllm-app" "$@"
 EOS
 chmod +x "$APPDIR/AppRun"
 
@@ -100,7 +127,7 @@ Version: $DEB_VERSION
 Section: utils
 Priority: optional
 Architecture: amd64
-Depends: libc6 (>= 2.39), libvulkan1, libx11-6, libxext6, libxcursor1, libxfixes3, libxi6, libxrandr2, libxinerama1, libwayland-client0, libegl1, libgl1, libgbm1, desktop-file-utils
+Depends: libc6 (>= 2.39), libvulkan1, libx11-6, libxext6, libxcursor1, libxfixes3, libxi6, libxrandr2, libxinerama1, libxrender1, libxkbcommon0, libxkbcommon-x11-0, libxcb-xkb1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libegl1, libgl1, libgbm1, desktop-file-utils
 Maintainer: Marco Lutz <marco.lutz09@gmail.com>
 Description: fLLM desktop app (native, no web view)
  The desktop app with its server: start fllm-app; when no server answers it

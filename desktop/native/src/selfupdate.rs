@@ -1870,6 +1870,21 @@ mod tests {
     }
 
     #[test]
+    fn a_macos_bundle_layout_variant_is_found_beside_the_executables() {
+        // fLLM.app/Contents/MacOS holds the programs; variant.txt was only in
+        // Contents/Resources, so detect (which reads the exe folder) fell back
+        let dir = tempfile::tempdir().unwrap();
+        let macos = dir.path().join("fLLM.app/Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::write(macos.join("variant.txt"), "cuda\n").unwrap();
+        assert_eq!(Variant::detect(Some(&macos), ""), Variant::Cuda);
+        // without the file beside the programs the build is unknown (Base by default)
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert_eq!(Variant::detect(Some(&other), ""), Variant::Base);
+    }
+
+    #[test]
     fn an_appimage_replacement_rolls_back_and_commits_through_the_journal() {
         let dir = tempfile::tempdir().unwrap();
         let appimage = dir.path().join("fLLM_0.2.5_x86_64.AppImage");

@@ -33,6 +33,9 @@ RES="$APP/Contents/Resources"
 mkdir -p "$MACOS" "$RES"
 cp "$BUNDLE/fllm-app" "$MACOS/fllm-app"
 cp "$BUNDLE/fllm-rs" "$MACOS/fllm-rs"
+# beside the executables too: Variant::detect reads the exe folder (Contents/MacOS),
+# and a Finder start has no other hint; Resources keeps its copy for the record
+if [ -e "$BUNDLE/variant.txt" ]; then cp "$BUNDLE/variant.txt" "$MACOS/variant.txt"; fi
 for f in variant.txt LICENSE NOTICE THIRD_PARTY.md; do
   if [ -e "$BUNDLE/$f" ]; then cp "$BUNDLE/$f" "$RES/$f"; fi
 done
@@ -40,14 +43,14 @@ if [ -d "$BUNDLE/licenses" ]; then cp -r "$BUNDLE/licenses" "$RES/licenses"; fi
 chmod +x "$MACOS/fllm-app" "$MACOS/fllm-rs"
 cp "$HERE/../desktop/native/installer/fllm.png" "$RES/fllm.png" 2>/dev/null || true
 # the .icns the Finder uses (built from the PNG by iconutil when present,
-# a one-entry icns otherwise: PNG data in an ic10 entry, which iconutil
-# and the Finder both read)
+# a one-entry icns otherwise: PNG data in an ic08 entry (256x256, the
+# size fllm.png really is; verified by the test below)
 make_icns() {
   png=$1; out=$2
   python3 - "$png" "$out" <<'PYEOF'
 import struct, sys
 data = open(sys.argv[1], 'rb').read()
-entry = b'ic10' + struct.pack('>I', len(data) + 8) + data
+entry = b'ic08' + struct.pack('>I', len(data) + 8) + data  # ic08 = 256x256 (the size of fllm.png)
 body = b'icns' + struct.pack('>I', len(entry) + 8) + entry
 open(sys.argv[2], 'wb').write(body)
 PYEOF

@@ -205,7 +205,6 @@ jobs:
           ls -l dist-installers
           appimage="dist-installers/fLLM_${version}_x86_64.AppImage"
           deb_version=$(printf '%s' "$version" | tr '-' '~')
-          echo "DEB_VERSION=$deb_version" >> "$GITHUB_ENV"
           deb="dist-installers/fllm_${deb_version}_amd64.deb"
           for f in "$appimage" "$deb"; do
             if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f" > "$f.sha256"; else shasum -a 256 "$f" > "$f.sha256"; fi
@@ -230,30 +229,50 @@ jobs:
           # the menu entry starts something: its Exec path exists after unpacking
           exec_line=$(grep '^Exec=' "$deb_dir/usr/share/applications/fllm.desktop" | cut -d= -f2)
           test -x "$deb_dir$exec_line" || { echo "the menu entry Exec ($exec_line) is not in the package"; exit 1; }
-          dev_version=$(printf '%s' "$version" | tr '-' '~')
-          [ -f "dist-installers/fllm_${dev_version}_amd64.deb" ] || { echo "the deb file name does not carry the Debian version ($dev_version)"; ls dist-installers; exit 1; }
-          # really install and start, in a clean Debian container (no host libraries to hide behind)
-          sudo -S -p '' apt-get update -qq >/dev/null && sudo -S -p '' apt-get install -y -qq xvfb >/dev/null
-          docker run --rm -v "$PWD/dist-installers:/pkg:ro" -v "$PWD/$deb_dir:/opt/fllm-test:ro" debian:13-slim bash -c '
-            set -e
-            apt-get update -qq >/dev/null
-            apt-get install -y -qq ./pkg/fllm_${{ env.DEB_VERSION }}_amd64.deb >/dev/null 2>&1 || apt-get install -y -qq -f ./pkg/fllm_*.deb >/dev/null
-            test -x /opt/fllm/fllm-app || { echo "the deb did not install /opt/fllm/fllm-app"; exit 1; }
-            grep -q "^Exec=/opt/fllm/fllm-app" /usr/share/applications/fllm.desktop || { echo "the installed menu entry starts nothing"; cat /usr/share/applications/fllm.desktop; exit 1; }
-            /opt/fllm/fllm-rs --help >/dev/null
-            echo "deb installed in a clean container and its engine runs"
-          '
-          # start the extracted AppImage app under Xvfb: the window must come up
-          export DISPLAY=:99
-          Xvfb :99 -screen 0 1280x800x24 -ac >/dev/null 2>&1 &
-          xvfb_pid=$!
-          sleep 2
-          timeout 20 "$extract_dir/squashfs-root/AppRun" >/tmp/fllm-appimage-run.log 2>&1 &
-          app_pid=$!
-          sleep 8
-          if kill -0 "$app_pid" 2>/dev/null; then echo "the AppImage app runs under Xvfb"; kill "$app_pid" 2>/dev/null || true; else echo "the AppImage app did not stay up"; cat /tmp/fllm-appimage-run.log; kill "$xvfb_pid" 2>/dev/null || true; exit 1; fi
-          kill "$xvfb_pid" 2>/dev/null || true
-          echo "AppImage and deb unpack, install and start"
+          [ -f "dist-installers/fllm_${deb_version}_amd64.deb" ] || { echo "the deb file name does not carry the Debian version ($deb_version)"; ls dist-installers; exit 1; }
+          # really install and start, in clean containers (no host libraries to hide behind):
+          # the AppImage must start from its extracted tree, the deb must install and start.
+          # A missing runtime library is found here, not by ldd (the app dlopens several).
+          for image in debian:13-slim ubuntu:24.04; do
+            echo "--- start test in $image"
+            docker run --rm -v "$PWD/dist-installers:/pkg:ro" -v "$PWD/$extract_dir/squashfs-root:/app:ro" "$image" bash -euo pipefail -c '
+              apt-get update -qq
+              apt-get install -y -qq xvfb libvulkan1 mesa-vulkan-drivers >/dev/null
+              echo "== AppImage (extracted; bundled small libraries must carry it past startup)"
+              export DISPLAY=:98
+              Xvfb :98 -screen 0 1280x800x24 -ac >/tmp/xvfb.log 2>&1 &
+              xvfb_pid=$!
+              sleep 2
+              APPIMAGE=/app/fLLM.AppImage timeout 25 /app/AppRun >/tmp/appimage-run.log 2>&1 & app_pid=$!
+              started=0
+              for i in $(seq 1 20); do
+                if curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1 || curl -fs http://127.0.0.1:8080/api/studio/hardware >/dev/null 2>&1; then started=1; break; fi
+                kill -0 "$app_pid" 2>/dev/null || break
+                sleep 1
+              done
+              if ! kill -0 "$app_pid" 2>/dev/null; then echo "AppImage app died at start:"; cat /tmp/appimage-run.log; exit 1; fi
+              echo "AppImage app stayed up (engine answering: $started)"
+              curl -fs http://127.0.0.1:8080/health || true
+              kill "$app_pid" 2>/dev/null || true; kill "$xvfb_pid" 2>/dev/null || true
+              echo "== deb (its Depends must carry startup in a clean system)"
+              apt-get install -y ./pkg/fllm_'"$deb_version"'_amd64.deb
+              test -x /opt/fllm/fllm-app || { echo "the deb did not install /opt/fllm/fllm-app"; exit 1; }
+              grep -q "^Exec=/opt/fllm/fllm-app" /usr/share/applications/fllm.desktop || { echo "the installed menu entry starts nothing"; cat /usr/share/applications/fllm.desktop; exit 1; }
+              /opt/fllm/fllm-rs --help >/dev/null
+              timeout 25 /opt/fllm/fllm-app >/tmp/deb-run.log 2>&1 & app_pid=$!
+              started=0
+              for i in $(seq 1 20); do
+                if curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1; then started=1; break; fi
+                kill -0 "$app_pid" 2>/dev/null || break
+                sleep 1
+              done
+              if ! kill -0 "$app_pid" 2>/dev/null; then echo "deb app died at start:"; cat /tmp/deb-run.log; exit 1; fi
+              echo "deb app stayed up (engine answering: $started)"
+              kill "$app_pid" 2>/dev/null || true
+              echo "clean $image start OK"
+            '
+          done
+          echo "AppImage and deb unpack, install and start in clean containers"
 
       - name: Keep the Linux installers as artifacts
         if: matrix.asset == 'fllm-desktop-linux-x86_64.tar.gz'
@@ -352,10 +371,20 @@ jobs:
           codesign --verify --deep --strict "$mount_dir/fLLM.app" || { echo "the ad-hoc signature does not verify"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
           grep -q "Open Anyway" "$mount_dir/README.txt" || { echo "the dmg README does not say the macOS 15 way (Open Anyway)"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
           grep -q "Privacy & Security" "$mount_dir/README.txt" || { echo "the dmg README does not name Privacy & Security"; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; }
-          # start the installed app from a Finder-like launch (working directory /, no shell env)
-          (cd / && timeout 25 "$mount_dir/fLLM.app/Contents/MacOS/fllm-app" >/tmp/fllm-macos-run.log 2>&1 &)
-          sleep 10
-          if pgrep -f "fLLM.app/Contents/MacOS/fllm-app" >/dev/null; then echo "the dmg app starts from / like the Finder starts it"; pkill -f "fLLM.app/Contents/MacOS/fllm-app" || true; else echo "the dmg app did not stay up from /"; cat /tmp/fllm-macos-run.log; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; fi
+          # start the app Finder-like (working directory /, no shell env): macOS has no `timeout`,
+          # so background it, wait until the engine inside the bundle answers, then stop both
+          (cd / && "$mount_dir/fLLM.app/Contents/MacOS/fllm-app" >/tmp/fllm-macos-run.log 2>&1 & echo $! > /tmp/fllm-macos.pid)
+          app_pid=$(cat /tmp/fllm-macos.pid)
+          answered=0
+          for i in $(seq 1 20); do
+            if curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1; then answered=1; break; fi
+            kill -0 "$app_pid" 2>/dev/null || break
+            sleep 1
+          done
+          if ! kill -0 "$app_pid" 2>/dev/null; then echo "the dmg app did not stay up from /"; cat /tmp/fllm-macos-run.log; hdiutil detach "$mount_dir" >/dev/null || true; exit 1; fi
+          echo "the dmg app starts from / and its engine answers ($answered)"
+          kill "$app_pid" 2>/dev/null || true
+          pkill -f "fLLM.app/Contents/MacOS/fllm-rs" 2>/dev/null || true
           hdiutil detach "$mount_dir" >/dev/null
           echo "the dmg mounts, verifies and its app starts"
 
