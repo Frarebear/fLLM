@@ -1101,9 +1101,9 @@ fn a_switched_off_helpers_experts_become_missing() {
     let hits_before = p.stats().hits;
     p.on_route(0, &[4]);
     assert_eq!(p.stats().hits, hits_before + 1, "helper resident counts as a hit while on");
-    // The step gate: the helper ends 12 ms after the processor part on every
+    // The step gate: the helper ends 14 ms after the processor part on every
     // batch, against a 10 ms measured processor price for its rows.
-    let switched = (0..96).any(|_| p.note_helper_step(0.022, 0.010, 0.010));
+    let switched = (0..96).any(|_| p.note_helper_step(0.024, 0.010, 0.010, true));
     assert!(switched, "the gate switched the helper off");
     assert!(p.helper_switched_off());
     assert!(p.helper_slot_of(key(0, 4)).is_none(), "helper resident released");
@@ -1272,14 +1272,14 @@ fn the_gate_off_switch_keeps_a_slow_helper_but_counts_its_batches() {
     let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
     p.with_helper_slots(4);
     std::env::set_var("FLLM_MOE_EXPERT_HELPER_GATE", "off");
-    let switched_any = (0..96).any(|_| p.note_helper_step(0.022, 0.010, 0.010));
+    let switched_any = (0..96).any(|_| p.note_helper_step(0.024, 0.010, 0.010, true));
     std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
     assert!(!switched_any, "the gate switched the helper off while disabled");
     assert!(!p.helper_switched_off());
     assert_eq!(p.helper_step_verdict().1, 96 - Policy::HELPER_GATE_WARMUP, "batches stopped being counted");
     assert!(p.helper_slot_of(key(0, 4)).is_some(), "residents released while the gate was off");
     // Without the switch the same batches switch it off.
-    assert!((0..8).any(|_| p.note_helper_step(0.022, 0.010, 0.010)), "the gate stopped judging after the switch was removed");
+    assert!((0..8).any(|_| p.note_helper_step(0.024, 0.010, 0.010, true)), "the gate stopped judging after the switch was removed");
 }
 
 /// The step gate: what counts is what the helper adds
@@ -1302,7 +1302,7 @@ fn the_step_gate_keeps_a_helper_that_hides_in_the_processor_shadow() {
     let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
     p.with_helper_slots(4);
     for _ in 0..24 {
-        assert!(!p.note_helper_step(0.00060, 0.00100, 0.00044), "helper inside the processor shadow switched off");
+        assert!(!p.note_helper_step(0.00060, 0.00100, 0.00044, true), "helper inside the processor shadow switched off");
     }
     assert!(!p.helper_switched_off());
     assert!(p.helper_slot_of(key(0, 4)).is_some(), "residents released though the helper paid");
@@ -1317,7 +1317,7 @@ fn the_step_gate_switches_off_a_helper_that_lengthens_every_step() {
     p.with_helper_slots(4);
     let mut switched_at = None;
     for i in 0..96 {
-        if p.note_helper_step(0.00220, 0.00100, 0.00100) {
+        if p.note_helper_step(0.00240, 0.00100, 0.00100, true) {
             switched_at = Some(i);
             break;
         }
@@ -1335,9 +1335,9 @@ fn one_slow_first_batch_does_not_decide_the_step_gate() {
     let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
     p.with_helper_slots(4);
     // Cold first batch: ends a full millisecond after the processor part.
-    assert!(!p.note_helper_step(0.00200, 0.00100, 0.00100));
+    assert!(!p.note_helper_step(0.00200, 0.00100, 0.00100, true));
     for _ in 0..24 {
-        assert!(!p.note_helper_step(0.00060, 0.00100, 0.00100), "one slow first batch decided");
+        assert!(!p.note_helper_step(0.00060, 0.00100, 0.00100, true), "one slow first batch decided");
     }
     assert!(!p.helper_switched_off());
 }
@@ -1356,15 +1356,15 @@ fn one_hanging_batch_does_not_decide_the_step_gate() {
         p.with_helper_slots(4);
         for i in 0..260 {
             let helper = if i == hang_at { 0.300 } else { 0.00060 };
-            assert!(!p.note_helper_step(helper, 0.00100, 0.00044), "a hang in batch {hang_at} switched the helper off");
+            assert!(!p.note_helper_step(helper, 0.00100, 0.00044, true), "a hang in batch {hang_at} switched the helper off");
         }
     }
     let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
     p.with_helper_slots(4);
     for _ in 0..200 {
-        assert!(!p.note_helper_step(0.00200, 0.0, 0.0));
+        assert!(!p.note_helper_step(0.00200, 0.0, 0.0, true));
     }
-    assert!(!p.note_helper_step(0.300, 0.00100, 0.00044), "the first batch with a price decided alone");
+    assert!(!p.note_helper_step(0.300, 0.00100, 0.00044, true), "the first batch with a price decided alone");
 }
 
 /// Once the primary and the helper hold every expert the text needs, the processor has no
@@ -1385,7 +1385,7 @@ fn the_step_gate_judges_layers_without_a_processor_part() {
     for _ in 0..96 {
         let price = p.helper_rows_on_processor_s(0.0, 0.0, 1, true);
         assert!((price - 0.002).abs() < 1e-9);
-        off |= p.note_helper_step(0.042, 0.0, price);
+        off |= p.note_helper_step(0.042, 0.0, price, true);
     }
     assert!(off, "a helper far slower than the processor stayed on");
 }
@@ -1401,12 +1401,31 @@ fn the_step_gate_weighs_batches_by_their_time() {
     p.with_helper_slots(4);
     for i in 0..2000 {
         // three of four batches: 0.3 ms added for 0.2 ms saved; the fourth: 0.5 ms for 2 ms
-        let off = if i % 4 == 3 { p.note_helper_step(0.0015, 0.001, 0.002) } else { p.note_helper_step(0.0013, 0.001, 0.0002) };
+        let off = if i % 4 == 3 { p.note_helper_step(0.0015, 0.001, 0.002, true) } else { p.note_helper_step(0.0013, 0.001, 0.0002, true) };
         assert!(!off, "switched off in batch {i} although it saves time, ratio {:.2}", p.helper_step_verdict().0);
     }
     let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
     p.with_helper_slots(4);
     for _ in 0..2000 {
-        assert!(!p.note_helper_step(0.00195, 0.001, 0.001), "switched off although it still pays");
+        assert!(!p.note_helper_step(0.00195, 0.001, 0.001, true), "switched off although it still pays");
     }
+}
+
+/// A prompt that gains much does not cover for single tokens that lose: one prompt piece takes as
+/// long as a hundred of them. Until enough single tokens are judged the prompt pieces decide.
+#[test]
+fn the_step_gate_keeps_prompts_and_single_tokens_apart() {
+    let _one = crate::gpu_expert_cache::test_lock();
+    std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    for _ in 0..1000 {
+        assert!(!p.note_helper_step(0.041, 0.040, 0.060, false), "a prompt that gains switched the helper off");
+    }
+    let at = (1..=200).find(|_| p.note_helper_step(0.0025, 0.0005, 0.0009, true));
+    assert_eq!(at, Some(Policy::HELPER_GATE_MIN_JUDGED as usize), "slow single tokens stayed hidden behind the prompt");
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    assert!((0..200).any(|_| p.note_helper_step(0.200, 0.040, 0.060, false)), "a helper that is slow in prompts stayed on");
 }

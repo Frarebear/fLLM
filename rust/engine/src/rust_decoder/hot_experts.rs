@@ -474,7 +474,7 @@ impl RustDecoder {
     /// policy: the victim keeps its slot and the incoming expert stays missing, and the failure
     /// is counted and logged once per reason, so a cache that never adapts says why. Nothing is
     /// allocated here beyond the small bias byte vectors: the pool buffers were allocated once.
-    pub(super) fn apply_staged_promotions(&self, stream: &mut dyn crate::backend::Stream) -> Result<(), String> {
+    pub(crate) fn apply_staged_promotions(&self, stream: &mut dyn crate::backend::Stream) -> Result<(), String> {
         let done: Vec<StagedPromotion> = {
             let mut done = self.gpu_stage.done.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut *done)

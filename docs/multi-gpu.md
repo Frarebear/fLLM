@@ -86,9 +86,10 @@ this run really took for its own rows (in layers where it had none, at its
 earlier average for the same kind of step). What counts is the excess: the part of
 the helper batch that ends after the processor part, which is exactly the
 time it adds to the step. The first 8 batches are discarded as warm-up. If the
-helper added more than 1.1 times the processor time it saved, summed over about
-the last 200 batches (at least 64), the policy switches the helper off; a single
-batch that hangs cannot do that. `/metrics` has both sums
+helper added more than 1.25 times the processor time it saved, summed over about
+the last 500 batches (at least 64), the policy switches the helper off; a single
+batch that hangs cannot do that. Steps of one token and prompt pieces are summed
+apart, and the single tokens decide. `/metrics` has both sums over the run
 (`fllm_moe_expert_helper_added_seconds`, `fllm_moe_expert_helper_saved_seconds`). One log line says so (with the ratio, both times, the
 batch count and the rows), and the experts continue on the processor. Nothing
 about the answers changes: the fixed-order sum is the same with the helper
@@ -126,29 +127,29 @@ bus, the helper's own kernel speed, and whether the gate keeps it on - is the
 card plan in `docs/helper-card-plan.md`.
 
 **Measured on a card (one card, two pools).** Tesla T4, OLMoE-1B-7B Q4_K_M,
-build of 2026-12-28, 128 generated tokens per prompt, the median of five
-alternating rounds; a quarter of the 1024 routed experts on the primary pool
-and a quarter in the helper pool, both on the same card (`cuda:0` +
-`cuda:0:256`), the rest on the processor. The helper arm's text is identical
-to keeping every expert on the card for all three prompts (one token against
-the processor arm is a near tie, -1.0826 against -1.1101 nats, and the
-all-on-card arm agrees with the helper).
+build of 2026-12-28, 128 generated tokens per prompt, medians of alternating
+rounds (five for the helper and the primary alone, three for the others); a
+quarter of the 1024 routed experts on the primary pool and a quarter in the
+helper pool, both on the same card (`cuda:0` + `cuda:0:256`), the rest on the
+processor.
 
-| prompt | helper (gate off) | primary quarter alone | gated (first gate) | everything on the card |
+| prompt | primary quarter alone | with helper (default gate) | with helper (gate off) | everything on the card |
 |---|---|---|---|---|
-| code | 43.9 | 42.3 | 29.7 | 197.6 |
-| prose | 36.1 | 23.4 | 23.2 | 211.0 |
-| german | 62.9 | 35.9 | 45.2 | 292.6 |
+| code | 35.8 | 44.2 | 45.7 | 197.9 |
+| prose | 22.2 | 35.8 | 31.7 | 212.3 |
+| german | 48.4 | 54.3 | 56.9 | 304.6 |
 
-(tokens/s, median.)
+(tokens/s. Single rounds vary by up to a third, the helper's gain by prompt was
+1.04x to 1.75x over three such runs.)
 
-Plainly: this is one card with two pools. It shows the CUDA path is right
-and that the helper beats the processor there (1.04x to 1.75x over the primary
-quarter alone). Two real cards with their own PCIe links are still not
-measured. And everything on one card is 4 to 6 times faster than the helper
-split, so the helper is only for models that do not fit. The gated column is
-the first gate's wrong verdict (it priced the processor by a byte model and
-charged the whole helper duration); the step gate above replaced it.
+The code and the German text were the same in every arm. The prose text parts at
+near-ties (two words within 0.1 nats of each other), also without a helper,
+because experts move between the devices while it is written.
+
+This is one card with two pools. It shows that the CUDA path is right and that
+the helper beats the processor there. Two real cards with their own PCIe links
+are not measured yet. Everything on one card is 4 to 7 times faster than the
+helper split, so the helper is only for models that do not fit.
 
 What the layers get is decided by the memory planner (`backend/memory.rs::plan_pipeline`, `parallel/split.rs`): the weights are shared out
 in proportion to each device's **speed** (reported or measured memory bandwidth, else a rough figure for the class of device: 300 GB/s for a

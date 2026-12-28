@@ -593,7 +593,7 @@ impl RustDecoder {
         let (switched, cpu_row_s) = {
             let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
             let cpu_row_s = policy.helper_rows_on_processor_s(cpu_part.0, cpu_part.1, rows_total, single);
-            (policy.note_helper_step(helper_done_s, processor_done_s, cpu_row_s), cpu_row_s)
+            (policy.note_helper_step(helper_done_s, processor_done_s, cpu_row_s, single), cpu_row_s)
         };
         if cpu_row_s > 0.0 {
             crate::parallel::helper::note_step((helper_done_s - processor_done_s).max(0.0), cpu_row_s);

@@ -3573,7 +3573,17 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
         eprintln!("helper-fail diag: uploads {} limit {} batches {} rows_helper {} -> {}", uploads.load(std::sync::atomic::Ordering::Relaxed), fail_uploads.load(std::sync::atomic::Ordering::Relaxed), batches.load(std::sync::atomic::Ordering::Relaxed), before.rows_helper, after.rows_helper);
         assert!(after.failures > before.failures || after.fallbacks > before.fallbacks, "the failure was not counted (failures {} -> {}, fallbacks {} -> {})", before.failures, after.failures, before.fallbacks, after.fallbacks);
         // No slot or staged mark leaked: the policy still holds exactly its
-        // planned slots, filled or not, and nothing stays staged.
+        // planned slots, filled or not, and nothing stays staged. The staging
+        // thread works at its own pace, so what the last step named may still
+        // be under way.
+        let mut stream = crate::backend::Backend::create_stream(&CpuBackend::new()).unwrap();
+        for _ in 0..400 {
+            dec.apply_staged_promotions(stream.as_mut()).unwrap();
+            if dec.gpu_experts().is_none_or(|s| s.policy.lock().unwrap().staged_count() == 0) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         if let Some(shared) = dec.gpu_experts() {
             let policy = shared.policy.lock().unwrap();
             assert_eq!(policy.slot_count() + policy.helper_slot_count(), total / 2, "slot counts changed");
