@@ -92,6 +92,7 @@ pub(crate) struct RopeParams {
 
 pub(crate) fn rope_params(cfg: &Value, layer_type: Option<&str>) -> RopeParams {
     let mut raw = Value::Null;
+    let named = layer_type.is_some_and(|t| cfg.get("rope_parameters").and_then(|p| p.get(t)).is_some_and(Value::is_object));
     if let Some(p) = cfg.get("rope_parameters").filter(|v| v.is_object()) {
         raw = match layer_type.and_then(|t| p.get(t)).filter(|v| v.is_object()) {
             Some(per_layer) => per_layer.clone(),
@@ -116,7 +117,18 @@ pub(crate) fn rope_params(cfg: &Value, layer_type: Option<&str>) -> RopeParams {
         .and_then(Value::as_str)
         .unwrap_or("default")
         .to_ascii_lowercase();
-    let theta = flt(&raw, "rope_theta").or_else(|| flt(cfg, "rope_theta"));
+    let shared = || flt(&raw, "rope_theta").or_else(|| flt(cfg, "rope_theta"));
+    let theta = if layer_type == Some("sliding_attention") && !named {
+        // The older spelling names the base of the sliding layers beside `rope_theta`, which belongs
+        // to the global layers only: `rope_local_base_freq` in Gemma 3, `swa_rope_theta` in MiMo-V2.
+        // Gemma 3 without the key has a default of its own (the caller's), never the global base.
+        let gemma3 = cfg.get("model_type").and_then(Value::as_str).is_some_and(|m| m.starts_with("gemma3"));
+        flt(cfg, "rope_local_base_freq")
+            .or_else(|| flt(cfg, "swa_rope_theta"))
+            .or_else(|| if gemma3 { None } else { shared() })
+    } else {
+        shared()
+    };
     RopeParams { theta, kind, raw }
 }
 
@@ -3556,6 +3568,40 @@ mod tests {
         assert!(plan.meta.iter().any(
             |(k, v)| k == "llama.rope.freq_base" && matches!(v, Meta::F32(x) if *x == 500000.0)
         ));
+    }
+
+    /// Gemma 3 as transformers 4 wrote it names the base of its sliding layers beside `rope_theta`.
+    #[test]
+    fn sliding_layers_keep_their_own_rotary_base_in_the_older_spelling() {
+        let base_of = |cfg: &Value, key: &str| {
+            let plan = Plan::from_config(cfg).unwrap();
+            plan.meta.iter().find(|(k, _)| k == key).and_then(|(_, v)| if let Meta::F32(x) = v { Some(*x) } else { None })
+        };
+        let mut old = base("gemma3_text");
+        old["rope_theta"] = json!(1.0e6);
+        old["rope_local_base_freq"] = json!(20_000.0);
+        old["rope_scaling"] = json!({"rope_type": "linear", "factor": 8.0});
+        assert_eq!(base_of(&old, "gemma3.rope.freq_base"), Some(1.0e6));
+        assert_eq!(base_of(&old, "gemma3.rope.freq_base_swa"), Some(20_000.0));
+        // both spellings of one model give the same file
+        let mut new = base("gemma3_text");
+        new["rope_parameters"] = json!({
+            "full_attention": {"rope_theta": 1.0e6, "rope_type": "linear", "factor": 8.0},
+            "sliding_attention": {"rope_theta": 20_000.0, "rope_type": "default"}
+        });
+        for key in ["gemma3.rope.freq_base", "gemma3.rope.freq_base_swa", "gemma3.rope.scaling.factor"] {
+            assert!(base_of(&old, key).is_some(), "{key}");
+            assert_eq!(base_of(&old, key), base_of(&new, key), "{key}");
+        }
+        // the default of the class, not the base of the global layers
+        old.as_object_mut().unwrap().remove("rope_local_base_freq");
+        assert_eq!(base_of(&old, "gemma3.rope.freq_base_swa"), Some(10_000.0));
+        // MiMo-V2 has its own name for it; a family without a second base keeps the one it has
+        let mimo = json!({"model_type": "mimo_v2_flash", "rope_theta": 5.0e6, "swa_rope_theta": 10_000});
+        assert_eq!(rope_params(&mimo, Some("sliding_attention")).theta, Some(10_000.0));
+        assert_eq!(rope_params(&mimo, Some("full_attention")).theta, Some(5.0e6));
+        let olmo = json!({"model_type": "olmo3", "rope_theta": 500_000.0});
+        assert_eq!(rope_params(&olmo, Some("sliding_attention")).theta, Some(500_000.0));
     }
 
     #[test]
