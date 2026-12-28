@@ -344,7 +344,9 @@ pub fn prepare_checkpoint(
         // Baichuan2's NormHead rows are normalized by the engine at load (see ModelConfig); this
         // file carries the raw rows like the checkpoint does, and the marker says so. llama.cpp
         // files carry no marker and read with the raw rows, like its own graph runs them.
-        meta.push(("baichuan.output.norm_rows".to_owned(), Meta::Bool(true)));
+        let key = format!("{arch}.output.norm_rows");
+        meta.retain(|(k, _)| *k != key);
+        meta.push((key, Meta::Bool(true)));
     }
     if let Some(vision) = &vision {
         meta.extend(vision.meta.iter().cloned());
