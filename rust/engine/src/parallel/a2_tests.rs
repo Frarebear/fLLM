@@ -171,3 +171,45 @@ fn hybrid_recurrent_only_on_later_stage_matches_plain() {
     assert_eq!(&got[..], &reference[..got.len()], "pp=2: later-stage recurrent verify windows diverged");
     let _ = std::fs::remove_file(&path);
 }
+
+/// 2f: an aborted group fails the leader's step with a comm error instead of
+/// hanging — the runtime marks the group dead from exactly this error shape and
+/// the server then stops (see `InferenceRuntime::group_dead`).
+#[test]
+fn aborted_group_fails_the_step_instead_of_hanging() {
+    let (model, path) = load_arch("a2-abort", Arch::Rwkv7);
+    let model2 = model.duplicate().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let cfg = Arc::new(ParallelConfig { tp: 1, pp: 2, ..Default::default() });
+        let world = LocalComm::world(2);
+        let result = run_ranks(&world, |rank, comm| {
+            let model = model2.duplicate()?;
+            let ctx = Arc::new(ParCtx::new_host(cfg.clone(), rank, comm)?);
+            let decoder = RustDecoder::load_sharded(&model, "cpu", ctx.clone())?;
+            if rank != 0 {
+                worker_loop(&decoder, &ctx);
+                return Ok(None);
+            }
+            // kill the group, then step: must error, not hang
+            ctx.control.abort();
+            let stride = model.table_stride();
+            let mut key = vec![0u16; model.key_buffer_len()?];
+            let mut value = vec![0u16; model.value_buffer_len()?];
+            let table: Vec<i64> = (0..stride).map(|b| b as i64).collect();
+            let ids = vec![3i64, 10, 17];
+            let out = decoder.forward(&ids, &[1, 2, 3], &table.repeat(3), &mut key, &mut value, &[2], false);
+            match out {
+                Err(e) => {
+                    assert!(e.contains("[comm]") || e.contains("aborted") || e.contains("another rank"), "step error is not a comm error: {e}");
+                    Ok(Some(()))
+                }
+                Ok(_) => Err("step on an aborted group succeeded".into()),
+            }
+        });
+        let _ = tx.send(result.map(|_| ()));
+    });
+    let res = rx.recv_timeout(Duration::from_secs(60)).expect("aborted step hung (watchdog)");
+    res.unwrap_or_else(|e| panic!("abort drive failed: {e}"));
+    let _ = std::fs::remove_file(&path);
+}

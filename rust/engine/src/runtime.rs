@@ -163,6 +163,10 @@ pub struct InferenceRuntime {
     dspine: Option<crate::dspine::DSpineEngine>,
     /// Distributions the draft model drew this step's draft tokens from (only for sequences with a draft model proposal).
     draft_q: std::collections::HashMap<i64, Vec<Option<crate::speculative::Dist>>>,
+    /// A parallel group error killed the ranks' shared state for good (A2/2f):
+    /// every later step would fail the same way, so the server stops (a supervisor
+    /// restarts it) instead of answering "ok" with a dead group.
+    group_dead: std::sync::atomic::AtomicBool,
     /// First KV blocks with an outstanding group snapshot (A2/2g): taken at candidate
     /// build, released after the verdict; anything left at round start belongs to a
     /// sequence that ended, was cancelled or was preempted and is released then.
@@ -428,6 +432,7 @@ impl InferenceRuntime {
             dspine: None,
             draft_q: Default::default(),
             held_firsts: Default::default(),
+            group_dead: std::sync::atomic::AtomicBool::new(false),
             beams: Default::default(),
             beam_seq: Default::default(),
             beam_outbox: Default::default(),
@@ -3436,7 +3441,28 @@ impl InferenceRuntime {
     /// `multi_step_batch`). The events of the rounds come back in order, so a sequence's tokens are never reordered; a sequence
     /// that stops (end token, `max_tokens`) leaves the batch, which ends the run of extra rounds before it could decode past
     /// its stop.
+    /// Whether a parallel group error ended the group for good (A2/2f).
+    pub fn group_dead(&self) -> bool {
+        self.group_dead.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn note_step_error(&self, error: &str) {
+        if error.starts_with(crate::parallel::ctx::COMM_ERROR) || error.contains("communication aborted") || error.contains("another rank failed") {
+            self.group_dead.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     pub fn step(&mut self) -> Result<Vec<TokenEvent>, String> {
+        match self.step_inner() {
+            Ok(events) => Ok(events),
+            Err(error) => {
+                self.note_step_error(&error);
+                Err(error)
+            }
+        }
+    }
+
+    fn step_inner(&mut self) -> Result<Vec<TokenEvent>, String> {
         // Block-diffusion sessions run their own loop (block-shaped KV writes the scheduler step cannot express),
         // but they never starve the scheduler: when scheduler requests are active, one scheduler round and one
         // diffusion round run back to back in every step, so both make progress. With no scheduler work the
