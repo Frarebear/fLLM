@@ -1439,21 +1439,12 @@ pub fn build_report_helper(input: &str, machine: &Machine, ctx: Option<usize>, r
 fn apply_helper_split(report: &mut PlanReport, machine: &Machine, helper: &str) -> Result<(), String> {
     let switch = crate::parallel::helper::parse_switch(helper)?;
     let primary_spec = format!("{}:{}", machine.backend, machine.device_index);
-    match crate::backend::memory::helper_plan(&primary_spec, &switch, report.expert_avg_bytes, report.expert_total, DEFAULT_UTILIZATION) {
-        Ok(Some(hp)) => {
-            // The same split serve computes (`helper_resplit`): the primary keeps
-            // its plan count, the helper takes the remainder. The speeds come
-            // from the inventory for both devices, as in serve.
-            let (hs, hi) = crate::devices::parse_spec(&hp.device).map(|s| (s.kind, s.index.unwrap_or(0))).unwrap_or_default();
-            let primary_speed = crate::devices::planning_device(&machine.backend, machine.device_index, DEFAULT_UTILIZATION).map(|d| d.speed_gbs).unwrap_or(0.0);
-            let helper_speed = crate::devices::planning_device(&hs, hi, DEFAULT_UTILIZATION).map(|d| d.speed_gbs).unwrap_or(0.0);
-            let primary_budget = report.primary_slots as u64 * report.expert_avg_bytes;
-            let (prim, help) = {
-                // `helper_resplit` reads the plan's fields; the report carries
-                // the same figures, so build the view it needs from them.
-                let slots_plan = crate::backend::memory::MemoryPlan {
+    // The one split serve computes (`helper_split`): the primary keeps its
+    // plan count, the helper takes the remainder. The report's figures go
+    // through the same function on a MemoryPlan view, so plan and start agree.
+    let split_plan = crate::backend::memory::MemoryPlan {
                     expert_slots: report.primary_slots,
-                    expert_slot_bytes: primary_budget,
+                    expert_slot_bytes: report.primary_slots as u64 * report.expert_avg_bytes,
                     helper_expert_slots: 0,
                     helper_expert_slot_bytes: 0,
                     expert_total: report.expert_total,
@@ -1484,9 +1475,9 @@ fn apply_helper_split(report: &mut PlanReport, machine: &Machine, helper: &str) 
                     kv_resident_host_bytes: 0,
                     kv_resident_freed_bytes: 0,
                     kv_resident_complete_fits: true,
-                };
-                crate::backend::memory::helper_resplit(&slots_plan, &hp, primary_speed, helper_speed)
-            };
+    };
+    match crate::backend::memory::helper_split(&split_plan, &primary_spec, &switch, DEFAULT_UTILIZATION) {
+        Ok(Some((hp, prim, help))) => {
             report.primary_slots = prim;
             report.helper_device = hp.device.clone();
             report.helper_slots = help;

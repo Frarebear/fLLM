@@ -2362,14 +2362,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 let mut helper_slots = 0usize;
                                 let mut helper_device = String::new();
                                 if helper_switch.is_on() {
-                                    let avg_expert = if plan.expert_slots > 0 { plan.expert_slot_bytes / plan.expert_slots as u64 } else { 0 };
                                     let primary_spec = format!("{selected_backend}:{selected_index}");
-                                    match fllm_engine::backend::memory::helper_plan(&primary_spec, &helper_switch, avg_expert, plan.expert_total, gpu_memory_utilization) {
-                                        Ok(Some(hp)) => {
-                                            let primary_speed = fllm_engine::devices::planning_device(&selected_backend, selected_index, gpu_memory_utilization).map(|d| d.speed_gbs).unwrap_or(0.0);
-                                            let (hs, hi) = fllm_engine::devices::parse_spec(&hp.device).map(|s| (s.kind, s.index.unwrap_or(0))).unwrap_or_default();
-                                            let helper_speed = fllm_engine::devices::planning_device(&hs, hi, gpu_memory_utilization).map(|d| d.speed_gbs).unwrap_or(0.0);
-                                            let (prim, help) = fllm_engine::backend::memory::helper_resplit(&plan, &hp, primary_speed, helper_speed);
+                                    match fllm_engine::backend::memory::helper_split(&plan, &primary_spec, &helper_switch, gpu_memory_utilization) {
+                                        Ok(Some((hp, prim, help))) => {
                                             if let Some(refusal) = fllm_engine::backend::memory::helper_combined_refusal(&plan, &hp, prim, help) {
                                                 return Err(refusal.into());
                                             }

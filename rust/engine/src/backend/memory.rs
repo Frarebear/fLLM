@@ -163,6 +163,31 @@ pub fn helper_resplit(plan: &MemoryPlan, helper: &HelperPlan, _primary_speed_gbs
     (primary, helper)
 }
 
+/// The one split computation serve (`--moe-expert-helper`) and `fllm-rs plan`
+/// both run, so the printed plan and the started server agree by construction:
+/// the helper plan from the inventory, both speeds, then `helper_resplit`.
+/// `Ok(None)` = helper not used (off/auto, or its speed does not pay); the
+/// caller logs why. `avg_expert` is the plan's average expert size.
+pub fn helper_split(
+    plan: &MemoryPlan,
+    primary_spec: &str,
+    switch: &crate::parallel::helper::HelperSwitch,
+    utilization: f64,
+) -> Result<Option<(HelperPlan, usize, usize)>, String> {
+    let avg = if plan.expert_slots > 0 { plan.expert_slot_bytes / plan.expert_slots as u64 } else { 0 };
+    let Some(hp) = helper_plan(primary_spec, switch, avg, plan.expert_total, utilization)? else {
+        return Ok(None);
+    };
+    let primary = crate::devices::parse_spec(primary_spec)?;
+    let primary_speed = crate::devices::planning_device(&primary.kind, primary.index.unwrap_or(0), utilization)
+        .map(|d| d.speed_gbs)
+        .unwrap_or(0.0);
+    let (hs, hi) = crate::devices::parse_spec(&hp.device).map(|s| (s.kind, s.index.unwrap_or(0))).unwrap_or_default();
+    let helper_speed = crate::devices::planning_device(&hs, hi, utilization).map(|d| d.speed_gbs).unwrap_or(0.0);
+    let (prim, help) = helper_resplit(plan, &hp, primary_speed, helper_speed);
+    Ok(Some((hp, prim, help)))
+}
+
 /// Can the primary plan plus this helper plan live on their devices together?
 /// For a same-device helper with explicit counts both pools draw on the one
 /// card budget: the combined expert bytes must fit what the plan's budget
@@ -1589,6 +1614,74 @@ mod tests {
             let again = planned_piece(&PiecePlan { current: piece, ..base(budget) });
             assert_eq!(again, piece, "re-planning at budget {budget} must keep the paid piece");
         }
+    }
+
+
+    /// Point 8 of the review: `fllm-rs plan` and serve start compute the split
+    /// through the one `helper_split`, so the printed numbers are the started
+    /// numbers. The two cases from the review, through `helper_resplit` (the
+    /// arithmetic `helper_split` calls): 512 experts of 80 MB beside two 24 GB
+    /// budgets at equal speed - the primary keeps its full 300, the helper
+    /// takes only the remaining 212 (never 256 + 256); and 512 experts of
+    /// 40 MB where the primary alone holds all 512 - the helper gets 0 and is
+    /// not created. Speed only gates: a helper at the processor read rate
+    /// gets 0 however much room is left.
+    #[test]
+    fn helper_split_is_primary_first_and_plan_matches_serve() {
+        fn plan(slots: usize, total: usize, avg: u64) -> MemoryPlan {
+            MemoryPlan {
+                expert_slots: slots,
+                expert_slot_bytes: slots as u64 * avg,
+                helper_expert_slots: 0,
+                helper_expert_slot_bytes: 0,
+                helper_device: String::new(),
+                expert_total: total,
+                expert_bytes_total: total as u64 * avg,
+                estimated_model_bytes: 0,
+                kv_cache_bytes: 0,
+                planned_scratch_bytes: 0,
+                overhead_bytes: 0,
+                budget_bytes: 0,
+                total_vram_bytes: 0,
+                free_vram_bytes: 0,
+                utilization: 0.9,
+                bytes_per_layer: 0,
+                non_layer_bytes: 0,
+                scratchpad_bytes: 0,
+                kv_block_count: 0,
+                kv_logical_blocks: 0,
+                all_on_device_kv_blocks: 0,
+                offload_layers: 0,
+                total_layers: 0,
+                marlin_q4k_dual: false,
+                marlin_q4k_extra_bytes: 0,
+                expert_share: 0.0,
+                uses_slots: false,
+                host_expert_bytes: 0,
+                kv_resident_window_bytes: 0,
+                kv_resident_host_bytes: 0,
+                kv_resident_freed_bytes: 0,
+                kv_resident_complete_fits: true,
+            }
+        }
+        let hp = |slots: usize| HelperPlan { device: "cuda:1".into(), slots, bytes: 0, same_device: false, explicit_slots: None };
+        // 24 GB / 80 MB = 300 slots per device, same speed.
+        let p800 = plan(300, 512, 80_000_000);
+        assert_eq!(helper_resplit(&p800, &hp(300), 1000.0, 1000.0), (300, 212));
+        // Everything fits on the primary: helper gets nothing, is not created.
+        let p400 = plan(512, 512, 40_000_000);
+        assert_eq!(helper_resplit(&p400, &hp(400), 1000.0, 600.0), (512, 0));
+        // Speed is the gate, not the ratio: a slow helper gets 0 despite room.
+        assert_eq!(helper_resplit(&p800, &hp(300), 1000.0, crate::parallel::helper::CPU_EXPERT_READ_GBS), (300, 0));
+        assert_eq!(helper_resplit(&p800, &hp(300), 1000.0, 0.0), (300, 0));
+        // The helper never exceeds its own budget nor the remainder.
+        assert_eq!(helper_resplit(&p800, &hp(100), 1000.0, 1000.0), (300, 100));
+        // Same device: only explicit counts size the helper, and only the remainder.
+        let same = HelperPlan { device: "cuda:0".into(), slots: 300, bytes: 0, same_device: true, explicit_slots: Some(64) };
+        assert_eq!(helper_resplit(&p800, &same, 1000.0, 1000.0), (300, 64));
+        let same_none = HelperPlan { device: "cuda:0".into(), slots: 300, bytes: 0, same_device: true, explicit_slots: None };
+        assert_eq!(helper_resplit(&p800, &same_none, 1000.0, 1000.0), (300, 0));
+        eprintln!("helper split: 300+212 (80MB case), 512+0 (fits case), speed gate at {} GB/s", crate::parallel::helper::CPU_EXPERT_READ_GBS);
     }
 
 }
