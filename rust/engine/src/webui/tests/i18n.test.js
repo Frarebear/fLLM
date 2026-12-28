@@ -141,8 +141,8 @@ test('shell.html annotates leaves only and keeps main\'s ids', () => {
   if (main) {
     const want = parse.idsOf(main);
     const have = parse.idsOf(html);
-    // the language picker host is the one deliberate addition
-    have.delete('uiLangPickerHost');
+    // (the language picker host is part of main's shell now, so no id is
+    // deleted here any more)
     assert.deepStrictEqual([...have].sort(), [...want].sort(), 'shell ids differ from origin/main');
   }
 });
