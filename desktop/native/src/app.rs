@@ -3203,7 +3203,7 @@ impl App {
                 self.store.prefs.session_sent = done;
                 self.save();
                 self.refresh_past_info();
-                self.toast = Some(crate::i18n::tr_plural("chats.count", n as i64, &[]));
+                self.toast = Some(crate::i18n::tr_plural("sessions.count", n as i64, &[]));
                 Task::none()
             }
             Message::PastClearAsk => {
@@ -11846,7 +11846,7 @@ impl App {
                 palette::PaletteItem::new(
                     "find-setting",
                     palette::Kind::Setting,
-                    crate::i18n::tr("Search the settings for \"{0}\".", &[raw.to_string()]),
+                    crate::i18n::tr("Search the settings for \"{0}\"", &[raw.to_string()]),
                 )
                 .weak(),
                 PaletteAction::FindSetting(raw.to_string()),

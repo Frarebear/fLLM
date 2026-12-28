@@ -55,6 +55,8 @@ const BANNER: &str = "Temporary chat: it is not saved and disappears when you cl
 
 #[test]
 fn the_next_chat_is_staged_and_never_reaches_the_file() {
+    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fllm_app::i18n::set_language("en");
     let (mut app, dir) = app_with(Store::default());
     assert!(!app.staged_temporary(), "nothing is staged at first");
 

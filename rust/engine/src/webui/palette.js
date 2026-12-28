@@ -136,7 +136,7 @@
           const seen2 = new Set(ranked.map((r) => r.id));
           ranked = ranked.concat(sessionHits.filter((h) => !seen2.has(h.id))).slice(0, 40);
           if (typeof window.fllmSettingsSearch === 'function') {
-            ranked = rankPalette(q, [...ranked, { id: 'find-setting', kind: 'Setting', weak: true, title: `Search the settings for "${q.trim()}"`, run: () => window.fllmSettingsSearch(q.trim()) }], 41);
+            ranked = rankPalette(q, [...ranked, { id: 'find-setting', kind: 'Setting', weak: true, title: tr('Search the settings for "{0}"', q.trim()), run: () => window.fllmSettingsSearch(q.trim()) }], 41);
           }
         }
         items = ranked;

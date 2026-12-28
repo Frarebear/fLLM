@@ -122,8 +122,8 @@ fn the_lookup_falls_back_and_fills() {
     assert_eq!(tr("Cancel", &[]), "Abbrechen");
     assert_eq!(tr("No such key anywhere", &[]), "No such key anywhere");
     set_language("ru");
-    assert_eq!(tr_plural("chats.count", 5, &[]), "5 чатов");
-    assert_eq!(tr_plural("chats.count", 2, &[]), "2 чата");
+    assert_eq!(tr_plural("sessions.count", 5, &[]), "5 сессий скопировано");
+    assert_eq!(tr_plural("sessions.count", 2, &[]), "2 сессии скопированы");
     set_language("en");
     assert_eq!(plural_category("ru", 21), "one");
 }

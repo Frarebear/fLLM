@@ -105,6 +105,8 @@ fn store_with_chats() -> Store {
 /// the count of the rows (the `open` of `palette.js`).
 #[test]
 fn the_palette_opens_with_the_commands_in_their_groups() {
+    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fllm_app::i18n::set_language("en");
     let (mut app, _dir) = app_with(store_with_chats());
     let _ = app.update(Message::PaletteOpen);
     assert!(app.palette_open, "the window is open");
@@ -158,6 +160,8 @@ fn the_palette_opens_with_the_commands_in_their_groups() {
 /// (the `build` and the empty line of `palette.js`).
 #[test]
 fn a_query_keeps_what_matches_and_nothing_says_so() {
+    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fllm_app::i18n::set_language("en");
     let (mut app, _dir) = app_with(store_with_chats());
     let _ = app.update(Message::PaletteOpen);
 

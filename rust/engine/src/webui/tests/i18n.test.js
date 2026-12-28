@@ -185,6 +185,19 @@ test('every catalogue key is used and every used key exists (point 2)', () => {
   assert.deepStrictEqual(missing, [], `keys used in code/page but missing: ${missing.slice(0, 5).join('; ')}`);
 });
 
+test('english maps every key to itself (the shifted-block guard, point 4)', () => {
+  // A batch once inserted keys into the sorted value list of en.json without their values, so
+  // every following value shifted by one and the app showed 'Stop the answer (Esc)' for the
+  // key 'Start'. Comparing languages against English cannot see that (all agree on the wrong
+  // text); only key==value in English can. Exceptions: 'catalogue.help' names its help text,
+  // and the encoder example is stored decoded while the key keeps the &lt; entity. The
+  // one fragment key ends in 'by pressing' and its English value adds the trailing space the
+  // following <span> needs, so it is allow-listed by its shape instead of by name.
+  const IGNORE = new Set(['catalogue.help', 'fllm-rs serve --encoder &lt;model&gt;']);
+  const bad = enKeys.filter((k) => typeof en[k] === 'string' && !IGNORE.has(k) && en[k] !== k && !(k.startsWith(' ') && en[k] === k + ' '));
+  assert.deepStrictEqual(bad, [], `en.json: ${bad.length} keys do not map to themselves, e.g. ${bad.slice(0, 3).join('; ')}`);
+});
+
 test('no multiword entry equals English unless allow-listed with a reason (point 3)', () => {
   // Short reviewed list: product names, formats, units and terms that are the same word in the target.
   const SAME = new Set([

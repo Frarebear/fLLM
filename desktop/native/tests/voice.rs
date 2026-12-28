@@ -244,6 +244,8 @@ fn a_run_without_an_answer_announces_nothing() {
 /// Studio is written the first time (`fillVoices`, `notifyNote` and `asked` of `voice.js`).
 #[test]
 fn the_system_answer_reaches_the_settings_and_asks_once() {
+    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fllm_app::i18n::set_language("en");
     let (mut app, _dir) = app_with(store_with_answer());
     assert!(!app.store().prefs.voice.asked, "nothing was asked yet");
 

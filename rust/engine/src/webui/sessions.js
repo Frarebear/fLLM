@@ -228,7 +228,7 @@
         else if (hit) toast(hit.source === 'server' ? 'This session is only in the copy on the computer; it is not in this browser.' : 'Open the Code page to continue this session.');
       });
       $('chkSessionIndex').addEventListener('change', (e) => { localStorage.setItem(SS_ON_KEY, e.target.checked ? 'true' : 'false'); window.fllmSessionIndexInfo(); if (e.target.checked) ssPush(); });
-      $('btnSessionIndexNow').addEventListener('click', async () => { const n = await window.fllmSessionIndexNow(); toast(`${n} sessions copied`); window.fllmSessionIndexInfo(); });
+      $('btnSessionIndexNow').addEventListener('click', async () => { const n = await window.fllmSessionIndexNow(); toast(trPlural('sessions.count', n)); window.fllmSessionIndexInfo(); });
       $('btnSessionIndexClear').addEventListener('click', async () => {
         if (!(await askDialog({ title: 'Delete the copy?', text: 'The text copy of your chats on this computer is deleted. The chats in the browser stay.', ok: 'Delete the copy', danger: true }))) return;
         try { await apiFetch('/api/studio/sessions/index?all=1', { method: 'DELETE' }); localStorage.removeItem(SS_SENT_KEY); toast('Copy deleted'); } catch (err) { toast(err.message); }
