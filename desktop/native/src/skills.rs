@@ -445,11 +445,11 @@ pub fn delete_window<'a>(
             text(sentence).size(13).color(t.fg_soft),
             row![
                 Space::new().width(Length::Fill),
-                button(text("Cancel").size(13))
+                button(text(crate::i18n::tr("Cancel", &[])).size(13))
                     .on_press(cancel)
                     .padding([6, 12])
                     .style(theme::ghost_button(t)),
-                button(text("Delete").size(13))
+                button(text(crate::i18n::tr("Delete", &[])).size(13))
                     .on_press(ok)
                     .padding([6, 12])
                     .style(move |_, status| {
@@ -511,15 +511,15 @@ pub fn index_text(skills: &[Skill]) -> String {
 pub fn schedule_window<'a>(t: Tokens, summary: String, ok: Message, cancel: Message) -> Element<'a, Message> {
     let window = container(
         column![
-            text("Schedule this task?").size(16).font(crate::models::bold()),
+            text(crate::i18n::tr("Schedule this task?", &[])).size(16).font(crate::models::bold()),
             text(summary).size(13).color(t.fg_soft),
             row![
                 Space::new().width(Length::Fill),
-                button(text("Cancel").size(13))
+                button(text(crate::i18n::tr("Cancel", &[])).size(13))
                     .on_press(cancel)
                     .padding([6, 12])
                     .style(theme::ghost_button(t)),
-                button(text("Schedule").size(13))
+                button(text(crate::i18n::tr("Schedule", &[])).size(13))
                     .on_press(ok)
                     .padding([6, 12])
                     .style(theme::primary_button(t)),
@@ -674,7 +674,7 @@ fn chip(t: Tokens, label: String) -> Element<'static, Message> {
 fn skills_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
     let mut body = column![].spacing(10);
     body = body.push(
-        text("A skill is a saved procedure (a Markdown file): when a task matches one, the model reads it with the skill tool and follows it.")
+        text(crate::i18n::tr("A skill is a saved procedure (a Markdown file): when a task matches one, the model reads it with the skill tool and follows it.", &[]))
             .size(13)
             .color(t.fg_soft),
     );
@@ -682,7 +682,7 @@ fn skills_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
         body = body.push(text(v.list_say).size(13).color(t.fg_soft));
     } else if v.skills.is_empty() {
         body = body.push(
-            text("No skills yet. Write one below, or let the model propose one after a long task.")
+            text(crate::i18n::tr("No skills yet. Write one below, or let the model propose one after a long task.", &[]))
                 .size(13)
                 .color(t.fg_soft),
         );
@@ -745,11 +745,11 @@ fn write_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
     );
     body = body.push(
         row![
-            button(text("Save skill").size(13))
+            button(text(crate::i18n::tr("Save skill", &[])).size(13))
                 .on_press(Message::SkSave)
                 .padding([6, 12])
                 .style(theme::primary_button(t)),
-            button(text("New from template").size(13))
+            button(text(crate::i18n::tr("New from template", &[])).size(13))
                 .on_press(Message::SkNew)
                 .padding([6, 12])
                 .style(theme::ghost_button(t)),
@@ -770,7 +770,7 @@ fn tasks_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
     if !v.tasks_say.is_empty() {
         body = body.push(text(v.tasks_say).size(13).color(t.fg_soft));
     } else if v.tasks.is_empty() {
-        body = body.push(text("No scheduled tasks yet.").size(13).color(t.fg_soft));
+        body = body.push(text(crate::i18n::tr("No scheduled tasks yet.", &[])).size(13).color(t.fg_soft));
     } else {
         let mut list = column![].spacing(0);
         for task in v.tasks {
@@ -799,7 +799,7 @@ fn task_row<'a>(
         head = head.push(chip(t, "off".into()));
     }
     if task.running {
-        head = head.push(text("running").size(12).color(t.primary));
+        head = head.push(text(crate::i18n::tr("running", &[])).size(12).color(t.primary));
     }
     head = head.push(Space::new().width(Length::Fill));
     head = head.push(small_button(t, "Run now", Message::ScAction("run".into(), task.id.clone())));
@@ -816,7 +816,7 @@ fn task_row<'a>(
             None => {}
             Some(Err(reason)) => body = body.push(text(reason.clone()).size(12).color(t.fg_soft)),
             Some(Ok(list)) if list.is_empty() => {
-                body = body.push(text("No results yet.").size(12).color(t.fg_soft));
+                body = body.push(text(crate::i18n::tr("No results yet.", &[])).size(12).color(t.fg_soft));
             }
             Some(Ok(list)) => {
                 let mut answers = column![].spacing(6);
@@ -933,7 +933,7 @@ fn task_form_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
         body = body.push(text(v.task_preview).size(12).color(t.fg_soft));
     }
     body = body.push(
-        text("Also accepted: \"every 2 hours\", \"hourly at :15\", or a cron line (minute hour day month weekday). Local time.")
+        text(crate::i18n::tr("Also accepted: \"every 2 hours\", \"hourly at :15\", or a cron line (minute hour day month weekday). Local time.", &[]))
             .size(12)
             .color(t.fg_soft),
     );
@@ -948,7 +948,7 @@ fn task_form_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
         ),
     ));
     body = body.push(
-        text("Empty: only here. Telegram needs the bot token in FLLM_TELEGRAM_TOKEN on the server; the token is never stored in the task. The last result shows whether the delivery worked.")
+        text(crate::i18n::tr("Empty: only here. Telegram needs the bot token in FLLM_TELEGRAM_TOKEN on the server; the token is never stored in the task. The last result shows whether the delivery worked.", &[]))
             .size(12)
             .color(t.fg_soft),
     );
@@ -956,11 +956,11 @@ fn task_form_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
     body = body.push(switch(t, "Enabled", v.task_enabled, Message::ScEnabled));
     body = body.push(
         row![
-            button(text("Save task").size(13))
+            button(text(crate::i18n::tr("Save task", &[])).size(13))
                 .on_press(Message::ScSave)
                 .padding([6, 12])
                 .style(theme::primary_button(t)),
-            button(text("Clear").size(13))
+            button(text(crate::i18n::tr("Clear", &[])).size(13))
                 .on_press(Message::ScClear)
                 .padding([6, 12])
                 .style(theme::ghost_button(t)),
@@ -976,7 +976,7 @@ fn task_form_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
 fn library_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
     let mut body = column![].spacing(10);
     body = body.push(
-        text("One click writes them into your skills folder — as a normal file you can change afterwards.")
+        text(crate::i18n::tr("One click writes them into your skills folder — as a normal file you can change afterwards.", &[]))
             .size(13)
             .color(t.fg_soft),
     );
@@ -984,7 +984,7 @@ fn library_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
         // a read that failed writes its sentence where the list was
         body = body.push(text(v.library_list_say).size(13).color(t.fg_soft));
     } else if v.library.is_empty() {
-        body = body.push(text("The library is empty.").size(13).color(t.fg_soft));
+        body = body.push(text(crate::i18n::tr("The library is empty.", &[])).size(13).color(t.fg_soft));
     } else {
         let mut list = column![].spacing(0);
         for skill in v.library {
@@ -1000,7 +1000,7 @@ fn library_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
                 v.import_url,
                 Message::LibUrl,
             ),
-            button(text("Import from URL").size(13))
+            button(text(crate::i18n::tr("Import from URL", &[])).size(13))
                 .on_press(Message::LibImport)
                 .padding([6, 12])
                 .style(theme::secondary_button(t)),
@@ -1021,12 +1021,12 @@ fn library_row<'a>(t: Tokens, skill: &'a LibrarySkill) -> Element<'a, Message> {
         .align_y(Alignment::Center);
     let action: Element<'a, Message> = if skill.installed {
         // the button of the page is there and says *installed*, but does nothing (no `on_press`)
-        button(text("installed").size(12))
+        button(text(crate::i18n::tr("installed", &[])).size(12))
             .padding([2, 8])
             .style(theme::ghost_button(t))
             .into()
     } else {
-        button(text("Install").size(12))
+        button(text(crate::i18n::tr("Install", &[])).size(12))
             .on_press(Message::LibInstall(skill.name.clone()))
             .padding([2, 8])
             .style(theme::secondary_button(t))
@@ -1068,7 +1068,7 @@ fn finder_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
     body = body.push(
         row![
             input(t, "owner/repo", v.repo, Message::RepoQuery),
-            button(text("Show skills").size(13))
+            button(text(crate::i18n::tr("Show skills", &[])).size(13))
                 .on_press(Message::RepoGo)
                 .padding([6, 12])
                 .style(theme::secondary_button(t)),
@@ -1110,19 +1110,19 @@ fn finder_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
     // `<details>` of the page: the directory is drawn open
     body = body.push(
         column![
-            text("Search the skills.sh directory from here (needs a Vercel token)")
+            text(crate::i18n::tr("Search the skills.sh directory from here (needs a Vercel token)", &[]))
                 .size(12)
                 .color(t.fg_soft),
-            text("skills.sh lets you search and see the most installed skills when you send a token of a Vercel project with OIDC Federation turned on (vercel env pull writes it as VERCEL_OIDC_TOKEN). The token is saved on this computer only, never shown again, and expires after about 12 hours. Without it, the GitHub search above does the same job for a repository you name.")
+            text(crate::i18n::tr("skills.sh lets you search and see the most installed skills when you send a token of a Vercel project with OIDC Federation turned on (vercel env pull writes it as VERCEL_OIDC_TOKEN). The token is saved on this computer only, never shown again, and expires after about 12 hours. Without it, the GitHub search above does the same job for a repository you name.", &[]))
                 .size(12)
                 .color(t.fg_soft),
             row![
                 input(t, "Vercel token", v.dir_token, Message::DirToken),
-                button(text("Save token").size(13))
+                button(text(crate::i18n::tr("Save token", &[])).size(13))
                     .on_press(Message::DirTokenSave)
                     .padding([6, 12])
                     .style(theme::secondary_button(t)),
-                button(text("Remove it").size(13))
+                button(text(crate::i18n::tr("Remove it", &[])).size(13))
                     .on_press(Message::DirTokenRemove)
                     .padding([6, 12])
                     .style(theme::ghost_button(t)),
@@ -1143,7 +1143,7 @@ fn finder_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
                     ),
                 )
                 .padding([6, 10]),
-                button(text("Search").size(13))
+                button(text(crate::i18n::tr("Search", &[])).size(13))
                     .on_press(Message::DirGo)
                     .padding([6, 12])
                     .style(theme::secondary_button(t)),
@@ -1174,9 +1174,9 @@ fn installable_row<'a>(
         .push(Space::new().width(Length::Fill))
         .align_y(Alignment::Center);
     let action: Element<'a, Message> = if installed {
-        button(text("installed").size(12)).padding([2, 8]).style(theme::ghost_button(t)).into()
+        button(text(crate::i18n::tr("installed", &[])).size(12)).padding([2, 8]).style(theme::ghost_button(t)).into()
     } else {
-        button(text("Install").size(12))
+        button(text(crate::i18n::tr("Install", &[])).size(12))
             .on_press(install)
             .padding([2, 8])
             .style(theme::secondary_button(t))

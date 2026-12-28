@@ -254,12 +254,6 @@ fn settings_pane_ids() -> Vec<String> {
     ids.into_iter().collect()
 }
 
-/// Panes drawn by the removed-soon / pending modules: mcp + skills are the shared
-/// files that wait for the removal to land in main, plugins/hooks/agents/jobs are removed-soon.
-/// The source scan lists the same modules as pending/removed; these panes are never collected
-/// here (each pane above renders alone), and the browser pane is proven by subtraction.
-const PENDING_PANES: &[&str] = &["mcp", "skills", "plugins", "hooks", "agents", "jobs"];
-
 #[test]
 fn every_visible_text_reaches_the_lookup() {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -299,57 +293,19 @@ fn every_visible_text_reaches_the_lookup() {
             "Models" => { let _ = app.update(Message::Go(View::Models)); }
             "Settings" => { let _ = app.update(Message::Go(View::Settings)); }
             "Project" => { let _ = app.update(Message::Go(View::Project)); }
-            // the coding surface is removed soon (code/ is out of scope)
-            "Code" => continue,
             other => panic!("new View::{other} has no pseudo check"),
         }
         if view == "Settings" {
-            // rendered below by subtraction (pending panes included in the empty query)
+            // every pane is checked below, one by its own query words
             continue;
         }
         check(&format!("view {view}"), &app, &mut leaks);
     }
-    // The Settings view renders every pane at once (empty query), pending ones included, so
-    // its texts are proven by the same subtraction as the browser pane below: collect the
-    // empty-query render, subtract each pending pane rendered alone, and check the rest
-    // (the in-scope panes were already checked above, pane by pane, with unique queries).
-    {
-        let _ = app.update(Message::SettingsQuery(String::new()));
-        fllm_app::i18n::set_language("pseudo");
-        let all = unmarked(&collect(&app));
-        let mut pending_texts: BTreeSet<String> = BTreeSet::new();
-        for pane in &panes {
-            if !PENDING_PANES.contains(&pane.as_str()) {
-                continue;
-            }
-            let _ = app.update(Message::SettingsQuery(pane_query(pane)));
-            fllm_app::i18n::set_language("pseudo");
-            for t in unmarked(&collect(&app)) {
-                pending_texts.insert(t);
-            }
-        }
-        let added_before = leaks.len();
-        for t in &all {
-            if !pending_texts.contains(t) {
-                leaks.push(format!("view Settings (empty query, pending subtracted): {t}"));
-            }
-        }
-        let _ = leaks.len();
-        let _ = added_before;
-        let _ = app.update(Message::SettingsQuery(String::new()));
-    }
-
-    // every settings pane: the search query keeps one pane at a time. Panes drawn by the
-    // removed-soon modules (mcp, skills, plugins, hooks, agents, jobs) are pending,
-    // exactly as the source scan lists them — they are not collected, never counted as done.
-    // (browser/desktop/runtime are in scope: their modules were routed like the rest.)
+    // every settings pane: the search query keeps one pane at a time
     let _ = app.update(Message::Go(View::Settings));
     for pane in &panes {
-        if PENDING_PANES.contains(&pane.as_str()) {
-            continue;
-        }
         // "browser" has no settingssearch Page by design (it shows only while nothing is
-        // searched); it is rendered alone below once the pending panes are subtracted.
+        // searched); it is rendered alone below with an empty query.
         if pane == "browser" {
             continue;
         }
@@ -358,13 +314,15 @@ fn every_visible_text_reaches_the_lookup() {
         let _ = app.update(Message::SettingsQuery(pane_query(pane)));
         check(&format!("pane {pane}"), &app, &mut leaks);
     }
-    // The browser pane (no Page; shown only with an empty query) never renders alone, so
-    // (its cards module browsercards.rs is itself pending — removed-soon — so
-    // browser texts are subtracted as pending below and never counted either way.)
-    // render everything, render each pending pane alone, and keep only what the empty
-    // The browser pane (browsercards.rs) is pending (removed-soon): it cannot be
-    // proven here and is not counted. When it leaves the pending lists, collect the
-    // empty-query render, subtract the pending panes' texts and fail on the rest.
+    // The browser pane (no Page; shown only with an empty query): render everything with
+    // an empty query and collect its texts; the panes checked above already passed on
+    // their own, so what remains unmarked here is the browser pane's (and the landing
+    // column's) business.
+    {
+        let _ = app.update(Message::SettingsQuery(String::new()));
+        check("view Settings (empty query)", &app, &mut leaks);
+        let _ = app.update(Message::SettingsQuery(String::new()));
+    }
 
     // dialogs and menus of view(): tour steps, shortcut overview, picker, delete-all dialog
     let _ = app.update(Message::TourShow);
@@ -379,11 +337,7 @@ fn every_visible_text_reaches_the_lookup() {
     check("delete-all dialog", &app, &mut leaks);
     let _ = app.update(Message::ChatsDeleteCancel);
 
-    // Pending modules: texts drawn by mcp/skills/plugins/hooks/agents/jobs stay
-    // untranslated until the removal lands in main; the source scan lists those files as
-    // pending, and this proof drops exactly their texts by prefix — never as "translated".
-    // No prefix filter: pending panes were never rendered into `leaks` (above), so every
-    // remaining text is in-scope interface text that must show the pseudo marks. The same
+    // Every text is in-scope interface text and must show the pseudo marks. The same
     // text seen through two passes is one defect: keep its first line only.
     {
         let mut seen: BTreeSet<String> = BTreeSet::new();

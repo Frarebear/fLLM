@@ -1,6 +1,6 @@
 // The source scan: every visible string must go through the catalogue lookup (tr()/trPlural in the
 // Studio, crate::i18n::tr in the native app), apart from the short reviewed allow list below and the
-// files that are being removed (listed as pending, never as translated).
+// (the removed coding-agent files are gone; every remaining file is scanned).
 // Run from the repository root:  node rust/engine/src/webui/tests/i18n.test.js   (see also desktop/native/tests/i18n.rs)
 'use strict';
 const fs = require('fs');
@@ -10,14 +10,13 @@ const root = path.resolve(__dirname, '..', '..', '..', '..', '..');
 const webui = path.join(root, 'rust/engine/src/webui');
 const nativeSrc = path.join(root, 'desktop/native/src');
 
-const REMOVED_SOON_WEB = ['code.js', 'codeprompts.js', 'agents.js', 'hooks.js', 'learn.js', 'browser.js', 'computer.js'];
-const REMOVED_SOON_NATIVE = ['code.rs', 'learn.rs', 'learncards.rs', 'browser.rs', 'browsercards.rs', 'computer.rs', 'subagents.rs', 'agents.rs', 'hooks.rs', 'review.rs', 'autoapprove.rs', 'loopguard.rs', 'specs.rs', 'jobs.rs', 'plugins.rs'];
-const PENDING_NATIVE = ['commands.rs', 'skills.rs', 'toolcard.rs', 'mcp.rs'];
 
 // Reviewed allow list: literals that are not interface text. Each entry is a substring that may appear.
 const ALLOW = [
   'fLLM', 'API', 'JSON', 'GGUF', 'KV', 'FPS', 'LoRA', 'MD', 'admin', 'backend', 'device', 'mode', 'CFG',
   'auto', 'none', 'left', 'right', 'off', 'on', 'true', 'false', 'null', 'undefined',
+  // JSON field names read from a tool call's arguments (app.rs schedule tool): data, not labels
+  'name', 'prompt', 'when', 'deliver',
 ];
 
 function listDir(dir, ext) {
@@ -35,7 +34,7 @@ function scanWeb() {
   const findings = [];
   const files = listDir(webui, '.js').map((p) => path.relative(webui, p));
   for (const rel of files) {
-    if (REMOVED_SOON_WEB.includes(rel) || rel.startsWith('tests')) continue;
+    if (rel.startsWith('tests')) continue;
     const src = fs.readFileSync(path.join(webui, rel), 'utf8');
     // textContent / title / placeholder assignments with a bare literal that is not a tr() call
     for (const m of src.matchAll(/\.(?:textContent|title|placeholder)\s*=\s*(['"`])([^'"`]{3,})\1/g)) {
@@ -73,7 +72,7 @@ function scanNative() {
   for (const file of listDir(nativeSrc, '.rs')) {
     const rel = path.relative(nativeSrc, file);
     const base = path.basename(file);
-    if (REMOVED_SOON_NATIVE.includes(base) || PENDING_NATIVE.includes(base)) continue;
+    // every native file is in scope now; i18n.rs holds the catalogues themselves
     if (base === 'i18n.rs') continue;
     const src = fs.readFileSync(file, 'utf8');
     for (const m of src.matchAll(/\btext\("((?:[^"\\]|\\.)*)"\)/g)) {
@@ -84,14 +83,6 @@ function scanNative() {
     }
   }
   return findings;
-}
-
-function pendingList() {
-  const present = [];
-  for (const f of REMOVED_SOON_WEB) if (fs.existsSync(path.join(webui, f))) present.push(`webui/${f}`);
-  for (const f of REMOVED_SOON_NATIVE) if (fs.existsSync(path.join(nativeSrc, f))) present.push(`native/${f}`);
-  for (const f of PENDING_NATIVE) if (fs.existsSync(path.join(nativeSrc, f))) present.push(`native/${f} (pending)`);
-  return present;
 }
 
 const CODEISH = new Set(['${NAME}', '.gguf', '.jsonl', '.safetensors', '/metrics', '.fllm/memory.md', '0 selected', '0/8 busy', 'A', 'CPU', 'Down', 'Enter', 'F32']);
@@ -111,7 +102,7 @@ function usedKeys() {
   }
   for (const file of listDir(webui, '.js')) {
     const rel = path.relative(webui, file);
-    if (REMOVED_SOON_WEB.includes(rel) || rel === 'i18n.js' || rel.startsWith('tests')) continue;
+    if (rel === 'i18n.js' || rel.startsWith('tests')) continue;
     const src = fs.readFileSync(file, 'utf8');
     for (const m of src.matchAll(/\btr(?:Plural)?\s*\(\s*"((?:[^"\\]|\\.)*)"/g)) used.add(JSON.parse(`"${m[1]}"`));
     for (const m of src.matchAll(/\btr(?:Plural)?\s*\(\s*'([^']*)'/g)) used.add(m[1]);
@@ -182,7 +173,7 @@ function usedKeys() {
   for (const file of listDir(nativeSrc, '.rs')) {
     const base = path.basename(file);
     const relRs = path.relative(nativeSrc, file).split(path.sep).join('/');
-    if (relRs.startsWith('code/') || REMOVED_SOON_NATIVE.includes(base) || PENDING_NATIVE.includes(base) || base === 'i18n.rs') continue;
+    if (base === 'i18n.rs') continue;
     nativeFiles.push(file);
   }
   const fnHead = /fn\s+(\w+)\s*(?:<[^>]*>)?\s*\(([^)]*)\)/g;
@@ -270,4 +261,4 @@ function usedKeys() {
   return used;
 }
 
-module.exports = { scanWeb, scanShell, scanNative, pendingList, usedKeys, REMOVED_SOON_WEB, REMOVED_SOON_NATIVE, PENDING_NATIVE };
+module.exports = { scanWeb, scanShell, scanNative, usedKeys };

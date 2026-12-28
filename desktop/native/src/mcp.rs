@@ -405,11 +405,11 @@ pub fn remove_window<'a>(t: Tokens, name: &str) -> Element<'a, Message> {
             text(question).size(16).font(bold()),
             row![
                 Space::new().width(Length::Fill),
-                button(text("Cancel").size(13))
+                button(text(crate::i18n::tr("Cancel", &[])).size(13))
                     .on_press(Message::McpRemoveCancel)
                     .padding([6, 12])
                     .style(theme::ghost_button(t)),
-                button(text("Remove").size(13))
+                button(text(crate::i18n::tr("Remove", &[])).size(13))
                     .on_press(Message::McpRemoveOk)
                     .padding([6, 12])
                     .style(move |_, status| {
@@ -609,10 +609,10 @@ fn resources_box<'a>(
     let mut body = column![].spacing(4);
     match &state.list {
         Filled::Nothing => {}
-        Filled::Busy => body = body.push(text("Reading the resources ...").size(12).color(t.fg_soft)),
+        Filled::Busy => body = body.push(text(crate::i18n::tr("Reading the resources ...", &[])).size(12).color(t.fg_soft)),
         Filled::Failed(reason) => body = body.push(text(reason.clone()).size(12).color(t.fg_soft)),
         Filled::Done(items) if items.is_empty() => {
-            body = body.push(text("This server publishes no resources.").size(12).color(t.fg_soft))
+            body = body.push(text(crate::i18n::tr("This server publishes no resources.", &[])).size(12).color(t.fg_soft))
         }
         Filled::Done(items) => {
             body = body.push(text(format!("{} resource(s)", items.len())).size(12).color(t.fg));
@@ -627,7 +627,7 @@ fn resources_box<'a>(
                 let uri = item.uri.clone();
                 let owner = server.to_string();
                 line = line.push(
-                    button(text("Read").size(12))
+                    button(text(crate::i18n::tr("Read", &[])).size(12))
                         .on_press(Message::McpRead(owner, uri))
                         .padding([2, 8])
                         .style(theme::ghost_button(t)),
@@ -638,7 +638,7 @@ fn resources_box<'a>(
     }
     match &state.read {
         Filled::Nothing => {}
-        Filled::Busy => body = body.push(text("Reading ...").size(12).color(t.fg_soft)),
+        Filled::Busy => body = body.push(text(crate::i18n::tr("Reading ...", &[])).size(12).color(t.fg_soft)),
         Filled::Failed(reason) => body = body.push(text(reason.clone()).size(12).color(t.fg_soft)),
         Filled::Done(content) => body = body.push(
             scrollable(
@@ -717,12 +717,12 @@ fn server_block<'a>(
                 .spacing(6),
             );
         }
-        body = body.push(column![text("Tools").size(12).color(t.fg_soft), tools].spacing(4));
+        body = body.push(column![text(crate::i18n::tr("Tools", &[])).size(12).color(t.fg_soft), tools].spacing(4));
     }
     if let Some(stderr) = s.stderr.as_deref().filter(|s| !s.is_empty()) {
         body = body.push(
             column![
-                text("Error output of the server").size(12).color(t.fg_soft),
+                text(crate::i18n::tr("Error output of the server", &[])).size(12).color(t.fg_soft),
                 text(stderr.to_string()).size(12).font(Font::MONOSPACE).color(t.fg_soft),
             ]
             .spacing(4),
@@ -739,7 +739,7 @@ fn registry_row<'a>(t: Tokens, entry: &'a RegServer, index: usize) -> Element<'a
         .align_y(Alignment::Center);
     if entry.verified {
         head = head.push(
-            container(text("verified").size(11).color(t.fg_soft)).padding([1, 6]).style(theme::chip(t)),
+            container(text(crate::i18n::tr("verified", &[])).size(11).color(t.fg_soft)).padding([1, 6]).style(theme::chip(t)),
         );
     }
     if !entry.version.is_empty() {
@@ -748,7 +748,7 @@ fn registry_row<'a>(t: Tokens, entry: &'a RegServer, index: usize) -> Element<'a
     let mut body = column![head, text(entry.description.clone()).size(12).color(t.fg_soft)].spacing(4);
     if entry.candidates.is_empty() {
         body = body.push(
-            text("fLLM cannot run this one yet (no npm, Python or container package and no HTTP address).")
+            text(crate::i18n::tr("fLLM cannot run this one yet (no npm, Python or container package and no HTTP address).", &[]))
                 .size(12)
                 .color(t.fg_soft),
         );
@@ -807,7 +807,7 @@ pub fn section<'a>(t: Tokens, v: McpView<'a>) -> Element<'a, Message> {
         tools = tools.push(text(v.list_say).size(13).color(t.fg_soft));
     } else if v.servers.is_empty() {
         tools = tools.push(
-            text("No MCP servers yet. Add one below.").size(13).color(t.fg_soft),
+            text(crate::i18n::tr("No MCP servers yet. Add one below.", &[])).size(13).color(t.fg_soft),
         );
     } else {
         let mut list = column![].spacing(0);
@@ -829,7 +829,7 @@ pub fn section<'a>(t: Tokens, v: McpView<'a>) -> Element<'a, Message> {
             )
             .padding([6, 10]),
             input(t, "Search (for example github, postgres, files)", v.reg_query, Message::RegQuery, Some(Message::RegSearch)),
-            button(text("Search").size(13))
+            button(text(crate::i18n::tr("Search", &[])).size(13))
                 .on_press(Message::RegSearch)
                 .padding([6, 12])
                 .style(theme::secondary_button(t)),
@@ -846,7 +846,7 @@ pub fn section<'a>(t: Tokens, v: McpView<'a>) -> Element<'a, Message> {
     }
     if v.reg_has_next {
         find = find.push(
-            button(text("Show more").size(13))
+            button(text(crate::i18n::tr("Show more", &[])).size(13))
                 .on_press(Message::RegMore)
                 .padding([6, 12])
                 .style(theme::ghost_button(t)),
@@ -865,7 +865,7 @@ pub fn section<'a>(t: Tokens, v: McpView<'a>) -> Element<'a, Message> {
         input(t, "https://mcp.example.com/mcp", v.url, Message::McpUrl, None),
     ));
     form = form.push(
-        text("A server reached over HTTP (Streamable HTTP). Fill either the command or the URL.")
+        text(crate::i18n::tr("A server reached over HTTP (Streamable HTTP). Fill either the command or the URL.", &[]))
             .size(12)
             .color(t.fg_soft),
     );
@@ -889,17 +889,17 @@ pub fn section<'a>(t: Tokens, v: McpView<'a>) -> Element<'a, Message> {
         area(t, v.headers, "Authorization=Bearer ", Message::McpHeaders, 56.0),
     ));
     form = form.push(
-        text("A value may reference an environment variable as ${NAME}, so a token does not have to be written into the file.")
+        text(crate::i18n::tr("A value may reference an environment variable as ${NAME}, so a token does not have to be written into the file.", &[]))
             .size(12)
             .color(t.fg_soft),
     );
     form = form.push(
         row![
-            button(text("Save and start").size(13))
+            button(text(crate::i18n::tr("Save and start", &[])).size(13))
                 .on_press(Message::McpSave)
                 .padding([6, 12])
                 .style(theme::primary_button(t)),
-            button(text("Clear").size(13))
+            button(text(crate::i18n::tr("Clear", &[])).size(13))
                 .on_press(Message::McpClear)
                 .padding([6, 12])
                 .style(theme::ghost_button(t)),

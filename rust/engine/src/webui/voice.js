@@ -250,7 +250,7 @@
           '</div>' +
           '<div class="app-card"><div class="app-card-title">' + tr("Alerts") + '</div>' +
           row(tr("System notification"), tr("When a long answer (over 20 seconds) finishes while this window is not in front."), sw('chkNotify')) +
-          row('Sound', 'A short tone at the same moment.', sw('chkNotifySound') + ' <button class="btn btn-sm btn-ghost" id="btnChimeTest">' + tr("Play") + '</button>') +
+          row(tr("Sound"), tr("A short tone at the same moment."), sw('chkNotifySound') + ' <button class="btn btn-sm btn-ghost" id="btnChimeTest">' + tr("Play") + '</button>') +
           '<div class="app-card-item"><div class="app-item-desc" id="notifyStatus"></div></div></div>';
         content.appendChild(pane);
         const $$ = (id) => pane.querySelector(`#${id}`);

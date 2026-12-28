@@ -184,13 +184,13 @@ fn every_key_is_used_and_every_used_key_exists() {
     let mut files = Vec::new();
     walk_files(&root.join("rust/engine/src/webui"), "js", &mut files);
     walk_files(&root.join("desktop/native/src"), "rs", &mut files);
-    let skip_web = ["code.js", "codeprompts.js", "agents.js", "hooks.js", "learn.js", "browser.js", "computer.js", "i18n.js", "i18n-scan.js"];
-    let skip_rs = ["code.rs", "learn.rs", "learncards.rs", "browser.rs", "browsercards.rs", "computer.rs", "subagents.rs", "agents.rs", "hooks.rs", "review.rs", "autoapprove.rs", "loopguard.rs", "specs.rs", "jobs.rs", "plugins.rs", "commands.rs", "skills.rs", "toolcard.rs", "mcp.rs", "i18n.rs"];
+    // the scan's own files hold no interface text; everything else is in scope
+    let skip_web = ["i18n.js", "i18n-scan.js"];
+    let skip_rs = ["i18n.rs"];
     for f in &files {
         let name = f.file_name().unwrap().to_string_lossy().into_owned();
         let rel = f.strip_prefix(&root).unwrap_or(f).to_string_lossy().replace('\\', "/");
-        // removed-soon trees (code/, pending shared files) are not scanned, mirroring i18n-scan.js
-        if rel.starts_with("desktop/native/src/code/") || rel.contains("/code/") || skip_web.contains(&name.as_str()) || skip_rs.contains(&name.as_str()) { continue; }
+        if skip_web.contains(&name.as_str()) || skip_rs.contains(&name.as_str()) { continue; }
         let src = std::fs::read_to_string(f).unwrap_or_default();
         for pat in ["tr(\"", "trPlural(\"", "tr_plural(\"", "tr('"] {
             let mut rest = src.as_str();

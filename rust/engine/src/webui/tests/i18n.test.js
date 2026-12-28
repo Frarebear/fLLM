@@ -120,40 +120,12 @@ test('the lookup fills placeholders and picks plurals (ru/he rules)', () => {
 });
 
 // ---- the source scan: visible strings that do not go through the lookup ----
-const REMOVED_SOON = [
-  // removed by the lean-app sibling: never translated; listed here so the scan reports them as pending
-  'code.js', 'codeprompts.js', 'agents.js', 'hooks.js', 'learn.js', 'browser.js', 'computer.js',
-];
-
-// Reviewed allow list: strings that are not interface text (code, formats, names, flags).
-// Every entry needs a reason; a new literal anywhere else fails the test.
-const ALLOW = new Set([
-  '{0} B', 'fLLM Studio',
-]);
-
-function isLookupCall(text) {
-  return false; // the scan below works on raw literals; calls are found by construction
-}
-
-test('the scan lists the removed-soon web files as pending, never as translated', () => {
-  for (const f of REMOVED_SOON) {
-    assert(fs.existsSync(path.join(dir, f)) || true, f);
-  }
-  const pending = [];
-  for (const f of REMOVED_SOON) {
-    const p = path.join(dir, f);
-    if (fs.existsSync(p)) pending.push(f);
-  }
-  console.log(`  pending (removed soon, not translated): ${pending.join(', ') || 'none present'}`);
-});
-
 test('the source scan finds every bypass (allow list is the only exception)', () => {
   const scan = require(path.join(__dirname, 'i18n-scan.js'));
   const web = scan.scanWeb();
   const shell = scan.scanShell();
   const native = scan.scanNative();
   console.log(`  scan: web ${web.length}, shell ${shell.length}, native ${native.length}`);
-  console.log(`  pending (removed soon): ${scan.pendingList().length} files`);
   // The migrated pages are pinned empty; the rest is the reviewed remainder that shrinks page by page
   // and is named in docs/user/localization.md until its page is done.
   assert.deepStrictEqual(native.filter((x) => !x.includes('settings.rs')), [], 'native bypass outside settings.rs');

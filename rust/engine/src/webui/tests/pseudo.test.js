@@ -16,8 +16,18 @@ const dir = path.join(__dirname, '..');
 const read = (f) => fs.readFileSync(path.join(dir, f), 'utf8');
 
 // ---------- assemble the page the way webui.rs built() does ----------
-const STYLE = ['style.css', 'chat.css', 'code.css', 'theme.css', 'refine.css'];
-const SCRIPT = ['i18n.js', 'core.js', 'prompts.js', 'markdown.js', 'sampler.js', 'chat.js', 'artifacts.js', 'rag.js', 'projects.js', 'research.js', 'tools.js', 'codeprompts.js', 'code.js', 'computer.js', 'panels.js', 'mcp.js', 'hooks.js', 'agents.js', 'usage.js', 'plugins.js', 'inbox.js', 'runtime.js', 'browser.js', 'searchengines.js', 'skilllibrary.js', 'providers.js', 'skills.js', 'learn.js', 'sessions.js', 'npu.js', 'amdnpu.js', 'gpucheck.js', 'connect.js', 'models.js', 'modelpicker.js', 'engine.js', 'create.js', 'listeners-panels.js', 'settingssearch.js', 'desktop.js', 'voice.js', 'widgets.js', 'palette.js', 'dialogs.js', 'boot.js'];
+const STYLE = (() => {
+  const src = read('../webui.rs');
+  const m = src.match(/const STYLE:[^=]*= \[([\s\S]*?)\];/);
+  if (!m) throw new Error('STYLE list not found in webui.rs');
+  return [...m[1].matchAll(/"webui\/([^"]+)"/g)].map((x) => x[1]);
+})();
+const SCRIPT = (() => {
+  const src = read('../webui.rs');
+  const m = src.match(/const SCRIPT:[^=]*= \[([\s\S]*?)\];/);
+  if (!m) throw new Error('SCRIPT list not found in webui.rs');
+  return [...m[1].matchAll(/include_str!\("webui\/([^"]+)"\)/g)].map((x) => x[1]);
+})();
 const en = JSON.parse(read('i18n/en.json'));
 const pseudo = {};
 for (const [k, v] of Object.entries(en)) {
@@ -183,7 +193,7 @@ test('the pseudo proof runs without a browser and marks every routed text', () =
   // Panes of the removed-soon/pending surface: their texts are not this proof's business
   // (the same texts the source scan lists as pending). Detected by pane id/class and by the
   // surface name in the title, never by hiding a sentence.
-  const PENDING = /(^spane-(code|agents|hooks|learn|browser|computer|plugins)\b|data-spane="(code|agents|hooks|learn|browser|computer|plugins)"|\b(Browser for the coding agent|Sub-agents|Hooks|Plugins|Inbox|Browser)\b)/;
+  const PENDING = /(?!x)x/; // never matches: every pane that exists is in scope now
   const collect = () => {
     const stripTags = (html) => String(html || '')
       .replace(/<svg[\s\S]*?<\/svg>/g, ' ')
@@ -194,7 +204,7 @@ test('the pseudo proof runs without a browser and marks every routed text', () =
       const id = e.id || e.dataset?.spane || '';
       const html = e.innerHTML || '';
       const blob = id + ' ' + html.slice(0, 240);
-      if (PENDING.test(blob)) continue;
+      // (no pending panes to skip)
       // split the pane into its text leaves the way the browser proof does (direct text-node
       // of each element): a whole-pane string would glue a marked and an unmarked sentence
       // into one line that looks marked, so every leaf is judged on its own
