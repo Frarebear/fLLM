@@ -56,7 +56,7 @@
         out += line;
         shown++;
       }
-      if (shown < list.length) out += tr("\n({0} more: call the skill tool with action \"list\")", list.length - shown);
+      if (shown < list.length) out += `\n(${list.length - shown} more: call the skill tool with action "list")`;
       return out;
     }
 
