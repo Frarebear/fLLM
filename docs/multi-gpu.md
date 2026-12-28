@@ -168,8 +168,10 @@ Recurrent state is group business, decided from the exchanged capabilities, neve
 per-token step checkpoints at once) decides whether the pass copies at the accepted lengths instead. Snapshot, restore,
 checkpoint and release ride the control channel (`StateOp`) and each rank keeps its own snapshot locally; the state bytes never
 travel. A rank without the checkpoint copy at the accepted length answers `false` to the leader, which aborts the group with an
-error — a partial rollback would be a wrong state. `Restore` with a held `None` snapshot is right exactly when the sequence held
-no state yet. Held snapshots are released on finish, cancel and preemption cleanup on every rank.
+error — a partial rollback would be a wrong state. `Restore` with a held `None` snapshot is right only on a rank without recurrent
+layers; a recurrent rank whose state is missing at that point errors (leader) or
+aborts the group (worker) — after the verify pass, putting back nothing would
+silently keep a wrong state. Held snapshots are released on finish, cancel and preemption cleanup on every rank.
 
 The values of layer 0 of an RWKV-7 pass feed the value residual of every later layer, so in a split they travel with the
 hand-off (`any_rwkv7` from the same exchange): the first stage sends them after the activations, later stages seed their

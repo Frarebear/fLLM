@@ -739,8 +739,17 @@ impl RustDecoder {
                         self.restore_verify_state(*first, &snap)?;
                         self.release_verify_state(snap);
                     }
-                    // snapshot was `None`: the sequence held no state, nothing to put back
-                    Some(None) => {}
+                    // Held `None` is right only on a rank without recurrent layers
+                    // (nothing was folded there). A rank with recurrent layers whose
+                    // state is missing at this point has lost the sequence's state:
+                    // putting back "nothing" after the verify pass folded rows would
+                    // silently keep a wrong state — an error (the group aborts).
+                    Some(None) if !self.has_recurrent_state() => {}
+                    Some(None) => {
+                        return Err(format!(
+                            "sequence at block {first} has recurrent layers here but no state to roll back to (a missing copy is an error)"
+                        ));
+                    }
                     None => return Err(format!("no held snapshot for sequence at block {first}")),
                 }
                 Ok(true)
@@ -783,6 +792,11 @@ impl RustDecoder {
     pub(crate) fn snapshot_verify_group(&self, first: i64) -> Result<Option<crate::rust_decoder::VerifySnapshot>, String> {
         use crate::parallel::ctx::StateOp;
         let local = self.snapshot_verify_state(first)?;
+        if local.is_none() && self.has_recurrent_state() {
+            // this rank's layers are recurrent but the sequence holds no state yet:
+            // after the verify pass there would be nothing correct to roll back to
+            return Err(format!("sequence at block {first} has no recurrent state to roll back to (a missing copy is an error)"));
+        }
         if self.is_parallel() {
             self.par_broadcast_state_op(&StateOp::Snapshot { first })?;
         }
@@ -796,6 +810,8 @@ impl RustDecoder {
         use crate::parallel::ctx::StateOp;
         if let Some(snap) = snap {
             self.restore_verify_state(first, snap)?;
+        } else if self.has_recurrent_state() {
+            return Err(format!("sequence at block {first} has recurrent layers here but no snapshot to restore (a missing copy is an error)"));
         }
         if self.is_parallel() {
             self.par_broadcast_state_op(&StateOp::Restore { first })?;

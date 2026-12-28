@@ -235,9 +235,8 @@ const TAG_RELEASE: u8 = 6;
 pub enum StateOp {
     /// Snapshot before a verify pass (kept per rank until restore/release).
     Snapshot { first: i64 },
-    /// Put the snapshot back (after a rejection). A rank whose snapshot was
-    /// `None` (the sequence held no state yet) has nothing to put back and
-    /// accepts silently — that is the only right `None` case.
+    /// Put the snapshot back (after a rejection). A held `None` is right only on
+    /// a rank without recurrent layers; a recurrent rank with no state here errors.
     Restore { first: i64 },
     /// Release the held snapshot without restoring (accepted whole).
     Release { first: i64 },
