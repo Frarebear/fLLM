@@ -4298,4 +4298,43 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
         let _ = fs::remove_dir_all(&dir);
     }
 
+
+    /// The row counters are real: after a decode with the helper on, rows
+    /// were computed on all three sides (primary slots, helper slots, and the
+    /// processor beside them), through a real decode - not via `note_batch`.
+    #[test]
+    fn expert_helper_row_counters_cover_all_three_sides() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        use crate::backend::cpu::CpuBackend;
+        let dir = scratch("moe-helper-rows");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &PROMPT, STEPS, None).unwrap();
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _b, _f, _u, _fu, _s, _l, _g, _ul) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        let before = crate::parallel::helper::snapshot();
+        let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
+        let after = crate::parallel::helper::snapshot();
+        assert_eq!(got.tokens, reference.tokens);
+        let (dp, dh, dc) = (after.rows_primary - before.rows_primary, after.rows_helper - before.rows_helper, after.rows_cpu - before.rows_cpu);
+        eprintln!("expert-helper rows over the decode: primary {dp}, helper {dh}, processor {dc}");
+        assert!(dp > 0, "no primary rows counted");
+        assert!(dh > 0, "no helper rows counted");
+        assert!(dc > 0, "no processor rows counted (the metric was always zero)");
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }

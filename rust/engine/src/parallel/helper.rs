@@ -304,6 +304,16 @@ pub fn note_batch(rows_primary: u64, rows_helper: u64, rows_cpu: u64, bytes_prim
     }
 }
 
+/// Routed rows computed on the primary device and on the processor beside it
+/// for one layer (the helper rows ride `note_batch` with their batch): the
+/// row counters of `/metrics` sum the three sides of every split layer.
+pub fn note_rows(rows_primary: u64, rows_cpu: u64, bytes_primary: u64) {
+    let c = counters();
+    c.rows_primary.fetch_add(rows_primary, Ordering::Relaxed);
+    c.rows_cpu.fetch_add(rows_cpu, Ordering::Relaxed);
+    c.bytes_primary.fetch_add(bytes_primary, Ordering::Relaxed);
+}
+
 /// One helper batch that failed and fell back (to the processor or, for a prompt
 /// piece, to streaming): counted, never silent.
 pub fn note_fallback() {

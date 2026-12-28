@@ -4941,6 +4941,14 @@ impl RustDecoder {
                     let helper_rows: usize = helper_experts.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
                     self.helper_step_judge(helper_done_s, processor_done_s, cpu_row_s, helper_rows);
                 }
+                {
+                    // The row counters of the other two sides of this layer
+                    // (the helper rows ride the batch's own note).
+                    let primary_rows: usize = chosen_set.iter().filter(|&&e| resident_of(e)).map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
+                    let primary_bytes: u64 = chosen_set.iter().filter(|&&e| resident_of(e)).filter_map(|&e| moe.experts.get(e)).map(expert_bytes_of).sum();
+                    let cpu_rows: usize = missing.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
+                    crate::parallel::helper::note_rows(primary_rows as u64, cpu_rows as u64, primary_bytes);
+                }
                 let helper_out = match helper_res {
                     None => None,
                     Some(Ok((host, _done_s))) => Some(host),
@@ -5193,6 +5201,18 @@ impl RustDecoder {
             if helper_out.is_some() {
                 let helper_rows: usize = helper_experts.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
                 self.helper_step_judge(helper_done_s, processor_done_s, cpu_row_s, helper_rows);
+            }
+            {
+                // The row counters of the other two sides of this layer
+                // (the helper rows ride the batch's own note; the processor
+                // rows are the prompt-share experts plus the streamed rest,
+                // which also ran on the processor's sums when the backend
+                // could not stream them - those count as processor rows).
+                let primary_rows: usize = chosen.iter().filter(|&&e| resident_expert(e)).map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
+                let primary_bytes: u64 = chosen.iter().filter(|&&e| resident_expert(e)).filter_map(|&e| moe.experts.get(e)).map(expert_bytes_of).sum();
+                let cpu_rows: usize = shared_experts.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum::<usize>()
+                    + stream_missing.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum::<usize>();
+                crate::parallel::helper::note_rows(primary_rows as u64, cpu_rows as u64, primary_bytes);
             }
             // Fixed addition order: primary buffer, helper sum, processor sums, streamed
             // part. The helper sum lands between the primary and the processor parts,
