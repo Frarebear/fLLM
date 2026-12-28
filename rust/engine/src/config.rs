@@ -2482,13 +2482,13 @@ mod tests {
         let cfg = config_of(
             "exaone_moe",
             vec![
-                ("exaone_moe.attention.sliding_window".into(), Meta::U32(4096)),
+                ("exaone_moe.attention.sliding_window", Meta::U32(4096)),
                 (
-                    "exaone_moe.attention.sliding_windows".into(),
+                    "exaone_moe.attention.sliding_windows",
                     Meta::U32s(vec![0, 4096]),
                 ),
                 (
-                    "exaone_moe.attention.sliding_window_pattern".into(),
+                    "exaone_moe.attention.sliding_window_pattern",
                     Meta::Bools(vec![false, true]),
                 ),
             ],
@@ -2499,9 +2499,9 @@ mod tests {
         let cfg = config_of(
             "exaone_moe",
             vec![
-                ("exaone_moe.attention.sliding_window".into(), Meta::U32(128)),
+                ("exaone_moe.attention.sliding_window", Meta::U32(128)),
                 (
-                    "exaone_moe.attention.sliding_window_pattern".into(),
+                    "exaone_moe.attention.sliding_window_pattern",
                     Meta::Bools(vec![true, false]),
                 ),
             ],
@@ -2525,8 +2525,8 @@ mod tests {
         let cfg = config_of(
             "llama4",
             vec![
-                ("llama4.expert_count".into(), Meta::U32(16)),
-                ("llama4.expert_used_count".into(), Meta::U32(1)),
+                ("llama4.expert_count", Meta::U32(16)),
+                ("llama4.expert_used_count", Meta::U32(1)),
             ],
         );
         assert_eq!(cfg.attention_chunk, Some(8192));
