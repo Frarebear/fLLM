@@ -9,7 +9,7 @@
 //! failed is never shown as "no results", because that would be a lie about the network.
 //!
 //! `search.json` next to `studio.json`: `{"engines": [{"kind": "ddg"}, {"kind": "searxng", "url": "http://..."}], "limit": 8}`
-use super::agent::{agent_disabled, disabled_reply};
+use super::webnet::{tools_disabled, tools_disabled_reply};
 use super::*;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -84,7 +84,7 @@ async fn search_ddg(http: &reqwest::Client, query: &str, limit: usize) -> Result
         return Err(format!("DuckDuckGo answered HTTP {status}"));
     }
     // the parsing and the captcha detection are shared with the old single-engine tool
-    let hits = super::agent_net::interpret_search(status.as_u16(), &html, limit)
+    let hits = super::webnet::interpret_search(status.as_u16(), &html, limit)
         .map_err(|e| format!("{e}; add a SearXNG engine in Settings > Search"))?;
     Ok(hits.into_iter().map(|h| hit(&h.title, &h.url, &h.snippet)).collect())
 }
@@ -241,48 +241,11 @@ pub(super) async fn search(query: &str, limit: usize) -> Value {
     json!({"ok": true, "query": query, "results": results, "engines": reports})
 }
 
-/// The same as a text block for the model.
-pub(super) fn as_text(value: &Value) -> String {
-    let mut out = String::new();
-    let results = value.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
-    if results.is_empty() {
-        out.push_str("No results.\n");
-    }
-    for (index, item) in results.iter().enumerate() {
-        out.push_str(&format!(
-            "{}. {}\n   {}\n   {}\n",
-            index + 1,
-            item.get("title").and_then(Value::as_str).unwrap_or(""),
-            item.get("url").and_then(Value::as_str).unwrap_or(""),
-            item.get("snippet").and_then(Value::as_str).unwrap_or("")
-        ));
-    }
-    let reports: Vec<String> = value
-        .get("engines")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .map(|r| {
-                    let name = r.get("engine").and_then(Value::as_str).unwrap_or("");
-                    if r.get("ok").and_then(Value::as_bool).unwrap_or(false) {
-                        format!("{name}: {} hit(s)", r.get("found").and_then(Value::as_u64).unwrap_or(0))
-                    } else {
-                        format!("{name}: failed ({})", r.get("error").and_then(Value::as_str).unwrap_or("?"))
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    if !reports.is_empty() {
-        out.push_str(&format!("\nSearched with: {}", reports.join(" · ")));
-    }
-    out
-}
 
 /// `POST /api/studio/web/search` (and `/api/studio/search`): `{query, limit?}`.
 pub(in crate::server) async fn search_route(Json(body): Json<Value>) -> Response {
-    if agent_disabled() {
-        return disabled_reply();
+    if tools_disabled() {
+        return tools_disabled_reply();
     }
     let query = body.get("query").and_then(Value::as_str).unwrap_or("");
     let value = search(query, limit_of(&body)).await;

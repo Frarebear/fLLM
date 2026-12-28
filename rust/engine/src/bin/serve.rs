@@ -118,9 +118,7 @@ fn usage(error: &str) -> ! {
     eprintln!("       fllm-rs bench-kernel --op marlin_gemv [--m 1] [--n 2048] [--k 2048] [--iters 200] | --op cpu_iq | --op moe_expert_price --model PATH [--rows 1] [--threads 4] [--iters 3] (moe_expert_price times one quantized expert on the processor; --help)");
     eprintln!("       fllm-rs convert CHECKPOINT OUTPUT.gguf [--outtype preserve|f16|f32]");
     eprintln!("       fllm-rs chat | bench --url http://127.0.0.1:8000 [--model MODEL_ID]");
-    eprintln!("       fllm-rs gateway telegram --chat ID [--allow-edit] [--yes] [--once]   (token in FLLM_TELEGRAM_TOKEN)");
     eprintln!("       fllm-rs amd-npu status | list | pull MODEL | serve MODEL [--register]   (the NPU of an AMD Ryzen AI through FastFlowLM, which you install yourself)");
-    eprintln!("       fllm-rs agent -p \"TASK\" [--folder DIR] [--allow-edit] [--allow-command] [--yes] [--session NAME] [--json]");
     eprintln!("       fllm-rs connect claude-code|codex|opencode|aider|continue|cline|openai-sdk|anthropic-sdk [--url URL] [--write]   (settings for a coding tool)");
     eprintln!(
         "       sampling: --min-p P --typical-p P --mirostat 0|1|2 --dry-multiplier M --seed S"
@@ -554,11 +552,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if matches!(args.first().map(String::as_str), Some("--version" | "-V" | "version")) {
         println!("{}", fllm_engine::version::long_version());
         return Ok(());
-    }
-    // hidden: the launcher of the Windows command sandbox; first of all, because it hands its standard handles to the command
-    // (nothing may read stdin or start a thread before it)
-    if args.first().map(String::as_str) == Some("sandbox-exec") {
-        std::process::exit(fllm_engine::server::run_sandbox_launcher(&args[1..]));
     }
     // hidden: writes a tiny random model for the HTTP API tests (scripts/api-tests, .github/workflows/api.yml)
     if args.first().map(String::as_str) == Some("make-tiny-model") {

@@ -120,8 +120,7 @@ fn the_palette_opens_with_the_commands_in_their_groups() {
     ui.find(new_chat.as_str()).expect("the keys of the shortcut on the row");
     ui.find("Regenerate the last answer").expect("a chat is open, so this row is there");
     ui.find("Export this chat as Markdown").expect("the export rows of an open chat");
-    ui.find("Go to Code").expect("another command");
-    ui.find("Open Models").expect("the seventh command");
+    ui.find("Open Models").expect("a command");
     ui.find("Chats").expect("the group of the chats");
     ui.find("Docker networks").expect("a chat of the store");
     ui.find("Up Down to move, Enter to open, Esc to close").expect("the help of the foot");

@@ -108,7 +108,7 @@ fn without_anything_counted_it_says_so() {
     let mut ui = sim(&app);
     ui.find("0 in / 0 out in 0 answer(s) · no prices entered, so no dollar amount")
         .expect("the totals line without counters");
-    ui.find("Nothing counted yet in this browser. Ask something in Chat or run the Code agent.")
+    ui.find("Nothing counted yet in this browser. Ask something in Chat.")
         .expect("the empty table of the Studio");
     ui.find("No price rows. Local models need none.").expect("the empty prices of the Studio");
 }

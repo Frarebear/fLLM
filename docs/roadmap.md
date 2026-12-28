@@ -44,10 +44,10 @@ and [model-coverage.md](model-coverage.md).
 
 | Item | State | Notes |
 | --- | --- | --- |
-| Headless agent (`fllm-rs agent -p`) | done | Studio tools over HTTP, permissions by flag, sessions, trajectory export ([user/agent-cli.md](user/agent-cli.md)); needs a running server on the same machine |
-| Telegram and Matrix gateway (`fllm-rs gateway telegram|matrix`) | done | Allowlist, per-chat session, saved stream position, same permissions as `agent`; run against stubs only, not against the real services; Matrix rooms must be unencrypted |
+| Headless agent (`fllm-rs agent -p`) | removed | see *Removed* in the changelog |
+| Telegram and Matrix gateway (`fllm-rs gateway telegram|matrix`) | removed | see *Removed* in the changelog |
 | Delivery of scheduled-task results (webhook, ntfy, Telegram) | done | `deliver` field of a task; Telegram token from `FLLM_TELEGRAM_TOKEN` |
-| Other messengers (Discord, Signal, mail) | planned | The gateway talks to a `Chat` trait; Telegram and Matrix implement it |
+| Other messengers (Discord, Signal, mail) | planned | would need a plain-chat gateway first |
 | Profiles that split skills, memory and tasks | planned | `--profile` splits only sessions, `SOUL.md` and gateway positions |
 | Tasks that run while the app is closed | planned | The scheduler is a thread of the server and runs only while a model is loaded |
 | Remote execution backends (SSH, container) for the agent tools | planned | Tools run on the machine of the server |

@@ -305,6 +305,6 @@ Logs), with a preview dialog before the save: it asks the running server for its
 bundle (`GET /admin/diagnostics`), and when no server runs it runs this command instead. Attach the file to the bug report; do not paste
 only the screenshot of an error.
 
-## agent, gateway
+## agent, gateway: removed
 
-`fllm-rs agent -p "TASK"` runs the coding agent without a browser; `fllm-rs gateway telegram --chat ID` answers Telegram messages with it. Both need a running server on the same machine. Options, permissions, exit codes and what was verified: [agent-cli.md](agent-cli.md). The same page covers `fllm-rs gateway discord|slack|pair`, `skills`, `import claude|codex|hermes`, `doctor`, `update --check`, `insights` (`usage`), `sessions list|search`, `mcp-server` and `acp`.
+`fllm-rs agent` and `fllm-rs gateway` were removed with the coding agent; each answers one sentence saying so, exit code 1. For programming with an agent use PrimeCortex or another agent (Claude Code, Codex, OpenCode) with this server (`http://127.0.0.1:8000/v1`, see [Coding with fLLM](coding.md)). Also removed with the agent: `import`, `watch`, `spec`, `review`, `plugins`, `insights`/`usage`, `mcp-server` and `acp`. `doctor` (with `--gpu` and `--bundle`), `update --check` and `sessions search` stay: they check and search the server and its chats, nothing an agent owned.
