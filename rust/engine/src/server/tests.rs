@@ -6717,7 +6717,7 @@ fn char_tokenizer(dir: &std::path::Path) {
     }
     pieces.dedup();
     let vocab: serde_json::Map<String, Value> = pieces.iter().enumerate().map(|(i, p)| (p.clone(), json!(i))).collect();
-    let tok = json!({"version": "1.0", "added_tokens": [], "model": {"type": "BPE", "vocab": vocab, "merges": []}});
+    let tok = json!({"version": "1.0", "added_tokens": [], "decoder": {"type": "Fuse"}, "model": {"type": "BPE", "vocab": vocab, "merges": []}});
     std::fs::write(dir.join("tokenizer.json"), tok.to_string()).unwrap();
     std::fs::write(dir.join("tokenizer_config.json"), json!({"bos_token": "<s>", "eos_token": "</s>", "unk_token": "<unk>"}).to_string()).unwrap();
 }
@@ -6742,10 +6742,8 @@ async fn rwkv_tiny_prompt_reaches_the_state_through_decoder_and_server() {
     let mut rows: Vec<Vec<f32>> = Vec::new();
     let mut argmaxes: Vec<usize> = Vec::new();
     for p in prompts {
-        let mut ids: Vec<i64> = tok.encode(p).unwrap().iter().map(|&i| i as i64).collect();
-        if ids.first() != Some(&1) {
-            ids.insert(0, 1);
-        }
+        // the ids of the server: this file asks for no start token
+        let ids: Vec<i64> = tok.encode(p).unwrap().iter().map(|&i| i as i64).collect();
         let table = (0..model.table_stride()).map(|n| n as i64).collect::<Vec<_>>();
         let mut key = vec![0u16; model.key_buffer_len().unwrap()];
         let mut value = vec![0u16; model.value_buffer_len().unwrap()];
@@ -6764,10 +6762,17 @@ async fn rwkv_tiny_prompt_reaches_the_state_through_decoder_and_server() {
     let h = start_with(gguf, settings);
     for (i, p) in prompts.iter().enumerate() {
         let piece = tok.decode(&[argmaxes[i] as u32], true).unwrap();
-        let r = h.post("/v1/completions", json!({"model": "tiny", "prompt": p, "max_tokens": 4, "temperature": 0, "ignore_eos": true})).await;
+        let r = h.post("/v1/completions", json!({"model": "tiny", "prompt": p, "max_tokens": 4, "temperature": 0, "logprobs": 1, "ignore_eos": true})).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.text());
         let text = r.json()["choices"][0]["text"].as_str().unwrap().to_owned();
         assert!(text.starts_with(&piece), "prompt {i}: server first token {text:?} does not start with decoder argmax piece {piece:?} (id {})", argmaxes[i]);
+        // and with the decoder's own log-probability
+        let row = &rows[i];
+        let total = row.iter().map(|v| f64::from(*v).exp()).sum::<f64>().ln();
+        let want = f64::from(row[argmaxes[i]]) - total;
+        let body = r.json();
+        let got = body["choices"][0]["logprobs"]["token_logprobs"][0].as_f64().unwrap_or_else(|| panic!("prompt {i}: no log-probabilities: {body}"));
+        assert!((got - want).abs() < 1e-5, "prompt {i}: server {got}, decoder {want}");
     }
 }
 
