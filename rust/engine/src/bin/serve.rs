@@ -582,9 +582,6 @@ fn wire_expert_slots(
 
 /// The Studio must stay usable when its model cannot be loaded (unsupported architecture, broken file, not enough memory): it then
 /// serves the model page with the reason instead of ending, so the app never sits in front of a window that stays empty.
-
-
-
 fn main() {
     let result = run();
     if let Err(error) = &result {
