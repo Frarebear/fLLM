@@ -16,6 +16,9 @@ pub(crate) enum QkvLayout {
 }
 
 pub(crate) struct Classic {
+    /// OPT post-layer-norm blocks (`opt.post_norms` files; the branch norms
+    /// live in the post_attention_norm / post_ffw_norm slots).
+    pub post_norms: bool,
     pub qkv: QkvLayout,
     /// Standard-key copy of the dimensions, so the shape checks of the generic importer work.
     pub normalized: Value,
@@ -48,6 +51,17 @@ pub fn alibi_slopes(heads: usize, max_bias: f64) -> Vec<f32> {
     slopes
 }
 
+/// Slopes of the MosaicGPT authors' `alibi_bias` (`attention.py`): plain
+/// geometric `2^-(i * max_bias / heads)` for i = 1..heads, without the
+/// power-of-two rounding BLOOM/MPT use. The two agree at power-of-two head
+/// counts and differ elsewhere (6 heads, bias 6: 0.5, 0.25, ... against
+/// 0.354, 0.125, 0.044, ...).
+pub fn mosaic_alibi_slopes(heads: usize, max_bias: f64) -> Vec<f32> {
+    let heads = heads.max(1);
+    let base = 2f64.powf(-(max_bias / heads as f64));
+    (1..=heads).map(|i| base.powi(i as i32) as f32).collect()
+}
+
 /// Metadata for the families handled here; `None` when `raw` is not one of them.
 pub(crate) fn plan_for(raw: &str, cfg: &Value) -> Result<Option<Plan>, String> {
     let arch = match raw {
@@ -58,11 +72,23 @@ pub(crate) fn plan_for(raw: &str, cfg: &Value) -> Result<Option<Plan>, String> {
         "opt" => "opt",
         "falcon" => "falcon",
         "bloom" => "bloom",
-        "mpt" => "mpt",
+        "mpt" | "mosaic_gpt" => "mpt",
         _ => return Ok(None),
     };
     let missing = |k: &str| format!("config.json requires {k}");
-    let attn = cfg.get("attn_config").cloned().unwrap_or(Value::Null);
+    let attn = if raw == "mosaic_gpt" {
+        // `MosaicGPTConfig` keeps the attention settings flat (attn_qk_ln,
+        // attn_clip_qkv, alibi, alibi_bias_max); fold them into the nested
+        // shape the MPT arm below reads.
+        json!({
+            "alibi": cfg.get("alibi").and_then(Value::as_bool).unwrap_or(false),
+            "alibi_bias_max": cfg.get("alibi_bias_max").cloned().unwrap_or(8.into()),
+            "clip_qkv": cfg.get("attn_clip_qkv").cloned().unwrap_or(Value::Null),
+            "qk_ln": cfg.get("attn_qk_ln").and_then(Value::as_bool).unwrap_or(false),
+        })
+    } else {
+        cfg.get("attn_config").cloned().unwrap_or(Value::Null)
+    };
     let hidden =
         first(cfg, &["n_embd", "hidden_size", "d_model"]).ok_or_else(|| missing("hidden_size"))?;
     let layers = first(
@@ -106,6 +132,8 @@ pub(crate) fn plan_for(raw: &str, cfg: &Value) -> Result<Option<Plan>, String> {
     let mut clip: Option<f64> = None;
     let mut pos_offset = 0u64;
     let mut window: Option<(u64, Vec<bool>)> = None;
+    let mut post_norm_opt = false;
+    let mut qk_ln = false;
     let activation = cfg
         .get("activation_function")
         .or_else(|| cfg.get("hidden_act"))
@@ -152,13 +180,21 @@ pub(crate) fn plan_for(raw: &str, cfg: &Value) -> Result<Option<Plan>, String> {
         "gptj" => {
             parallel = true;
             rope = Some((num(cfg, "rotary_dim").unwrap_or(head_dim), 10_000.0));
+            // The class defaults a missing/null `n_inner` to 4*n_embd; newer
+            // transformers also writes a generic `intermediate_size` that the
+            // class does not read for GPT-J, so it must not win here.
+            ff = num(cfg, "n_inner").unwrap_or(4 * hidden);
         }
         "opt" => {
-            if num(cfg, "word_embed_proj_dim").is_some_and(|d| d != hidden) {
-                return Err("OPT models with a projected embedding width are unsupported".into());
-            }
+            // Both block orders run: pre-norm (most sizes) and post-norm
+            // (opt-350m). The converter marks post-norm files with
+            // `opt.post_norms` and writes the branch norms under the
+            // post_attention_norm / post_ffw_norm names the decoder already
+            // applies after each branch; the projected embedding width folds
+            // into the embedding table and the head (see `map`).
+            let _ = num(cfg, "word_embed_proj_dim");
             if cfg.get("do_layer_norm_before").and_then(Value::as_bool) == Some(false) {
-                return Err("OPT models with post-layer-norm blocks are unsupported".into());
+                post_norm_opt = true;
             }
             pos_offset = 2;
             ff = num(cfg, "ffn_dim").unwrap_or(4 * hidden);
@@ -187,15 +223,34 @@ pub(crate) fn plan_for(raw: &str, cfg: &Value) -> Result<Option<Plan>, String> {
             alibi = true;
             qkv = QkvLayout::PerHead;
         }
-        "mpt" => {
+        "mpt" | "mosaic_gpt" => {
             alibi = attn.get("alibi").and_then(Value::as_bool) == Some(true);
-            if attn.get("qk_ln").and_then(Value::as_bool) == Some(true) {
-                return Err("MPT models with qk_ln are unsupported".into());
-            }
+            // The authors' attention (`attention.py`, `GroupedQueryAttention`) projects
+            // `d_model + 2 * kv_n_heads * head_dim` rows and repeats each KV head over
+            // its query group; transformers' `MptAttention` class does not implement
+            // grouped-query attention and always projects `3 * hidden`. The tensor
+            // shape decides (see `convert`): the config value is the starting point
+            // and a full-width tensor overrides it, a shape that agrees with neither
+            // is refused there.
+            // qk_ln (MosaicGPT's `attn_qk_ln`): per-head LayerNorm over the
+            // projected queries/keys with the q_ln/k_ln weights; the loader
+            // applies them as attn_q_norm / attn_k_norm.
+            qk_ln = attn.get("qk_ln").and_then(Value::as_bool) == Some(true);
             kv_heads = num(&attn, "kv_n_heads").unwrap_or(heads);
+            if kv_heads == 0 || !heads.is_multiple_of(kv_heads) {
+                return Err(format!(
+                    "MPT kv_n_heads {kv_heads} does not divide the {heads} query heads"
+                ));
+            }
             clip = flt(&attn, "clip_qkv");
-            // transformers fixes the MLP width at four times the model width
-            ff = 4 * hidden;
+            // The authors' MLP is `expansion_ratio * hidden` wide (their
+            // `MPTMLP`); transformers' class fixes it at four times the width
+            // and ignores the config value. The tensor shapes agree with the
+            // expansion ratio on released checkpoints.
+            ff = num(cfg, "expansion_ratio")
+                .or_else(|| num(cfg, "mlp_ratio"))
+                .map(|r| r * hidden)
+                .unwrap_or(4 * hidden);
             if !alibi {
                 rope = Some((head_dim, 10_000.0));
             }
@@ -211,7 +266,7 @@ pub(crate) fn plan_for(raw: &str, cfg: &Value) -> Result<Option<Plan>, String> {
         .unwrap_or(tie_default);
     let _ = tie;
     match (raw, activation) {
-        ("opt", "relu") => {}
+        ("opt", "relu" | "gelu" | "gelu_new" | "gelu_pytorch_tanh" | "gelu_fast" | "gelu_tanh") => {}
         ("opt", other) => return Err(format!("unsupported OPT activation {other:?}")),
         (_, "gelu_new" | "gelu_pytorch_tanh" | "gelu_fast" | "gelu" | "gelu_tanh") => {}
         (_, other) => return Err(format!("unsupported activation {other:?}")),
@@ -253,14 +308,46 @@ pub(crate) fn plan_for(raw: &str, cfg: &Value) -> Result<Option<Plan>, String> {
     if let Some(s) = scale {
         meta.push((format!("{arch}.attention.scale"), Meta::F32(s as f32)));
     }
+    if arch == "opt" && activation != "relu" {
+        meta.push((format!("{arch}.hidden_act"), Meta::Str(activation.into())));
+    }
     if let Some(c) = clip {
         meta.push((format!("{arch}.attention.clip_qkv"), Meta::F32(c as f32)));
     }
+    // MPT/MosaicGPT `logit_scale` (class default 1.0): written only when a
+    // released config sets it away from the class default. The authors also
+    // accept the string "inv_sqrt_d_model" (= 1/sqrt(d_model)). Their
+    // `embedding_fraction` scales only the gradient (`x * f + x.detach() *
+    // (1 - f)` is x in the forward pass), so it must never scale anything
+    // here and is deliberately not written.
+    if matches!(arch, "mpt") {
+        let logit_scale = match cfg.get("logit_scale") {
+            Some(Value::String(s)) if s == "inv_sqrt_d_model" => Some(1.0 / (hidden as f64).sqrt()),
+            _ => flt(cfg, "logit_scale"),
+        };
+        if let Some(v) = logit_scale.filter(|&v| v != 1.0) {
+            meta.push((format!("{arch}.logit_scale"), Meta::F32(v as f32)));
+        }
+    }
     if alibi {
+        // The authors' code builds the bias with the config's `alibi_bias_max`
+        // (`build_alibi_bias(..., alibi_bias_max=...)` in `attention.py`);
+        // transformers' `MptModel` forgets to pass it and always uses 8. Follow
+        // the authors: the named maximum (default 8) goes into the slopes here,
+        // and llama.cpp's files name the same maximum in metadata for its graph.
+        let max_bias = if matches!(raw, "mpt" | "mosaic_gpt") {
+            flt(&attn, "alibi_bias_max").unwrap_or(8.0)
+        } else {
+            8.0
+        };
         meta.push((
             format!("{arch}.attention.alibi_slopes"),
             Meta::F32s({
-                let mut slopes = alibi_slopes(heads as usize, 8.0);
+                let mut slopes = if raw == "mosaic_gpt" {
+                    mosaic_alibi_slopes(heads as usize, max_bias)
+                } else {
+                    alibi_slopes(heads as usize, max_bias)
+                };
                 if raw == "falcon" {
                     // Falcon adds the bias before the 1/sqrt(d) scaling of the scores
                     let inv = 1.0 / (head_dim as f32).sqrt();
@@ -282,6 +369,12 @@ pub(crate) fn plan_for(raw: &str, cfg: &Value) -> Result<Option<Plan>, String> {
     }
     if parallel {
         meta.push((format!("{arch}.use_parallel_residual"), Meta::Bool(true)));
+    }
+    if post_norm_opt {
+        meta.push(("opt.post_norms".into(), Meta::Bool(true)));
+    }
+    if qk_ln {
+        meta.push((format!("{arch}.attention.qk_ln"), Meta::Bool(true)));
     }
 
     let normalized = json!({
@@ -314,6 +407,7 @@ pub(crate) fn plan_for(raw: &str, cfg: &Value) -> Result<Option<Plan>, String> {
         }),
         kinds: Vec::new(),
         classic: Some(Classic {
+            post_norms: post_norm_opt,
             qkv,
             normalized,
             transposed,
@@ -348,11 +442,14 @@ pub(crate) fn map(plan: &Plan, n: &str) -> Result<Mapped, String> {
         .strip_prefix("transformer.")
         .or_else(|| n.strip_prefix("model.decoder."))
         .or_else(|| n.strip_prefix("model."))
+        .or_else(|| n.strip_prefix("decoder."))
         .unwrap_or(n);
     match top {
         "wte.weight" | "word_embeddings.weight" | "embed_tokens.weight" => {
             return t("token_embd.weight".into())
         }
+        "project_in.weight" => return t("opt_project_in.weight".into()),
+        "project_out.weight" => return t("opt_project_out.weight".into()),
         "wpe.weight" | "embed_positions.weight" => return t("position_embd.weight".into()),
         "ln_f.weight" | "norm_f.weight" | "final_layer_norm.weight" => {
             return t("output_norm.weight".into())
@@ -371,6 +468,7 @@ pub(crate) fn map(plan: &Plan, n: &str) -> Result<Mapped, String> {
         "h.",
         "transformer.blocks.",
         "model.decoder.layers.",
+        "decoder.layers.",
         "model.layers.",
     ];
     let (i, suffix) =
@@ -380,7 +478,12 @@ pub(crate) fn map(plan: &Plan, n: &str) -> Result<Mapped, String> {
     }
     let blk = |name: &str| format!("blk.{i}.{name}");
     let mapped: &str = match (arch, suffix) {
-        (_, s) if s.ends_with("attn.bias") || s.ends_with("masked_bias") => {
+        // causal-mask buffers of the released checkpoints (GPT-Neo stores the full
+        // 2048x2048 bias per layer); they carry no weights
+        (_, s) if s.ends_with("attn.bias")
+            || s.ends_with("masked_bias")
+            || s.ends_with("attention.bias") =>
+        {
             return Ok(Mapped::Skip)
         }
         (_, s) if s.ends_with("rotary_emb.inv_freq") => return Ok(Mapped::Skip),
@@ -421,10 +524,18 @@ pub(crate) fn map(plan: &Plan, n: &str) -> Result<Mapped, String> {
         ("opt", "self_attn.v_proj.bias") => "attn_v.bias",
         ("opt", "self_attn.out_proj.weight") => "attn_output.weight",
         ("opt", "self_attn.out_proj.bias") => "attn_output.bias",
-        ("opt", "self_attn_layer_norm.weight") => "attn_norm.weight",
-        ("opt", "self_attn_layer_norm.bias") => "attn_norm.bias",
-        ("opt", "final_layer_norm.weight") => "ffn_norm.weight",
-        ("opt", "final_layer_norm.bias") => "ffn_norm.bias",
+        ("opt", "self_attn_layer_norm.weight") => {
+            if plan.classic.as_ref().map(|c| c.post_norms).unwrap_or(false) { "post_attention_norm.weight" } else { "attn_norm.weight" }
+        }
+        ("opt", "self_attn_layer_norm.bias") => {
+            if plan.classic.as_ref().map(|c| c.post_norms).unwrap_or(false) { "post_attention_norm.bias" } else { "attn_norm.bias" }
+        }
+        ("opt", "final_layer_norm.weight") => {
+            if plan.classic.as_ref().map(|c| c.post_norms).unwrap_or(false) { "post_ffw_norm.weight" } else { "ffn_norm.weight" }
+        }
+        ("opt", "final_layer_norm.bias") => {
+            if plan.classic.as_ref().map(|c| c.post_norms).unwrap_or(false) { "post_ffw_norm.bias" } else { "ffn_norm.bias" }
+        }
         ("opt", "fc1.weight") => "ffn_up.weight",
         ("opt", "fc1.bias") => "ffn_up.bias",
         ("opt", "fc2.weight") => "ffn_down.weight",
@@ -459,6 +570,19 @@ pub(crate) fn map(plan: &Plan, n: &str) -> Result<Mapped, String> {
         ("mpt", "ffn.up_proj.bias") => "ffn_up.bias",
         ("mpt", "ffn.down_proj.weight") => "ffn_down.weight",
         ("mpt", "ffn.down_proj.bias") => "ffn_down.bias",
+        ("mpt", "attn.q_ln.weight") => "attn_q_norm.weight",
+        ("mpt", "attn.q_ln.bias") => "attn_q_norm.bias",
+        ("mpt", "attn.k_ln.weight") => "attn_k_norm.weight",
+        ("mpt", "attn.k_ln.bias") => "attn_k_norm.bias",
+        // MosaicGPT names (same blocks, authors' `gpt_blocks.py`)
+        ("mpt", "ln_1.weight") => "attn_norm.weight",
+        ("mpt", "ln_1.bias") => "attn_norm.bias",
+        ("mpt", "ln_2.weight") => "ffn_norm.weight",
+        ("mpt", "ln_2.bias") => "ffn_norm.bias",
+        ("mpt", "mlp.mlp_up.weight") => "ffn_up.weight",
+        ("mpt", "mlp.mlp_up.bias") => "ffn_up.bias",
+        ("mpt", "mlp.mlp_down.weight") => "ffn_down.weight",
+        ("mpt", "mlp.mlp_down.bias") => "ffn_down.bias",
         _ => return Err(format!("unsupported forward-affecting layer tensor {n:?}")),
     };
     t(blk(mapped))
@@ -500,6 +624,61 @@ pub(crate) fn qkv_order(
                 order.extend((0..head_dim).map(|i| (g * (per + 2) + per + 1) * head_dim + i));
             }
             Some(order)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn meta_get<'a>(plan: &'a Plan, key: &str) -> Option<&'a Meta> {
+        plan.meta.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    /// The authors' `GroupedQueryAttention` reads `kv_n_heads` and the config
+    /// `alibi_bias_max`; transformers' class implements neither (full width,
+    /// bias 8). The plan follows the authors and the tensor shape (the shape
+    /// override lives in `convert`).
+    #[test]
+    fn mpt_embedding_fraction_scales_nothing_and_inv_sqrt_logit_scale_resolves() {
+        // `embedding_fraction` in the authors' code is
+        // `x * f + x.detach() * (1 - f)`: the forward value is x itself, only
+        // the gradient is scaled. It must never become an embedding scale.
+        // `logit_scale: "inv_sqrt_d_model"` means 1/sqrt(d_model).
+        let cfg = json!({
+            "model_type": "mpt", "d_model": 96, "n_layers": 2, "n_heads": 6,
+            "max_seq_len": 256, "vocab_size": 320, "expansion_ratio": 2,
+            "embedding_fraction": 0.5, "logit_scale": "inv_sqrt_d_model",
+            "attn_config": {"alibi": true, "alibi_bias_max": 8}
+        });
+        let plan = plan_for("mpt", &cfg).unwrap().expect("mpt plan");
+        assert!(meta_get(&plan, "mpt.embedding_scale").is_none(), "embedding_fraction must not scale the embeddings");
+        match meta_get(&plan, "mpt.logit_scale") {
+            Some(Meta::F32(v)) => assert!((v - 1.0 / 96f64.sqrt() as f32).abs() < 1e-7, "inv_sqrt_d_model resolves to 1/sqrt(d_model), got {v}"),
+            _ => panic!("expected mpt.logit_scale meta"),
+        }
+    }
+
+    #[test]
+    fn mpt_keeps_full_kv_heads_and_named_alibi_bias() {
+        let cfg = json!({
+            "model_type": "mpt", "d_model": 96, "n_layers": 2, "n_heads": 6,
+            "max_seq_len": 256, "vocab_size": 320, "expansion_ratio": 2,
+            "no_bias": true, "tie_word_embeddings": false,
+            "attn_config": {"alibi": true, "clip_qkv": 2.5, "kv_n_heads": 3,
+                            "alibi_bias_max": 6, "attn_impl": "torch"}
+        });
+        let plan = plan_for("mpt", &cfg).unwrap().expect("mpt plan");
+        assert!(
+            matches!(meta_get(&plan, "mpt.attention.head_count_kv"), Some(Meta::U32(3))),
+            "the authors' grouped-query attention reads kv_n_heads from the config"
+        );
+        let want = alibi_slopes(6, 6.0);
+        match meta_get(&plan, "mpt.attention.alibi_slopes") {
+            Some(Meta::F32s(got)) => assert_eq!(*got, want, "the authors pass alibi_bias_max from the config"),
+            other => panic!("missing alibi slopes: {:?}", other.map(|_| "present")),
         }
     }
 }

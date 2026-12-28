@@ -622,6 +622,9 @@ pub struct ModelConfig {
     pub parallel_residual: bool,
     /// Norms applied to the attention / FFN output before it joins the residual.
     pub post_norms: bool,
+    /// The reference model has no final norm (post-norm OPT): skip it
+    /// entirely instead of applying an identity LayerNorm.
+    pub skip_final_norm: bool,
     /// Attention scale; `None` means `1 / sqrt(head_dim)`.
     pub attention_scale: Option<f32>,
     /// Multiplier applied to non-windowed (global) attention scores over `1 / sqrt(head_dim)`.
@@ -712,6 +715,9 @@ pub struct ModelConfig {
     pub value_norm: bool,
     /// Values are multiplied by this constant after the projection (MiMo-V2: 0.707).
     pub value_scale: f32,
+    /// BitLinear activation quantization (original 1bitLLM checkpoints):
+    /// round every linear input to 8 bits per token before projection.
+    pub bitnet_activation_quant: bool,
     /// Gemma 4 / Gemma 3n extensions (per-layer embeddings, layer scalars, AltUp ...).
     pub gemma: Option<GemmaConfig>,
     /// `false` for the non-causal decision graphs (`<arch>.attention.causal = false`): llama.cpp reads
@@ -1002,7 +1008,7 @@ impl ModelConfig {
             || has(mapping, "output_norm.bias")
             || matches!(
                 a,
-                "command-r" | "cohere" | "cohere2" | "cohere2_moe" | "jais2" | "nemotron" | "mpt" | "olmo" | "stablelm" | "dbrx"
+                "command-r" | "cohere" | "cohere2" | "cohere2_moe" | "jais2" | "nemotron" | "mpt" | "olmo" | "opt" | "stablelm" | "dbrx"
             ) {
             NormKind::Layer
         } else {
@@ -1095,7 +1101,8 @@ impl ModelConfig {
             QkNorm::None
         };
         let post_norms = has(mapping, "blk.0.post_attention_norm.weight")
-            && has(mapping, "blk.0.post_ffw_norm.weight");
+            && has(mapping, "blk.0.post_ffw_norm.weight")
+            || mkey(mapping, a, "post_norms").and_then(Value::as_bool).unwrap_or(false);
         let sliding_window = muint(mapping, a, "attention.sliding_window").filter(|&w| w > 0);
         let window_flags = match mkey(mapping, a, "attention.sliding_window_pattern") {
             Some(Value::Array(values)) if values.len() == phys_layers => {
@@ -1410,6 +1417,7 @@ impl ModelConfig {
             // llama.cpp's converter writes no slopes: its BLOOM graph sets the maximum bias to 8, its
             // MPT files name the maximum bias, and both derive the slopes from the head count
             _ if a == "bloom" => Some(fllm_checkpoint::alibi_slopes(heads, 8.0)),
+            _ if a == "mpt" => mfloat(mapping, a, "attention.max_alibi_bias").filter(|&b| b > 0.0).map(|b| fllm_checkpoint::alibi_slopes(heads, f64::from(b))),
             _ => mfloat(mapping, a, "attention.max_alibi_bias").filter(|&b| b > 0.0).map(|b| fllm_checkpoint::alibi_slopes(heads, f64::from(b))),
         };
         let mut attention_scale = mfloat(mapping, a, "attention.scale");
@@ -1442,6 +1450,7 @@ impl ModelConfig {
             }
             attention_scale = Some(mscale * mscale / (head_dim as f32).sqrt());
         }
+        let has_alibi = alibi_slopes.is_some();
         let cfg = Self {
             arch,
             hidden,
@@ -1459,6 +1468,9 @@ impl ModelConfig {
             rope,
             qk_norm,
             activation: match a {
+                _ if mkey(mapping, a, "hidden_act").and_then(Value::as_str) == Some("relu2") => {
+                    Activation::ReluSquared
+                }
                 _ if gemma || a == "recurrent_gemma" => {
                     // llama.cpp's CPU GELU rounds through its F16 table (GGML_GELU_FP16 in
                     // ggml-cpu/vec.h); its converter's files get that rounding, this
@@ -1489,7 +1501,14 @@ impl ModelConfig {
                         Activation::GeluErf
                     }
                 }
-                "opt" => Activation::Relu,
+                "opt" => match mkey(mapping, a, "hidden_act").and_then(Value::as_str) {
+                    // transformers' "gelu" is the exact erf form; the tanh
+                    // spellings are the approximation. Anything else was
+                    // refused by name at conversion.
+                    Some("gelu") => Activation::GeluErf,
+                    Some("gelu_new" | "gelu_pytorch_tanh" | "gelu_fast") => Activation::GeluTanh,
+                    _ => Activation::Relu,
+                },
                 // llama.cpp's `bitnet` is the SiLU model of 1bitLLM; the squared ReLU of BitNet b1.58 2B-4T comes from the fork's
                 // `bitnet-b1.58` files (the view names it) and from this program's converter
                 "bitnet" if fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta) && mkey(mapping, a, "hidden_act").and_then(Value::as_str) != Some("relu2") => {
@@ -1510,6 +1529,7 @@ impl ModelConfig {
                 // default follows it; this converter writes the key explicitly.
                 .unwrap_or(matches!(a, "command-r" | "cohere" | "cohere2" | "cohere2_moe" | "falcon" | "phi")),
             post_norms,
+            skip_final_norm: a == "opt" && post_norms && !has(mapping, "output_norm.weight"),
             attention_scale,
             global_attention_scale: mfloat(mapping, a, "attention.global_scale")
                 .filter(|s| s.is_finite() && *s > 0.0),
@@ -1603,13 +1623,19 @@ impl ModelConfig {
                 })
                 .flatten(),
             rope_layers: match mkey(mapping, a, "rope.layer_flags").or_else(|| mkey(mapping, a, "attention.rope_pattern")) {
-                Some(Value::Array(values)) if values.len() == layers => {
-                    values.iter().map(Value::as_bool).collect()
-                }
+                Some(Value::Array(values)) if values.len() == layers => values
+                    .iter()
+                    .map(|v| v.as_bool().or_else(|| v.as_u64().map(|n| n != 0)))
+                    .collect(),
                 // llama.cpp's Granite files switch the rotary embedding off with this key (Granite 4 hybrids have no position encoding)
                 _ if matches!(a, "granite" | "granitemoe" | "granitehybrid") && mkey(mapping, a, "rope.scaling.finetuned").and_then(Value::as_bool) == Some(false) => {
                     Some(vec![false; layers])
                 }
+                // A file that carries ALiBi slopes (or names only the maximum bias)
+                // positions its attention with the bias; rotating it as well would
+                // move every key twice. Files of this converter write the flags
+                // above, llama.cpp's MPT files do not.
+                _ if has_alibi => Some(vec![false; layers]),
                 _ => None,
             },
             layer_rope_bases: match mkey(mapping, a, "rope.layer_bases") {
@@ -1662,6 +1688,8 @@ impl ModelConfig {
             layer_geoms,
             value_norm: matches!(a, "gemma4" | "gemma3n"),
             value_scale: mfloat(mapping, a, "attention.value_scale").unwrap_or(1.0),
+            bitnet_activation_quant: mkey(mapping, a, "bitnet_activation_quant").and_then(Value::as_bool) == Some(true)
+                || mkey(mapping, a, "bitnet_activation_quant").and_then(Value::as_u64) == Some(1),
             gemma: gemma_cfg,
             causal: key(meta, a, "attention.causal").and_then(Value::as_bool).unwrap_or(true),
         };
@@ -1756,7 +1784,7 @@ impl ModelConfig {
                 // architectures whose attention carries no rotary embedding in llama.cpp's graph
                 // (learned positions or ALiBi instead; files of this converter mark it with
                 // rope.layer_flags, llama.cpp files rely on the architecture)
-                "nemotron_h" | "nemotron_h_moe" | "bloom" | "gpt2" | "mpt" | "jamba" | "starcoder" => false,
+                "nemotron_h" | "nemotron_h_moe" | "bloom" | "gpt2" | "mpt" | "jamba" | "starcoder" | "opt" => false,
                 // Muse Glimmer: the global-attention layers have no position encoding
                 "muse-glimmer" if self.sliding_window.is_some() => self.layer_window(layer).is_some(),
                 "exaone4" | "exaone_moe" | "cohere2" | "cohere2_moe" if self.sliding_window.is_some() => {
@@ -2293,6 +2321,7 @@ pub(crate) mod tests_support {
             gated_ffn: true,
             parallel_residual: false,
             post_norms: false,
+            skip_final_norm: false,
             attention_scale: None,
             global_attention_scale: None,
             attention_softcap: None,
@@ -2349,6 +2378,7 @@ pub(crate) mod tests_support {
             layer_geoms: None,
             value_norm: false,
             value_scale: 1.0,
+            bitnet_activation_quant: false,
             gemma: None,
             causal: true,
             hybrid: Default::default(),
@@ -2541,6 +2571,19 @@ mod tests {
         for a in [Activation::Silu, Activation::GeluTanh, Activation::GeluErf, Activation::Relu, Activation::ReluSquared] {
             assert_eq!(a.on_device(), a);
         }
+    }
+
+    #[test]
+    fn opt_activation_follows_the_file() {
+        // transformers' "gelu" is the exact erf form; "gelu_new" and
+        // "gelu_pytorch_tanh" are the tanh approximation; anything else in
+        // an OPT file is refused by name at conversion (plan side).
+        let gelu = config_of("opt", vec![("opt.hidden_act", Meta::Str("gelu".into()))]).activation;
+        assert_eq!(gelu, Activation::GeluErf);
+        let tanh = config_of("opt", vec![("opt.hidden_act", Meta::Str("gelu_new".into()))]).activation;
+        assert_eq!(tanh, Activation::GeluTanh);
+        let relu = config_of("opt", vec![]).activation;
+        assert_eq!(relu, Activation::Relu);
     }
 
     #[test]
