@@ -2675,7 +2675,6 @@ mod tests {
     /// start); the walk climbs to the cap and stops at cap+1 in the curve.
     #[test]
     fn walk_from_one_reaches_the_peak_at_the_cap() {
-        let _cap = pin_cap(thread_cap().max(2)); // one CPU leaves no thread count to choose
         struct CurveFarm {
             peak: usize,
         }
@@ -2691,20 +2690,23 @@ mod tests {
                 Ok(Measurement::single(rate.max(1.0)))
             }
         }
-        let cap = thread_cap();
-        assert!(cap >= 2, "the walk test needs a cap of at least 2, got {cap}");
-        // Machine default is deliberately NOT passed as serve_threads here:
-        // the walk must reach the peak from the start candidates alone.
-        let mut live = live_cpu();
-        live.threads = Some(1);
-        let candidates = candidates_for("threads", Profile::Quick, 1, 1, false, false, &live, 2048);
-        let mut farm = CurveFarm { peak: cap };
-        let signal = AtomicBool::new(false);
-        let mut lines: Vec<String> = Vec::new();
-        let mut say = |s: &str| lines.push(s.to_string());
-        let result = sweep_knob(&mut farm, knob("threads"), &candidates, &[], Profile::Quick, None, &signal, &mut say).unwrap();
-        assert_eq!(result.kept, cap.to_string(), "the walk ends at the peak (the cap): {result:?}\n{}", lines.join("\n"));
-        assert!(result.measurements > 0, "the cost is reported: {result:?}");
+        // Fixed caps: the CPU count of the machine that runs the test decides nothing. The walk
+        // takes at most eight steps, so from the nominee 2 it ends at 10 on a bigger machine.
+        for (cap, end) in [(2, 2), (4, 4), (10, 10), (11, 10), (32, 10)] {
+            let _cap = pin_cap(cap);
+            // Machine default is deliberately NOT passed as serve_threads here:
+            // the walk must reach the peak from the start candidates alone.
+            let mut live = live_cpu();
+            live.threads = Some(1);
+            let candidates = candidates_for("threads", Profile::Quick, 1, 1, false, false, &live, 2048);
+            let mut farm = CurveFarm { peak: cap };
+            let signal = AtomicBool::new(false);
+            let mut lines: Vec<String> = Vec::new();
+            let mut say = |s: &str| lines.push(s.to_string());
+            let result = sweep_knob(&mut farm, knob("threads"), &candidates, &[], Profile::Quick, None, &signal, &mut say).unwrap();
+            assert_eq!(result.kept, end.to_string(), "cap {cap}: {result:?}\n{}", lines.join("\n"));
+            assert!(result.measurements > 0, "the cost is reported: {result:?}");
+        }
     }
 
     /// the machine's own default is always a candidate when the start

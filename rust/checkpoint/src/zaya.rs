@@ -42,7 +42,7 @@ pub(crate) fn config(cfg: &Value) -> Result<Value, String> {
         "rms_norm_eps": cfg.get("rms_norm_eps").cloned().unwrap_or(1e-5.into()),
         "rope_theta": theta,
         "partial_rotary_factor": partial,
-        "max_position_embeddings": num(cfg, "max_position_embeddings").unwrap_or(4096),
+        "max_position_embeddings": num(cfg, "max_position_embeddings").unwrap_or(131072),
         "hidden_act": cfg.get("hidden_act").cloned().unwrap_or("silu".into()),
         "num_local_experts": num(cfg, "num_experts").ok_or("config.json requires num_experts")?,
         "num_experts_per_tok": num(cfg, "num_experts_per_tok").ok_or("config.json requires num_experts_per_tok")?,
@@ -63,6 +63,12 @@ pub(crate) fn config(cfg: &Value) -> Result<Value, String> {
 }
 
 pub(crate) fn plan(cfg: &Value) -> Result<Plan, String> {
+    // ZAYA1.5-8B-Diffusion also reports model_type `zaya`, but it drafts blocks with masked diffusion
+    // (`single_forward` with mask token and Markov head) on top of the same causal weights; plain
+    // autoregressive decoding would silently produce the wrong distribution. Refuse it by name.
+    if cfg.get("single_forward").is_some_and(|v| !v.is_null()) {
+        return Err("ZAYA1.5 diffusion checkpoints (single_forward) are not supported: they need diffusion decoding, not plain autoregressive decoding".into());
+    }
     let normalized = config(cfg)?;
     let mut plan = Plan::from_config(&normalized)?;
     for (key, value) in &mut plan.meta {

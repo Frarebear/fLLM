@@ -68,10 +68,6 @@ impl WindowState {
 }
 
 /// Where the settings of the desktop are kept.
-pub fn settings_file() -> PathBuf {
-    crate::store::data_file().with_file_name("desktop.json")
-}
-
 impl Desktop {
     /// A missing or unreadable file is the defaults.
     pub fn load(path: &Path) -> Desktop {

@@ -6,19 +6,28 @@ for streaming clients.
 
 ## What the key is
 
-SHA-256 over everything that changes the text:
+SHA-256 over everything that changes the text, built from the resolved request — the sampling
+parameters exactly as the engine receives them (after server defaults, Studio overrides, model
+recommendations and the stop ids the server adds itself), not from the fields named in the body:
 
 - the model and template identity (computed once at startup; a different model, a different chat template or a different
   architecture gives a different identity)
-- the sampling parameters (`temperature`, `top_p`, `top_k`, `min_p`, `typical_p`, the penalties, `max_tokens`, `seed`, `n`,
-  `best_of`, `stop`)
-- the grammar / `response_format`, when one is used
+- every resolved sampling parameter (temperature, top_p/top_k, min_p/typical_p, all penalties with their
+  windows, DRY, mirostat, logit bias, allowed and banned tokens, minimum length, `ignore_eos`, stop token ids,
+  timeout), the clamped `max_tokens`, the stop strings, whether the request is a chat or a raw completion, and
+  the seed only where it can change the answer (temperature above zero; greedy requests are seed-independent)
+- mode, passes and threshold of a block-diffusion model
+- the grammar / `response_format` in its final form, when one is used
 - the prompt **token ids** (not the text: the same text can tokenize differently)
 - the tenant salt (see below)
 
+Fields that never change the text — scheduling priority, slot hint, the prefix-sharing hints,
+speculative decoding, `stream`, `stream_options`, `service_tier` — stay out of the key by name.
+
 Two requests share an entry only if they would have produced the same text. Anything non-deterministic is refused:
-`temperature > 0`, `n > 1`, `best_of > 1`, logprobs, tools, images, `echo`, LoRA adapters (a separate adapter id would have
-to be part of the key; until then those requests stay out).
+`temperature > 0`, `n > 1`, `best_of > 1`, tools, images, `echo`, LoRA adapters (a separate adapter id would have
+to be part of the key; until then those requests stay out). A request with logprobs takes part with its logprobs
+mode in the key (a stream with logprobs stays out: its per-token numbers are not kept).
 
 ## Configuration
 

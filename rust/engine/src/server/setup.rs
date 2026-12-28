@@ -211,20 +211,14 @@ fn router(context: Arc<http::HttpContext>) -> Router {
         .route("/api/studio/skills/directory", get(api::skills::directory_list))
         .route("/api/studio/skills/directory/install", post(api::skills::directory_install))
         .route("/api/studio/skills/directory/token", post(api::skills::directory_token_save))
-        .route("/api/studio/hooks", get(api::hooks::list).post(api::hooks::save_handler))
-        .route("/api/studio/hooks/test", post(api::hooks::test))
-        .route("/api/studio/agents", get(api::agents::list).post(api::agents::write).delete(api::agents::remove_route))
         .route("/api/studio/prices", get(api::prices::list).post(api::prices::save_handler))
-        .route("/api/studio/plugins", get(api::plugins::list).post(api::plugins::install_route).delete(api::plugins::remove_route))
-        .route("/api/studio/plugins/commands", get(api::plugins::commands_route))
-        .route("/api/studio/plugins/command", get(api::plugins::command_route))
         .route("/api/studio/runtime", get(api::studio_mode::route_status).post(api::studio_mode::route_save))
         .route("/api/studio/embeddings", get(api::studio_embed::route_status).post(api::studio_embed::route_save))
         .route("/api/studio/embed", post(api::studio_embed::route_embed))
         .route("/api/studio/search", post(api::websearch::search_route))
         .route("/api/studio/search/engines", get(api::websearch::engines_route).post(api::websearch::engines_save))
         .route("/api/studio/web/search", post(api::websearch::search_route))
-        .route("/api/studio/web/fetch", post(api::agent_net::fetch_route))
+        .route("/api/studio/web/fetch", post(api::webnet::fetch_route))
         .route("/api/studio/npu/amd", get(api::amd_npu::state).post(api::amd_npu::action))
         .route("/api/studio/selftest-cpu", post(api::studio::selftest_cpu_setup))
         .route("/api/studio/mcp/resources", post(api::mcp::resources))
@@ -239,20 +233,6 @@ fn router(context: Arc<http::HttpContext>) -> Router {
         .route("/api/studio/tune/recipe", post(api::media::tune_data_recipe))
         .route("/api/studio/tune/datasets", get(api::media::list_datasets))
         .route("/api/studio/tune/datasets/{name}", get(api::media::get_dataset_file).delete(api::media::delete_dataset_file))
-        .route("/api/studio/agent/tools", get(api::agent::tools))
-        .route("/api/studio/agent/sandbox", get(api::agent_sandbox::status))
-        .route("/api/studio/agent/computer", get(api::agent_computer::route_status))
-        .route("/api/studio/agent/computer/stop", post(api::agent_computer::route_stop))
-        .route("/api/studio/agent/computer/begin", post(api::agent_computer::route_begin))
-        .route("/api/studio/agent/hook", post(setup_no_model))
-        .route("/api/studio/learn", get(api::learn::overview))
-        .route("/api/studio/learn/settings", post(api::learn::settings))
-        .route("/api/studio/learn/log", get(api::learn::log))
-        .route("/api/studio/learn/undo", post(api::learn::undo))
-        .route("/api/studio/learn/skills", get(api::learn::skills))
-        .route("/api/studio/learn/feedback", post(api::learn::feedback))
-        .route("/api/studio/learn/memory", get(api::learn::memory).post(api::learn::memory_action))
-        .route("/api/studio/learn/profile", get(api::learn::profile).post(api::learn::profile_action))
         .layer(axum::middleware::from_fn_with_state(context, http::layer))
 }
 
@@ -325,8 +305,6 @@ mod tests {
         for path in [
             "/api/studio/connect",
             "/api/studio/keys",
-            "/api/studio/agent/tools",
-            "/api/studio/agent/sandbox",
             "/admin/prefix-cache",
             "/admin/config",
             "/v1/models",

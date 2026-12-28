@@ -51,7 +51,7 @@ pub fn home_prefixes() -> Vec<String> {
     }
     // The Studio folder (which sits under the home folder on every platform) covers the
     // `~/.local/share/fllm`-shaped paths even when HOME is unset in a container.
-    let studio = crate::agent_cli::studio_folder().to_string_lossy().replace('\\', "/");
+    let studio = crate::hub::studio_data_file("").to_string_lossy().replace('\\', "/");
     if !studio.is_empty() {
         out.push(studio);
     }
@@ -849,10 +849,34 @@ fn push_redacted<S: AsRef<str>>(out: &mut String, lines: impl IntoIterator<Item 
     }
 }
 
-/// The default `doctor` lines (local checks only; no server needed), as `doctor` prints them.
+/// The local lines of a diagnostics bundle: version, the Studio folder, git and the skills on
+/// disk. (The coding agent's doctor checks — permission rules, saved sessions, sandbox programs
+/// — went with the agent; the bundle keeps what a bug report needs.)
 pub fn doctor_lines(folder: &std::path::Path) -> Vec<String> {
-    let studio = crate::agent_cli::studio_folder();
-    crate::agent_ops::local_checks(&studio, folder).iter().map(|c| format!("[{:<4}] {}", c.level, c.text)).collect()
+    let _ = folder;
+    let studio = crate::hub::studio_data_file("");
+    let mut out = vec![format!("[ok  ] fllm-rs {}", env!("CARGO_PKG_VERSION"))];
+    match std::fs::create_dir_all(&studio).and_then(|()| std::fs::write(studio.join(".doctor-write-test"), "x")) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(studio.join(".doctor-write-test"));
+            out.push(format!("[ok  ] Studio folder is writable: {}", studio.display()));
+        }
+        Err(e) => out.push(format!("[fail] Studio folder {} is not writable: {e}", studio.display())),
+    }
+    if program_exists("git") {
+        out.push("[ok  ] git is installed".into());
+    } else {
+        out.push("[warn] git was not found".into());
+    }
+    out
+}
+
+fn program_exists(name: &str) -> bool {
+    let path_var = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path_var).any(|dir| {
+        let candidate = dir.join(name);
+        candidate.is_file() || candidate.with_extension("exe").is_file()
+    })
 }
 
 /// The file a bundle goes to: `--out PATH` or the downloads folder (falling back to the home
@@ -905,7 +929,7 @@ pub fn run_bundle(args: &[String]) -> Result<i32, String> {
     // Doctor lines: local checks plus, when a server answers, the remote ones (same text the
     // command prints); a dead server is noted, never fatal for the bundle.
     let mut doctor = doctor_lines(&folder);
-    if let Ok(http) = crate::agent_cli::HttpBackend::new(&url, api_key.clone().filter(|k| !k.trim().is_empty())) {
+    if let Ok(http) = crate::server_client::HttpBackend::new(&url, api_key.clone().filter(|k| !k.trim().is_empty())) {
         match http.model_info() {
             Ok((id, ctx)) => doctor.push(format!("[ok  ] server reachable, model {id}{}", ctx.map_or(String::new(), |c| format!(", context {c}")))),
             Err(e) => doctor.push(format!("[info] server not reachable ({e}); the bundle still helps")),
@@ -1053,7 +1077,7 @@ mod tests {
                 "connecting to https://user:hunter2pass@127.0.0.1:8000/v1".to_string(),
                 "listening on http://127.0.0.1:8000".to_string(),
                 "opened /home/alice/models/tiny.gguf and /Users/bob/file.txt".to_string(),
-                format!("studio folder {}", crate::agent_cli::studio_folder().display()),
+                format!("studio folder {}", crate::hub::studio_data_file("").display()),
                 "C:\\Users\\carol\\models\\tiny.gguf".to_string(),
                 format!("{{\"prompt\": \"{PROMPT}\", \"content\": \"{PROMPT}\"}}"),
                 format!("answer: {{\"messages\": [{{\"role\": \"user\", \"content\": \"{PROMPT}\"}}]}}"),

@@ -500,11 +500,13 @@ struct ZayaLayer {
 }
 
 /// `(branch + hidden_bias) * hidden_scale + (x + residual_bias) * residual_scale` on every row.
+/// `branch * hs + corr + (x + rb) * rs`, where `corr` is `hb * hs` kept as a product: llama.cpp files
+/// fold the two biases into one sum, and dividing it back by `hs` would overflow when a scale is zero.
 fn zaya_residual(x: &mut [f32], branch: &[f32], p: &[Vec<f32>; 4]) {
     let width = p[0].len();
     for (row, b) in x.chunks_exact_mut(width).zip(branch.chunks_exact(width)) {
         for c in 0..width {
-            row[c] = (b[c] + p[1][c]) * p[0][c] + (row[c] + p[3][c]) * p[2][c];
+            row[c] = b[c] * p[0][c] + p[1][c] + (row[c] + p[3][c]) * p[2][c];
         }
     }
 }
@@ -3492,18 +3494,45 @@ impl RustDecoder {
                 let moe_experts = cfg.moe.as_ref().map_or(0, |m| m.experts);
                 let (cdw, cg) = ((heads + kv_heads) * dk, (heads + kv_heads) * dk);
                 let four = |name: &str| -> Result<[Vec<f32>; 4], String> {
-                    Ok([
-                        vector(mapping, &format!("{p}.zaya_res_{name}_hs.weight"), hidden)?,
-                        vector(mapping, &format!("{p}.zaya_res_{name}_hb.weight"), hidden)?,
-                        vector(mapping, &format!("{p}.zaya_res_{name}_rs.weight"), hidden)?,
-                        vector(mapping, &format!("{p}.zaya_res_{name}_rb.weight"), hidden)?,
-                    ])
+                    let hs = vector(mapping, &format!("{p}.zaya_res_{name}_hs.weight"), hidden)?;
+                    let rs = vector(mapping, &format!("{p}.zaya_res_{name}_rs.weight"), hidden)?;
+                    let rb = vector(mapping, &format!("{p}.zaya_res_{name}_rb.weight"), hidden)?;
+                    // `corr` (slot 1) is hb * hs, kept as a product. llama.cpp folds the two biases
+                    // into one (`attn_resid_scale.bias` = hb * hs + rb * rs, renamed to the residual
+                    // bias above): corr is that sum minus rb * rs, with rb taken as zero.
+                    let (corr, rb) = if has_tensor(mapping, &format!("{p}.zaya_res_{name}_hb.weight")) {
+                        let hb = vector(mapping, &format!("{p}.zaya_res_{name}_hb.weight"), hidden)?;
+                        ((0..hidden).map(|j| hb[j] * hs[j]).collect::<Vec<f32>>(), rb)
+                    } else {
+                        (rb.clone(), vec![0.0; hidden])
+                    };
+                    Ok([hs, corr, rs, rb])
                 };
                 Some(Box::new(ZayaLayer {
                     v_delayed: linear(&format!("{p}.zaya_v_del"), vr / 2, hidden)?,
                     conv_dw: vector(mapping, &format!("{p}.zaya_conv_dw.weight"), cdw * zc.k0)?,
                     conv_dw_bias: vector(mapping, &format!("{p}.zaya_conv_dw.bias"), cdw)?,
-                    conv_g: vector(mapping, &format!("{p}.zaya_conv_g.weight"), cg * dk * zc.k1)?,
+                    conv_g: {
+                        // llama.cpp stores the grouped convolution as [in, out, groups, taps]; this
+                        // program reads [channels * head_dim * taps] with channel = group * head_dim + out.
+                        let t = Tensor::load(mapping, &format!("{p}.zaya_conv_g.weight"))?;
+                        if t.shape.len() == 4 {
+                            let (inp, out, groups, taps) = (t.shape[0], t.shape[1], t.shape[2], t.shape[3]);
+                            let mut permuted = vec![0.0f32; t.data.len()];
+                            for g in 0..groups {
+                                for o in 0..out {
+                                    for (ci, v) in (0..inp).enumerate() {
+                                        for j in 0..taps {
+                                            permuted[((g * out + o) * inp + ci) * taps + j] = t.data[v + inp * (o + out * (g + groups * j))];
+                                        }
+                                    }
+                                }
+                            }
+                            permuted
+                        } else {
+                            t.data
+                        }
+                    },
                     conv_g_bias: vector(mapping, &format!("{p}.zaya_conv_g.bias"), cg)?,
                     temp: vector(mapping, &format!("{p}.zaya_temp.weight"), kv_heads)?,
                     res_attn: four("attn")?,
@@ -12925,8 +12954,10 @@ impl RustDecoder {
             state.len += 1;
         }
         drop(store);
+        // The reference applies the configured activation to linear_y (GELU-tanh for released
+        // RecurrentGemma, SiLU for Griffin fine-tunes); cfg.activation carries the file's choice.
         for (o, y) in mixed.iter_mut().zip(&gate_y) {
-            *o *= activate(Activation::GeluTanh, *y);
+            *o *= activate(self.cfg.activation, *y);
         }
         projection.forward(&mixed)
     }
@@ -18636,5 +18667,22 @@ mod embedding_shard_tests {
             assert_eq!(rank0[3], vec![2.0, 2.5, -2.0, 4.0], "{mode:?} rank 0 rows() own entry");
             let _ = std::fs::remove_file(&path);
         }
+    }
+}
+
+#[cfg(test)]
+mod zaya_folded_tests {
+    use super::zaya_residual;
+
+    #[test]
+    fn zaya_residual_with_zero_hidden_scale_stays_finite() {
+        // llama.cpp folds the biases (hb*hs + rb*rs); with hs = 0 the branch term vanishes and the
+        // folded sum is added after the scales (p[1] holds hb*hs, never hb itself).
+        let mut x = vec![1.0f32, 2.0];
+        let branch = vec![3.0f32, 4.0];
+        let p = [vec![0.0f32, 0.0], vec![5.0f32, 6.0], vec![2.0f32, 3.0], vec![0.5f32, -1.0]];
+        zaya_residual(&mut x, &branch, &p);
+        assert!(x.iter().all(|v| v.is_finite()), "zero hidden scale must not produce inf/NaN: {x:?}");
+        assert_eq!(x, vec![5.0 + (1.0 + 0.5) * 2.0, 6.0 + (2.0 - 1.0) * 3.0]);
     }
 }

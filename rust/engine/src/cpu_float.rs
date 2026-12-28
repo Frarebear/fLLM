@@ -493,6 +493,7 @@ pub fn linear_group(
 
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
+
     #[test]
     fn matmul_bt_matches_scalar() {
         if crate::cpu_kernels::isa() == "scalar" { return; }

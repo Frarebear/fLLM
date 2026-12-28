@@ -37,8 +37,6 @@
     }
     .menu-item:hover { background: color-mix(in srgb, var(--foreground) 8%, transparent); }
     .menu-item.danger { color: var(--destructive); }
-    .preset-del { margin-left: auto; padding: 0 4px; color: var(--muted-foreground); }
-    .preset-del:hover { color: var(--destructive); }
 
     /* messages */
     .msg-user-wrap, .msg-assistant-wrap { position: relative; }
@@ -362,3 +360,15 @@
       .chat-container.art-open .chat-messages-scroll, .chat-container.art-open .chat-composer-region { margin-right: 0; }
       .chat-container.art-open { --art-w: 100%; }
     }
+
+    /* Models page: catalogue rows, search results, the "fits into memory" mark and the bar of a running download */
+    .catalog-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 2px; border-bottom: 1px solid var(--border); }
+    .catalog-name { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; font-size: 14px; }
+    .catalog-name small { flex-basis: 100%; font-size: 12px; color: var(--muted-foreground); }
+    .result-list { border: 1px solid var(--border); border-radius: 8px; padding: 2px 12px; }
+    .nowrap { white-space: nowrap; }
+    .fit { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px; font-family: var(--font-sans); font-size: 11px; font-weight: 500; }
+    .fit-ok { color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); }
+    .fit-no { color: var(--warning); background: color-mix(in srgb, var(--warning) 16%, transparent); }
+    .dl-track { flex: 1; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--foreground) 12%, transparent); overflow: hidden; }
+    .dl-track i { display: block; height: 100%; width: 0; background: var(--copper); transition: width 0.4s ease; }
