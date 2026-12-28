@@ -131,6 +131,12 @@ pub trait Communicator: Send + Sync {
 
     /// Variable-length control data: after the call every rank holds the bytes of `root`.
     fn broadcast_bytes(&self, data: &mut Vec<u8>, root: usize) -> CommResult<()>;
+    /// Like `broadcast_bytes`, but a non-root rank waits without the step deadline
+    /// (ended only by a message, abort or disconnect): for a worker waiting for its
+    /// next step or state operation, which may legitimately be hours away.
+    fn broadcast_bytes_wait(&self, data: &mut Vec<u8>, root: usize) -> CommResult<()> {
+        self.broadcast_bytes(data, root)
+    }
     fn send_bytes(&self, data: &[u8], peer: usize) -> CommResult<()>;
     fn recv_bytes(&self, peer: usize) -> CommResult<Vec<u8>>;
     /// `result[r]` = what rank `r` announced for this rank (the counts needed to size an `all_to_all`).

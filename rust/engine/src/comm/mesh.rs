@@ -253,6 +253,23 @@ impl Communicator for MeshComm {
         Ok(())
     }
 
+    fn broadcast_bytes_wait(&self, data: &mut Vec<u8>, root: usize) -> CommResult<()> {
+        let n = self.members.len();
+        if root >= n {
+            return Err(format!("broadcast root {root} is outside the group of {n}"));
+        }
+        if self.me == root {
+            for r in 0..n {
+                if r != root {
+                    self.put(r, data.clone())?;
+                }
+            }
+        } else {
+            *data = self.take_wait(root)?;
+        }
+        Ok(())
+    }
+
     fn send_bytes(&self, data: &[u8], peer: usize) -> CommResult<()> {
         self.put(peer, data.to_vec())
     }

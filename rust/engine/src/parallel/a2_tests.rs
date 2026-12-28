@@ -259,6 +259,41 @@ fn aborted_group_fails_the_step_instead_of_hanging() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// An idle worker must not die at the step deadline: with a 300 ms receive
+/// timeout, a first step that comes 900 ms late still runs (the wait for the
+/// *next* message is unbounded; the deadline applies inside a step only).
+#[test]
+fn idle_worker_waits_past_the_step_deadline() {
+    let (model, path) = load_arch("a2-idle", Arch::Qwen3);
+    let model2 = model.duplicate().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let cfg = Arc::new(ParallelConfig { tp: 1, pp: 2, ..Default::default() });
+        let world = LocalComm::world_with_timeout(2, Duration::from_millis(300));
+        let result = run_ranks(&world, |rank, comm| {
+            let model = model2.duplicate()?;
+            let ctx = Arc::new(ParCtx::new_host(cfg.clone(), rank, comm)?);
+            let decoder = RustDecoder::load_sharded(&model, "cpu", ctx.clone())?;
+            if rank != 0 {
+                worker_loop(&decoder, &ctx);
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(900));
+            let stride = model.table_stride();
+            let mut key = vec![0u16; model.key_buffer_len()?];
+            let mut value = vec![0u16; model.value_buffer_len()?];
+            let table: Vec<i64> = (0..stride).map(|b| b as i64).collect();
+            let out = decoder.forward(&[3], &[1], &table, &mut key, &mut value, &[0], false)?;
+            assert_eq!(out.len(), model.vocab_size());
+            Ok(Some(()))
+        });
+        let _ = tx.send(result.map(|_| ()));
+    });
+    let res = rx.recv_timeout(Duration::from_secs(60)).expect("idle drive hung (watchdog)");
+    res.unwrap_or_else(|e| panic!("idle drive failed: {e}"));
+    let _ = std::fs::remove_file(&path);
+}
+
 /// A leader step that fails with an error of its own (here: a token id outside
 /// the embedding table, after the step was broadcast) must abort the group:
 /// the leader's forward errors at once and the workers end instead of waiting

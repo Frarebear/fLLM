@@ -389,6 +389,25 @@ fn connect_retry(address: &str, timeout: Duration) -> CommResult<TcpStream> {
 /// Start the reader thread for `peer` and remember the write half.
 fn adopt(shared: &Arc<SocketShared>, peer: usize, stream: TcpStream) -> CommResult<()> {
     let _ = stream.set_nodelay(true);
+    // a peer machine that dies without closing (power loss, frozen node) sends no
+    // FIN: keepalive probes notice it and the receive thread closes the inbox,
+    // which ends unbounded waits with a disconnect instead of hanging forever
+    let _ = stream.set_read_timeout(None);
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let fd = stream.as_raw_fd();
+        let on: i32 = 1;
+        let idle: i32 = 30;
+        let intvl: i32 = 10;
+        let cnt: i32 = 3;
+        unsafe {
+            libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_KEEPALIVE, &on as *const _ as *const _, std::mem::size_of::<i32>() as u32);
+            libc::setsockopt(fd, libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, &idle as *const _ as *const _, std::mem::size_of::<i32>() as u32);
+            libc::setsockopt(fd, libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, &intvl as *const _ as *const _, std::mem::size_of::<i32>() as u32);
+            libc::setsockopt(fd, libc::IPPROTO_TCP, libc::TCP_KEEPCNT, &cnt as *const _ as *const _, std::mem::size_of::<i32>() as u32);
+        }
+    }
     let mut reader = stream.try_clone().map_err(|e| io_error("clone socket", e))?;
     *shared.writers[peer].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stream);
     let shared = shared.clone();

@@ -142,7 +142,11 @@ pub(crate) fn worker_loop(decoder: &RustDecoder, ctx: &ParCtx) {
     let mut steps_done: u64 = 0;
     loop {
         let mut message = Vec::new();
-        if let Err(e) = ctx.control.broadcast_bytes(&mut message, 0) {
+        // between steps there is no deadline: the next step or state operation may
+        // be hours away (idle server, paused stream, unload). Only the stop
+        // message, an abort or a disconnect ends this wait; inside a step the
+        // ordinary receive deadline still applies.
+        if let Err(e) = ctx.control.broadcast_bytes_wait(&mut message, 0) {
             eprintln!("[fllm-rs] rank {}: lost the group: {e}", ctx.rank);
             ctx.control.abort();
             return;
