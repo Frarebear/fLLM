@@ -13,7 +13,7 @@ use tokenizers::pre_tokenizers::metaspace::{Metaspace, PrependScheme};
 use tokenizers::pre_tokenizers::sequence::Sequence;
 use tokenizers::pre_tokenizers::split::{Split, SplitPattern};
 use tokenizers::SplitDelimiterBehavior;
-use tokenizers::Tokenizer;
+use tokenizers::{AddedVocabulary, Model, OffsetType, PreTokenizer, Tokenizer};
 
 /// One special (added) token and the whitespace/word flags its tokenizer declares for it
 /// (`tokenizer.json` `added_tokens` entries; for llama.cpp GGUF files the flags llama.cpp derives by model name).
@@ -49,11 +49,9 @@ pub struct TokenizerBundle {
     /// (decided once at load; the library splits only at added tokens, so a vocab-only
     /// control token must keep the manual split).
     whole_text: bool,
-    /// For whole-text bundles: the same tokenizer with `encode_special_tokens=false`, built
-    /// once at load, so the crate itself splits specials (with their flags) over the whole
-    /// text. The main tokenizer carries the switch set (typed markers stay text in
-    /// `encode_plain`); the crate has no per-call override, hence the second object here.
-    whole_tokenizer: Option<Tokenizer>,
+    /// The added tokens of `tokenizer` with the special ones switched off, for [`encode_plain`](Self::encode_plain): a typed marker stays
+    /// text there. The library has no switch per call; this list is small, a second tokenizer would hold the vocabulary twice.
+    plain_added: AddedVocabulary,
     fim: Option<Box<Fim>>,
 }
 
@@ -183,19 +181,14 @@ fn llama_derived_flags(metadata: &serde_json::Map<String, Value>, lit: &str) -> 
     (false, false)
 }
 
-/// Makes the tokenizer read special tokens as ordinary text (`encode_special_tokens`): `encode_with_bos` finds them itself, from the list of
-/// the bundle, and in `encode_plain` a typed marker has to stay text. Set once when the bundle is built.
-fn plain_ready(mut tk: Tokenizer) -> Tokenizer {
-    tk.set_encode_special_tokens(true);
-    tk
-}
-
-/// The second tokenizer of a whole-text bundle: identical, but specials stay split by the
-/// crate. Built once at load (a clone; the model inside is owned, so this copies it).
-fn whole_ready(tk: &Tokenizer) -> Tokenizer {
-    let mut whole = tk.clone();
-    whole.set_encode_special_tokens(false);
-    whole
+/// The tokenizer without the length limit and the padding a tokenizer.json may carry from its training script (they would cut or fill the
+/// prompt), and its added tokens for plain text.
+fn prompt_ready(mut tk: Tokenizer) -> Result<(Tokenizer, AddedVocabulary), String> {
+    tk.with_truncation(None).map_err(|error| error.to_string())?;
+    tk.with_padding(None);
+    let mut plain = tk.get_added_vocabulary().clone();
+    plain.set_encode_special_tokens(true);
+    Ok((tk, plain))
 }
 
 impl TokenizerBundle {
@@ -294,8 +287,8 @@ impl TokenizerBundle {
             }
         };
         let mut special_ids = special_ids(metadata, &tokens)?;
-        // An embedded tokenizer.json names its special tokens itself; the token types of the file may be missing or wrong. The tokenizer
-        // leaves special tokens to the split below (`plain_ready`), so every one of them has to be known here.
+        // An embedded tokenizer.json names its special tokens itself; the token types of the file may be missing or wrong.
+        // `encode_plain` leaves special tokens as text, so every one of them has to be known here.
         let known: HashSet<u32> = special_ids.iter().copied().collect();
         special_ids.extend(tokenizer.get_added_tokens_decoder().iter().filter(|(id, t)| t.special && !known.contains(id)).map(|(id, _)| *id));
         special_ids.sort_unstable();
@@ -394,9 +387,10 @@ impl TokenizerBundle {
             && spm.is_none()
             && rwkv.is_none()
             && special.iter().all(|s| tokenizer.get_added_vocabulary().get_vocab().get(&s.lit) == Some(&s.id));
-        let whole_tokenizer = whole_text.then(|| whole_ready(&tokenizer));
+        let (tokenizer, plain_added) = prompt_ready(tokenizer)?;
         Ok(Self {
-            tokenizer: plain_ready(tokenizer),
+            tokenizer,
+            plain_added,
             special,
             skipped_special_ids,
             vocab_size: tokens.len(),
@@ -421,7 +415,6 @@ impl TokenizerBundle {
             spm,
             rwkv,
             whole_text,
-            whole_tokenizer,
             fim,
         })
     }
@@ -534,8 +527,7 @@ impl TokenizerBundle {
         // is an added token of the library tokenizer (decided once at load); a
         // vocab-only control token keeps the manual split below.
         if self.whole_text {
-            let tk = self.whole_tokenizer.as_ref().expect("whole_text implies a whole tokenizer");
-            ids.extend(tk.encode(text, false).map(|e| e.get_ids().to_vec()).map_err(|e| format!("tokenization failed: {e}"))?);
+            ids.extend(self.tokenizer.encode(text, false).map(|e| e.get_ids().to_vec()).map_err(|e| format!("tokenization failed: {e}"))?);
             return Ok(ids);
         }
         // Next special by scanning for the first byte of any special once, instead of
@@ -629,13 +621,16 @@ impl TokenizerBundle {
             .sentencepiece
             .map(|options| normalize_sentencepiece_input(text, options));
         let text = sentencepiece_text.as_deref().unwrap_or(text);
-        // GGUF flags control BOS insertion in TokenizerBundle; disabling the HF
-        // post-processor here prevents serialized templates from inserting it twice.
-        // Special tokens are text here (`plain_ready`); added tokens that are not special are still found by the tokenizer.
-        self.tokenizer
-            .encode(text, false)
-            .map(|encoding| encoding.get_ids().to_vec())
-            .map_err(|error| format!("GGUF tokenization failed: {error}"))
+        // The steps of `Tokenizer::encode` with `plain_added`: special tokens stay text, other added tokens are found. The post-processor is
+        // left out, BOS and EOS follow the flags of the bundle.
+        let failed = |error| format!("GGUF tokenization failed: {error}");
+        let mut pieces = self.plain_added.extract_and_normalize(self.tokenizer.get_normalizer(), text);
+        if let Some(split) = self.tokenizer.get_pre_tokenizer() {
+            split.pre_tokenize(&mut pieces).map_err(failed)?;
+        }
+        self.tokenizer.get_model().tokenize_in_pretokenized(&mut pieces, None).map_err(failed)?;
+        let encoding = pieces.into_encoding(None, 0, OffsetType::None).map_err(failed)?;
+        Ok(encoding.get_ids().to_vec())
     }
 
     /// The texts of all special tokens.
@@ -1737,9 +1732,10 @@ impl TokenizerBundle {
             .collect();
         special.sort_by(|a, b| b.lit.len().cmp(&a.lit.len()).then_with(|| a.lit.cmp(&b.lit)));
         let skipped: HashSet<u32> = special.iter().map(|s| s.id).collect();
-        let whole_tokenizer = Some(whole_ready(&tk));
+        let (tokenizer, plain_added) = prompt_ready(tk).ok()?;
         Some(TokenizerBundle {
-            tokenizer: plain_ready(tk),
+            tokenizer,
+            plain_added,
             special,
             skipped_special_ids: skipped,
             vocab_size: vocab.len(),
@@ -1754,7 +1750,6 @@ impl TokenizerBundle {
             spm: None,
             rwkv: None,
             whole_text: true,
-            whole_tokenizer,
             fim: None,
             mask: None,
             sep: None,
@@ -1785,8 +1780,10 @@ impl TokenizerBundle {
             grammar_bytes[id] = text.as_bytes().to_vec();
         }
         special.sort_by(|a, b| b.lit.len().cmp(&a.lit.len()).then_with(|| a.lit.cmp(&b.lit)));
+        let (tokenizer, plain_added) = prompt_ready(tokenizer)?;
         Ok(TokenizerBundle {
-            tokenizer: plain_ready(tokenizer),
+            tokenizer,
+            plain_added,
             skipped_special_ids: special.iter().map(|s| s.id).collect(),
             special,
             vocab_size: grammar_bytes.len(),
@@ -1801,7 +1798,6 @@ impl TokenizerBundle {
             spm: None,
             rwkv: None,
             whole_text: false,
-            whole_tokenizer: None,
             fim: None,
             mask: None,
             sep: None,
@@ -2495,6 +2491,28 @@ mod tests {
         assert!(!plain.contains(&special_id), "encode_plain must not yield the special id, got {plain:?}");
         assert!(plain.len() > 1, "typed marker must fall back to plain pieces, got {plain:?}");
         assert_eq!(bundle.encode_without_bos("<|im_start|>").unwrap(), vec![special_id]);
+    }
+
+    /// A tokenizer.json may carry a length limit and padding from its training script. The prompt is never cut or filled by them.
+    #[test]
+    fn a_limit_or_padding_in_the_tokenizer_file_does_not_change_the_prompt() {
+        let text = json!({
+            "version": "1.0",
+            "truncation": {"direction": "Right", "max_length": 3, "strategy": "LongestFirst", "stride": 0},
+            "padding": {"strategy": {"Fixed": 12}, "direction": "Right", "pad_to_multiple_of": null, "pad_id": 0, "pad_type_id": 0, "pad_token": "a"},
+            "added_tokens": [{"id": 2, "content": "<s>", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true}],
+            "normalizer": null, "pre_tokenizer": null, "post_processor": null, "decoder": {"type": "Fuse"},
+            "model": {"type": "BPE", "vocab": {"a": 0, "b": 1, "<s>": 2}, "merges": []}
+        })
+        .to_string();
+        let metadata = serde_json::from_value(json!({
+            "tokenizer.huggingface.json": text, "tokenizer.ggml.model": "gpt2", "tokenizer.ggml.tokens": ["a", "b", "<s>"], "tokenizer.ggml.token_type": [1, 1, 3],
+        }))
+        .unwrap();
+        for bundle in [TokenizerBundle::from_metadata(&metadata).unwrap(), TokenizerBundle::from_hf_json_bytes(text.as_bytes()).unwrap()] {
+            assert_eq!(bundle.encode_without_bos("<s>babab").unwrap(), [2, 1, 0, 1, 0, 1]);
+            assert_eq!(bundle.encode_plain("babab").unwrap(), [1, 0, 1, 0, 1]);
+        }
     }
 
     /// A GGUF that carries the tokenizer.json but no usable token types: the special tokens are the ones the tokenizer.json names.
