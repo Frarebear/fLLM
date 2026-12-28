@@ -302,6 +302,10 @@ pub struct Policy {
     helper_gate: f64,
     helper_switched_off: bool,
     helper_batch_count: u64,
+    /// Consecutive failed helper batches (reset by any success): a helper
+    /// whose batches keep failing is dead, not slow - switch it off instead
+    /// of retrying it on every layer of every token.
+    helper_failure_streak: u32,
     /// Expert in every slot (`None`: empty), as a flat expert index.
     resident: Vec<Option<usize>>,
     /// Round in which the expert entered its slot (victim protection), flat.
@@ -494,6 +498,7 @@ impl Policy {
             helper_gate: 0.0,
             helper_switched_off: false,
             helper_batch_count: 0,
+            helper_failure_streak: 0,
             resident,
             admitted_round: vec![0; total],
             counts: vec![0.0f32; total],
@@ -1230,6 +1235,35 @@ impl Policy {
 
     fn helper_batches_judged(&self) -> bool {
         self.helper_batch_count >= 8
+    }
+
+    /// Consecutive helper batches that may fail before the helper is treated
+    /// as dead and switched off (point 4): a lost card fails every batch, and
+    /// retrying it per layer per token would slow every step for ever.
+    pub const HELPER_MAX_FAILURE_STREAK: u32 = 4;
+
+    /// Note one failed helper batch (the executor fell back to the processor):
+    /// returns true on the batch that switches the helper off.
+    pub fn note_helper_failure(&mut self) -> bool {
+        if self.helper_switched_off {
+            return false;
+        }
+        self.helper_failure_streak += 1;
+        if self.helper_failure_streak >= Self::HELPER_MAX_FAILURE_STREAK {
+            self.switch_helper_off();
+            return true;
+        }
+        false
+    }
+
+    /// Note one successful helper batch: the failure streak resets.
+    pub fn note_helper_success(&mut self) {
+        self.helper_failure_streak = 0;
+    }
+
+    /// The current consecutive-failure streak (tests and status).
+    pub fn helper_failure_streak(&self) -> u32 {
+        self.helper_failure_streak
     }
 
     /// Switch the helper off for good (the measured gate judged it, or batches

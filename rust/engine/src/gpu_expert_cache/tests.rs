@@ -1113,3 +1113,33 @@ fn a_switched_off_helpers_experts_become_missing() {
     assert!(p.slot_of(key(0, 4)) == SlotOf::Missing);
 }
 
+/// Point 4 of the review: a dead helper (every batch failing) is switched off
+/// after a few consecutive failures, not retried for ever; a success resets
+/// the streak.
+#[test]
+fn a_dead_helper_switches_off_after_consecutive_failures() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    assert!(p.helper_slot_of(key(0, 4)).is_some());
+    // Three failures, then a success: the streak resets.
+    for _ in 0..3 {
+        assert!(!p.note_helper_failure());
+    }
+    assert_eq!(p.helper_failure_streak(), 3);
+    p.note_helper_success();
+    assert_eq!(p.helper_failure_streak(), 0);
+    assert!(!p.helper_switched_off());
+    // Four in a row: dead.
+    let mut switched_at = 0;
+    for i in 1..=Policy::HELPER_MAX_FAILURE_STREAK {
+        if p.note_helper_failure() {
+            switched_at = i;
+        }
+    }
+    assert_eq!(switched_at, Policy::HELPER_MAX_FAILURE_STREAK, "switches off on the fourth consecutive failure");
+    assert!(p.helper_switched_off());
+    assert!(p.helper_slot_of(key(0, 4)).is_none(), "residents released with the switch-off");
+    assert_eq!(p.helper_occupied_bytes(), 0);
+}
+

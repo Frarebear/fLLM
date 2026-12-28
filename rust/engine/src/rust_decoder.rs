@@ -4634,19 +4634,23 @@ impl RustDecoder {
                 let routed = self.routes_from_ids(experts, _cfg.used, &ids_h, &w_h);
                 let helper_experts: Vec<usize> = chosen_set.iter().copied().filter(|&e| helper_of(e)).collect();
                 let missing: Vec<usize> = chosen_set.iter().copied().filter(|&e| !resident_of(e) && !helper_of(e)).collect();
-                let (resident_out, helper_out): (Option<crate::backend::DeviceBuffer>, Option<Vec<f32>>) = std::thread::scope(|scope| -> Result<_, String> {
+                let (resident_out, helper_res): (Option<crate::backend::DeviceBuffer>, Option<Result<Vec<f32>, String>>) = std::thread::scope(|scope| -> Result<_, String> {
                     let helper_handle = if helper_experts.is_empty() {
                         None
                     } else {
                         Some(scope.spawn(|| self.helper_batch_host(layer_idx, moe, dm, &routed, &helper_experts, &host_in, rows)))
                     };
                     let resident_out = self.moe_slots_grouped_rows(stream, scratch, layer_idx, dm, f, dev, x, rows, &ids_dev, &weights_dev, &ids_h, false)?;
-                    let helper_out = match helper_handle {
-                        Some(h) => Some(h.join().map_err(|_| "the expert helper thread panicked".to_string())??),
-                        None => None,
-                    };
-                    Ok((resident_out, helper_out))
+                    // A panic in the helper thread joins as an error the caller
+                    // falls back on (point 4), never as a failed request.
+                    let helper_res = helper_handle.map(|h| h.join().map_err(|_| "the expert helper thread panicked".to_string()).and_then(|r| r));
+                    Ok((resident_out, helper_res))
                 })?;
+                let helper_out = match helper_res {
+                    None => None,
+                    Some(Ok(host)) => Some(host),
+                    Some(Err(reason)) => Some(self.helper_fallback(layer_idx, moe, &routed, &helper_experts, &host_in, rows, &reason)?),
+                };
                 // Only the parent buffer goes back to the pool (the slices are views of it;
                 // recycling them too would hand the same allocation out twice).
                 scratch.recycle(both);
@@ -4890,7 +4894,10 @@ impl RustDecoder {
             // part. The helper sum lands between the primary and the processor parts,
             // so the result never depends on which side finished first.
             if let Some(helper_res) = helper_out {
-                let helper_host = helper_res?;
+                let helper_host = match helper_res {
+                    Ok(host) => host,
+                    Err(reason) => self.helper_fallback(layer_idx, moe, &routed, &helper_experts, host_in, rows, &reason)?,
+                };
                 let mut buf = scratch.acquire(rows * hidden * 4).map_err(err)?;
                 stream.upload(&mut buf, cast_f32_to_u8(&helper_host)).map_err(err)?;
                 match acc.as_mut() {

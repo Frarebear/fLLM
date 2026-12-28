@@ -500,10 +500,12 @@ impl RustDecoder {
     /// (weights applied here, before the return: one vector per token crosses
     /// back, not one per (token, expert) pair).
     ///
-    /// Any failure falls back to the processor part of the same experts from the
-    /// same host hidden states (counted; the request continues, never wrong
-    /// text). The caller adds the result in the fixed order primary, helper,
-    /// processor.
+    /// Any failure is an `Err` for the calling thread, which falls back to the
+    /// processor part of the same experts from the same host hidden states (see
+    /// `helper_fallback`): the fallback never runs on this thread (it is outside
+    /// the decoder pool), and a panic here joins as an error the caller falls
+    /// back on, never as a failed request. The caller adds the result in the
+    /// fixed order primary, helper, processor.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn helper_batch_host(
         &self,
@@ -527,38 +529,59 @@ impl RustDecoder {
                 // The measured gate (the policy switches the helper off itself
                 // when it stops paying; the log line is printed once here).
                 if let Some(shared) = self.gpu_experts() {
-                    let switched = {
-                        let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
-                        policy.note_helper_batch(helper_s, cpu_price)
-                    };
+                    let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
+                    policy.note_helper_success();
+                    let switched = policy.note_helper_batch(helper_s, cpu_price);
                     if switched {
                         crate::parallel::helper::note_switched_off("expert helper slower than the processor on measured batches");
                         eprintln!("[fllm-rs] expert helper switched off: measured helper batches are slower than computing the same experts on the processor (its experts are missing again and run on the processor beside the primary cache)");
                         self.release_helper_pool();
-                    }
-                    if helper_s > 0.0 && bytes > 0 {
-                        let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
+                    } else if helper_s > 0.0 && bytes > 0 {
                         policy.note_helper_prices(0.0, helper_s / (rows_total.max(1) as f64 * bytes as f64));
                     }
                 }
                 Ok(host_out)
             }
-            Err(reason) => {
-                crate::parallel::helper::note_failure();
-                crate::parallel::helper::note_fallback();
-                crate::backend::log_once(
-                    "expert-helper-batch-failed",
-                    &format!("expert helper batch failed ({reason}); the experts run on the processor instead"),
-                );
-                // The fallback runs serially on this thread (`cpu_spin::serial`
-                // makes every kernel dispatch run inline): the helper thread
-                // is outside the decoder pool, and a broadcast dispatch from
-                // here while the step thread waits on this join inside its own
-                // pool install would deadlock. Serial is slower, but a failed
-                // helper batch is the rare path, and correctness comes first.
-                crate::cpu_spin::serial(|| self.moe_slots_host_inner(layer_idx, moe, routed, helper_experts, host_in, rows, false))
+            Err(reason) => Err(reason),
+        }
+    }
+
+    /// The processor fallback of one failed helper batch, on the *calling*
+    /// thread (point 4): the step thread is inside the decoder's pool install,
+    /// so `moe_slots_host` runs with the thread pool exactly like the ordinary
+    /// missing-expert part. Counts the failure; after
+    /// `HELPER_MAX_FAILURE_STREAK` consecutive failures the helper is dead:
+    /// switched off (one log line, pool released, residents missing) instead of
+    /// being retried on every layer of every token.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn helper_fallback(
+        &self,
+        layer_idx: usize,
+        moe: &Moe,
+        routed: &[Vec<(usize, f32)>],
+        helper_experts: &[usize],
+        host_in: &[f32],
+        rows: usize,
+        reason: &str,
+    ) -> Result<Vec<f32>, String> {
+        crate::parallel::helper::note_failure();
+        crate::parallel::helper::note_fallback();
+        crate::backend::log_once(
+            "expert-helper-batch-failed",
+            &format!("expert helper batch failed ({reason}); the experts run on the processor instead"),
+        );
+        if let Some(shared) = self.gpu_experts() {
+            let dead = {
+                let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
+                policy.note_helper_failure()
+            };
+            if dead {
+                crate::parallel::helper::note_switched_off("expert helper batches keep failing (device lost?)");
+                eprintln!("[fllm-rs] expert helper switched off: {reason}; after {} consecutive failed batches the helper is treated as dead, its experts are missing again and run on the processor (the pool is released)", crate::gpu_expert_cache::Policy::HELPER_MAX_FAILURE_STREAK);
+                self.release_helper_pool();
             }
         }
+        self.moe_slots_host(layer_idx, moe, routed, helper_experts, host_in, rows, false)
     }
 
     /// The helper batch without the fallback (see `helper_batch_host`).
