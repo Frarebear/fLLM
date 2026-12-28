@@ -776,7 +776,9 @@ impl InferenceRuntime {
     /// instead of the process-wide `FLLM_PREFIX_CACHE` env): no shared KV blocks
     /// between requests and no state checkpoints from shared prompt starts.
     pub fn set_prefix_cache(&mut self, on: bool) {
-        self.scheduler.cfg.prefix_cache = on;
+        // a split model's KV blocks live per stage; the cache would import the
+        // first stage's blocks only (see the attach-time note)
+        self.scheduler.cfg.prefix_cache = on && !self.decoder.as_ref().is_some_and(|d| d.is_parallel());
         self.scheduler.cfg.state_checkpoints = on && self.scheduler.cfg.state_checkpoints;
     }
 
@@ -2651,6 +2653,12 @@ impl InferenceRuntime {
             self.scheduler.cfg.preemption = "recompute".into();
             eprintln!("[fllm-rs] swap preemption stays off for a model split over several devices (KV blocks live per stage); preempted sequences are recomputed");
         }
+        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) && self.scheduler.cfg.prefix_cache {
+            // prefix reuse imports/exports whole blocks from the leader's buffers
+            // only; on a split model every prompt is read in full instead
+            self.scheduler.cfg.prefix_cache = false;
+            eprintln!("[fllm-rs] the prefix cache stays off for a model split over several devices (KV blocks live per stage); prompts are read in full");
+        }
         if let Some(draft) = &mut self.draft {
             draft.attach_compute(device)?;
         }
@@ -3181,6 +3189,9 @@ impl InferenceRuntime {
     /// Disaggregated serving, prefill side: the full KV blocks the prefix cache holds for the start of `tokens` (a prompt this server has
     /// just prefilled), exported to host memory. Stops at the first block that is not cached.
     pub fn kv_export_prompt(&mut self, tokens: &[i64]) -> Result<crate::kv_transfer::KvChain, String> {
+        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) {
+            return Err("KV export is not available for a model split over several devices (blocks live per stage)".into());
+        }
         let mut blocks = Vec::new();
         for (_, segment, block) in self.scheduler.cached_prompt_chain(tokens) {
             let Some(block) = block else { break };
@@ -3192,6 +3203,9 @@ impl InferenceRuntime {
     /// Disaggregated serving, decode side: take a chain exported by a prefill server into this server's paged cache and prefix cache.
     /// Returns `(blocks imported, blocks that were cached already)`. A request for the same prompt then reuses all of them.
     pub fn kv_import_chain(&mut self, chain: &crate::kv_transfer::KvChain) -> Result<(usize, usize), String> {
+        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) {
+            return Err("KV import is not available for a model split over several devices (blocks live per stage)".into());
+        }
         if chain.fingerprint != self.kv_fingerprint() || chain.block_size != self.scheduler.cfg.block_size {
             return Err(format!(
                 "the KV chain comes from a different cache layout ({}, blocks of {}); this server has {}, blocks of {}",

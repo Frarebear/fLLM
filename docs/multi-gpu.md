@@ -173,6 +173,22 @@ layers; a recurrent rank whose state is missing at that point errors (leader) or
 aborts the group (worker) — after the verify pass, putting back nothing would
 silently keep a wrong state. Held snapshots are released on finish, cancel and preemption cleanup on every rank.
 
+Every place that saves, restores or copies a sequence's KV or recurrent state, audited for a split model (the leader's
+decoder methods alone would see the first stage only, so each row is either group-wide or refused):
+
+| Caller | On a split model | How |
+|---|---|---|
+| Verify snapshot / restore / step checkpoints / release | yes | `StateOp` on every rank (above) |
+| Shared-prefix snapshot + restore (several prompts with one start) | yes | `SnapshotState`/`RestoreState` group ops; each rank keeps its copy |
+| State checkpoints to the disk tier (take + restore) | refused | the checkpoint bytes live on one stage; sequences read their prompt in full instead |
+| Prefix cache hits (import/export of whole KV blocks) | refused | blocks live per stage; prompts are read in full (`prefix_cache` off at attach) |
+| Fork / `n > 1` copies (incl. beams, which fork) | refused | the copied tail block would come from the first stage only |
+| Swap preemption (export/import blocks) | refused | same reason; preempted sequences are recomputed |
+| Disaggregated KV export/import (`kv_export_prompt`, `kv_import_chain`) | refused | same reason, with a clear error |
+| Slots save/restore | yes | records the prompt text; the restore recomputes by ordinary passes, which every stage runs together |
+| Draft model snapshot/restore | yes | the draft decoder is a separate single decoder, never sharded |
+| Context shift | n/a | there is no context-shift feature |
+
 The values of layer 0 of an RWKV-7 pass feed the value residual of every later layer, so in a split they travel with the
 hand-off (`any_rwkv7` from the same exchange): the first stage sends them after the activations, later stages seed their
 buffer from the wire. Every other model sends no extra message — the hand-off is exactly the activations, as before.
