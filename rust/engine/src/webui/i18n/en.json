@@ -1007,7 +1007,6 @@
   "Press {0} or ? to see all keys and change them. {1} searches, {2} starts a new chat.": "Press {0} or ? to see all keys and change them. {1} searches, {2} starts a new chat.",
   "Search settings": "Search settings",
   "Search the settings for \"{0}\"": "Search the settings for \"{0}\"",
-  "Switch to Code in the sidebar: an agent that reads and edits the files of a folder you choose and runs commands, asking you first.": "Switch to Code in the sidebar: an agent that reads and edits the files of a folder you choose and runs commands, asking you first.",
   "The Models page tells you which models fit.": "The Models page tells you which models fit.",
   "The details could not be read: {0}": "The details could not be read: {0}",
   "The key \"fllm\" is a placeholder: this server accepts any value.": "The key \"fllm\" is a placeholder: this server accepts any value.",
@@ -1295,7 +1294,6 @@
   "{0}: chosen in the load options ({1}).": "{0}: chosen in the load options ({1}).",
   "fLLM runs language models on your own computer, on the processor or on any graphics card. Your chats, files and models stay on this machine.": "fLLM runs language models on your own computer, on the processor or on any graphics card. Your chats, files and models stay on this machine.",
   "Shortcuts.": "Shortcuts.",
-  "Code mode.": "Code mode.",
   "Documents.": "Documents.",
   "Pick your tool: you get the exact settings for this server and the model that is loaded now. The same text comes from {0} in a terminal, which can also write the files for you ({1}).": "Pick your tool: you get the exact settings for this server and the model that is loaded now. The same text comes from {0} in a terminal, which can also write the files for you ({1}).",
   "This computer always may. Another computer needs an API key with the {0} right (Settings > Server and API). A key made for chatting never opens these controls.": "This computer always may. Another computer needs an API key with the {0} right (Settings > Server and API). A key made for chatting never opens these controls.",
@@ -1352,5 +1350,8 @@
   "fLLM cannot run this one yet (no npm, Python or container package and no HTTP address).": "fLLM cannot run this one yet (no npm, Python or container package and no HTTP address).",
   "running": "running",
   "skills.sh lets you search and see the most installed skills when you send a token of a Vercel project with OIDC Federation turned on (vercel env pull writes it as VERCEL_OIDC_TOKEN). The token is saved on this computer only, never shown again, and expires after about 12 hours. Without it, the GitHub search above does the same job for a repository you name.": "skills.sh lets you search and see the most installed skills when you send a token of a Vercel project with OIDC Federation turned on (vercel env pull writes it as VERCEL_OIDC_TOKEN). The token is saved on this computer only, never shown again, and expires after about 12 hours. Without it, the GitHub search above does the same job for a repository you name.",
-  "verified": "verified"
+  "verified": "verified",
+  "A saved session of the removed Code page: the file stays on disk.": "A saved session of the removed Code page: the file stays on disk.",
+  "This session is only in the copy on the computer; it is not in this app.": "This session is only in the copy on the computer; it is not in this app.",
+  "This session is only in the copy on the computer; it is not in this browser.": "This session is only in the copy on the computer; it is not in this browser."
 }

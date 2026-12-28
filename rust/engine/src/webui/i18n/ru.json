@@ -1009,7 +1009,6 @@
   "Press {0} or ? to see all keys and change them. {1} searches, {2} starts a new chat.": "Нажмите {0} или ?, чтобы увидеть все клавиши и изменить их. {1} ищет, {2} начинает новый чат.",
   "Search settings": "Поиск настроек",
   "Search the settings for \"{0}\"": "Поиск «{0}» в настройках",
-  "Switch to Code in the sidebar: an agent that reads and edits the files of a folder you choose and runs commands, asking you first.": "Переключитесь на Code на боковой панели: агент читает и редактирует файлы выбранной вами папки и запускает команды, сначала спрашивая вас.",
   "The Models page tells you which models fit.": "Страница «Модели» подскажет, какие модели подойдут.",
   "The details could not be read: {0}": "Не удалось прочитать подробности: {0}",
   "The key \"fllm\" is a placeholder: this server accepts any value.": "Ключ «fllm» — заполнитель: этот сервер принимает любое значение.",
@@ -1297,7 +1296,6 @@
   "{0}: chosen in the load options ({1}).": "{0}: выбран в параметрах загрузки ({1}).",
   "fLLM runs language models on your own computer, on the processor or on any graphics card. Your chats, files and models stay on this machine.": "fLLM выполняет языковые модели на вашем собственном компьютере, на процессоре или на любой видеокарте. Ваши чаты, файлы и модели остаются на этой машине.",
   "Shortcuts.": "Сочетания клавиш.",
-  "Code mode.": "Режим кода.",
   "Documents.": "Документы.",
   "Pick your tool: you get the exact settings for this server and the model that is loaded now. The same text comes from {0} in a terminal, which can also write the files for you ({1}).": "Выбери инструмент: ты получишь точные настройки для этого сервера и загруженной сейчас модели. Тот же текст pochodzi из {0} в терминале, который также может записать файлы за вас ({1}).",
   "This computer always may. Another computer needs an API key with the {0} right (Settings > Server and API). A key made for chatting never opens these controls.": "Этот компьютер может всегда. Другому нужен API-ключ с правом {0} (Настройки > Сервер и API). Ключ для чата никогда не открывает эти настройки.",
@@ -1354,5 +1352,8 @@
   "fLLM cannot run this one yet (no npm, Python or container package and no HTTP address).": "fLLM пока не может запустить этот (нет пакета npm, Python или контейнера и нет HTTP-адреса).",
   "running": "выполняется",
   "skills.sh lets you search and see the most installed skills when you send a token of a Vercel project with OIDC Federation turned on (vercel env pull writes it as VERCEL_OIDC_TOKEN). The token is saved on this computer only, never shown again, and expires after about 12 hours. Without it, the GitHub search above does the same job for a repository you name.": "skills.sh позволяет искать и видеть самые установленные навыки, когда вы отправляете токен проекта Vercel с включённой федерацией OIDC (vercel env pull записывает его как VERCEL_OIDC_TOKEN). Токен сохраняется только на этом компьютере, больше никогда не показывается и истекает примерно через 12 часов. Без него поиск по GitHub выше выполняет ту же работу для репозитория, который вы назовёте.",
-  "verified": "проверено"
+  "verified": "проверено",
+  "A saved session of the removed Code page: the file stays on disk.": "Сохранённая сессия удалённой страницы кода: файл остаётся на диске.",
+  "This session is only in the copy on the computer; it is not in this app.": "Эта сессия есть только в копии на компьютере; её нет в этом приложении.",
+  "This session is only in the copy on the computer; it is not in this browser.": "Эта сессия есть только в копии на компьютере; её нет в этом браузере."
 }

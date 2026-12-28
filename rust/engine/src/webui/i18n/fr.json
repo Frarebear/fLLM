@@ -1007,7 +1007,6 @@
   "Press {0} or ? to see all keys and change them. {1} searches, {2} starts a new chat.": "Appuie sur {0} ou ? pour voir toutes les touches et les changer. {1} recherche, {2} démarre une nouvelle discussion.",
   "Search settings": "Rechercher dans les réglages",
   "Search the settings for \"{0}\"": "Rechercher « {0} » dans les réglages",
-  "Switch to Code in the sidebar: an agent that reads and edits the files of a folder you choose and runs commands, asking you first.": "Passe au mode Code dans la barre latérale : un agent qui lit et modifie les fichiers d'un dossier de ton choix et exécute des commandes, en te demandant d'abord.",
   "The Models page tells you which models fit.": "La page Modèles te indique quels modèles conviennent.",
   "The details could not be read: {0}": "Les détails n'ont pas pu être lus : {0}",
   "The key \"fllm\" is a placeholder: this server accepts any value.": "La clé « fllm » est un espace réservé : ce serveur accepte n’importe quelle valeur.",
@@ -1295,7 +1294,6 @@
   "{0}: chosen in the load options ({1}).": "{0} : choisi dans les options de chargement ({1}).",
   "fLLM runs language models on your own computer, on the processor or on any graphics card. Your chats, files and models stay on this machine.": "fLLM exécute des modèles de langage sur ton propre ordinateur, sur le processeur ou sur n’importe quelle carte graphique. Tes discussions, fichiers et modèles restent sur cette machine.",
   "Shortcuts.": "Raccourcis.",
-  "Code mode.": "Mode code.",
   "Documents.": "Documents.",
   "Pick your tool: you get the exact settings for this server and the model that is loaded now. The same text comes from {0} in a terminal, which can also write the files for you ({1}).": "Choisis ton outil : tu obtiens les réglages exacts pour ce serveur et le modèle chargé maintenant. Le même texte vient de {0} dans un terminal, qui peut aussi écrire les fichiers pour toi ({1}).",
   "This computer always may. Another computer needs an API key with the {0} right (Settings > Server and API). A key made for chatting never opens these controls.": "Cet ordinateur le peut toujours. Un autre a besoin d’une clé API avec le droit {0} (Réglages > Serveur et API). Une clé de discussion n’ouvre jamais ces réglages.",
@@ -1352,5 +1350,8 @@
   "fLLM cannot run this one yet (no npm, Python or container package and no HTTP address).": "fLLM ne peut pas encore exécuter celui-ci (ni paquet npm, Python ou conteneur, ni adresse HTTP).",
   "running": "en cours",
   "skills.sh lets you search and see the most installed skills when you send a token of a Vercel project with OIDC Federation turned on (vercel env pull writes it as VERCEL_OIDC_TOKEN). The token is saved on this computer only, never shown again, and expires after about 12 hours. Without it, the GitHub search above does the same job for a repository you name.": "skills.sh te permet de chercher et de voir les compétences les plus installées quand tu envoies un jeton d’un projet Vercel avec la fédération OIDC activée (vercel env pull l’écrit comme VERCEL_OIDC_TOKEN). Le jeton n’est conservé que sur cet ordinateur, jamais réaffiché, et expire au bout d’environ 12 heures. Sans lui, la recherche GitHub ci-dessus fait le même travail pour un dépôt que tu nommes.",
-  "verified": "vérifié"
+  "verified": "vérifié",
+  "A saved session of the removed Code page: the file stays on disk.": "Une session enregistrée de la page Code supprimée : le fichier reste sur le disque.",
+  "This session is only in the copy on the computer; it is not in this app.": "Cette session n’est que dans la copie sur l’ordinateur ; elle n’est pas dans cette application.",
+  "This session is only in the copy on the computer; it is not in this browser.": "Cette session n’est que dans la copie sur l’ordinateur ; elle n’est pas dans ce navigateur."
 }

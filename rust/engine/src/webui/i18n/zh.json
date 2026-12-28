@@ -1007,7 +1007,6 @@
   "Press {0} or ? to see all keys and change them. {1} searches, {2} starts a new chat.": "按 {0} 或 ? 查看所有按键并更改。{1} 搜索，{2} 开始新对话。",
   "Search settings": "搜索设置",
   "Search the settings for \"{0}\"": "在设置中搜索“{0}”。",
-  "Switch to Code in the sidebar: an agent that reads and edits the files of a folder you choose and runs commands, asking you first.": "切换到侧边栏的 Code：一个读取和编辑你选择的フォルダ文件并运行命令的智能体，它会先征求你的同意。",
   "The Models page tells you which models fit.": "模型页面会告诉你哪些模型合适。",
   "The details could not be read: {0}": "无法读取详情：{0}",
   "The key \"fllm\" is a placeholder: this server accepts any value.": "密钥“fllm”是占位符：此服务器接受任何值。",
@@ -1295,7 +1294,6 @@
   "{0}: chosen in the load options ({1}).": "{0}：在加载选项中选择（{1}）。",
   "fLLM runs language models on your own computer, on the processor or on any graphics card. Your chats, files and models stay on this machine.": "fLLM 在你自己的电脑上运行语言模型，在处理器或任何显卡上。你的对话、文件和模型都留在这台机器上。",
   "Shortcuts.": "快捷键。",
-  "Code mode.": "代码模式。",
   "Documents.": "文档。",
   "Pick your tool: you get the exact settings for this server and the model that is loaded now. The same text comes from {0} in a terminal, which can also write the files for you ({1}).": "选择你的工具：你会得到这个服务器和当前加载模型的确切设置。同样的文本来自 {0} 在终端中，它也可以代你写入文件（{1}）。",
   "This computer always may. Another computer needs an API key with the {0} right (Settings > Server and API). A key made for chatting never opens these controls.": "此电脑始终可以。另一台电脑需要带 {0} 权限的 API 密钥（设置 > 服务器与 API）。聊天密钥绝不会打开这些控制。",
@@ -1352,5 +1350,8 @@
   "fLLM cannot run this one yet (no npm, Python or container package and no HTTP address).": "fLLM 尚无法运行此项（没有 npm、Python 或容器包，也没有 HTTP 地址）。",
   "running": "正在运行",
   "skills.sh lets you search and see the most installed skills when you send a token of a Vercel project with OIDC Federation turned on (vercel env pull writes it as VERCEL_OIDC_TOKEN). The token is saved on this computer only, never shown again, and expires after about 12 hours. Without it, the GitHub search above does the same job for a repository you name.": "当你发送启用了 OIDC 联合的 Vercel 项目令牌时，skills.sh 可让你搜索并查看安装最多的技能（vercel env pull 将其写入为 VERCEL_OIDC_TOKEN）。令牌只保存在此电脑上，不再显示，约 12 小时后过期。没有它，上面的 GitHub 搜索可为你指定的仓库做同样的事。",
-  "verified": "已验证"
+  "verified": "已验证",
+  "A saved session of the removed Code page: the file stays on disk.": "已移除代码页面的已保存会话：文件仍保留在磁盘上。",
+  "This session is only in the copy on the computer; it is not in this app.": "此会话仅存在于电脑上的副本中，不在此应用中。",
+  "This session is only in the copy on the computer; it is not in this browser.": "此会话仅存在于电脑上的副本中，不在此浏览器中。"
 }

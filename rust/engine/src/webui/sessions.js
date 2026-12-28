@@ -229,7 +229,7 @@
         const btn = e.target.closest('[data-ss-hit]');
         const hit = btn && $('ssResults')._hits[Number(btn.dataset.ssHit)];
         if (hit && hit.kind === 'chat' && hit.source === 'browser' && typeof openThread === 'function') { switchSurface('chat'); openThread(hit.id); }
-        else if (hit) toast(hit.source === 'server' ? 'This session is only in the copy on the computer; it is not in this browser.' : 'A saved session of the Code page: the page is removed, the file stays on disk.');
+        else if (hit) toast(hit.source === 'server' ? tr('This session is only in the copy on the computer; it is not in this browser.') : tr('A saved session of the removed Code page: the file stays on disk.'));
       });
       $('chkSessionIndex').addEventListener('change', (e) => { localStorage.setItem(SS_ON_KEY, e.target.checked ? 'true' : 'false'); window.fllmSessionIndexInfo(); if (e.target.checked) ssPush(); });
       $('btnSessionIndexNow').addEventListener('click', async () => { const n = await window.fllmSessionIndexNow(); toast(trPlural('sessions.count', n)); window.fllmSessionIndexInfo(); });

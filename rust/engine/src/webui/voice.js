@@ -323,7 +323,6 @@
         }
         return '<ul class="tour-tips">' +
           `<li><strong>${escapeHtml(tr('Shortcuts.'))}</strong> ${escapeHtml(tr('Press {0} or ? to see all keys and change them. {1} searches, {2} starts a new chat.', shortcutLabel('shortcuts'), shortcutLabel('search'), shortcutLabel('newChat')))}</li>` +
-          '<li><strong>' + escapeHtml(tr('Code mode.')) + '</strong> ' + escapeHtml(tr('Switch to Code in the sidebar: an agent that reads and edits the files of a folder you choose and runs commands, asking you first.')) + '</li>' +
           '<li><strong>' + escapeHtml(tr('Documents.')) + '</strong> ' + escapeHtml(tr('Attach a PDF, Word, Excel or text file with the plus button, or drop it into the chat, and ask about it.')) + '</li></ul>';
       }
       function renderTour() {
