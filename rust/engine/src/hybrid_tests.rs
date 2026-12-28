@@ -484,6 +484,70 @@ fn zamba2_decodes_incrementally_and_rolls_back() {
     exercise_state(config, &specs, 0x5eed_0003);
 }
 
+/// Doge Q/K norms are both-or-none per model: the transformers class builds both in every
+/// layer, the released remote-code checkpoints carry neither. A file with only one of them
+/// (or in only some layers) must fail to load instead of answering wrongly.
+#[test]
+fn doge_qk_norms_are_both_or_none_per_model() {
+    let doge_specs = |norms: &[(bool, bool)]| -> (Value, Vec<Spec>) {
+        let mut specs = Vec::new();
+        let layer = |specs: &mut Vec<Spec>, i: usize, qn: bool, kn: bool| {
+            let p = format!("model.layers.{i}");
+            specs.push(spec(&format!("{p}.input_layernorm.weight"), &[32], Init::Norm));
+            specs.push(spec(&format!("{p}.input_residual"), &[32], Init::Small));
+            specs.push(spec(&format!("{p}.post_attention_layernorm.weight"), &[32], Init::Norm));
+            specs.push(spec(&format!("{p}.post_attention_residual"), &[32], Init::Small));
+            specs.push(spec(&format!("{p}.self_attn.q_proj.weight"), &[32, 32], Init::Small));
+            specs.push(spec(&format!("{p}.self_attn.k_proj.weight"), &[16, 32], Init::Small));
+            specs.push(spec(&format!("{p}.self_attn.v_proj.weight"), &[16, 32], Init::Small));
+            specs.push(spec(&format!("{p}.self_attn.o_proj.weight"), &[32, 32], Init::Small));
+            if qn {
+                specs.push(spec(&format!("{p}.self_attn.q_norm.weight"), &[8], Init::Norm));
+            }
+            if kn {
+                specs.push(spec(&format!("{p}.self_attn.k_norm.weight"), &[8], Init::Norm));
+            }
+            specs.push(spec(&format!("{p}.self_attn.A"), &[2], Init::Small));
+            specs.push(spec(&format!("{p}.self_attn.dt_proj.weight"), &[2, 16], Init::Small));
+            specs.push(spec(&format!("{p}.mlp.gate_proj.weight"), &[64, 32], Init::Small));
+            specs.push(spec(&format!("{p}.mlp.up_proj.weight"), &[64, 32], Init::Small));
+            specs.push(spec(&format!("{p}.mlp.down_proj.weight"), &[32, 64], Init::Small));
+        };
+        for (i, &(qn, kn)) in norms.iter().enumerate() {
+            layer(&mut specs, i, qn, kn);
+        }
+        specs.push(spec("model.embed_tokens.weight", &[VOCAB, 32], Init::Small));
+        specs.push(spec("model.norm.weight", &[32], Init::Norm));
+        specs.push(spec("lm_head.weight", &[VOCAB, 32], Init::Small));
+        let cfg = json!({
+            "model_type": "doge", "hidden_size": 32, "num_hidden_layers": norms.len(),
+            "num_attention_heads": 4, "num_key_value_heads": 2, "intermediate_size": 64,
+            "vocab_size": VOCAB, "rms_norm_eps": 1e-6, "keep_window_size": 8,
+            "rope_parameters": {"rope_theta": 10000.0, "rope_type": "default"},
+            "tie_word_embeddings": false, "attention_bias": false, "mlp_bias": false,
+        });
+        (cfg, specs)
+    };
+    let try_load = |label: &str, norms: &[(bool, bool)]| -> Result<(), String> {
+        let (cfg, specs) = doge_specs(norms);
+        let dir = scratch(label);
+        write_checkpoint(&dir, cfg, &specs, 0x5eed_0010);
+        let model = GgufModel::load(dir.to_str().unwrap(), 64, 1, 2)?;
+        RustDecoder::load(&model, "cpu").map(|_| ())
+    };
+    // both norms in every layer loads; neither anywhere (the released files) loads too
+    assert!(try_load("doge-qk-both", &[(true, true), (true, true)]).is_ok(), "both norms must load");
+    assert!(try_load("doge-qk-none", &[(false, false), (false, false)]).is_ok(), "no norms (released files) must load");
+    // one missing tensor refuses, in either layer position
+    let err = try_load("doge-qk-missing-k", &[(true, true), (true, false)]).expect_err("one missing k_norm must refuse");
+    assert!(err.contains("Doge layer 1"), "error must name the layer: {err}");
+    let err = try_load("doge-qk-missing-q", &[(false, true), (true, true)]).expect_err("one missing q_norm must refuse");
+    assert!(err.contains("Doge layer 0"), "error must name the layer: {err}");
+    // norms in only some layers refuse as well
+    let err = try_load("doge-qk-partial", &[(true, true), (false, false)]).expect_err("norms in only some layers must refuse");
+    assert!(err.contains("disagrees"), "error must name the disagreement: {err}");
+}
+
 /// The seven mixture/hybrid families loaded directly from their safetensors folders
 /// (`testdata/hybrid7/<arch>`, tiny random checkpoints from `scripts/hf_golden.py`):
 /// batch and token-by-token logits must equal the recorded transformers rows in

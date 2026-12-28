@@ -2999,6 +2999,7 @@ impl RustDecoder {
         let expert_cache = if par.is_none() && mtp_prefix.is_none() && cfg.moe.is_some() { crate::expert_cache::ExpertCache::new(&cfg.arch) } else { None };
         let mut layers = Vec::with_capacity(layer_range.len());
         let mut saw_indexer = false;
+        let mut doge_qk_norms: Option<(bool, bool)> = None;
         for i in layer_range {
             if cfg.inkling2.is_some() || par.as_ref().is_some_and(|ctx| !ctx.layer_range(cfg.layers).contains(&i)) {
                 // another pipeline stage runs this layer, or Inkling 2 loads its physical and loop layers directly
@@ -3715,6 +3716,27 @@ impl RustDecoder {
                 None
             };
             let takes_shortcut = cfg.arch == "longcat-flash" && i % 2 == 1;
+            let q_norm = qk("attn_q_norm", q_width)?;
+            let k_norm = qk("attn_k_norm", k_width)?;
+            let q_norm_bias = qk_bias("attn_q_norm", q_width)?;
+            let k_norm_bias = qk_bias("attn_k_norm", k_width)?;
+            if cfg.doge.is_some() {
+                // Doge carries its Q/K norms in every layer or in none (the transformers class
+                // builds both; the released remote-code checkpoints carry neither). A file with
+                // only one of them, or with them in only some layers, would answer wrongly
+                // instead of failing to load.
+                let present = (q_norm.is_some(), k_norm.is_some());
+                if present.0 != present.1 || (q_norm.is_none() && (q_norm_bias.is_some() || k_norm_bias.is_some())) || (k_norm.is_none() && (k_norm_bias.is_some() || q_norm_bias.is_some())) {
+                    return Err(format!("Doge layer {i} must carry both Q and K norms or neither ({} has q_norm, k_norm, q_norm.bias, k_norm.bias)", p));
+                }
+                match doge_qk_norms {
+                    None => doge_qk_norms = Some(present),
+                    Some(first) if first != present => {
+                        return Err(format!("Doge layer {i} disagrees with layer 0 on Q/K norms (first layer has q={}, k={}; this layer has q={}, k={})", first.0, first.1, present.0, present.1));
+                    }
+                    _ => {}
+                }
+            }
             let mut layer = Layer {
                 indexer,
                 shortcut,
@@ -3778,10 +3800,10 @@ impl RustDecoder {
                 post_ffn_norm,
                 attn_res_gate,
                 ffn_res_gate,
-                q_norm: qk("attn_q_norm", q_width)?,
-                k_norm: qk("attn_k_norm", k_width)?,
-                q_norm_bias: qk_bias("attn_q_norm", q_width)?,
-                k_norm_bias: qk_bias("attn_k_norm", k_width)?,
+                q_norm,
+                k_norm,
+                q_norm_bias,
+                k_norm_bias,
                 window: cfg.layer_window(i),
                 rope_table: model.rope_index(i),
                 kv_shared,
