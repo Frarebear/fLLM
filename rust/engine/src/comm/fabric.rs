@@ -13,6 +13,10 @@ pub trait Fabric: Send + Sync {
     /// Never blocks on the receiver.
     fn send(&self, dst: usize, chan: u32, data: Vec<u8>) -> CommResult<()>;
     fn recv(&self, src: usize, chan: u32) -> CommResult<Vec<u8>>;
+    /// Like `recv`, but waits without the step deadline (ended only by abort or disconnect).
+    fn recv_unbounded(&self, src: usize, chan: u32) -> CommResult<Vec<u8>> {
+        self.recv(src, chan)
+    }
     /// Wake every blocked receiver with an error (a worker failed; the others must not wait forever).
     fn abort(&self);
 }
@@ -58,6 +62,26 @@ impl Inbox {
     pub fn wake_all(&self) {
         let _guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.ready.notify_all();
+    }
+
+    /// Like `pop`, but waits without a deadline: only a message, a disconnect or
+    /// an abort ends the wait. For start-up rendezvous where a rank may
+    /// legitimately load for longer than the step timeout (slow disk, big model).
+    pub fn pop_unbounded(&self, src: usize, chan: u32) -> CommResult<Vec<u8>> {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if let Some(data) = state.queues.get_mut(&(src, chan)).and_then(VecDeque::pop_front) {
+                return Ok(data);
+            }
+            if self.aborted.load(Ordering::Relaxed) {
+                return Err("communication aborted: another rank failed".into());
+            }
+            if state.closed.contains(&src) {
+                return Err(format!("rank {src} disconnected"));
+            }
+            let wait = Duration::from_millis(200);
+            state = self.ready.wait_timeout(state, wait).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
     }
 
     pub fn pop(&self, src: usize, chan: u32) -> CommResult<Vec<u8>> {
@@ -125,6 +149,9 @@ impl Fabric for LocalFabric {
     fn recv(&self, src: usize, chan: u32) -> CommResult<Vec<u8>> {
         self.world.inboxes[self.rank].pop(src, chan)
     }
+    fn recv_unbounded(&self, src: usize, chan: u32) -> CommResult<Vec<u8>> {
+        self.world.inboxes[self.rank].pop_unbounded(src, chan)
+    }
     fn abort(&self) {
         self.world.aborted.store(true, Ordering::Relaxed);
         for inbox in &self.world.inboxes {
@@ -146,6 +173,24 @@ mod tests {
         assert_eq!(ranks[1].recv(0, 7).unwrap(), vec![9]);
         assert_eq!(ranks[1].recv(0, 0).unwrap(), vec![1]);
         assert_eq!(ranks[1].recv(0, 0).unwrap(), vec![2]);
+    }
+
+    #[test]
+    fn unbounded_recv_waits_past_the_step_timeout() {
+        // a rank still loading for longer than the step timeout must not fail the
+        // start exchange: the unbounded receive waits for it (ended only by abort)
+        let ranks = LocalFabric::create_with_timeout(2, Duration::from_millis(300));
+        let slow = ranks[0].clone();
+        let send = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(900));
+            slow.send(1, 0, vec![7]).unwrap();
+        });
+        let started = Instant::now();
+        assert_eq!(ranks[1].recv_unbounded(0, 0).unwrap(), vec![7]);
+        assert!(started.elapsed() >= Duration::from_millis(800), "returned before the slow rank sent");
+        send.join().unwrap();
+        // and the timed receive still times out on the same fabric
+        assert!(ranks[1].recv(0, 3).unwrap_err().contains("timed out"));
     }
 
     #[test]

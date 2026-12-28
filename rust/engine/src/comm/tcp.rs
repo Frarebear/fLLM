@@ -388,6 +388,9 @@ impl Fabric for SocketFabric {
     fn recv(&self, src: usize, chan: u32) -> CommResult<Vec<u8>> {
         self.shared.inbox.pop(src, chan)
     }
+    fn recv_unbounded(&self, src: usize, chan: u32) -> CommResult<Vec<u8>> {
+        self.shared.inbox.pop_unbounded(src, chan)
+    }
     fn abort(&self) {
         self.shared.aborted.store(true, Ordering::Relaxed);
         self.shared.inbox.wake_all();

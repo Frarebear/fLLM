@@ -88,7 +88,9 @@ impl ParCtx {
         send[2] = f32::from(local_checkpoints);
         send[3] = f32::from(local_rwkv7);
         let mut all = vec![0.0f32; 4 * world];
-        self.control.all_gather(&send, &mut all).map_err(|e| e.to_string())?;
+        // wait without the step deadline: a rank may still be loading a big model
+        // (ended only by abort/disconnect, like an idle worker between steps)
+        self.control.all_gather_wait(&send, &mut all).map_err(|e| e.to_string())?;
         for r in 0..world {
             let v = all[r * 4] as u32;
             if v != PROTOCOL {
