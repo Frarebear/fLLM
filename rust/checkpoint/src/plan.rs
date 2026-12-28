@@ -1936,6 +1936,17 @@ impl Plan {
         }
         if family == Family::Qwen3Next || arch == "olmo_hybrid" {
             if arch == "olmo_hybrid" {
+                // transformers builds no rotary embedding when the config names no theta
+                // (the released checkpoints set rope_theta to None): no layer rotates then.
+                let theta_named = num(cfg, "rope_theta").is_some()
+                    || cfg.get("rope_parameters").and_then(|p| p.get("rope_theta")).and_then(Value::as_f64).is_some();
+                if !theta_named {
+                    set_meta(
+                        &mut meta,
+                        &format!("{arch}.rope.layer_flags"),
+                        Meta::Bools(vec![false; layers as usize]),
+                    );
+                }
                 f!(
                     "ssm.beta_scale",
                     if cfg.get("linear_allow_neg_eigval").and_then(Value::as_bool) == Some(true) {
@@ -3542,6 +3553,37 @@ mod tests {
                 name: "blk.1.attn_q.weight".into(),
                 add: 0.0
             }
+        );
+    }
+
+    /// transformers' OlmoHybrid model builds no rotary embedding when the config names no
+    /// theta ("Released ckpt don't use any ROPE") — the released checkpoints set it to None,
+    /// so their attention layers must not rotate.
+    #[test]
+    fn olmo_hybrid_without_a_theta_does_not_rotate() {
+        let mut cfg = base("olmo_hybrid");
+        cfg["layer_types"] = json!(["linear_attention", "linear_attention", "linear_attention", "full_attention"]);
+        cfg["linear_num_key_heads"] = json!(4);
+        cfg["linear_num_value_heads"] = json!(4);
+        cfg["linear_key_head_dim"] = json!(8);
+        cfg["linear_value_head_dim"] = json!(8);
+        cfg["linear_conv_kernel_dim"] = json!(4);
+        cfg["rope_parameters"] = json!({"rope_theta": null, "rope_type": "default"});
+        let flags = |cfg: &Value| {
+            let plan = Plan::from_config(cfg).unwrap();
+            plan.meta
+                .iter()
+                .find(|(k, _)| k == "olmo_hybrid.rope.layer_flags")
+                .map(|(_, v)| v.clone())
+        };
+        assert!(
+            matches!(flags(&cfg), Some(Meta::Bools(f)) if !f.is_empty() && f.iter().all(|v| !*v)),
+            "no theta must switch rotation off for every layer"
+        );
+        cfg["rope_parameters"] = json!({"rope_theta": 500000.0, "rope_type": "default"});
+        assert!(
+            !matches!(flags(&cfg), Some(Meta::Bools(f)) if f.iter().all(|v| !*v)),
+            "a named theta must keep rotation on"
         );
     }
 
