@@ -52,6 +52,8 @@ struct Settings {
     output_cache: bool,
     /// Prefix cache of this harness (`ServerConfig::prefix_cache`).
     prefix_cache: bool,
+    /// Suffix-speculation draft length (`with_speculative` lookup; 0 = off).
+    speculative_lookup: usize,
 }
 
 impl Default for Settings {
@@ -74,6 +76,7 @@ impl Default for Settings {
             vision_double: false,
             output_cache: true,
             prefix_cache: true,
+            speculative_lookup: 0,
         }
     }
 }
@@ -163,7 +166,7 @@ fn start_with(gguf: PathBuf, settings: Settings) -> Harness {
         let tokenizer = TokenizerBundle::from_gguf(&mapping).unwrap();
         let eos: Vec<i64> = tokenizer.eos_ids().iter().map(|id| i64::from(*id)).collect();
         let model = GgufModel::load(gguf.to_str().unwrap(), settings.ctx, settings.max_seqs, 2).unwrap();
-        let mut runtime = InferenceRuntime::with_speculative(model, settings.max_seqs, 128, eos, 0, 32).unwrap();
+        let mut runtime = InferenceRuntime::with_speculative(model, settings.max_seqs, 128, eos, settings.speculative_lookup, 32).unwrap();
         runtime.attach_compute("cpu").unwrap();
         // A converted Qwen3-ASR GGUF (the fixture builds) carries its tower in
         // the file: load it the way serve does, so the audio routes can run.
@@ -6671,10 +6674,39 @@ async fn recurrent_variant_models_keep_per_sequence_state_through_the_server() {
         }
         assert_eq!(mixed, solo, "{kind}: concurrent completions differ from solo ones");
         assert_eq!(h.state.cache.stats()["hits"], 0, "{kind}: a concurrent answer came from the response cache, not the model");
-        // same prompt again (prefix cache hit path), then a cancelled one and a fresh one
         assert_eq!(greedy_text(&h, prompts[0]).await, solo[0], "{kind}: repeated prompt differs");
         let _ = h.post("/v1/chat/completions", json!({"model": "tiny", "messages": [{"role": "user", "content": "cancel me please now"}], "max_tokens": 64, "temperature": 0})).await;
         assert_eq!(greedy_text(&h, prompts[1]).await, solo[1], "{kind}: after cancel differs");
+    }
+}
+
+/// Suffix speculation on vs off for both recurrent-state models: greedy texts must be
+/// identical, and the telemetry counters must show drafts proposed, some accepted and
+/// some rejected (the rollback path with a per-sequence state snapshot actually ran).
+#[tokio::test]
+async fn recurrent_variant_models_match_with_suffix_speculation() {
+    for kind in ["nanochat", "baichuan_m1"] {
+        let gguf = recurrent_variant_gguf(kind).clone();
+        let base = Settings { prefix_cache: false, output_cache: false, max_seqs: 2, ctx: 512, speculative_lookup: 0, ..Settings::default() };
+        let off = start_with(gguf.clone(), base.clone());
+        let on_settings = Settings { speculative_lookup: 8, ..base };
+        let on = start_with(gguf, on_settings);
+        let prompts = [
+            "the the the the the the the the",
+            "one two three one two three one two",
+            "abc abc abc abc abc abc abc abc",
+            "Die Hauptstadt von Frankreich ist Paris und München ist",
+        ];
+        for p in prompts {
+            let want = greedy_text(&off, p).await;
+            let got = greedy_text(&on, p).await;
+            assert_eq!(got, want, "{kind}: speculation changed the greedy text for {p:?}");
+        }
+        let t = on.get("/v1/telemetry").await.json();
+        let spec = &t["engine"]["speculation"];
+        assert!(spec["proposed"].as_u64().unwrap_or(0) > 0, "{kind}: no draft was proposed: {spec}");
+        assert!(spec["accepted"].as_u64().unwrap_or(0) > 0, "{kind}: no draft token was accepted: {spec}");
+        assert!(spec["accepted"].as_u64().unwrap() < spec["proposed"].as_u64().unwrap(), "{kind}: no draft was rejected: {spec}");
     }
 }
 
