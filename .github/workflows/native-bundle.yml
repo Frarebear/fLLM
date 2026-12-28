@@ -237,7 +237,7 @@ jobs:
           # really install and start, in clean containers (no host libraries to hide behind):
           # the AppImage must start from its extracted tree, the deb must install and start.
           # A missing runtime library is found here, not by ldd (the app dlopens several).
-          # The containers get curl + xvfb + a software Vulkan driver and nothing else;
+          # The containers get curl + xvfb + procps (pgrep, to see an engine's end) + a software Vulkan driver and nothing else;
           # an engine that never answers is an error, the port must be free between runs,
           # and an app that ends must end its engine (checked explicitly).
           extract_abs="$extract_dir/squashfs-root"
@@ -245,7 +245,12 @@ jobs:
             echo "--- start test in $image"
             docker run --rm -v "$PWD/dist-installers:/pkg:ro" -v "$extract_abs:/app:ro" "$image" bash -euo pipefail -c '
               apt-get update -qq
-              apt-get install -y -qq curl xvfb libvulkan1 mesa-vulkan-drivers >/dev/null
+              apt-get install -y -qq curl xvfb procps libvulkan1 mesa-vulkan-drivers >/dev/null
+              # the checks below are worthless without their tools (a missing
+              # pgrep reads as "ended"): fail here, naming what is missing
+              for tool in pgrep curl Xvfb; do
+                command -v "$tool" >/dev/null 2>&1 || { echo "FAULT: $tool is missing in this container -- the start test cannot check an engine's end without it"; exit 1; }
+              done
               export DISPLAY=:98
               Xvfb :98 -screen 0 1280x800x24 -ac >/tmp/xvfb.log 2>&1 &
               xvfb_pid=$!
