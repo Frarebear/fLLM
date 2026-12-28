@@ -143,6 +143,76 @@ text below is the design of the underlying parts.
 | `FLLM_CUSTOM_ALLREDUCE=1`, `FLLM_CUSTOM_ALLREDUCE_MAX_BYTES` | Use the one-shot all-reduce kernel for messages up to this size (default 1 MiB) when every rank can reach every other by peer access; larger messages go to NCCL / RCCL. Off by default until it has been measured on a multi-GPU machine. |
 | `FLLM_ALLOW_SHARED_DEVICE=1` | Allow `--devices 0,0`: several ranks on one GPU. A test setup for the sharded forward pass on a machine with one GPU, never faster. Works with the host reduction; with a device reduction that waits for the other rank (the one-shot kernel) it can deadlock (not diagnosed; most likely allocations of one rank synchronize the whole device). |
 
+## Per-pass choices and recurrent state on a group (audit)
+
+The leader sets several choices per call or per thread; every rank must run the same pass, so the descriptor carries them
+(`parallel::ctx::StepDesc`, applied in `worker_loop`):
+
+* **Batch-invariant kernels** (`BatchInvariant` guard, entered by the runtime for draft verification and accepted-prefix
+  replays): carried as `batch_invariant`; every rank enters the guard for that pass. Without it the later stages verified with
+  the prompt kernels and a layer split with speculation wrote other text than without (measured on Qwen2.5-0.5B: 2 of 4 texts differed with suffix speculation on two stages, 4 of 4 equal with the guard forced everywhere).
+* **Row positions3, DeepStack features, visible lengths, layer tap**: carried in the descriptor and applied on each rank's
+  decoder before its pass.
+* **Greedy ids, device sampling, ahead-of-time launch** (`request_greedy_ids`, `request_device_sample`, `request_ahead`):
+  not carried. They steer single-device device steps, which are refused with parallelism (errors in `par_forward` /
+  `ahead_kind` require a plain decode on one decoder); the leader's request is dropped by `clear_ahead_request` after every
+  pass, so no worker state depends on it. Harmless by refusal.
+
+The descriptor fields are mandatory on the wire (protocol 2): a descriptor that ends after the overrides is an older build's
+and is refused in decode — plain kernels on one stage are exactly the fault above, so there is no safe fallback for a mixed
+group. Ranks therefore exchange a protocol number and their stage capabilities once at start-up (`ParCtx::exchange_start`);
+different builds refuse each other there with one sentence instead of desynchronising mid-run.
+
+Recurrent state is group business, decided from the exchanged capabilities, never from the leader's own layers: `any_recurrent`
+(some stage holds recurrent layers) decides whether a verify pass snapshots at all, `all_checkpoints` (every stage can leave
+per-token step checkpoints at once) decides whether the pass copies at the accepted lengths instead. Snapshot, restore,
+checkpoint and release ride the control channel (`StateOp`) and each rank keeps its own snapshot locally; the state bytes never
+travel. A rank without the checkpoint copy at the accepted length answers `false` to the leader, which aborts the group with an
+error — a partial rollback would be a wrong state. `Restore` with a held `None` snapshot is right only on a rank without recurrent
+layers; a recurrent rank whose state is missing at that point errors (leader) or
+aborts the group (worker) — after the verify pass, putting back nothing would
+silently keep a wrong state. Held snapshots are released on finish, cancel and preemption cleanup on every rank.
+
+Every place that saves, restores or copies a sequence's KV or recurrent state, audited for a split model (the leader's
+decoder methods alone would see the first stage only, so each row is either group-wide or refused):
+
+| Caller | On a split model | How |
+|---|---|---|
+| Verify snapshot / restore / step checkpoints / release | yes | `StateOp` on every rank (above) |
+| Shared-prefix snapshot + restore (several prompts with one start) | yes | `SnapshotState`/`RestoreState` group ops; each rank keeps its copy |
+| State checkpoints to the disk tier (take + restore) | refused | the checkpoint bytes live on one stage; sequences read their prompt in full instead |
+| Prefix cache hits (block numbers only) | yes | a hit claims block numbers; every rank computed its own KV under the same numbers and keeps it. Recurrent models read in full (no state checkpoints on a group, so no reuse) |
+| Disk/memory tier: spill, reload, prefetch, warm-up, pin restore | refused | these move block *bytes* through the leader's buffers only; gated off on a split model (the tier stays configured but idle) |
+| Fork / `n > 1` copies (incl. beams, which fork) | refused | the copied tail block would come from the first stage only |
+| Swap preemption (export/import blocks) | refused | same reason; preempted sequences are recomputed |
+| Disaggregated KV export/import (`kv_export_prompt`, `kv_import_chain`) | refused | same reason, with a clear error |
+| Slots save/restore | yes | records the prompt text; the restore recomputes by ordinary passes, which every stage runs together |
+| Draft model snapshot/restore | yes | the draft decoder is a separate single decoder, never sharded |
+| Context shift | n/a | there is no context-shift feature |
+
+The values of layer 0 of an RWKV-7 pass feed the value residual of every later layer, so in a split they travel with the
+hand-off (`any_rwkv7` from the same exchange): the first stage sends them after the activations, later stages seed their
+buffer from the wire. Every other model sends no extra message — the hand-off is exactly the activations, as before.
+
+A failed step on any rank aborts the group: the leader's step fails with a comm error (it never hangs waiting for a rank that
+looped on), the requests in flight fail with that error, `/health` and `/ready` turn red at once and the process ends, so a
+supervisor restarts it. Between steps there is no deadline at all: a worker waits for its next step or state operation however
+long that takes (idle server, paused stream, unload), ended only by the stop message at shutdown, an abort, or a disconnect.
+The receive deadline (`FLLM_COMM_TIMEOUT_SECS`, 600 s by default) applies inside a step, where a message is owed at once.
+Socket connections carry TCP keepalive (30 s idle, three probes) so a peer machine that dies without closing is noticed and
+ends the wait instead of hanging it forever; measured with a 5 s deadline and 9 s idle, the fixed server answers normally
+afterwards and still ends at once on SIGTERM, while the build before answered HTTP 500 with `/health` still "ok". Before this, a recurrent model on two stages with suffix speculation hung forever (LFM2-350M measured:
+no answer, SIGTERM did not end the server) and the server could answer "ok" with a dead group.
+
+What the clients see after such a failure (measured with a hook that fails one worker step on a running two-stage server):
+the request in flight fails (HTTP 500 with the comm error as the message; a request sent after the failure is refused with
+503 before it starts), `/health` and `/ready` answer 503 from that moment, and the process exits by itself (measured: 0.1 s
+after the first failed request, exit code 1) — a supervisor, the
+desktop app or any other starter sees the exit and can start the server again. The desktop app does not restart a dead sidecar
+by itself: it polls the sidecar (`try_wait`) and its probes see the port go quiet, so the user gets the "no server" screen and
+starts it again from there (the Windows build starts the sidecar the same way, without a console window). A plain
+`fllm-rs serve` under a supervisor (systemd, a shell script) is restarted by that supervisor as usual.
+
 ## Tensor parallelism
 
 * **Attention**: heads are split; with fewer KV heads than ranks (GQA/MQA) each KV head is replicated on `tp / kv_heads` ranks and every

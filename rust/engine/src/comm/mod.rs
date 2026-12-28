@@ -113,6 +113,12 @@ pub trait Communicator: Send + Sync {
     fn all_reduce(&self, data: &mut [f32]) -> CommResult<()>;
     /// `recv.len() == size * send.len()`, blocks in rank order.
     fn all_gather(&self, send: &[f32], recv: &mut [f32]) -> CommResult<()>;
+    /// Like `all_gather`, but the receives wait without the step deadline (ended
+    /// only by abort or disconnect): for start-up exchanges where a rank may
+    /// legitimately still be loading.
+    fn all_gather_wait(&self, send: &[f32], recv: &mut [f32]) -> CommResult<()> {
+        self.all_gather(send, recv)
+    }
     /// `send.len() == size * recv.len()`; rank `r` receives the sum of block `r` of every rank.
     fn reduce_scatter(&self, send: &[f32], recv: &mut [f32]) -> CommResult<()>;
     fn broadcast(&self, data: &mut [f32], root: usize) -> CommResult<()>;
@@ -125,6 +131,12 @@ pub trait Communicator: Send + Sync {
 
     /// Variable-length control data: after the call every rank holds the bytes of `root`.
     fn broadcast_bytes(&self, data: &mut Vec<u8>, root: usize) -> CommResult<()>;
+    /// Like `broadcast_bytes`, but a non-root rank waits without the step deadline
+    /// (ended only by a message, abort or disconnect): for a worker waiting for its
+    /// next step or state operation, which may legitimately be hours away.
+    fn broadcast_bytes_wait(&self, data: &mut Vec<u8>, root: usize) -> CommResult<()> {
+        self.broadcast_bytes(data, root)
+    }
     fn send_bytes(&self, data: &[u8], peer: usize) -> CommResult<()>;
     fn recv_bytes(&self, peer: usize) -> CommResult<Vec<u8>>;
     /// `result[r]` = what rank `r` announced for this rank (the counts needed to size an `all_to_all`).
@@ -140,6 +152,10 @@ pub trait Communicator: Send + Sync {
 
     /// A rank failed: wake every rank of the world that waits for a message, with an error.
     fn abort(&self) {}
+    /// Whether this communicator's fabric was aborted (the group is dead for good).
+    fn aborted(&self) -> bool {
+        false
+    }
 }
 
 /// Which implementation carries the traffic (`--distributed-backend`).

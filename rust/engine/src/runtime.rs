@@ -163,6 +163,14 @@ pub struct InferenceRuntime {
     dspine: Option<crate::dspine::DSpineEngine>,
     /// Distributions the draft model drew this step's draft tokens from (only for sequences with a draft model proposal).
     draft_q: std::collections::HashMap<i64, Vec<Option<crate::speculative::Dist>>>,
+    /// A parallel group error killed the ranks' shared state for good:
+    /// every later step would fail the same way, so the server stops (a supervisor
+    /// restarts it) instead of answering "ok" with a dead group.
+    group_dead: std::sync::atomic::AtomicBool,
+    /// First KV blocks with an outstanding group snapshot: taken at candidate
+    /// build, released after the verdict; anything left at round start belongs to a
+    /// sequence that ended, was cancelled or was preempted and is released then.
+    held_firsts: std::collections::HashSet<i64>,
     /// Beam searches in flight, by request id (see `submit_beam`).
     beams: std::collections::HashMap<String, BeamRun>,
     /// The request a beam sequence belongs to.
@@ -423,6 +431,8 @@ impl InferenceRuntime {
             spec_head: None,
             dspine: None,
             draft_q: Default::default(),
+            held_firsts: Default::default(),
+            group_dead: std::sync::atomic::AtomicBool::new(false),
             beams: Default::default(),
             beam_seq: Default::default(),
             beam_outbox: Default::default(),
@@ -495,6 +505,9 @@ impl InferenceRuntime {
             .ok_or_else(|| format!("unknown sequence to fork: {source}"))?;
         if self.model.is_stateful() {
             return Err("cannot fork a sequence of a stateful model".into());
+        }
+        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) {
+            return Err("cannot fork a sequence of a model split over several devices (the copied tail block would come from the first stage only)".into());
         }
         let (blocks, table_tokens) = {
             let table = self.scheduler.bm.get_table(source).map_err(|error| error.to_string())?;
@@ -1054,7 +1067,41 @@ impl InferenceRuntime {
         self.beam_outbox.insert(request.to_owned(), queue);
     }
 
+    /// Group-wide recurrent decision: the leader's own layers say nothing
+    /// about later stages. From the capabilities exchanged at start-up; a single
+    /// decoder (or a group that has not exchanged, in tests) falls back to its own.
+    fn group_recurrent(&self, decoder: &crate::rust_decoder::RustDecoder) -> bool {
+        match decoder.par_ctx().and_then(|par| par.caps()) {
+            Some(caps) => caps.any_recurrent,
+            None => decoder.has_recurrent_state(),
+        }
+    }
+
+    fn group_checkpoints(&self, decoder: &crate::rust_decoder::RustDecoder) -> bool {
+        match decoder.par_ctx().and_then(|par| par.caps()) {
+            Some(caps) => caps.all_checkpoints && decoder.step_checkpoints_supported(),
+            None => decoder.step_checkpoints_supported(),
+        }
+    }
+
+    /// Release a finished/cancelled/preempted sequence's held snapshot on every
+    /// rank: no rollback will ever name it again, workers must not keep it.
+    fn release_sequence_state(&mut self, first: i64) {
+        self.held_firsts.remove(&first);
+        if let Some(decoder) = &self.decoder {
+            // only a group with recurrent layers ever holds anything to release;
+            // other models must not pay a broadcast per finished request
+            if decoder.is_parallel() && self.group_recurrent(decoder) {
+                decoder.release_sequence_state_group(first);
+                decoder.clear_step_checkpoints(first);
+            }
+        }
+    }
+
     fn finish_choice(&mut self, request: &str, sid: i64) -> Result<(), String> {
+        if let Some(first) = self.scheduler.sequences.get(&sid).and_then(|s| s.blocks.first()).map(|b| *b as i64) {
+            self.release_sequence_state(first);
+        }
         self.record_slot(sid);
         self.scheduler.release(sid).map_err(|e| e.to_string())?;
         self.scheduler.sequences.remove(&sid);
@@ -1330,6 +1377,12 @@ impl InferenceRuntime {
         if !self.scheduler.cfg.state_checkpoints {
             return Ok(());
         }
+        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) {
+            // a checkpoint's bytes live on the leader's stage only; restoring them
+            // would leave the other stages on a wrong state. Sequences read their
+            // prompt in full instead (the plain way, always correct).
+            return Ok(());
+        }
         let pending: Vec<(i64, u64, i64, i64)> =
             self.scheduler.sequences.iter().filter_map(|(sid, seq)| seq.state_restore.map(|(hash, shared, own)| (*sid, hash, shared, own))).collect();
         for (sid, hash, shared, own) in pending {
@@ -1422,6 +1475,12 @@ impl InferenceRuntime {
     /// I/O must never delay a token, and encoding a large state must not sit on the step thread either, so only the snapshot copy
     /// happens here and the bytes are built on the writer thread (the job carries the exact snapshot bytes).
     fn take_state_checkpoints(&mut self) -> Result<(), String> {
+        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) {
+            // see restore_state_checkpoints: no checkpoint is taken from one stage
+            // of a split model, so none is ever restored on the others
+            self.scheduler.take_ckpt_wanted();
+            return Ok(());
+        }
         let compress = crate::rust_decoder::state_tier_enabled();
         for (sid, hash, tokens) in self.scheduler.take_ckpt_wanted() {
             let Some(first) = self.scheduler.sequences.get(&sid).and_then(|seq| seq.blocks.first().copied()) else { continue };
@@ -1906,6 +1965,9 @@ impl InferenceRuntime {
             .free_request(request_id)
             .map_err(|e| e.to_string())?;
         for sequence_id in sequence_ids {
+            if let Some(first) = self.scheduler.sequences.get(&sequence_id).and_then(|s| s.blocks.first()).map(|b| *b as i64) {
+                self.release_sequence_state(first);
+            }
             self.scheduler.sequences.remove(&sequence_id);
             self.swap_store.remove(&sequence_id);
             self.pending_logits.remove(&sequence_id);
@@ -2005,15 +2067,24 @@ impl InferenceRuntime {
             if shared > 0 {
                 this.states_of(table, &first.0[..shared], 0, |_, _| {})?;
                 let decoder = Self::decoder(&this.decoder)?;
-                start_state = decoder.snapshot_state(block)?;
-                if start_state.is_none() && decoder.has_recurrent_state() {
+                // group snapshot: every rank keeps the shared-prefix state, not
+                // only the leader's stage (a later prompt must restore on all stages)
+                start_state = decoder.snapshot_state_group(block)?;
+                if start_state.is_none() && this.group_recurrent(decoder) {
+                    if let Ok(decoder) = Self::decoder(&this.decoder) {
+                        decoder.release_state_group(block);
+                    }
                     shared = 0; // this state cannot be taken back: read every prompt from its start
                 }
             }
             let mut out = Vec::with_capacity(prompts.len());
             for (index, (tokens, positions)) in prompts.iter().enumerate() {
-                if let Some(state) = start_state.as_ref().filter(|_| index > 0) {
-                    Self::decoder(&this.decoder)?.restore_state(block, state)?;
+                if index > 0 {
+                    Self::decoder(&this.decoder)?.restore_state_group(block, start_state.as_ref())?;
+                    // the group restore consumed the held copies; re-snapshot for the next prompt
+                    if start_state.is_some() {
+                        start_state = Self::decoder(&this.decoder)?.snapshot_state_group(block)?;
+                    }
                 }
                 let mut rows = vec![Vec::new(); positions.len()];
                 this.states_of(table, &tokens[shared..], shared, |at, row| {
@@ -2022,6 +2093,11 @@ impl InferenceRuntime {
                     }
                 })?;
                 out.push(rows);
+            }
+            if shared > 0 {
+                if let Ok(decoder) = Self::decoder(&this.decoder) {
+                    decoder.release_state_group(block);
+                }
             }
             Ok((out, shared))
         })
@@ -2567,7 +2643,23 @@ impl InferenceRuntime {
         if self.model.mla_latent() && self.shared_choices_cpu {
             return Err("FLLM_MLA=latent runs on the CUDA backend only, and the model is on the host; unset FLLM_MLA or use FLLM_MLA=expanded".into());
         }
-        self.fork_ok = self.shared_choices_cpu || self.device_fork_self_check();
+        // a split model's KV lives per stage; block copy/export here would see the
+        // first stage only, so fork (n > 1) and swap preemption stay off for it
+        self.fork_ok = !self.decoder.as_ref().is_some_and(|d| d.is_parallel()) && (self.shared_choices_cpu || self.device_fork_self_check());
+        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) && self.scheduler.cfg.preemption == "swap" {
+            // swap exports/imports KV blocks of the leader's stage only: recompute instead
+            self.scheduler.cfg.preemption = "recompute".into();
+            eprintln!("[fllm-rs] swap preemption stays off for a model split over several devices (KV blocks live per stage); preempted sequences are recomputed");
+        }
+        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) && self.kv_tier.enabled() {
+            // The prefix cache itself only claims block numbers — every rank
+            // computed its own KV under the same numbers — so reuse stays on.
+            // What must stay off is everything that moves block *bytes* through
+            // the leader's buffers (disk/memory tier spill, reload, prefetch,
+            // warm-up, state checkpoints): those are gated on `is_parallel` in
+            // their own functions.
+            eprintln!("[fllm-rs] the KV disk/memory tier stays off for a model split over several devices (blocks live per stage); the in-memory prefix cache still applies");
+        }
         if let Some(draft) = &mut self.draft {
             draft.attach_compute(device)?;
         }
@@ -2747,8 +2839,16 @@ impl InferenceRuntime {
 
     /// Reads cached blocks back from the disk tier and registers them in the prefix cache, parents before children, so a
     /// prompt can hit the cache right after a restart. Returns how many blocks were taken.
+    /// Whether this decoder is one stage of a split model: byte-moving KV paths
+    /// (tier spill/reload/prefetch/warm, checkpoint restore, transfer, swap) see
+    /// the leader's buffers only and stay off then; block *numbers* (the prefix
+    /// cache, the scheduler) are rank-local and safe.
+    fn split_decoder(&self) -> bool {
+        self.decoder.as_ref().is_some_and(|d| d.is_parallel())
+    }
+
     pub fn warm_prefix_cache(&mut self, limit: usize) -> Result<usize, String> {
-        if !self.kv_tier.enabled() {
+        if !self.kv_tier.enabled() || self.split_decoder() {
             return Ok(0);
         }
         // recurrent-state checkpoints of this identity are usable once their KV blocks are back (admission checks the blocks);
@@ -3098,6 +3198,9 @@ impl InferenceRuntime {
     /// Disaggregated serving, prefill side: the full KV blocks the prefix cache holds for the start of `tokens` (a prompt this server has
     /// just prefilled), exported to host memory. Stops at the first block that is not cached.
     pub fn kv_export_prompt(&mut self, tokens: &[i64]) -> Result<crate::kv_transfer::KvChain, String> {
+        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) {
+            return Err("KV export is not available for a model split over several devices (blocks live per stage)".into());
+        }
         let mut blocks = Vec::new();
         for (_, segment, block) in self.scheduler.cached_prompt_chain(tokens) {
             let Some(block) = block else { break };
@@ -3109,6 +3212,9 @@ impl InferenceRuntime {
     /// Disaggregated serving, decode side: take a chain exported by a prefill server into this server's paged cache and prefix cache.
     /// Returns `(blocks imported, blocks that were cached already)`. A request for the same prompt then reuses all of them.
     pub fn kv_import_chain(&mut self, chain: &crate::kv_transfer::KvChain) -> Result<(usize, usize), String> {
+        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) {
+            return Err("KV import is not available for a model split over several devices (blocks live per stage)".into());
+        }
         if chain.fingerprint != self.kv_fingerprint() || chain.block_size != self.scheduler.cfg.block_size {
             return Err(format!(
                 "the KV chain comes from a different cache layout ({}, blocks of {}); this server has {}, blocks of {}",
@@ -3172,7 +3278,7 @@ impl InferenceRuntime {
     /// the prefetch thread, which moves them into memory while the worker computes. When the request is admitted, the reload then finds
     /// them in memory instead of reading the disk. Returns how many blocks were queued.
     fn prefetch_for_waiting(&mut self) -> usize {
-        if self.prefetch_tx.is_none() || !self.scheduler.cfg.prefix_cache || self.scheduler.waiting.is_empty() {
+        if self.split_decoder() || self.prefetch_tx.is_none() || !self.scheduler.cfg.prefix_cache || self.scheduler.waiting.is_empty() {
             return 0;
         }
         let waiting: Vec<i64> = self.scheduler.waiting.iter().copied().collect();
@@ -3206,7 +3312,7 @@ impl InferenceRuntime {
         // While sequences run, a long read would hold up their next token; with nobody running there is nobody to hold up, and a
         // long prefix (a whole codebase) should come back in one go.
         let per_round = if self.scheduler.running.is_empty() { RELOAD_IDLE_BLOCKS } else { RELOAD_BUSY_BLOCKS };
-        if !self.kv_tier.enabled() || !self.scheduler.cfg.prefix_cache || self.scheduler.waiting.is_empty() {
+        if self.split_decoder() || !self.kv_tier.enabled() || !self.scheduler.cfg.prefix_cache || self.scheduler.waiting.is_empty() {
             return;
         }
         let waiting: Vec<i64> = self.scheduler.waiting.iter().copied().collect();
@@ -3357,6 +3463,9 @@ impl InferenceRuntime {
     /// Pins again what was pinned before the restart. The blocks were read back by `warm_prefix_cache`; a chain that is not in the cache
     /// (it did not fit, or its files are gone) is skipped. Returns how many blocks were pinned.
     fn restore_pins(&mut self) -> usize {
+        if self.split_decoder() {
+            return 0;
+        }
         let limit = self.scheduler.pin_limit_blocks();
         self.kv_tier.load_pins().into_iter().map(|head| self.scheduler.pin_chain_of(head, limit)).sum()
     }
@@ -3369,6 +3478,11 @@ impl InferenceRuntime {
     /// Writes the blocks the scheduler just registered in the prefix cache to the disk tier, when one is configured.
     /// They are alive (the cache holds a reference), so their KV is still exactly what belongs to their hash.
     fn spill_pending(&mut self) {
+        if self.split_decoder() {
+            // exporting blocks would write the first stage's bytes to the tier
+            self.scheduler.take_pending_spills();
+            return;
+        }
         // export on this thread (it owns the decoder), write on another (it owns the file I/O)
         let Some(tx) = self.spill_tx.clone() else {
             self.scheduler.take_pending_spills();
@@ -3396,6 +3510,17 @@ impl InferenceRuntime {
     /// `multi_step_batch`). The events of the rounds come back in order, so a sequence's tokens are never reordered; a sequence
     /// that stops (end token, `max_tokens`) leaves the batch, which ends the run of extra rounds before it could decode past
     /// its stop.
+    /// Whether the parallel group is dead for good: asked from the control
+    /// channel itself (its fabric was aborted), never from error wording — so
+    /// errors outside `step()` count too, and a leader's own failed step (which
+    /// aborts the group in `par_forward`) is seen at once.
+    pub fn group_dead(&self) -> bool {
+        if self.group_dead.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        self.decoder.as_ref().and_then(|d| d.par_ctx()).is_some_and(|par| par.control.aborted())
+    }
+
     pub fn step(&mut self) -> Result<Vec<TokenEvent>, String> {
         // Block-diffusion sessions run their own loop (block-shaped KV writes the scheduler step cannot express),
         // but they never starve the scheduler: when scheduler requests are active, one scheduler round and one
@@ -3519,6 +3644,22 @@ impl InferenceRuntime {
             .retain(|sid, _| self.scheduler.sequences.contains_key(sid));
         self.visible_lengths
             .retain(|sid, _| self.scheduler.sequences.contains_key(sid));
+        // Held group snapshots whose sequence ended, was cancelled or was
+        // preempted since (its first block changed or is gone) are released on
+        // every rank before this round snapshots anything new
+        if !self.held_firsts.is_empty() {
+            let live: std::collections::HashSet<i64> = self
+                .scheduler
+                .sequences
+                .values()
+                .filter_map(|s| s.blocks.first().map(|b| *b as i64))
+                .collect();
+            let stale: Vec<i64> = self.held_firsts.difference(&live).copied().collect();
+            for first in stale {
+                self.held_firsts.remove(&first);
+                self.release_sequence_state(first);
+            }
+        }
         self.spec_pending.clear();
         if self.spec_policy.is_some() && self.spec_head.is_none() && self.dspine.is_none() {
             // One arbitration for every combinable source: prompt lookup (the suffix cache) against the model source
@@ -3858,7 +3999,7 @@ impl InferenceRuntime {
             token_id: i64,
             position: usize,
             table: std::sync::Arc<Vec<i64>>,
-            state_snapshot: Option<crate::rust_decoder::VerifySnapshot>,
+            state_snapshot: Option<Option<crate::rust_decoder::VerifySnapshot>>,
             /// the pass copies the recurrent state at every possible accepted length (`RustDecoder::want_step_checkpoints`)
             step_ckpt: bool,
             first_block: Option<i64>,
@@ -3981,20 +4122,29 @@ impl InferenceRuntime {
             // the rejected draft tokens can be undone (restore, then run the accepted prefix again) after the verification pass.
             // Skipping the copy would leave the state ahead of the sequence after a rejection, so a missing copy is an error.
             let step_ckpt = match (&self.decoder, first_block) {
-                (Some(decoder), Some(first)) if decoder.has_recurrent_state() && decoder.step_checkpoints_supported() && !draft.is_empty() => {
+                (Some(decoder), Some(first)) if self.group_recurrent(decoder) && self.group_checkpoints(decoder) && !draft.is_empty() => {
                     decoder.want_step_checkpoints(first, (1..=draft.len()).map(|k| position + k).collect())?;
+                    if decoder.is_parallel() {
+                        decoder.par_broadcast_state_op(&crate::parallel::ctx::StateOp::WantCheckpoints { first, points: (1..=draft.len()).map(|k| position + k).collect() })?;
+                    }
                     true
                 }
                 _ => false,
             };
             let state_snapshot = match (&self.decoder, first_block) {
-                (Some(decoder), Some(first)) if decoder.has_recurrent_state() && !step_ckpt => Some(
-                    decoder
-                        .snapshot_verify_state(first)?
-                        .ok_or_else(|| format!("sequence {sid} has no recurrent state to roll back to"))?,
+                // `Some(None)`: group recurrent but leader's stage holds no state
+                // (recurrent layers only on a later stage) — every rank still
+                // snapshots via the broadcast; only the leader's copy is absent.
+                (Some(decoder), Some(first)) if self.group_recurrent(decoder) && !step_ckpt => Some(
+                    decoder.snapshot_verify_group(first)?,
                 ),
                 _ => None,
             };
+            if state_snapshot.is_some() {
+                if let Some(first) = first_block {
+                    self.held_firsts.insert(first);
+                }
+            }
             let mut q = self.draft_q.remove(sid).unwrap_or_default();
             q.resize(draft.len(), None);
             verify_candidates.push(VerifyCandidate {
@@ -4721,14 +4871,14 @@ impl InferenceRuntime {
             if accepted < cand.draft.len() && cand.step_ckpt {
                 if let (Some(decoder), Some(first)) = (&self.decoder, cand.first_block) {
                     // the state the pass left after the verified token and the accepted draft tokens
-                    if !decoder.restore_step_checkpoint(first, cand.position + 1 + accepted)? {
+                    if !decoder.restore_checkpoint_group(first, cand.position + 1 + accepted)? {
                         return Err(format!("sequence {sid}: the verification pass left no state copy at {} tokens", cand.position + 1 + accepted));
                     }
                 }
             } else if accepted < cand.draft.len() {
                 if let (Some(snap), Some(first)) = (&cand.state_snapshot, cand.first_block) {
                     if let Some(decoder) = &self.decoder {
-                        decoder.restore_verify_state(first, snap)?;
+                        decoder.restore_verify_group(first, snap.as_ref())?;
                         let exact_replay = if decoder.uses_accelerator() {
                             crate::speculative::exact_verification_explicit()
                         } else {
@@ -4761,11 +4911,21 @@ impl InferenceRuntime {
             } else if cand.step_ckpt {
                 if let (Some(decoder), Some(first)) = (&self.decoder, cand.first_block) {
                     decoder.clear_step_checkpoints(first);
+                    if decoder.is_parallel() {
+                        let _ = decoder.par_broadcast_state_op(&crate::parallel::ctx::StateOp::ClearCheckpoints { first });
+                    }
                 }
             }
             if let Some(snap) = cand.state_snapshot.take() {
+                if let Some(first) = cand.first_block {
+                    self.held_firsts.remove(&first);
+                }
                 if let Some(decoder) = &self.decoder {
-                    decoder.release_verify_state(snap);
+                    if let Some(first) = cand.first_block {
+                        decoder.release_verify_group(first, snap);
+                    } else if let Some(snap) = snap {
+                        decoder.release_verify_state(snap);
+                    }
                 }
             }
             self.scheduler
@@ -4774,6 +4934,9 @@ impl InferenceRuntime {
             if cand.step_ckpt {
                 if let (Some(decoder), Some(first)) = (&self.decoder, cand.first_block) {
                     decoder.clear_step_checkpoints(first);
+                    if decoder.is_parallel() {
+                        let _ = decoder.par_broadcast_state_op(&crate::parallel::ctx::StateOp::ClearCheckpoints { first });
+                    }
                 }
             }
             if finished {
