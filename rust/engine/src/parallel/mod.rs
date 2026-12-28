@@ -10,6 +10,10 @@
 //! * `cluster_plan`: the planner for a node of identical large GPUs (TP x EP x PP x attention-DP, memory per rank, `fllm-rs plan-cluster`).
 //! * `split`: the layer-split planner (which layers go to which device, memory and speed aware).
 //! * `selftest`: the CPU simulation that proves multi-rank runs equal the single-device run (`fllm-rs selftest-parallel`).
+#[cfg(test)]
+pub mod split_choice_tests;
+#[cfg(test)]
+pub mod split_state_tests;
 pub mod cluster_plan;
 pub mod config;
 pub mod eplb;

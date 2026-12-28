@@ -500,6 +500,9 @@ impl<'a, 'z> Pickle<'a, 'z> {
             "HalfStorage" => "F16",
             "BFloat16Storage" => "BF16",
             "UntypedStorage" => "UNTYPED",
+            "ByteStorage" => "U8",
+            "CharStorage" => "I8",
+            "BoolStorage" => "BOOL",
             _ => return Err(format!("unsupported Torch storage type {storage_type}")),
         }
         .to_owned();
@@ -767,7 +770,7 @@ fn ints(v: &Value) -> Result<Vec<u64>, String> {
 fn width(dtype: &str) -> u64 {
     match dtype {
         "F32" => 4,
-        "UNTYPED" => 1,
+        "UNTYPED" | "U8" | "I8" | "BOOL" => 1,
         _ => 2,
     }
 }
@@ -794,6 +797,9 @@ fn dtype_from_value(v: &Value) -> Result<String, String> {
         "float32" | "Float" => Ok("F32".into()),
         "float16" | "Half" => Ok("F16".into()),
         "bfloat16" | "BFloat16" => Ok("BF16".into()),
+        "uint8" | "Byte" => Ok("U8".into()),
+        "int8" | "Char" => Ok("I8".into()),
+        "bool" | "Bool" => Ok("BOOL".into()),
         _ => Err(format!("unsupported v3 tensor dtype {s}")),
     }
 }

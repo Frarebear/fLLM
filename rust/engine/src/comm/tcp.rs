@@ -15,6 +15,46 @@ use std::time::{Duration, Instant};
 const OP_SET: u8 = 1;
 const OP_GET: u8 = 2;
 
+/// Handshake tail after the rank: the group protocol number and a magic word.
+/// Both sides answer: the connector writes its tail and then waits at most
+/// `HELLO_WAIT` for the acceptor's, the acceptor writes its own after reading
+/// the connector's. No answer (or a wrong number/magic) is refused with one
+/// sentence, before anything is loaded.
+///
+/// What an older build (no tail at all, as on main before this change) does,
+/// byte for byte: its `adopt()` reader reads a 12-byte head per frame
+/// (channel u32 + length u64) and then that many payload bytes. Our 8 tail
+/// bytes become the first 8 bytes of that head — channel = our protocol number,
+/// and the length's low 4 bytes are our magic (0x464C_4C4D ≈ 1.18 GB) — so its
+/// reader blocks in `read_exact_vec` waiting for ~1.18 GB that never arrive.
+/// Nothing is closed and nothing is printed; the old rank simply never answers
+/// a step, and the new side's hello wait (or, failing that, the start exchange)
+/// is what surfaces the mismatch. There is no field in the old build to answer
+/// with, so it cannot be told in words.
+const HELLO_MAGIC: u32 = 0x464c_4c4d; // "FLLM"
+const HELLO_WAIT: Duration = Duration::from_secs(5);
+
+fn hello_tail() -> [u8; 8] {
+    let mut out = [0u8; 8];
+    out[0..4].copy_from_slice(&crate::parallel::ctx::PROTOCOL.to_le_bytes());
+    out[4..8].copy_from_slice(&HELLO_MAGIC.to_le_bytes());
+    out
+}
+
+/// Read the handshake tail from an accepted socket: `Some(protocol)` for a peer
+/// of this build generation, `None` for an older build (only the rank arrived).
+fn read_hello_tail(stream: &mut TcpStream) -> Option<u32> {
+    let _ = stream.set_read_timeout(Some(HELLO_WAIT));
+    let mut tail = [0u8; 8];
+    let got = stream.read_exact(&mut tail).is_ok();
+    let _ = stream.set_read_timeout(None);
+    if !got {
+        return None;
+    }
+    let magic = u32::from_le_bytes(tail[4..8].try_into().unwrap());
+    (magic == HELLO_MAGIC).then(|| u32::from_le_bytes(tail[0..4].try_into().unwrap()))
+}
+
 fn io_error(context: &str, error: std::io::Error) -> String {
     format!("{context}: {error}")
 }
@@ -309,6 +349,23 @@ impl SocketFabric {
                     if peer >= accept_shared.size || peer <= accept_shared.rank {
                         return Err(format!("unexpected connection from rank {peer}"));
                     }
+                    match read_hello_tail(&mut stream) {
+                        Some(protocol) if protocol == crate::parallel::ctx::PROTOCOL => {}
+                        Some(protocol) => {
+                            return Err(format!(
+                                "rank {peer} speaks protocol {protocol}, this rank speaks protocol {}: start every rank from the same binary",
+                                crate::parallel::ctx::PROTOCOL
+                            ));
+                        }
+                        None => {
+                            return Err(format!(
+                                "rank {peer} runs an older build (it sent no protocol number): start every rank from the same binary (this rank speaks protocol {})",
+                                crate::parallel::ctx::PROTOCOL
+                            ));
+                        }
+                    }
+                    // answer with our own tail: the connector waits for it (bounded)
+                    let _ = stream.write_all(&hello_tail());
                     adopt(&accept_shared, peer, stream)?;
                 }
                 Ok(())
@@ -317,7 +374,27 @@ impl SocketFabric {
         for peer in 0..rank {
             let address = String::from_utf8_lossy(&store.get(&format!("fabric/{group}/addr/{peer}"))?).into_owned();
             let mut stream = connect_retry(&address, timeout)?;
-            stream.write_all(&(rank as u64).to_le_bytes()).map_err(|e| io_error("handshake", e))?;
+            let mut hello = (rank as u64).to_le_bytes().to_vec();
+            hello.extend_from_slice(&hello_tail());
+            stream.write_all(&hello).map_err(|e| io_error("handshake", e))?;
+            // the acceptor answers with its tail at most HELLO_WAIT later: no
+            // answer (an older build) or a different protocol refuses here,
+            // before anything is loaded, instead of hanging in the start exchange
+            match read_hello_tail(&mut stream) {
+                Some(protocol) if protocol == crate::parallel::ctx::PROTOCOL => {}
+                Some(protocol) => {
+                    return Err(format!(
+                        "rank {peer} speaks protocol {protocol}, this rank speaks protocol {}: start every rank from the same binary",
+                        crate::parallel::ctx::PROTOCOL
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "rank {peer} runs an older build (it did not answer the protocol handshake): start every rank from the same binary (this rank speaks protocol {})",
+                        crate::parallel::ctx::PROTOCOL
+                    ));
+                }
+            }
             adopt(&shared, peer, stream)?;
         }
         accept.join().map_err(|_| "the accept thread panicked".to_owned())??;
@@ -336,9 +413,18 @@ fn connect_retry(address: &str, timeout: Duration) -> CommResult<TcpStream> {
     }
 }
 
+/// A machine that dies without closing its connections (power loss, frozen node) sends nothing. Keepalive probes notice it
+/// after about a minute; the receive thread then closes the inbox, which ends the waits that have no deadline.
+fn watch_peer(stream: &TcpStream) -> std::io::Result<()> {
+    let probes = socket2::TcpKeepalive::new().with_time(Duration::from_secs(30)).with_interval(Duration::from_secs(10)).with_retries(3);
+    socket2::SockRef::from(stream).set_tcp_keepalive(&probes)
+}
+
 /// Start the reader thread for `peer` and remember the write half.
 fn adopt(shared: &Arc<SocketShared>, peer: usize, stream: TcpStream) -> CommResult<()> {
     let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(None);
+    watch_peer(&stream).map_err(|e| io_error("keepalive", e))?;
     let mut reader = stream.try_clone().map_err(|e| io_error("clone socket", e))?;
     *shared.writers[peer].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stream);
     let shared = shared.clone();
@@ -387,6 +473,12 @@ impl Fabric for SocketFabric {
     }
     fn recv(&self, src: usize, chan: u32) -> CommResult<Vec<u8>> {
         self.shared.inbox.pop(src, chan)
+    }
+    fn recv_unbounded(&self, src: usize, chan: u32) -> CommResult<Vec<u8>> {
+        self.shared.inbox.pop_unbounded(src, chan)
+    }
+    fn aborted(&self) -> bool {
+        self.shared.aborted.load(Ordering::Relaxed)
     }
     fn abort(&self) {
         self.shared.aborted.store(true, Ordering::Relaxed);
@@ -462,5 +554,89 @@ mod tests {
         assert!(bad.validate().is_err());
         let missing = RendezvousConfig { nnodes: 2, node_rank: 1, master_addr: String::new(), master_port: 1 };
         assert!(missing.validate().unwrap_err().contains("--master-addr"));
+    }
+
+    #[test]
+    fn a_connection_of_the_group_is_watched_by_keepalive() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        assert!(!socket2::SockRef::from(&stream).keepalive().unwrap());
+        watch_peer(&stream).unwrap();
+        assert!(socket2::SockRef::from(&stream).keepalive().unwrap());
+    }
+
+    /// A peer byte-for-byte like the build before the hello tail existed: writes
+    /// only its 8-byte rank, then reads 12-byte frame heads (channel u32 + length
+    /// u64) and the payload — so our tail becomes channel=2, length=magic, and its
+    /// reader blocks waiting for ~1.18 GB. Nothing is answered, nothing closed.
+    fn behave_like_the_older_build(stream: &mut TcpStream, rank: u64) {
+        use std::io::Read as _;
+        let mut got = [0u8; 8];
+        if stream.read_exact(&mut got).is_err() {
+            return;
+        }
+        let _ = rank;
+        let mut head = [0u8; 12];
+        if stream.read_exact(&mut head).is_err() {
+            return;
+        }
+        let len = u64::from_le_bytes(head[4..12].try_into().unwrap()) as usize;
+        let mut buf = vec![0u8; len.min(1 << 20)];
+        let _ = stream.read_exact(&mut buf);
+    }
+
+    #[test]
+    fn hello_tail_distinguishes_an_older_build() {
+        // connector direction: we connect to an older build's acceptor. It reads
+        // our rank, adopts the socket, and its reader takes our tail as a frame
+        // head (channel = protocol, length = magic) and blocks for ~1.18 GB:
+        // no tail ever comes back, so the bounded read gives None.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let peer = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            behave_like_the_older_build(&mut s, 1);
+        });
+        let mut conn = TcpStream::connect(addr).unwrap();
+        let mut hello = (0u64).to_le_bytes().to_vec();
+        hello.extend_from_slice(&hello_tail());
+        conn.write_all(&hello).unwrap();
+        let started = Instant::now();
+        assert_eq!(read_hello_tail(&mut conn), None, "older acceptor must not answer");
+        assert!(started.elapsed() >= HELLO_WAIT && started.elapsed() < HELLO_WAIT + Duration::from_secs(5));
+        drop(conn); // the older build's reader now errors out of its frame head
+        peer.join().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            let mut hello = (1u64).to_le_bytes().to_vec();
+            hello.extend_from_slice(&hello_tail());
+            s.write_all(&hello).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+        });
+        let (mut accepted, _) = listener.accept().unwrap();
+        let mut rank = [0u8; 8];
+        accepted.read_exact(&mut rank).unwrap();
+        assert_eq!(u64::from_le_bytes(rank), 1);
+        assert_eq!(read_hello_tail(&mut accepted), Some(crate::parallel::ctx::PROTOCOL));
+        client.join().unwrap();
+
+        // an older build: only the 8 rank bytes, then frames much later (after its
+        // load) — the tail read times out and the peer counts as an older build
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.write_all(&(1u64).to_le_bytes()).unwrap();
+            std::thread::sleep(Duration::from_secs(7));
+        });
+        let (mut accepted, _) = listener.accept().unwrap();
+        let mut rank = [0u8; 8];
+        accepted.read_exact(&mut rank).unwrap();
+        let started = Instant::now();
+        assert_eq!(read_hello_tail(&mut accepted), None);
+        assert!(started.elapsed() >= HELLO_WAIT, "older peer must be given the hello window");
+        client.join().unwrap();
     }
 }

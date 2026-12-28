@@ -684,7 +684,7 @@ impl RustDecoder {
         }
 
         cur = ink2_mix_host(&blocks, &cur, &model.output_res_query, rows, 1, cfg.hidden, 1e-6).pop().unwrap();
-        self.norm(&mut cur, &self.final_norm);
+        self.norm(&mut cur, self.final_norm.as_ref().expect("Inkling 2 files carry an output norm"));
         self.record_layer_tap_host(visit, &cur, rows);
         Ok(cur)
     }
@@ -925,8 +925,9 @@ mod tests {
         dev_dec.backend = Some(Arc::clone(&backend));
         let dev_ink2 = dev_dec.upload_ink2(&*backend).unwrap();
         let mut stream = backend.create_stream().unwrap();
-        let mut dev_final_norm = backend.allocate_buffer(dev_dec.final_norm.weight.len() * 4).unwrap();
-        stream.upload(&mut dev_final_norm, super::super::cast_f32_to_u8(&dev_dec.final_norm.weight)).unwrap();
+        let ink2_final_norm = dev_dec.final_norm.as_ref().expect("Inkling 2 files carry an output norm");
+        let mut dev_final_norm = backend.allocate_buffer(ink2_final_norm.weight.len() * 4).unwrap();
+        stream.upload(&mut dev_final_norm, super::super::cast_f32_to_u8(&ink2_final_norm.weight)).unwrap();
         let mut scratch = crate::backend::BufferPool::new(backend.clone());
         let dev_kv = backend.allocate_kv_cache(total_slots, 8, gguf.block_size(), kv_heads, hd, hd, 1).unwrap();
 

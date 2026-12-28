@@ -517,7 +517,9 @@ fn whole_prompt_impl(
         add_scaled(&mut x, &ffn, residual);
         if prof { t_ffn += t_ffn0.elapsed(); }
     }
-    dec.norm(&mut x, &dec.final_norm);
+    if let Some(norm) = &dec.final_norm {
+        dec.norm(&mut x, norm);
+    }
     if let Some(fill) = fill.as_mut() {
         let n = fill.rows.min(rows);
         fill.rows = n;
