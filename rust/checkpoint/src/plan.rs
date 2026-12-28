@@ -1950,8 +1950,7 @@ impl Plan {
             if arch == "olmo_hybrid" {
                 // transformers builds no rotary embedding when the config names no theta
                 // (the released checkpoints set rope_theta to None): no layer rotates then.
-                let theta_named = num(cfg, "rope_theta").is_some()
-                    || cfg.get("rope_parameters").and_then(|p| p.get("rope_theta")).and_then(Value::as_f64).is_some();
+                let theta_named = rope_params(cfg, None).theta.is_some();
                 if !theta_named {
                     set_meta(
                         &mut meta,
@@ -3596,6 +3595,28 @@ mod tests {
         assert!(
             !matches!(flags(&cfg), Some(Meta::Bools(f)) if f.iter().all(|v| !*v)),
             "a named theta must keep rotation on"
+        );
+        // the older top-level spelling, as a float and as an integer, must also count
+        cfg.as_object_mut().unwrap().remove("rope_parameters");
+        cfg["rope_theta"] = json!(500000.0);
+        assert!(
+            !matches!(flags(&cfg), Some(Meta::Bools(f)) if f.iter().all(|v| !*v)),
+            "a top-level float rope_theta must keep rotation on"
+        );
+        cfg["rope_theta"] = json!(500000);
+        assert!(
+            !matches!(flags(&cfg), Some(Meta::Bools(f)) if f.iter().all(|v| !*v)),
+            "a top-level integer rope_theta must keep rotation on"
+        );
+        cfg["rope_theta"] = Value::Null;
+        assert!(
+            matches!(flags(&cfg), Some(Meta::Bools(f)) if !f.is_empty() && f.iter().all(|v| !*v)),
+            "a null top-level rope_theta must switch rotation off"
+        );
+        cfg.as_object_mut().unwrap().remove("rope_theta");
+        assert!(
+            matches!(flags(&cfg), Some(Meta::Bools(f)) if !f.is_empty() && f.iter().all(|v| !*v)),
+            "an absent rope_theta must switch rotation off"
         );
     }
 
