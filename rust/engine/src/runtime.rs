@@ -1085,7 +1085,7 @@ impl InferenceRuntime {
     }
 
     /// Release a finished/cancelled/preempted sequence's held snapshot on every
-    /// rank (2g): no rollback will ever name it again, workers must not keep it.
+    /// rank: no rollback will ever name it again, workers must not keep it.
     fn release_sequence_state(&mut self, first: i64) {
         self.held_firsts.remove(&first);
         if let Some(decoder) = &self.decoder {
@@ -3613,7 +3613,7 @@ impl InferenceRuntime {
             .retain(|sid, _| self.scheduler.sequences.contains_key(sid));
         self.visible_lengths
             .retain(|sid, _| self.scheduler.sequences.contains_key(sid));
-        // 2g: held group snapshots whose sequence ended, was cancelled or was
+        // Held group snapshots whose sequence ended, was cancelled or was
         // preempted since (its first block changed or is gone) are released on
         // every rank before this round snapshots anything new
         if !self.held_firsts.is_empty() {
@@ -4102,7 +4102,7 @@ impl InferenceRuntime {
             };
             let state_snapshot = match (&self.decoder, first_block) {
                 // `Some(None)`: group recurrent but leader's stage holds no state
-                // (recurrent layers only on a later stage, 2a) — every rank still
+                // (recurrent layers only on a later stage) — every rank still
                 // snapshots via the broadcast; only the leader's copy is absent.
                 (Some(decoder), Some(first)) if self.group_recurrent(decoder) && !step_ckpt => Some(
                     decoder.snapshot_verify_group(first)?,

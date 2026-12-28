@@ -230,7 +230,7 @@ const TAG_SNAPSHOT_STATE: u8 = 7;
 const TAG_RESTORE_STATE: u8 = 8;
 const TAG_RELEASE_STATE: u8 = 9;
 
-/// A state operation every rank performs on its own decoder (A2): snapshot,
+/// A state operation every rank performs on its own decoder: snapshot,
 /// restore and release of one sequence's recurrent state, and its step
 /// checkpoints. The state itself never travels: each rank keeps its snapshot
 /// locally and the message only names the sequence (first KV block).

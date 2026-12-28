@@ -136,6 +136,10 @@ pub(crate) fn worker_loop(decoder: &RustDecoder, ctx: &ParCtx) {
     let (key_len, value_len) = decoder.kv_buffer_lens();
     let mut key = vec![0u16; key_len];
     let mut value = vec![0u16; value_len];
+    // Test hook for the kill test: FLLM_FAIL_WORKER_STEP_AFTER=N makes this worker
+    // fail its Nth step with its own error, exactly once. Unset in normal runs.
+    let fail_after: Option<u64> = std::env::var("FLLM_FAIL_WORKER_STEP_AFTER").ok().and_then(|v| v.parse().ok());
+    let mut steps_done: u64 = 0;
     loop {
         let mut message = Vec::new();
         if let Err(e) = ctx.control.broadcast_bytes(&mut message, 0) {
@@ -156,7 +160,7 @@ pub(crate) fn worker_loop(decoder: &RustDecoder, ctx: &ParCtx) {
             match decoder.apply_state_op(&op) {
                 Ok(restored) => {
                     if is_checkpoint_restore {
-                        // the leader decides from every rank's answer (2b)
+                        // the leader decides from every rank's answer
                         let reply = [f32::from(restored)];
                         if let Err(e) = ctx.control.send(&reply, 0) {
                             eprintln!("[fllm-rs] rank {}: checkpoint reply failed: {e}", ctx.rank);
@@ -191,6 +195,12 @@ pub(crate) fn worker_loop(decoder: &RustDecoder, ctx: &ParCtx) {
         match &desc.layer_tap {
             Some(layers) => decoder.set_layer_tap(layers),
             None => decoder.clear_layer_tap(),
+        }
+        steps_done += 1;
+        if fail_after == Some(steps_done) {
+            eprintln!("[fllm-rs] rank {}: step failed (test hook FLLM_FAIL_WORKER_STEP_AFTER): injected worker failure", ctx.rank);
+            ctx.control.abort();
+            return;
         }
         let result = decoder.forward_with_hidden(
             &desc.ids,

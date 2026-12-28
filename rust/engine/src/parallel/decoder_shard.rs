@@ -739,7 +739,7 @@ impl RustDecoder {
         Ok(x)
     }
 
-    /// Perform one group state operation on this rank's decoder (A2): snapshot,
+    /// Perform one group state operation on this rank's decoder: snapshot,
     /// restore, release and step checkpoints of one sequence's recurrent state.
     /// `RestoreCheckpoint` returns whether this rank had the copy; the caller
     /// (`worker_loop`) reports it to the leader.
@@ -880,7 +880,7 @@ impl RustDecoder {
         comm(par.control.broadcast_bytes(&mut bytes, 0))
     }
 
-    /// Snapshot one sequence's recurrent state on every rank (A2): the leader takes
+    /// Snapshot one sequence's recurrent state on every rank: the leader takes
     /// its copy (returned), the workers take and hold theirs from the broadcast.
     pub(crate) fn snapshot_verify_group(&self, first: i64) -> Result<Option<crate::rust_decoder::VerifySnapshot>, String> {
         use crate::parallel::ctx::StateOp;
@@ -896,7 +896,7 @@ impl RustDecoder {
         Ok(local)
     }
 
-    /// Restore a verify snapshot on every rank (A2): the leader restores its copy
+    /// Restore a verify snapshot on every rank: the leader restores its copy
     /// from `snap` when it has one (a stage without recurrent layers has none —
     /// the workers still restore theirs from the broadcast).
     pub(crate) fn restore_verify_group(&self, first: i64, snap: Option<&crate::rust_decoder::VerifySnapshot>) -> Result<(), String> {
@@ -912,7 +912,7 @@ impl RustDecoder {
         Ok(())
     }
 
-    /// Release a verify snapshot on every rank (A2).
+    /// Release a verify snapshot on every rank.
     pub(crate) fn release_verify_group(&self, first: i64, snap: Option<crate::rust_decoder::VerifySnapshot>) {
         use crate::parallel::ctx::StateOp;
         if let Some(snap) = snap {
@@ -937,7 +937,7 @@ impl RustDecoder {
         }
     }
 
-    /// Step checkpoints on every rank (A2): want / restore-at / clear fan out the
+    /// Step checkpoints on every rank: want / restore-at / clear fan out the
     /// same way. A restore every rank must answer: any `false` (a rank without the
     /// copy) aborts the group and errors here — a partial rollback is a wrong state.
     pub(crate) fn restore_checkpoint_group(&self, first: i64, tokens: usize) -> Result<bool, String> {
@@ -963,7 +963,7 @@ impl RustDecoder {
     }
 
     /// Whether the RWKV-7 layer-0 values travel with the hand-off in this group
-    /// (2e: decided from the exchanged capabilities — for every other model the
+    /// (decided from the exchanged capabilities — for every other model the
     /// hand-off stays exactly the activations, no extra message per pass).
     pub(crate) fn wants_rwkv7_handoff(&self) -> bool {
         self.par.as_ref().and_then(|par| par.caps()).is_some_and(|caps| caps.any_rwkv7)

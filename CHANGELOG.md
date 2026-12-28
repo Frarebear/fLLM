@@ -142,34 +142,15 @@ behaviour between versions).
   `docs/speculative-decoding.md`.
 - **Recurrent-state checkpoints at better places, kept across a restart, and slot files.** A chat whose last message is edited now resumes at the last block boundary before it (the server passes it as a hint that never changes a result, computed only for models with recurrent layers), a long prompt also keeps spread checkpoints and one a chunk before its end, and eviction bounds each prompt's share of the budget (a quarter) before touching other chats' newest checkpoints. Checkpoints of unsalted requests join the KV disk tier through the spill thread (versioned file with a payload checksum, model identity inside, own budget `FLLM_STATE_DISK_BYTES`, headers only at startup); a gone, broken or foreign file falls back to a full read. `POST /slots/{id}?action=save|restore|erase` (llama.cpp shape, `--slot-save-path`, off without it) saves a slot prompt cache with its state; completion answers name their `id_slot` and an `id_slot` in the request pins the slot; salted prompts are refused by name. A slot is assigned at admission (the hinted `id_slot` when free, otherwise a free slot; a busy hinted slot waits behind the running request, as in llama.cpp), `id_slot` outside `0..max_seqs` is refused, and beam/cache answers name no slot; a lost or broken state file no longer loses a KV block, the spill queue is bounded in bytes with drops counted, a failed state write corrects the disk index at once, and a normal stop flushes the queued state writes (30 s limit, logged). Measured on LFM2-350M Q8_0 (release, CPU, three alternating rounds against origin/main): a short edited last message 0.14-0.23 s against 3.7-3.9 s, a long one (220 words) 0.79-1.02 s against 4.2-4.7 s (5248 against 2864 tokens skipped); a cold 6000-word prompt takes 22.7 s on both, so the extra checkpoint targets do not slow a prompt down; after a restart with a disk tier the same edited prompt skips 2384 tokens in 0.90 s.
 ### Fixed
-- **A model split over several devices by layers now answers with prompt lookup
-  speculation exactly as without it, and ranks refuse mismatched builds at start.**
-  The batch-invariant kernel choice for draft verification was a guard of the leader
-  thread only: the other stages verified with the prompt kernels and wrote other text
-  than a one-stage run (measured on Qwen2.5-0.5B over two CPU stages: 2 of 4 texts
-  differed with `--speculative suffix`). The choice (and the other per-pass row
-  settings: positions3, DeepStack, visible lengths, layer tap) now travel in the step
-  descriptor and every rank applies them; the wire fields are mandatory and ranks
-  exchange a protocol number once at start-up, so builds of different versions refuse
-  each other there with one sentence instead of desynchronising mid-run. A recurrent
-  model on two stages no longer hangs under speculation (measured on LFM2-350M: no
-  answer, and SIGTERM did not end the server): the recurrent state of *every* stage
-  is snapshotted, restored and released on a rejected draft (before, only the
-  leader's stage was), the values of layer 0 of RWKV-7 travel with the hand-off to
-  the later stages, and the leader decides from the whole group (any stage
-  recurrent, every stage checkpoint-capable) instead of from its own layers — a
-  hybrid whose recurrent layers sit on a later stage previously kept a wrong state
-  after a rejection and answered wrongly without an error. A rank without a
-  step-checkpoint copy aborts the group with an error at the leader instead of
-  silently keeping a wrong state. After such a failure the requests in flight fail
-  with an error, `/health` and `/ready` turn red and the process ends, so a
-  supervisor restarts it; before, it answered "ok" with a dead group. The hand-off
-  of every other model carries no extra message: the RWKV-7 values travel only when
-  the group has RWKV-7 layers. Proven on CPU stand-ins (verify bits equal single-row
-  decoding on pp=2/3; RWKV-7 and both hybrid directions with recurrent layers on
-  every stage / only the first / only a later stage) and on real servers over two CPU
-  stages (Qwen2.5-0.5B, LFM2-350M: suffix on, off and one stage give four identical
-  texts each; SIGTERM exits 0). See [docs/multi-gpu.md](docs/multi-gpu.md).
+- **A model split over several cards (or stages) by layers answered differently with
+  prompt lookup speculation on than off.** It now gives the same text either way, and
+  cards running different builds refuse each other at start with one clear sentence
+  instead of going out of step mid-run.
+- **A recurrent model on two stages could hang forever under prompt lookup
+  speculation** (no answer, and stopping the server did not end it), and a hybrid
+  whose recurrent layers sit on a later card could answer wrongly after a rejected
+  draft. Both are fixed; if a card fails mid-run the requests fail with an error,
+  `/health` and `/ready` turn red and the process ends so a supervisor restarts it.
 - **The disk tier for KV blocks notices damaged files and no longer waits for the disk.** A block had no checksum, so a changed byte was
   read as KV; now such a file is a miss and is removed. The writer called `fsync` for every block, which took up to a second each on a
   busy disk and let the queue fill up; with the checksum that is unnecessary, also for state checkpoints. A block that was written

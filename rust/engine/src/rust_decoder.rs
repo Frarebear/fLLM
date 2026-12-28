@@ -2065,7 +2065,7 @@ impl AheadStep {
 struct AheadState {
     step: Option<AheadStep>,
     conv_pool: Vec<crate::backend::DeviceBuffer>,
-    /// Recurrent snapshots held for the group state operations (A2), by first KV
+    /// Recurrent snapshots held for the group state operations, by first KV
     /// block. Only worker ranks hold one; the leader keeps its copy in the returned
     /// `VerifySnapshot` and restores/releases from there.
     held_snaps: std::collections::HashMap<i64, Option<VerifySnapshot>>,
@@ -9300,7 +9300,7 @@ impl RustDecoder {
         // RWKV-7: the values of layer 0 of this pass, read by the value residual of every later layer
         let mut rwkv_v_first: Option<crate::backend::DeviceBuffer> = None;
         if !first_stage && self.wants_rwkv7_handoff() {
-            // later stages: the values travelled with the hand-off (A2)
+            // later stages: the values travelled with the hand-off
             let seeded = self.par_take_v_first()?;
             if !seeded.is_empty() {
                 let mut buf = scratch.acquire(seeded.len() * 4).map_err(err)?;

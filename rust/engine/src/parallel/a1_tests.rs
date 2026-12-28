@@ -1,4 +1,4 @@
-//! A1: a layer split with speculative verification must give the bits of
+//! A layer split with speculative verification must give the bits of
 //! single-token decoding. The leader enters the `BatchInvariant` guard for a
 //! verify pass; the worker threads never see it, so their stages run the prompt
 //! kernels and the logits drift. These tests drive verify-shaped batches (one

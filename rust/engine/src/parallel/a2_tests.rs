@@ -1,7 +1,7 @@
-//! A2: a recurrent model on a layer split with speculative verification must not
+//! A recurrent model on a layer split with speculative verification must not
 //! hang and must not diverge — with recurrent layers in *every* stage, and with
-//! recurrent layers only on a later stage (the leader-decides-from-its-own-layers
-//! fault, 2a). The drive mirrors the runtime: group snapshot before the verify
+//! recurrent layers only on a later stage (deciding from the leader's own layers
+//! misses those). The drive mirrors the runtime: group snapshot before the verify
 //! pass, group restore + replay (all stages) after a rejection.
 use super::config::ParallelConfig;
 use super::ctx::ParCtx;
@@ -144,7 +144,8 @@ fn recurrent_every_stage_verify_windows_match_plain_without_hanging() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// 2a: Qwen35 fixture (layer 0 gated DeltaNet = recurrent, layer 1 full attention).
+/// Recurrent layers only on the first stage: Qwen35 fixture (layer 0 gated
+/// DeltaNet = recurrent, layer 1 full attention).
 /// pp=2 puts the recurrent layer on stage 0 only; pp=3 cannot split 2 layers.
 #[test]
 fn hybrid_recurrent_on_first_stage_only_matches_plain() {
@@ -157,7 +158,7 @@ fn hybrid_recurrent_on_first_stage_only_matches_plain() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// 2a the other way: the reversed hybrid has its recurrent (DeltaNet) layer only
+/// The other way: the reversed hybrid has its recurrent (DeltaNet) layer only
 /// on stage 1. The leader's stage has no recurrent layer, so a leader-local
 /// decision would snapshot nothing and leave stage 1 ahead after a rejection.
 #[test]
@@ -172,7 +173,7 @@ fn hybrid_recurrent_only_on_later_stage_matches_plain() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// 2g: a sequence cancelled after its group snapshot was taken releases the held
+/// A sequence cancelled after its group snapshot was taken releases the held
 /// snapshots on every rank; the next snapshot/restore cycle on the same first
 /// block then works (no stale held copy, no error, correct text afterwards).
 #[test]
@@ -216,7 +217,7 @@ fn cancel_releases_held_snapshots_on_every_rank() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// 2f: an aborted group fails the leader's step with a comm error instead of
+/// An aborted group fails the leader's step with a comm error instead of
 /// hanging — the runtime marks the group dead from exactly this error shape and
 /// the server then stops (see `InferenceRuntime::group_dead`).
 #[test]
