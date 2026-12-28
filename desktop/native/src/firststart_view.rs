@@ -8,7 +8,7 @@ use crate::app::Message;
 use crate::firststart::{FsState, FirstStart};
 use crate::theme::{self, Tokens};
 use iced::widget::{button, column, container, progress_bar, row, text, text_input, Space};
-use iced::{Alignment, Element, Font, Length};
+use iced::{Element, Font, Length};
 
 fn fs_msg(e: crate::firststart::FsEvent) -> Message {
     Message::Fs(e)
@@ -88,7 +88,7 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
             if let Some(o) = &fs.offer {
                 if let Some(plan) = &o.plan {
                     body = body.push(text(crate::firststart_strings::needs_download()).size(13).color(t.fg_soft));
-                    body = body.push(text(format!("{}: {}", crate::firststart_strings::recommended_title(), format!("{}: {}", crate::firststart_strings::engine_name(o.decision.recommended), crate::firststart_strings::engine_offer(plan.size as f64 / 1_000_000.0)))).size(14).color(t.fg));
+                    body = body.push(text(format!("{}: {}: {}", crate::firststart_strings::recommended_title(), crate::firststart_strings::engine_name(o.decision.recommended), crate::firststart_strings::engine_offer(plan.size as f64 / 1_000_000.0))).size(14).color(t.fg));
                     body = body.push(small(t, crate::firststart_strings::checked_note()));
                     if fs.fits() == Some(false) {
                         if let Some(free) = o.free_bytes {
