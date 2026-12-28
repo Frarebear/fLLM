@@ -1130,8 +1130,8 @@ pub struct DeviceMoe {
     /// `None` while the helper is off or the layer has no helper resident.
     pub helper_tables: Option<(Option<crate::backend::DeviceBuffer>, crate::backend::DeviceBuffer, crate::backend::DeviceBuffer)>,
     /// Helper bias and scale tables (the grouped path's, mirroring `LayerSlots`).
-    pub helper_bias_tables: (Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>),
-    pub helper_scale_tables: (Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>),
+    pub helper_bias_tables: helper_exec::HelperOptTables,
+    pub helper_scale_tables: helper_exec::HelperOptTables,
     /// Whether the helper backend serves this layer grouped (one rows upload
     /// and grouped kernels over the helper tables; else per-expert runs).
     pub helper_grouped: bool,
@@ -4672,7 +4672,7 @@ impl RustDecoder {
                 // device and then the missing experts on the processor, and only
                 // then joins. The step time is the maximum of the three parts,
                 // not their sum.
-                let (resident_out, host_out, helper_res): (Option<crate::backend::DeviceBuffer>, Vec<f32>, Option<Result<Vec<f32>, String>>) = std::thread::scope(|scope| -> Result<_, String> {
+                let (resident_out, host_out, helper_res) = std::thread::scope(|scope| -> Result<_, String> {
                     let helper_handle = if helper_experts.is_empty() {
                         None
                     } else {

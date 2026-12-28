@@ -422,10 +422,6 @@ pub fn status_json() -> serde_json::Value {
 mod tests {
     use super::*;
 
-    fn ex(bytes: u64, rows: usize) -> (u64, usize) {
-        (bytes, rows)
-    }
-
     #[test]
     fn switch_parsing() {
         assert_eq!(parse_switch("auto").unwrap(), HelperSwitch::Auto);

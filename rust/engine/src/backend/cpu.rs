@@ -1110,10 +1110,13 @@ impl Stream for CpuStream {
         // the probe mode is off outside tests.
         #[cfg(test)]
         let probe_scales: Option<Vec<f32>> = if PROBE_MODE.load(std::sync::atomic::Ordering::Relaxed) == PROBE_Q8_0_EXTRA_SCALES {
-            weight.perm.as_ref().map_or(Ok(None), |p| read_f32(p).map(Some))
+            match weight.perm.as_ref() {
+                Some(p) => Some(read_f32(p)?),
+                None => None,
+            }
         } else {
-            Ok(None)
-        }.map_err(|e| e)?;
+            None
+        };
         #[cfg(not(test))]
         let probe_scales: Option<Vec<f32>> = None;
         // One weight row at a time keeps the dequantized copy at cols values.
@@ -3392,6 +3395,7 @@ pub(crate) const PROBE_Q8_0_GROWS: u8 = 3;
 /// Q8_0 conversions carry per-row f32 scales in the extra buffer (`perm` on the
 /// device weight), and `quantized_linear` applies them - the stand-in shape of
 /// CUDA's FP8M row scales / Q4ZP permutation extras (point 7).
+#[cfg(test)]
 pub(crate) const PROBE_Q8_0_EXTRA_SCALES: u8 = 4;
 #[cfg(test)]
 pub(crate) static PROBE_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(PROBE_OFF);

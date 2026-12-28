@@ -822,7 +822,7 @@ impl MemoryPlan {
             && (explicit || !fits_completely)
             && !matches!(gpu_layers_arg, Some(s) if s != "auto")
             && std::env::var_os("FLLM_NO_GPU_EXPERT_SLOTS").is_none();
-        let (expert_slots, expert_slot_bytes, expert_share, uses_slots) = if slot_plan_live && (!fits_completely || explicit) {
+        let (expert_slots, _slot_bytes, expert_share, uses_slots) = if slot_plan_live && (!fits_completely || explicit) {
             let protected_kv = kv_cache_bytes.max(min_blocks * kv_block_bytes);
             let dense_ffn = layer_ffn.saturating_sub(routed_expert_bytes);
             let dense = non_layer_bytes + total_layers as u64 * attn_per_layer + dense_ffn;

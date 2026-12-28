@@ -2059,7 +2059,6 @@ mod tests {
     fn moe_slots_logits_do_not_depend_on_the_expert_budget() {
         let _one = crate::gpu_expert_cache::test_lock();
         use crate::backend::cpu::CpuBackend;
-        use crate::backend::Backend;
         let dir = scratch("moe-slots");
         let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
@@ -2780,8 +2779,20 @@ mod tests {
         upload_log: std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
     }
 
+    type StandInParts = (
+        HelperStandIn,
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
+    );
+
     impl HelperStandIn {
-        fn new(device_id: usize, fail_after: u64) -> (Self, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>, std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>, std::sync::Arc<std::sync::Mutex<Vec<u64>>>) {
+        fn new(device_id: usize, fail_after: u64) -> StandInParts {
             let batches = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
             let uploads = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
             let sleep_ms = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -3108,7 +3119,6 @@ mod tests {
         let _one = crate::gpu_expert_cache::test_lock();
         std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
         use crate::backend::cpu::CpuBackend;
-        use crate::backend::Backend;
         let dir = scratch("moe-helper");
         let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
@@ -3176,7 +3186,6 @@ mod tests {
         let _one = crate::gpu_expert_cache::test_lock();
         std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
         use crate::backend::cpu::CpuBackend;
-        use crate::backend::Backend;
         let dir = scratch("moe-helper-two");
         let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
@@ -3694,7 +3703,7 @@ mod tests {
         std::env::remove_var("FLLM_CPU_MOE_GROUPED");
         use crate::backend::cpu::{CpuBackend, PROBE_OFF, PROBE_Q8_0_EXTRA_SCALES};
         let dir = scratch("moe-helper-extra");
-        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::Quant("q8_0".into()), 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::Quant("q8_0"), 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
         let layers = model.config().layers;
         let total = layers * EXPERTS;
