@@ -80,43 +80,6 @@ pub fn restore_library_path() {
     }
 }
 
-/// The stand-in program of the `run_limited` tests: re-invoking this very
-/// binary (or the test harness under `harness = false` setups is not used
-/// here; the lib test binary's own entry is `main` of the harness, so the
-/// helper is driven through the real binary in the tests that need a
-/// process). Returns true when this invocation was the helper.
-pub fn run_limited_helper() -> bool {
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("--run-limited-helper") {
-        match args.get(2).map(String::as_str) {
-            Some("print-library-path") => {
-                crate::restore_library_path();
-                let _ = std::io::Write::flush(&mut std::io::stdout());
-                match std::env::var("LD_LIBRARY_PATH") {
-                    Ok(v) => println!("{v}"),
-                    Err(_) => println!("(none)"),
-                }
-            }
-            Some("sleep") => std::thread::sleep(std::time::Duration::from_secs(60)),
-            Some("spawn-grandchild") => {
-                // hold the inherited stdout pipe open from a grandchild
-                let exe = args[0].clone();
-                let _ = std::process::Command::new(&exe).args(["--run-limited-helper", "hold-pipe"]).spawn();
-            }
-            Some("hold-pipe") => std::thread::sleep(std::time::Duration::from_secs(60)),
-            Some("big") => {
-                use std::io::Write;
-                let out = "x".repeat(1_000_000);
-                let _ = std::io::stdout().write_all(out.as_bytes());
-            }
-            _ => {}
-        }
-        true
-    } else {
-        false
-    }
-}
-
 pub fn run() -> iced::Result {
     restore_library_path();
     app::run()
@@ -129,70 +92,32 @@ mod tests {
 
     #[test]
     fn a_child_sees_the_users_library_path_not_the_appimages() {
-        // Runs in its own child process (the app binary with the helper
-        // argument): the AppImage environment is set on the child only, so
-        // this test process's environment is never touched while other
-        // tests start programs.
-        let exe = std::env::current_exe().unwrap();
-        // the helper lives in run_limited_helper (gpudetect tests use it too)
-        let dir = exe.parent().unwrap().to_path_buf();
-        let mut found = None;
-        let mut d = dir.clone();
-        for _ in 0..6 {
-            let c = d.join(if cfg!(windows) { "fllm-app.exe" } else { "fllm-app" });
-            if c.is_file() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if std::fs::metadata(&c).map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false) { found = Some(c); break; }
-                }
-                #[cfg(not(unix))]
-                { found = Some(c); break; }
+        // The child branch: re-invoked own test binary with the marker env.
+        // It restores the library path and prints it; the parent below only
+        // reads. This process's environment is never touched.
+        if std::env::var_os("FLLM_TEST_CHILD_RESTORE").is_some() {
+            restore_library_path();
+            match std::env::var("LD_LIBRARY_PATH") {
+                Ok(v) => println!("{v}"),
+                Err(_) => println!("(none)"),
             }
-            if !d.pop() { break; }
+            return;
         }
-        let bindir = found.unwrap_or_else(|| {
-            // build it into this target dir first (the slot copies the tree;
-            // --bins alone does not leave the binary where the walk looks)
-            let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-            let status = std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-                .args(["build", "--locked", "--manifest-path"]).arg(&manifest).arg("--bin").arg("fllm-app")
-                .status().expect("cargo build for the helper binary");
-            assert!(status.success(), "cargo build --bin fllm-app failed");
-            let mut d = dir.clone();
-            let mut got = None;
-            for _ in 0..6 {
-                let c = d.join(if cfg!(windows) { "fllm-app.exe" } else { "fllm-app" });
-                if c.is_file() { got = Some(c); break; }
-                if !d.pop() { break; }
-            }
-            got.expect("the fllm-app binary after building it")
-        });
-        // child: AppRun's environment, helper prints its LD_LIBRARY_PATH after restore
-        let child = std::process::Command::new(&bindir)
-            .args(["--run-limited-helper", "print-library-path"])
-            .env("LD_LIBRARY_PATH", "/appimage/usr/lib:/home/user/lib")
-            .env("FLLM_APPIMAGE_LIB", "/home/user/lib")
-            .output()
-            .unwrap();
-        assert!(child.status.success(), "helper ran: {}", String::from_utf8_lossy(&child.stderr));
-        assert_eq!(String::from_utf8_lossy(&child.stdout).trim(), "/home/user/lib");
-        // empty user value: the variable is gone in the child
-        let child = std::process::Command::new(&bindir)
-            .args(["--run-limited-helper", "print-library-path"])
-            .env("LD_LIBRARY_PATH", "/appimage/usr/lib")
-            .env("FLLM_APPIMAGE_LIB", "")
-            .output()
-            .unwrap();
-        assert_eq!(String::from_utf8_lossy(&child.stdout).trim(), "(none)");
-        // no marker (plain install): untouched
-        let child = std::process::Command::new(&bindir)
-            .args(["--run-limited-helper", "print-library-path"])
-            .env("LD_LIBRARY_PATH", "/keep/me")
-            .env_remove("FLLM_APPIMAGE_LIB")
-            .output()
-            .unwrap();
-        assert_eq!(String::from_utf8_lossy(&child.stdout).trim(), "/keep/me");
+        let exe = std::env::current_exe().unwrap();
+        let run_child = |ld: Option<&str>, ours: Option<&str>| -> String {
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.args(["--exact", "tests::a_child_sees_the_users_library_path_not_the_appimages", "--nocapture"]);
+            cmd.env("FLLM_TEST_CHILD_RESTORE", "1");
+            match ld { Some(v) => { cmd.env("LD_LIBRARY_PATH", v); } None => { cmd.env_remove("LD_LIBRARY_PATH"); } }
+            match ours { Some(v) => { cmd.env("FLLM_APPIMAGE_LIB", v); } None => { cmd.env_remove("FLLM_APPIMAGE_LIB"); } }
+            let out = cmd.output().unwrap();
+            assert!(out.status.success(), "child ran: {}", String::from_utf8_lossy(&out.stderr));
+            let text = String::from_utf8_lossy(&out.stdout);
+            // the harness prints test-result lines too; our line is a bare value on its own line
+            text.lines().find(|l| *l == "/home/user/lib" || *l == "/keep/me" || *l == "(none)").unwrap_or("").to_string()
+        };
+        assert_eq!(run_child(Some("/appimage/usr/lib:/home/user/lib"), Some("/home/user/lib")), "/home/user/lib");
+        assert_eq!(run_child(Some("/appimage/usr/lib"), Some("")), "(none)");
+        assert_eq!(run_child(Some("/keep/me"), None), "/keep/me");
     }
 }
-// (helper arm for the env test)

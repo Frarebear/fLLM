@@ -915,43 +915,41 @@ mod tests {
         assert_eq!(kind_of_name("Microsoft Basic Render Driver"), CardKind::Other);
     }
 
+    #[cfg(unix)]
     #[test]
     fn run_limited_reads_a_large_output_completely_within_the_limit() {
         // 1 MB of output: a reader that only reads after waiting deadlocks at
         // the pipe size (the reviewer measured 70,000 bytes -> None after 4 s)
-        let out = run_limited("python3", &["-c", "import sys; sys.stdout.write('x' * 1000000)"], 10)
+        let out = run_limited("sh", &["-c", "head -c 1000000 /dev/zero"], 10)
             .expect("1 MB within the limit arrives complete");
         assert_eq!(out.stdout.len(), 1_000_000);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn run_limited_reads_a_large_output_completely_within_the_limit() {
+        let out = run_limited("cmd", &["/C", "for /L %i in (1,1,2000) do @echo 01234567890123456789012345678901234567890123456789"], 10)
+            .expect("large output within the limit arrives complete");
+        assert!(out.stdout.len() > 65_536, "past the pipe-size deadlock point: {}", out.stdout.len());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn run_limited_kills_a_hanging_program_and_leaves_no_zombie() {
         let t0 = std::time::Instant::now();
-        let out = run_limited("python3", &["-c", "import time; time.sleep(60)"], 1);
+        let out = run_limited("sh", &["-c", "sleep 60"], 1);
         assert!(out.is_none());
         let took = t0.elapsed();
         assert!(took < std::time::Duration::from_secs(10), "gave up at the limit, took {took:?}");
     }
 
-    /// A helper program on every system: this test binary re-invoked with a
-    /// magic argument (no python3 on Windows runners).
-    fn helper_program() -> (String, Vec<String>) {
-        // the real app binary next to the test binary (target/debug/fllm-app):
-        // its main checks the magic argument before opening any window
-        let exe = std::env::current_exe().unwrap();
-        let name = if cfg!(windows) { "fllm-app.exe" } else { "fllm-app" };
-        // test binary lives in target/<profile>/deps/, the app in target/<profile>/
-        let mut found = None;
-        let mut dir = exe.parent().unwrap().to_path_buf();
-        for _ in 0..6 {
-            let c = dir.join(name);
-            if c.exists() { found = Some(c); break; }
-            let c2 = dir.join("deps").join(name);
-            if c2.exists() { found = Some(c2); break; }
-            if !dir.pop() { break; }
-        }
-        let exe = found.unwrap_or(exe);
-        (exe.to_string_lossy().into_owned(), vec!["--run-limited-helper".into()])
+    #[cfg(windows)]
+    #[test]
+    fn run_limited_kills_a_hanging_program_and_leaves_no_zombie() {
+        let t0 = std::time::Instant::now();
+        let out = run_limited("cmd", &["/C", "ping -n 60 127.0.0.1 >NUL"], 1);
+        assert!(out.is_none());
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[cfg(unix)]
@@ -966,30 +964,33 @@ mod tests {
         assert!(out.is_none(), "a pipe held by a grandchild past the limit is no answer");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn run_limited_returns_at_the_limit_when_a_grandchild_holds_the_pipe() {
+        let t0 = std::time::Instant::now();
+        let out = run_limited("cmd", &["/C", "start /B ping -n 60 127.0.0.1 >NUL & echo done"], 1);
+        assert!(t0.elapsed() < std::time::Duration::from_secs(6), "returned at the limit");
+        assert!(out.is_none());
+    }
+
     #[cfg(unix)]
     #[test]
     fn run_limited_killed_child_is_gone_from_proc() {
-        let (exe, args) = helper_program();
-        let mut args = args;
-        args.push("sleep".into());
-        let out = run_limited(&exe, &args.iter().map(|a| a.as_str()).collect::<Vec<_>>(), 1);
+        // the sleeper writes its own pid to a file first; after run_limited
+        // times out, that exact pid must disappear from /proc within a bound
+        let pidfile = std::env::temp_dir().join(format!("fllm-rl-pid-{}", std::process::id()));
+        let script = format!("echo $$ > {}; exec sleep 60", pidfile.display());
+        let out = run_limited("sh", &["-c", &script], 1);
         assert!(out.is_none());
-        // give the detached reaper its moment, then the pid must be gone
-        std::thread::sleep(std::time::Duration::from_millis(700));
-        let mut found = false;
-        if let Ok(entries) = std::fs::read_dir("/proc") {
-            for e in entries.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.chars().all(|c| c.is_ascii_digit()) {
-                    if let Ok(cmdline) = std::fs::read_to_string(format!("/proc/{name}/cmdline")) {
-                        if cmdline.contains("--run-limited-helper") && cmdline.contains("sleep") {
-                            found = true;
-                        }
-                    }
-                }
-            }
+        let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_string();
+        let _ = std::fs::remove_file(&pidfile);
+        assert!(!pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit()), "pid recorded: {pid}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if !std::path::Path::new(&format!("/proc/{pid}")).exists() { break; }
+            assert!(std::time::Instant::now() < deadline, "pid {pid} must be gone (reaped by the detached thread) within the bound");
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        assert!(!found, "the killed helper (and its zombie) must be gone from /proc");
     }
 
     #[test]
