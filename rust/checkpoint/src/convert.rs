@@ -231,7 +231,7 @@ fn bitnet_weight_quant(
                 let od = output_dtype(src, options.output_dtype)?;
                 let mut bytes = Vec::with_capacity(vals.len() * 4);
                 for &w in &vals {
-                    let qv = (w * iscale).round().clamp(-1.0, 1.0) / iscale;
+                    let qv = (w * iscale).round_ties_even().clamp(-1.0, 1.0) / iscale;
                     crate::gguf::append_converted(&mut bytes, &od, qv)
                         .map_err(|e| CheckpointError::Invalid(e.to_string()))?;
                 }
@@ -4656,6 +4656,22 @@ mod bitnet_weight_quant_tests {
     fn read_f32(t: &Tensor) -> Vec<f32> {
         let data = t.payload.as_slice();
         data.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+    }
+
+    #[test]
+    fn weight_quant_rounds_ties_to_even() {
+        // mean_abs of [2.5, 0.5, -0.5, 1.5, 0.5, 0.5] is 1.0 by construction.
+        // Scaled by 1/mean_abs = 1: 2.5->2->clamp 1, 0.5->0 (away from zero
+        // would give 1), -0.5->0 (away would give -1), 1.5->2->clamp 1.
+        let t = f32_tensor(
+            "blk.0.attn_q.weight",
+            vec![2, 3],
+            &[2.5, 0.5, -0.5, 1.5, 0.5, 0.5],
+        );
+        let mut t = t;
+        t.name = "model.layers.0.self_attn.q_proj.weight".into();
+        let out = bitnet_weight_quant(vec![t], &ConvertOptions::default()).unwrap();
+        assert_eq!(read_f32(&out[0]), vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
     }
 
     #[test]

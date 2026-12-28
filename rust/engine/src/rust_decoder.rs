@@ -2384,7 +2384,7 @@ fn best_positions(mut scored: Vec<(f32, u32)>, k: usize) -> Vec<u32> {
 
 /// The 1bitLLM authors' `activation_quant` (utils_quant.py): per token,
 /// scale so the largest magnitude is 127, round to integers in
-/// [-128, 127], and rescale. Applied to every BitLinear input of the
+/// [-128, 127] (ties to even, like torch's round), and rescale. Applied to every BitLinear input of the
 /// original checkpoints (straight-through estimator path).
 fn bitnet_activation_quant(x: &mut [f32], width: usize) {
     if width == 0 {
@@ -2394,7 +2394,7 @@ fn bitnet_activation_quant(x: &mut [f32], width: usize) {
         let max_abs = row.iter().fold(1e-5f32, |m, &v| m.max(v.abs()));
         let scale = 127.0 / max_abs;
         for v in row.iter_mut() {
-            *v = (*v * scale).round().clamp(-128.0, 127.0) / scale;
+            *v = (*v * scale).round_ties_even().clamp(-128.0, 127.0) / scale;
         }
     }
 }
@@ -17049,6 +17049,24 @@ fn dump_layer(tag: &str, layer: usize, x: &[f32]) {
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let bytes: Vec<u8> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
         let _ = file.write_all(&bytes);
+    }
+}
+
+#[cfg(test)]
+mod bitnet_quant_tests {
+    use super::bitnet_activation_quant;
+
+    #[test]
+    fn activation_quant_rounds_ties_to_even() {
+        // Row width 2; the max entry makes the scale exactly 1, so the
+        // second entry lands on exact halves: torch.round (ties to even)
+        // gives 62.5 -> 62, 63.5 -> 64, -62.5 -> -62, 0.5 -> 0, -0.5 -> 0.
+        let cases: [(f32, f32); 5] = [(62.5, 62.0), (63.5, 64.0), (-62.5, -62.0), (0.5, 0.0), (-0.5, 0.0)];
+        for (input, want) in cases {
+            let mut row = vec![127.0f32, input];
+            bitnet_activation_quant(&mut row, 2);
+            assert_eq!(row, vec![127.0, want], "input {input}");
+        }
     }
 }
 
