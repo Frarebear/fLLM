@@ -34,10 +34,6 @@ pub struct TokenizerBundle {
     spm: Option<Box<SpmEncoder>>,
     /// The RWKV world vocabulary (`tokenizer.ggml.model == "rwkv"`): greedy longest match over byte strings.
     rwkv: Option<Box<crate::tokenizer_rwkv::RwkvVocab>>,
-    /// The tokenizer came from the checkpoint's own serialized tokenizer.json: encode
-    /// whole texts through the library (it splits its added tokens itself, with their
-    /// normalized/single-word/strip flags), never segment by segment.
-    from_serialized: bool,
     /// Every special this bundle splits on is an added token of the library tokenizer
     /// (decided once at load; the library splits only at added tokens, so a vocab-only
     /// control token must keep the manual split).
@@ -316,7 +312,6 @@ impl TokenizerBundle {
             sentencepiece,
             spm,
             rwkv,
-            from_serialized: serialized_hf.is_some(),
             whole_text,
             fim,
         })
@@ -1571,7 +1566,6 @@ impl TokenizerBundle {
             sentencepiece: None,
             spm: None,
             rwkv: None,
-            from_serialized: true,
             whole_text: true,
             fim: None,
             mask: None,
@@ -1614,7 +1608,6 @@ impl TokenizerBundle {
             sentencepiece: None,
             spm: None,
             rwkv: None,
-            from_serialized: false,
             whole_text: false,
             fim: None,
             mask: None,
