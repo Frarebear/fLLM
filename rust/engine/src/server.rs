@@ -6035,7 +6035,18 @@ async fn ollama_generate_inner(
                         }
                         ids.push(event.token_id as u32);
                         state2.metrics.generated_tokens.fetch_add(1, Ordering::Relaxed);
-                        let full = match state2.tokenizer.decode_keeping(&ids, &tool_keep) {
+                        // a chat-only end-of-turn token ends the answer without joining its text
+                        let visible_ids: &[u32] = if is_chat {
+                            let eot = state2.tokenizer.eot_ids();
+                            let mut end = ids.len();
+                            while end > 0 && eot.contains(&ids[end - 1]) {
+                                end -= 1;
+                            }
+                            &ids[..end]
+                        } else {
+                            &ids
+                        };
+                        let full = match state2.tokenizer.decode_keeping(visible_ids, &tool_keep) {
                             Ok(full) => full,
                             Err(error) => {
                                 yield Ok::<Bytes, Infallible>(Bytes::from(format!("{}\n", json!({"error":error}))));
@@ -6108,7 +6119,18 @@ async fn ollama_generate_inner(
                         .metrics
                         .generated_tokens
                         .fetch_add(1, Ordering::Relaxed);
-                    let full = match state.tokenizer.decode_keeping(&ids, &tool_keep) {
+                    // a chat-only end-of-turn token ends the answer without joining its text
+                    let visible_ids: &[u32] = if is_chat {
+                        let eot = state.tokenizer.eot_ids();
+                        let mut end = ids.len();
+                        while end > 0 && eot.contains(&ids[end - 1]) {
+                            end -= 1;
+                        }
+                        &ids[..end]
+                    } else {
+                        &ids
+                    };
+                    let full = match state.tokenizer.decode_keeping(visible_ids, &tool_keep) {
                         Ok(full) => full,
                         Err(error) => return api::ollama_extra::error(StatusCode::INTERNAL_SERVER_ERROR, &error),
                     };
