@@ -73,6 +73,23 @@ fn is_data(text: &str) -> bool {
     if t.len() <= 22 && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '?' | ' ')) && t.contains('+') {
         return true;
     }
+    // key combinations written with a space instead of a plus (macOS: "Cmd K", "Option Down",
+    // "Shift Enter"): one or two modifier names followed by the key itself, by form - a list
+    // would rot the moment a new shortcut appears. The key is one token (a letter, a digit,
+    // punctuation, or a named key such as Enter/Esc/Up/Down).
+    {
+        let mods = ["Cmd", "Ctrl", "Alt", "Option", "Shift", "Control", "Command", "Fn"];
+        let named = ["Enter", "Esc", "Escape", "Up", "Down", "Left", "Right", "Tab", "Space", "Backspace", "Delete", "Home", "End", "PageUp", "PageDown", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"];
+        let words: Vec<&str> = t.split_whitespace().collect();
+        if words.len() >= 2 && words.len() <= 3
+            && words[..words.len() - 1].iter().all(|w| mods.contains(w))
+        {
+            let key = words[words.len() - 1];
+            if key.chars().count() == 1 || named.contains(&key) {
+                return true;
+            }
+        }
+    }
     if t == "?" {
         return true;
     }
@@ -179,6 +196,19 @@ fn is_data(text: &str) -> bool {
         return true;
     }
     false
+}
+
+/// The macOS spellings of the shortcut key names (space instead of '+'): the form rule in
+/// `is_data` must recognise exactly these eleven on Linux too.
+#[test]
+fn shortcut_key_names_written_with_a_space_are_data() {
+    for t in [
+        "Cmd ,", "Cmd B", "Cmd K", "Cmd N", "Option 1", "Option 3", "Option Down", "Option R", "Option Up", "Shift Enter", "Shift Esc",
+    ] {
+        assert!(is_data(t), "not recognised as data: {t:?}");
+    }
+    // and the rule stays narrow: a modifier plus a word is a sentence fragment, not a key
+    assert!(!is_data("Cmd settings"), "a sentence fragment must not pass as data");
 }
 
 fn unmarked(texts: &[String]) -> Vec<String> {
