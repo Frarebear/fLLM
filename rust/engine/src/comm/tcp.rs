@@ -16,14 +16,21 @@ const OP_SET: u8 = 1;
 const OP_GET: u8 = 2;
 
 /// Handshake tail after the rank: the group protocol number and a magic word.
-/// An older build sends only the rank (8 bytes) and then frames; the acceptor
-/// therefore reads the rank first, then waits briefly for the tail: complete and
-/// magic-matching means a peer of this build generation, anything else (timeout,
-/// partial, wrong magic) is an older build and the group is refused here — before
-/// anything is loaded — with one sentence. The older side reads our tail as a
-/// frame header (channel = protocol, length = magic) and closes the connection
-/// with a read error in its log; it cannot be told in words, because it has no
-/// protocol field to answer with.
+/// Both sides answer: the connector writes its tail and then waits at most
+/// `HELLO_WAIT` for the acceptor's, the acceptor writes its own after reading
+/// the connector's. No answer (or a wrong number/magic) is refused with one
+/// sentence, before anything is loaded.
+///
+/// What an older build (no tail at all, as on main before this change) does,
+/// byte for byte: its `adopt()` reader reads a 12-byte head per frame
+/// (channel u32 + length u64) and then that many payload bytes. Our 8 tail
+/// bytes become the first 8 bytes of that head — channel = our protocol number,
+/// and the length's low 4 bytes are our magic (0x464C_4C4D ≈ 1.18 GB) — so its
+/// reader blocks in `read_exact_vec` waiting for ~1.18 GB that never arrive.
+/// Nothing is closed and nothing is printed; the old rank simply never answers
+/// a step, and the new side's hello wait (or, failing that, the start exchange)
+/// is what surfaces the mismatch. There is no field in the old build to answer
+/// with, so it cannot be told in words.
 const HELLO_MAGIC: u32 = 0x464c_4c4d; // "FLLM"
 const HELLO_WAIT: Duration = Duration::from_secs(5);
 
@@ -357,6 +364,8 @@ impl SocketFabric {
                             ));
                         }
                     }
+                    // answer with our own tail: the connector waits for it (bounded)
+                    let _ = stream.write_all(&hello_tail());
                     adopt(&accept_shared, peer, stream)?;
                 }
                 Ok(())
@@ -368,6 +377,24 @@ impl SocketFabric {
             let mut hello = (rank as u64).to_le_bytes().to_vec();
             hello.extend_from_slice(&hello_tail());
             stream.write_all(&hello).map_err(|e| io_error("handshake", e))?;
+            // the acceptor answers with its tail at most HELLO_WAIT later: no
+            // answer (an older build) or a different protocol refuses here,
+            // before anything is loaded, instead of hanging in the start exchange
+            match read_hello_tail(&mut stream) {
+                Some(protocol) if protocol == crate::parallel::ctx::PROTOCOL => {}
+                Some(protocol) => {
+                    return Err(format!(
+                        "rank {peer} speaks protocol {protocol}, this rank speaks protocol {}: start every rank from the same binary",
+                        crate::parallel::ctx::PROTOCOL
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "rank {peer} runs an older build (it did not answer the protocol handshake): start every rank from the same binary (this rank speaks protocol {})",
+                        crate::parallel::ctx::PROTOCOL
+                    ));
+                }
+            }
             adopt(&shared, peer, stream)?;
         }
         accept.join().map_err(|_| "the accept thread panicked".to_owned())??;
@@ -539,9 +566,47 @@ mod tests {
         assert!(missing.validate().unwrap_err().contains("--master-addr"));
     }
 
+    /// A peer byte-for-byte like the build before the hello tail existed: writes
+    /// only its 8-byte rank, then reads 12-byte frame heads (channel u32 + length
+    /// u64) and the payload — so our tail becomes channel=2, length=magic, and its
+    /// reader blocks waiting for ~1.18 GB. Nothing is answered, nothing closed.
+    fn behave_like_the_older_build(stream: &mut TcpStream, rank: u64) {
+        use std::io::Read as _;
+        let mut got = [0u8; 8];
+        if stream.read_exact(&mut got).is_err() {
+            return;
+        }
+        let _ = rank;
+        let mut head = [0u8; 12];
+        if stream.read_exact(&mut head).is_err() {
+            return;
+        }
+        let len = u64::from_le_bytes(head[4..12].try_into().unwrap()) as usize;
+        let mut buf = vec![0u8; len.min(1 << 20)];
+        let _ = stream.read_exact(&mut buf);
+    }
+
     #[test]
     fn hello_tail_distinguishes_an_older_build() {
-        // a peer of this build generation: rank + protocol + magic
+        // connector direction: we connect to an older build's acceptor. It reads
+        // our rank, adopts the socket, and its reader takes our tail as a frame
+        // head (channel = protocol, length = magic) and blocks for ~1.18 GB:
+        // no tail ever comes back, so the bounded read gives None.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let peer = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            behave_like_the_older_build(&mut s, 1);
+        });
+        let mut conn = TcpStream::connect(addr).unwrap();
+        let mut hello = (0u64).to_le_bytes().to_vec();
+        hello.extend_from_slice(&hello_tail());
+        conn.write_all(&hello).unwrap();
+        let started = Instant::now();
+        assert_eq!(read_hello_tail(&mut conn), None, "older acceptor must not answer");
+        assert!(started.elapsed() >= HELLO_WAIT && started.elapsed() < HELLO_WAIT + Duration::from_secs(5));
+        drop(conn); // the older build's reader now errors out of its frame head
+        peer.join().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let client = std::thread::spawn(move || {
