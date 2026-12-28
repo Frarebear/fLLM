@@ -584,7 +584,7 @@ pub fn pci_ids_name(ids: &str, vendor: &str, device: &str) -> Option<String> {
     for line in ids.lines() {
         if let Some(rest) = line.strip_prefix('\t') {
             if in_vendor {
-                let mut parts = rest.splitn(2, |c: char| c == ' ' || c == '\t');
+                let mut parts = rest.splitn(2, [' ', '\t']);
                 if let (Some(id), Some(name)) = (parts.next(), parts.next()) {
                     if id.trim().eq_ignore_ascii_case(&device) {
                         let name = name.trim();
@@ -596,7 +596,7 @@ pub fn pci_ids_name(ids: &str, vendor: &str, device: &str) -> Option<String> {
             }
             continue;
         }
-        let mut parts = line.splitn(2, |c: char| c == ' ' || c == '\t');
+        let mut parts = line.splitn(2, [' ', '\t']);
         if let Some(id) = parts.next() {
             in_vendor = id.trim().eq_ignore_ascii_case(&vendor);
         }

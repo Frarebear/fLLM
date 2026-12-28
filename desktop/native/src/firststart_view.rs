@@ -244,7 +244,6 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, engine_starting: bool) -> Element
             .align_y(iced::alignment::Vertical::Center)
             .style(move |_| container::Style { background: Some(iced::Background::Color(crate::app::backdrop_colour())), ..Default::default() }),
     )
-    .into()
 }
 
 fn details<'a>(t: Tokens, detail: &str) -> Element<'a, Message> {

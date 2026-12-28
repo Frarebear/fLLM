@@ -24,7 +24,7 @@ use std::net::TcpListener;
 use std::net::TcpStream;
 use std::path::PathBuf;
 
-fn handle(mut stream: TcpStream, never: bool, exe: &PathBuf) {
+fn handle(mut stream: TcpStream, never: bool, exe: &std::path::Path) {
     if never {
         // hold the connection open without answering (the port answers a
         // connect, never a request)

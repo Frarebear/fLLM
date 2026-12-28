@@ -8054,7 +8054,6 @@ impl App {
                 .padding(24)
                 .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
         )
-        .into()
     }
 
     /// The list of models that opens under the name in the top bar: the ones on this computer, the loaded one marked.
@@ -8349,7 +8348,6 @@ impl App {
                 .padding(24)
                 .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
         )
-        .into()
     }
 
     /// The welcome tour of the Studio (`tourModal` of `shell.html`, the steps and buttons of
@@ -8827,7 +8825,6 @@ impl App {
                 .padding(24)
                 .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
         )
-        .into()
     }
 
     /// The dialog that asks before a project goes away (the Studio's askDialog for `prjDelete`).
@@ -8875,7 +8872,6 @@ impl App {
                 .padding(24)
                 .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
         )
-        .into()
     }
 
     /// The dialog before a temporary chat with messages is gone for good (the Studio's
@@ -8913,7 +8909,6 @@ impl App {
                 .padding(24)
                 .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
         )
-        .into()
     }
 
     /// The dialog in front of *Remove the runtime* (the `confirmDialog` of `npu.js`: the sentence
@@ -8951,7 +8946,6 @@ impl App {
                 .padding(24)
                 .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
         )
-        .into()
     }
 
     /// The diagnostics preview (`Save diagnostics`): the bundle exactly as it would be written,
@@ -8989,7 +8983,6 @@ impl App {
                 .padding(24)
                 .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
         )
-        .into()
     }
 
     /// The small window to choose the project of a move (the Studio's pickModal).
@@ -9040,7 +9033,6 @@ impl App {
                 .padding(24)
                 .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
         )
-        .into()
     }
 
     /// The assistant menu under the name in the top bar (the Studio's presetMenu): every assistant with
