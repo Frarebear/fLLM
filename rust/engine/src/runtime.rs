@@ -506,6 +506,9 @@ impl InferenceRuntime {
         if self.model.is_stateful() {
             return Err("cannot fork a sequence of a stateful model".into());
         }
+        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) {
+            return Err("cannot fork a sequence of a model split over several devices (the copied tail block would come from the first stage only)".into());
+        }
         let (blocks, table_tokens) = {
             let table = self.scheduler.bm.get_table(source).map_err(|error| error.to_string())?;
             (table.blocks.clone(), table.num_tokens)
@@ -1086,7 +1089,9 @@ impl InferenceRuntime {
     fn release_sequence_state(&mut self, first: i64) {
         self.held_firsts.remove(&first);
         if let Some(decoder) = &self.decoder {
-            if decoder.is_parallel() {
+            // only a group with recurrent layers ever holds anything to release;
+            // other models must not pay a broadcast per finished request
+            if decoder.is_parallel() && self.group_recurrent(decoder) {
                 decoder.release_sequence_state_group(first);
                 decoder.clear_step_checkpoints(first);
             }
@@ -1372,6 +1377,12 @@ impl InferenceRuntime {
         if !self.scheduler.cfg.state_checkpoints {
             return Ok(());
         }
+        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) {
+            // a checkpoint's bytes live on the leader's stage only; restoring them
+            // would leave the other stages on a wrong state. Sequences read their
+            // prompt in full instead (the plain way, always correct).
+            return Ok(());
+        }
         let pending: Vec<(i64, u64, i64, i64)> =
             self.scheduler.sequences.iter().filter_map(|(sid, seq)| seq.state_restore.map(|(hash, shared, own)| (*sid, hash, shared, own))).collect();
         for (sid, hash, shared, own) in pending {
@@ -1464,6 +1475,12 @@ impl InferenceRuntime {
     /// I/O must never delay a token, and encoding a large state must not sit on the step thread either, so only the snapshot copy
     /// happens here and the bytes are built on the writer thread (the job carries the exact snapshot bytes).
     fn take_state_checkpoints(&mut self) -> Result<(), String> {
+        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) {
+            // see restore_state_checkpoints: no checkpoint is taken from one stage
+            // of a split model, so none is ever restored on the others
+            self.scheduler.take_ckpt_wanted();
+            return Ok(());
+        }
         let compress = crate::rust_decoder::state_tier_enabled();
         for (sid, hash, tokens) in self.scheduler.take_ckpt_wanted() {
             let Some(first) = self.scheduler.sequences.get(&sid).and_then(|seq| seq.blocks.first().copied()) else { continue };
@@ -2050,15 +2067,24 @@ impl InferenceRuntime {
             if shared > 0 {
                 this.states_of(table, &first.0[..shared], 0, |_, _| {})?;
                 let decoder = Self::decoder(&this.decoder)?;
-                start_state = decoder.snapshot_state(block)?;
-                if start_state.is_none() && decoder.has_recurrent_state() {
+                // group snapshot: every rank keeps the shared-prefix state, not
+                // only the leader's stage (a later prompt must restore on all stages)
+                start_state = decoder.snapshot_state_group(block)?;
+                if start_state.is_none() && this.group_recurrent(decoder) {
+                    if let Ok(decoder) = Self::decoder(&this.decoder) {
+                        decoder.release_state_group(block);
+                    }
                     shared = 0; // this state cannot be taken back: read every prompt from its start
                 }
             }
             let mut out = Vec::with_capacity(prompts.len());
             for (index, (tokens, positions)) in prompts.iter().enumerate() {
-                if let Some(state) = start_state.as_ref().filter(|_| index > 0) {
-                    Self::decoder(&this.decoder)?.restore_state(block, state)?;
+                if index > 0 {
+                    Self::decoder(&this.decoder)?.restore_state_group(block, start_state.as_ref())?;
+                    // the group restore consumed the held copies; re-snapshot for the next prompt
+                    if start_state.is_some() {
+                        start_state = Self::decoder(&this.decoder)?.snapshot_state_group(block)?;
+                    }
                 }
                 let mut rows = vec![Vec::new(); positions.len()];
                 this.states_of(table, &tokens[shared..], shared, |at, row| {
@@ -2067,6 +2093,11 @@ impl InferenceRuntime {
                     }
                 })?;
                 out.push(rows);
+            }
+            if shared > 0 {
+                if let Ok(decoder) = Self::decoder(&this.decoder) {
+                    decoder.release_state_group(block);
+                }
             }
             Ok((out, shared))
         })
@@ -2612,7 +2643,14 @@ impl InferenceRuntime {
         if self.model.mla_latent() && self.shared_choices_cpu {
             return Err("FLLM_MLA=latent runs on the CUDA backend only, and the model is on the host; unset FLLM_MLA or use FLLM_MLA=expanded".into());
         }
-        self.fork_ok = self.shared_choices_cpu || self.device_fork_self_check();
+        // a split model's KV lives per stage; block copy/export here would see the
+        // first stage only, so fork (n > 1) and swap preemption stay off for it
+        self.fork_ok = !self.decoder.as_ref().is_some_and(|d| d.is_parallel()) && (self.shared_choices_cpu || self.device_fork_self_check());
+        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) && self.scheduler.cfg.preemption == "swap" {
+            // swap exports/imports KV blocks of the leader's stage only: recompute instead
+            self.scheduler.cfg.preemption = "recompute".into();
+            eprintln!("[fllm-rs] swap preemption stays off for a model split over several devices (KV blocks live per stage); preempted sequences are recomputed");
+        }
         if let Some(draft) = &mut self.draft {
             draft.attach_compute(device)?;
         }

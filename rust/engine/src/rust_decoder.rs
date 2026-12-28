@@ -2069,6 +2069,8 @@ struct AheadState {
     /// block. Only worker ranks hold one; the leader keeps its copy in the returned
     /// `VerifySnapshot` and restores/releases from there.
     held_snaps: std::collections::HashMap<i64, Option<VerifySnapshot>>,
+    /// Whole-sequence snapshots held for shared-prefix reads (group ops), by first block.
+    held_state_snaps: std::collections::HashMap<i64, Option<SequenceSnapshot>>,
 }
 /// The token embedding on the device: the next step reads it with the ids the sampler just produced.
 struct AheadEmbed {

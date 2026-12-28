@@ -226,6 +226,9 @@ const TAG_SNAPSHOT: u8 = 3;
 const TAG_RESTORE: u8 = 4;
 const TAG_CHECKPOINTS: u8 = 5;
 const TAG_RELEASE: u8 = 6;
+const TAG_SNAPSHOT_STATE: u8 = 7;
+const TAG_RESTORE_STATE: u8 = 8;
+const TAG_RELEASE_STATE: u8 = 9;
 
 /// A state operation every rank performs on its own decoder (A2): snapshot,
 /// restore and release of one sequence's recurrent state, and its step
@@ -248,6 +251,13 @@ pub enum StateOp {
     RestoreCheckpoint { first: i64, tokens: usize },
     /// Drop the checkpoint request of the sequence.
     ClearCheckpoints { first: i64 },
+    /// Snapshot the whole sequence state (shared-prefix reads): kept per rank
+    /// until `RestoreState`/`ReleaseState`; the bytes never travel.
+    SnapshotState { first: i64 },
+    /// Put the held sequence snapshot back on every rank.
+    RestoreState { first: i64 },
+    /// Release the held sequence snapshot without restoring.
+    ReleaseState { first: i64 },
 }
 
 impl StateOp {
@@ -286,6 +296,18 @@ impl StateOp {
                 out.push(2);
                 out.extend_from_slice(&first.to_le_bytes());
             }
+            StateOp::SnapshotState { first } => {
+                out.push(TAG_SNAPSHOT_STATE);
+                out.extend_from_slice(&first.to_le_bytes());
+            }
+            StateOp::RestoreState { first } => {
+                out.push(TAG_RESTORE_STATE);
+                out.extend_from_slice(&first.to_le_bytes());
+            }
+            StateOp::ReleaseState { first } => {
+                out.push(TAG_RELEASE_STATE);
+                out.extend_from_slice(&first.to_le_bytes());
+            }
         }
         out
     }
@@ -304,6 +326,18 @@ impl StateOp {
             Some(&TAG_RELEASE) => {
                 let raw = bytes.get(1..9).ok_or_else(bad)?;
                 Ok(Some(StateOp::Release { first: i64::from_le_bytes(raw.try_into().unwrap()) }))
+            }
+            Some(&TAG_SNAPSHOT_STATE) => {
+                let raw = bytes.get(1..9).ok_or_else(bad)?;
+                Ok(Some(StateOp::SnapshotState { first: i64::from_le_bytes(raw.try_into().unwrap()) }))
+            }
+            Some(&TAG_RESTORE_STATE) => {
+                let raw = bytes.get(1..9).ok_or_else(bad)?;
+                Ok(Some(StateOp::RestoreState { first: i64::from_le_bytes(raw.try_into().unwrap()) }))
+            }
+            Some(&TAG_RELEASE_STATE) => {
+                let raw = bytes.get(1..9).ok_or_else(bad)?;
+                Ok(Some(StateOp::ReleaseState { first: i64::from_le_bytes(raw.try_into().unwrap()) }))
             }
             Some(&TAG_CHECKPOINTS) => {
                 let sub = *bytes.get(1).ok_or_else(bad)?;

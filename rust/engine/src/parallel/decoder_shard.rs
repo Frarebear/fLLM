@@ -796,6 +796,76 @@ impl RustDecoder {
                 self.clear_step_checkpoints(*first);
                 Ok(true)
             }
+            StateOp::SnapshotState { first } => {
+                let snap = self.snapshot_state(*first)?;
+                let mut ahead = self.ahead.lock().map_err(|_| "ahead lock poisoned".to_owned())?;
+                ahead.held_state_snaps.insert(*first, snap);
+                Ok(true)
+            }
+            StateOp::RestoreState { first } => {
+                let snap = {
+                    let mut ahead = self.ahead.lock().map_err(|_| "ahead lock poisoned".to_owned())?;
+                    ahead.held_state_snaps.remove(first)
+                };
+                match snap {
+                    Some(Some(snap)) => self.restore_state(*first, &snap)?,
+                    Some(None) if !self.has_recurrent_state() => {}
+                    Some(None) => {
+                        return Err(format!(
+                            "sequence at block {first} has recurrent layers here but no state to restore (a missing copy is an error)"
+                        ));
+                    }
+                    None => return Err(format!("no held sequence snapshot for block {first}")),
+                }
+                Ok(true)
+            }
+            StateOp::ReleaseState { first } => {
+                if let Ok(mut ahead) = self.ahead.lock() {
+                    // dropping the snapshot frees its buffers (device bytes are plain Vec<u8>)
+                    ahead.held_state_snaps.remove(first);
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    /// Snapshot a whole sequence state on every rank (shared-prefix reads): the
+    /// leader returns its copy (for the caller's `is_none` check), workers hold theirs.
+    pub(crate) fn snapshot_state_group(&self, first: i64) -> Result<Option<crate::rust_decoder::SequenceSnapshot>, String> {
+        use crate::parallel::ctx::StateOp;
+        let local = self.snapshot_state(first)?;
+        if local.is_none() && self.has_recurrent_state() {
+            return Err(format!("sequence at block {first} has no recurrent state to share (a missing copy is an error)"));
+        }
+        if self.is_parallel() {
+            self.par_broadcast_state_op(&StateOp::SnapshotState { first })?;
+        }
+        Ok(local)
+    }
+
+    /// Restore a held whole-sequence snapshot on every rank: the leader restores
+    /// from `snap` when it has one; workers restore theirs from the broadcast.
+    pub(crate) fn restore_state_group(&self, first: i64, snap: Option<&crate::rust_decoder::SequenceSnapshot>) -> Result<(), String> {
+        use crate::parallel::ctx::StateOp;
+        if let Some(snap) = snap {
+            self.restore_state(first, snap)?;
+        } else if self.has_recurrent_state() {
+            return Err(format!("sequence at block {first} has recurrent layers here but no snapshot to restore (a missing copy is an error)"));
+        }
+        if self.is_parallel() {
+            self.par_broadcast_state_op(&StateOp::RestoreState { first })?;
+        }
+        Ok(())
+    }
+
+    /// Release a held whole-sequence snapshot on every rank (shared-prefix done).
+    pub(crate) fn release_state_group(&self, first: i64) {
+        use crate::parallel::ctx::StateOp;
+        if self.is_parallel() {
+            let _ = self.par_broadcast_state_op(&StateOp::ReleaseState { first });
+        }
+        if let Ok(mut ahead) = self.ahead.lock() {
+            ahead.held_state_snaps.remove(&first);
         }
     }
 
