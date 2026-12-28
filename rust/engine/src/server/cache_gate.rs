@@ -14,7 +14,7 @@ use std::time::Duration;
 
 /// The sampling parameters that change the text. Everything else in the body is either checked separately or is a
 /// presentation detail.
-const SAMPLING_KEYS: [&str; 18] = [
+const SAMPLING_KEYS: [&str; 19] = [
     "temperature",
     "top_p",
     "top_k",
@@ -34,6 +34,7 @@ const SAMPLING_KEYS: [&str; 18] = [
     "diffusion_mode",
     "diffusion_max_passes",
     "diffusion_threshold",
+    "ignore_eos",
 ];
 
 /// Reads the cache configuration from the environment.
@@ -309,6 +310,13 @@ mod tests {
         assert_eq!(payload["choices"][0]["logprobs"]["content"][0]["logprob"], -0.5);
         let without = response(&Entry::new("x".to_owned(), vec![1], "stop".to_owned(), 3), "req_1", 1, "m", true);
         assert!(without["choices"][0]["logprobs"].is_null());
+    }
+
+    #[test]
+    fn ignore_eos_belongs_to_the_cache_key() {
+        // A warm identical prompt must not replay a stopped answer for an ignore_eos request:
+        // the key has to name every field that changes the text, ignore_eos included.
+        assert!(SAMPLING_KEYS.contains(&"ignore_eos"), "ignore_eos changes the answer and belongs in the fingerprint");
     }
 
     #[test]

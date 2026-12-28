@@ -5397,6 +5397,18 @@ fn decode_reply_text(
     spec: Option<&ReasoningSpec>,
     completion: bool,
 ) -> Result<String, String> {
+    // A chat-only end-of-turn token (RWKV's blank line) ends the answer without becoming part of
+    // it: like an EOS it is dropped from the chat text (a raw completion keeps it).
+    let ids: &[u32] = if completion {
+        ids
+    } else {
+        let eot = tokenizer.eot_ids();
+        let mut end = ids.len();
+        while end > 0 && eot.contains(&ids[end - 1]) {
+            end -= 1;
+        }
+        &ids[..end]
+    };
     match spec {
         Some(spec) if !spec.keep.is_empty() => tokenizer.decode_keeping(ids, &spec.keep),
         _ if completion => tokenizer.decode_completion(ids),
@@ -7036,6 +7048,29 @@ mod openai_field_tests {
         let u = openai_usage(4, 3, 99, 10);
         assert_eq!(u["prompt_tokens_details"]["cached_tokens"], 4);
         assert_eq!(u["completion_tokens_details"]["reasoning_tokens"], 3);
+    }
+
+    #[test]
+    fn chat_text_drops_the_trailing_end_of_turn_token() {
+        // RWKV chat: the blank-line token ends the answer and must not appear in its text;
+        // a raw completion keeps it.
+        let mut tokens: Vec<String> = (0..300).map(|i| format!("t{i}")).collect();
+        tokens[0] = "<s>".into();
+        tokens[261] = "\n\n".into();
+        tokens[262] = " Green".into();
+        tokens[263] = ".".into();
+        let metadata = serde_json::from_value(json!({
+            "tokenizer.ggml.model": "rwkv",
+            "tokenizer.ggml.tokens": tokens,
+            "tokenizer.ggml.token_type": tokens.iter().enumerate().map(|(i, _)| if i == 0 { 3 } else { 1 }).collect::<Vec<i32>>(),
+            "tokenizer.ggml.eos_token_id": 0,
+            "tokenizer.ggml.eot_token_id": 261,
+            "tokenizer.ggml.add_bos_token": false,
+        })).unwrap();
+        let bundle = TokenizerBundle::from_metadata_for_test(&metadata).unwrap();
+        let ids = [262u32, 263, 261];
+        assert_eq!(decode_reply_text(&bundle, &ids, None, false).unwrap(), " Green.", "chat text drops the end-of-turn token");
+        assert_eq!(decode_reply_text(&bundle, &ids, None, true).unwrap(), " Green.\n\n", "completion text keeps it");
     }
 
     #[test]
