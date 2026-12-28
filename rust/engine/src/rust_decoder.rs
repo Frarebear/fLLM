@@ -1127,6 +1127,12 @@ pub struct DeviceMoe {
     /// expert, null unless the expert is on the helper), on the helper backend.
     /// `None` while the helper is off or the layer has no helper resident.
     pub helper_tables: Option<(Option<crate::backend::DeviceBuffer>, crate::backend::DeviceBuffer, crate::backend::DeviceBuffer)>,
+    /// Helper bias and scale tables (the grouped path's, mirroring `LayerSlots`).
+    pub helper_bias_tables: (Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>),
+    pub helper_scale_tables: (Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>),
+    /// Whether the helper backend serves this layer grouped (one rows upload
+    /// and grouped kernels over the helper tables; else per-expert runs).
+    pub helper_grouped: bool,
     /// Helper-device kinds and widths of this layer (the helper conversion's).
     pub helper_kinds: [crate::backend::QuantType; 3],
     pub helper_ff: usize,
@@ -8079,12 +8085,12 @@ impl RustDecoder {
                     // conversion into the helper pool slots, and its pointer tables are
                     // built on the helper backend. Each device converts for itself: the
                     // bytes and kinds here are the helper device's, never the primary's.
-                    let (helper_tables, helper_kinds, helper_ff) = if helper_layer {
+                    let (helper_tables, helper_bias_tables, helper_scale_tables, helper_grouped, helper_kinds, helper_ff) = if helper_layer {
                         self.install_helper_layer(i, moe, &backend)?
                     } else {
-                        (None, slots.as_ref().map_or([crate::backend::QuantType::F32; 3], |s| s.kinds), slots.as_ref().map_or(0, |s| s.ff))
+                        (None, (None, None, None), (None, None, None), false, slots.as_ref().map_or([crate::backend::QuantType::F32; 3], |s| s.kinds), slots.as_ref().map_or(0, |s| s.ff))
                     };
-                    Some(DeviceMoe { helper_tables, helper_kinds, helper_ff, experts, shared, fast, slots })
+                    Some(DeviceMoe { helper_tables, helper_bias_tables, helper_scale_tables, helper_grouped, helper_kinds, helper_ff, experts, shared, fast, slots })
                 }
                 _ => None,
             };

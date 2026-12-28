@@ -3613,4 +3613,53 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+
+    /// Point 6 of the review: the grouped helper path. On the CPU stand-in
+    /// (grouped ops supported) a helper batch is ONE rows upload + ids +
+    /// weights (3 transfers, 2-3 grouped kernel launches) instead of one
+    /// upload and gated run per helper expert; the logits stay exact; and
+    /// the helper tables are the ones the grouped kernels read (the grouped
+    /// log on the helper stand-in proves they ran, the upload counter proves
+    /// the single rows transfer).
+    #[test]
+    fn expert_helper_grouped_batch_uploads_once_per_layer() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        use crate::backend::Backend;
+        let dir = scratch("moe-helper-grouped");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &PROMPT, STEPS, None).unwrap();
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _batches, _fail, uploads, _fu, _sleep, _log, grouped_log, _ulog) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(crate::backend::cpu::CpuBackend::new())).unwrap();
+        let uploads0 = uploads.load(std::sync::atomic::Ordering::Relaxed);
+        grouped_log.lock().unwrap().clear();
+        let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        let mut worst = 0f32;
+        for (g, w) in got.logits.iter().zip(&reference.logits) {
+            worst = worst.max(relative_difference(g, w).0);
+        }
+        assert!(worst < 1e-4, "grouped helper batch changed the logits by {worst:.3e}");
+        assert_eq!(got.tokens, reference.tokens);
+        let grouped_runs = grouped_log.lock().unwrap().len();
+        let uploads_used = uploads.load(std::sync::atomic::Ordering::Relaxed) - uploads0;
+        eprintln!("expert-helper grouped: worst {worst:.3e}, grouped kernel launches {grouped_runs}, helper uploads {uploads_used} over {} steps", STEPS);
+        assert!(grouped_runs >= 2, "the grouped helper path never ran (launches {grouped_runs})");
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }

@@ -357,7 +357,7 @@ impl RustDecoder {
     /// conversion, `expert_device_part`, so a BF16 file lands as the helper
     /// stores it, exactly like a first upload there). Returns the tables, the
     /// helper kinds (from that conversion) and the layer width.
-    pub(super) fn install_helper_layer(&self, layer: usize, moe: &Moe, _primary_backend: &Arc<dyn crate::backend::Backend>) -> Result<(Option<HelperTables>, [crate::backend::QuantType; 3], usize), String> {
+    pub(super) fn install_helper_layer(&self, layer: usize, moe: &Moe, _primary_backend: &Arc<dyn crate::backend::Backend>) -> Result<(Option<HelperTables>, (Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>), (Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>), bool, [crate::backend::QuantType; 3], usize), String> {
         let shared = self.gpu_experts().ok_or("expert helper layer without a policy")?;
         let pos = self.gpu_policy_pos_of(layer).ok_or("expert helper layer not in the policy")?;
         let backend = self.helper_backend.clone().ok_or("expert helper without a backend")?;
@@ -378,7 +378,7 @@ impl RustDecoder {
             // empty exactly then.)
             let kinds = [crate::backend::QuantType::F32; 3];
             let ff = moe.experts.first().map(|e| e.up.rows).unwrap_or(0);
-            return Ok((None, kinds, ff));
+            return Ok((None, (None, None, None), (None, None, None), false, kinds, ff));
         }
         {
             let mut pool_guard = self.helper_pool.lock().unwrap_or_else(|e| e.into_inner());
@@ -441,6 +441,44 @@ impl RustDecoder {
             let gate_tbl = if plain { None } else { Some(opt_table(&|s: &PoolSlot| s.gate.as_ref())?) };
             Some((gate_tbl, up_tbl, down_tbl))
         };
+        // Bias and scale tables (mirroring `build_layer_slots`): bias tables only
+        // when every expert of the layer carries that bias; scales from the host
+        // Linears, 1.0 where not helper-resident.
+        let bias_opt = |pick: fn(&PoolSlot) -> Option<&crate::backend::DeviceBuffer>, any_bias: &dyn Fn(&Expert) -> bool| -> Option<crate::backend::DeviceBuffer> {
+            if !moe.experts.iter().all(any_bias) {
+                return None;
+            }
+            let owned: Vec<Option<crate::backend::DeviceWeight>> = (0..moe.experts.len())
+                .map(|e| slot_of_expert[e].and_then(|s| pool.get(s)).and_then(pick).cloned().map(|b| crate::backend::DeviceWeight { name: "helper-pool-bias".to_string(), buffer: b.clone(), quant_type: crate::backend::QuantType::F32, rows: 0, cols: 0, bias: Some(b), scale: 1.0, perm: None }))
+                .collect();
+            let entries: Vec<Option<&crate::backend::DeviceWeight>> = owned.iter().map(|o| o.as_ref()).collect();
+            backend.upload_bias_table_opt(&entries).ok()
+        };
+        let helper_bias_tables = (
+            if plain { None } else { bias_opt(|s| s.gate_bias.as_ref(), &|e: &Expert| e.gate.as_ref().is_some_and(|g| g.bias.is_some())) },
+            bias_opt(|s| s.up_bias.as_ref(), &|e: &Expert| e.up.bias.is_some()),
+            bias_opt(|s| s.down_bias.as_ref(), &|e: &Expert| e.down.bias.is_some()),
+        );
+        let helper_scale_tables = {
+            let upload_scales = |vals: &[f32]| -> Option<crate::backend::DeviceBuffer> {
+                if vals.iter().all(|&v| v == 1.0) {
+                    return None;
+                }
+                let bytes: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+                let mut buf = backend.allocate_buffer(bytes.len()).ok()?;
+                let mut stream = backend.create_stream().ok()?;
+                stream.upload(&mut buf, &bytes).ok()?;
+                Some(buf)
+            };
+            let pick_host = |sel: &dyn Fn(&Expert) -> f32| -> Vec<f32> {
+                (0..moe.experts.len()).map(|e| if slot_of_expert[e].is_some() { sel(&moe.experts[e]) } else { 1.0 }).collect()
+            };
+            (
+                if plain { None } else { upload_scales(&pick_host(&|e: &Expert| e.gate.as_ref().map_or(1.0, |g| g.scale))) },
+                upload_scales(&pick_host(&|e: &Expert| e.up.scale)),
+                upload_scales(&pick_host(&|e: &Expert| e.down.scale)),
+            )
+        };
         drop(pool_guard);
         // Kinds and width from the helper conversion (never the file kinds).
         let kinds = match moe.experts.first() {
@@ -459,8 +497,16 @@ impl RustDecoder {
             None => [crate::backend::QuantType::F32; 3],
         };
         let ff = moe.experts.first().map(|e| e.up.rows).unwrap_or(0);
-        // Refresh the layer's helper view (the slot build fills it below).
-        Ok((tables, kinds, ff))
+        // Grouped when the helper backend serves this layer's kinds grouped
+        // (the same support question the primary asks of its fast tables).
+        let helper_grouped = tables.is_some() && {
+            let block = crate::backend::moe::moe_block_for(512, moe.experts.len().max(1));
+            let (gate_cols, up_cols, down_cols) = moe.experts.first().map_or((0, 0, 0), |e| (e.gate.as_ref().unwrap_or(&e.up).cols, e.up.cols, e.down.cols));
+            backend.moe_grouped_supported(kinds[0], gate_cols, block)
+                && backend.moe_grouped_supported(kinds[1], up_cols, block)
+                && backend.moe_grouped_supported(kinds[2], down_cols, block)
+        };
+        Ok((tables, helper_bias_tables, helper_scale_tables, helper_grouped, kinds, ff))
     }
 }
 
@@ -626,6 +672,12 @@ impl RustDecoder {
         let Some(mut scratch) = self.helper_scratch.as_ref().map(|s| s.lock().unwrap_or_else(|e| e.into_inner())) else {
             return Err("expert helper scratch missing".into());
         };
+        // Grouped path where the backend serves this layer grouped (one upload,
+        // grouped kernels over the helper tables); the per-expert path below
+        // stays for every other backend.
+        if dm.helper_grouped && dm.helper_tables.is_some() {
+            return self.helper_batch_grouped(layer_idx, moe, dm, routed, helper_experts, host_in, rows, &backend, &mut stream, &mut scratch);
+        }
         // Gather the routed rows for the helper experts onto the helper device.
         let mut bytes_in = 0u64;
         let mut bytes_out = 0u64;
@@ -903,6 +955,37 @@ impl RustDecoder {
             }
             write(&tables.1, cell.map(|c| &c.up))?;
             write(&tables.2, cell.map(|c| &c.down))?;
+            if let Some(bt) = dm.helper_bias_tables.0.as_ref() {
+                write(bt, cell.and_then(|c| c.gate_bias.as_ref()))?;
+            }
+            if let Some(bt) = dm.helper_bias_tables.1.as_ref() {
+                write(bt, cell.and_then(|c| c.up_bias.as_ref()))?;
+            }
+            if let Some(bt) = dm.helper_bias_tables.2.as_ref() {
+                write(bt, cell.and_then(|c| c.down_bias.as_ref()))?;
+            }
+            let host_expert = match &self.layers[layer].ffn {
+                Ffn::Moe(m) => m.experts.get(expert_idx),
+                _ => None,
+            };
+            let (gate_v, up_v, down_v) = if present {
+                (
+                    host_expert.and_then(|e| e.gate.as_ref()).map_or(1.0, |g| g.scale),
+                    host_expert.map_or(1.0, |e| e.up.scale),
+                    host_expert.map_or(1.0, |e| e.down.scale),
+                )
+            } else {
+                (1.0, 1.0, 1.0)
+            };
+            for (table, value) in [
+                (&dm.helper_scale_tables.0, gate_v),
+                (&dm.helper_scale_tables.1, up_v),
+                (&dm.helper_scale_tables.2, down_v),
+            ] {
+                if let Some(tbl) = table.as_ref() {
+                    backend.write_table_entries(tbl, expert_idx * 4, &value.to_le_bytes()).map_err(|e| e.to_string())?;
+                }
+            }
         }
         Ok(())
     }
@@ -982,5 +1065,222 @@ impl RustDecoder {
         for (e, cell) in view.iter_mut().enumerate() {
             *cell = policy.helper_slot_of(crate::gpu_expert_cache::ExpertKey { layer: pos, expert: e });
         }
+    }
+}
+
+impl RustDecoder {
+    /// The grouped helper batch (point 6): one rows upload, the ids/weights
+    /// uploads and grouped kernels over the helper tables, one download.
+    /// Before: per helper expert - one rows upload, one gated run (3+ kernel
+    /// launches) and one scatter per expert: for E helper experts, E uploads,
+    /// E gated runs and E scatters. After: 3 uploads (rows, ids, weights),
+    /// 2-3 grouped launches (fused gate+up or separate, down) and one combine.
+    /// The router weights ride the ids/weights buffers (`input_scaled` kernels
+    /// fold them in; otherwise the combine applies them), exactly like the
+    /// primary grouped rows. Returns host partial sums and the byte counts.
+    #[allow(clippy::too_many_arguments)]
+    fn helper_batch_grouped(
+        &self,
+        layer_idx: usize,
+        moe: &Moe,
+        dm: &DeviceMoe,
+        routed: &[Vec<(usize, f32)>],
+        helper_experts: &[usize],
+        host_in: &[f32],
+        rows: usize,
+        backend: &Arc<dyn crate::backend::Backend>,
+        stream: &mut Box<dyn crate::backend::Stream>,
+        scratch: &mut crate::backend::BufferPool,
+    ) -> Result<(Vec<f32>, u64, u64), String> {
+        let err = |e: crate::backend::BackendError| e.to_string();
+        let hidden = self.cfg.hidden;
+        let cfg = self.cfg.moe.as_ref().ok_or("MoE layer without MoE configuration")?;
+        let mode = self.device_glu_mode(layer_idx).ok_or("expert helper layer without a device GLU mode")?;
+        let tables = dm.helper_tables.as_ref().ok_or("expert helper layer without helper tables")?;
+        let (gate_tbl, up_tbl, down_tbl) = (tables.0.as_ref(), &tables.1, &tables.2);
+        let experts = moe.experts.len().max(1);
+        let k = cfg.used;
+        let ff = dm.helper_ff;
+        let kinds = dm.helper_kinds;
+        if ff == 0 {
+            return Err("expert helper layer without a width".into());
+        }
+        // Ids/weights per token (padded like the primary grouped rows): only
+        // helper experts appear - every other pair is dropped by the sort's
+        // mask, which names exactly the helper residents.
+        let helper_set: std::collections::HashSet<usize> = helper_experts.iter().copied().collect();
+        let mut by_token: Vec<Vec<(i32, f32)>> = vec![Vec::new(); rows];
+        for &e in helper_experts {
+            if let Some(assigned) = routed.get(e) {
+                for &(tok, w) in assigned {
+                    if tok < rows {
+                        by_token[tok].push((e as i32, w));
+                    }
+                }
+            }
+        }
+        let mut ids_h: Vec<i32> = Vec::with_capacity(rows * k);
+        let mut w_h: Vec<f32> = Vec::with_capacity(rows * k);
+        for row in by_token.iter_mut() {
+            row.sort_by_key(|&(e, _)| e);
+            while row.len() < k {
+                row.push((0, 0.0));
+            }
+            for &(e, w) in row.iter() {
+                ids_h.push(e);
+                w_h.push(w);
+            }
+            let _ = &helper_set;
+        }
+        let pairs = ids_h.len();
+        if pairs == 0 {
+            return Ok((vec![0.0f32; rows * hidden], 0, 0));
+        }
+        let mask: Vec<bool> = (0..experts).map(|e| helper_set.contains(&e)).collect();
+        let block = crate::backend::moe::moe_block_for(pairs, experts);
+        let (sorted_b, blocks_b, post_b) = crate::backend::moe::moe_sort_bytes(pairs, experts, block);
+        let sort = crate::backend::MoeSort {
+            sorted: scratch.acquire(sorted_b).map_err(err)?,
+            block_expert: scratch.acquire(blocks_b).map_err(err)?,
+            post: scratch.acquire(post_b).map_err(err)?,
+            pairs,
+            block,
+            max_blocks: blocks_b / 4,
+        };
+        let mut sort = sort;
+        stream.moe_align_masked_host(&ids_h, &mask, &mut sort).map_err(err)?;
+        // One rows upload for the whole layer; input-scaled layers fold the
+        // router weights in the grouped kernel (the weights buffer above),
+        // exactly like the primary grouped rows.
+        let mut x = scratch.acquire(rows * hidden * 4).map_err(err)?;
+        stream.upload(&mut x, cast_f32_to_u8(host_in)).map_err(err)?;
+        let mut bytes_in = (rows * hidden * 4) as u64;
+        let mut ids = scratch.acquire(pairs * 4).map_err(err)?;
+        let id_bytes: Vec<u8> = ids_h.iter().flat_map(|v| v.to_le_bytes()).collect();
+        stream.upload(&mut ids, &id_bytes).map_err(err)?;
+        bytes_in += (pairs * 4) as u64;
+        let mut weights = scratch.acquire(pairs * 4).map_err(err)?;
+        stream.upload(&mut weights, cast_f32_to_u8(&w_h)).map_err(err)?;
+        bytes_in += (pairs * 4) as u64;
+        let mut act = scratch.acquire(pairs * ff * 4).map_err(err)?;
+        let mut y = scratch.acquire(pairs * hidden * 4).map_err(err)?;
+        stream.zero_buffer(&mut y).map_err(err)?;
+        let mut out = scratch.acquire(rows * hidden * 4).map_err(err)?;
+        let same_scales = dm.helper_scale_tables.0.is_some() == dm.helper_scale_tables.1.is_some()
+            && moe.experts.first().is_some_and(|e| e.gate.as_ref().map_or(true, |g| g.scale == e.up.scale));
+        let fuse = gate_tbl.is_some()
+            && kinds[0] == kinds[1]
+            && dm.helper_bias_tables.0.is_some() == dm.helper_bias_tables.1.is_some()
+            && same_scales
+            && matches!(mode, GluMode::Swiglu | GluMode::Geglu | GluMode::SwigluOai(..) | GluMode::Clamped(crate::backend::ClampedGlu::Situ(..)));
+        let glu = match mode {
+            GluMode::Swiglu => crate::backend::MoeGlu { mode: 0, alpha: 0.0, limit: 0.0 },
+            GluMode::Geglu => crate::backend::MoeGlu { mode: 1, alpha: 0.0, limit: 0.0 },
+            GluMode::SwigluOai(alpha, limit) => crate::backend::MoeGlu { mode: 2, alpha, limit },
+            GluMode::Clamped(crate::backend::ClampedGlu::Situ(alpha, limit)) => crate::backend::MoeGlu { mode: 3, alpha, limit },
+            _ => crate::backend::MoeGlu { mode: 0, alpha: 0.0, limit: 0.0 },
+        };
+        let mut temps: Vec<crate::backend::DeviceBuffer> = Vec::new();
+        if fuse {
+            stream
+                .moe_grouped_linear(crate::backend::MoeGrouped {
+                    out: &mut act,
+                    x: &x,
+                    table: gate_tbl.expect("gate table"),
+                    table_up: Some(up_tbl),
+                    bias: dm.helper_bias_tables.0.as_ref(),
+                    bias_up: dm.helper_bias_tables.1.as_ref(),
+                    w_scales: dm.helper_scale_tables.0.as_ref().or(dm.helper_scale_tables.1.as_ref()),
+                    input_weights: cfg.input_scaled.then_some(&weights),
+                    sort: &sort,
+                    quant_type: kinds[0],
+                    rows: ff,
+                    cols: hidden,
+                    x_div: k,
+                    glu: Some(glu),
+                })
+                .map_err(err)?;
+        } else if let Some(gt) = gate_tbl {
+            let mut gate = scratch.acquire(pairs * ff * 4).map_err(err)?;
+            let mut up = scratch.acquire(pairs * ff * 4).map_err(err)?;
+            for (obuf, table, bias, scales, quant) in [
+                (&mut gate, gt, &dm.helper_bias_tables.0, &dm.helper_scale_tables.0, kinds[0]),
+                (&mut up, up_tbl, &dm.helper_bias_tables.1, &dm.helper_scale_tables.1, kinds[1]),
+            ] {
+                stream
+                    .moe_grouped_linear(crate::backend::MoeGrouped {
+                        out: obuf,
+                        x: &x,
+                        table,
+                        table_up: None,
+                        bias: bias.as_ref(),
+                        bias_up: None,
+                        w_scales: scales.as_ref(),
+                        input_weights: cfg.input_scaled.then_some(&weights),
+                        sort: &sort,
+                        quant_type: quant,
+                        rows: ff,
+                        cols: hidden,
+                        x_div: k,
+                        glu: None,
+                    })
+                    .map_err(err)?;
+            }
+            Self::device_glu(&mut **stream, mode, &mut act, &gate, &up)?;
+            temps.extend([gate, up]);
+        } else {
+            let mut up = scratch.acquire(pairs * ff * 4).map_err(err)?;
+            stream
+                .moe_grouped_linear(crate::backend::MoeGrouped {
+                    out: &mut up,
+                    x: &x,
+                    table: up_tbl,
+                    table_up: None,
+                    bias: dm.helper_bias_tables.1.as_ref(),
+                    bias_up: None,
+                    w_scales: dm.helper_scale_tables.1.as_ref(),
+                    input_weights: cfg.input_scaled.then_some(&weights),
+                    sort: &sort,
+                    quant_type: kinds[1],
+                    rows: ff,
+                    cols: hidden,
+                    x_div: k,
+                    glu: None,
+                })
+                .map_err(err)?;
+            stream.activation(&mut act, &up, act_code(self.cfg.activation)).map_err(err)?;
+            temps.push(up);
+        }
+        stream
+            .moe_grouped_linear(crate::backend::MoeGrouped {
+                out: &mut y,
+                x: &act,
+                table: down_tbl,
+                table_up: None,
+                bias: dm.helper_bias_tables.2.as_ref(),
+                bias_up: None,
+                w_scales: dm.helper_scale_tables.2.as_ref(),
+                input_weights: None,
+                sort: &sort,
+                quant_type: kinds[2],
+                rows: hidden,
+                cols: ff,
+                x_div: 1,
+                glu: None,
+            })
+            .map_err(err)?;
+        stream
+            .moe_combine_ex(&mut out, &y, (!cfg.input_scaled).then_some(&weights), None, None, rows, k, hidden)
+            .map_err(err)?;
+        temps.extend([act, y, x, ids, weights, sort.sorted, sort.block_expert, sort.post]);
+        for b in temps {
+            scratch.recycle(b);
+        }
+        let mut host_out = vec![0.0f32; rows * hidden];
+        stream.download(cast_f32_to_u8_mut(&mut host_out), &out).map_err(err)?;
+        let bytes_out = (rows * hidden * 4) as u64;
+        scratch.recycle(out);
+        let _ = backend;
+        Ok((host_out, bytes_in, bytes_out))
     }
 }

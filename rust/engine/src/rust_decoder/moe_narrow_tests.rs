@@ -223,7 +223,7 @@ fn device_layer(dec: &RustDecoder, backend: &CpuBackend, shared: bool, shared_ga
             latent: None,
         }),
     };
-    DeviceMoe { helper_tables: None, helper_kinds: [crate::backend::QuantType::F32; 3], helper_ff: 0, experts: experts.into_iter().map(Some).collect(), shared: shared.then(|| expert(&moe.experts[1])), fast: Some(fast), slots: None }
+    DeviceMoe { helper_tables: None, helper_bias_tables: (None, None, None), helper_scale_tables: (None, None, None), helper_grouped: false, helper_kinds: [crate::backend::QuantType::F32; 3], helper_ff: 0, experts: experts.into_iter().map(Some).collect(), shared: shared.then(|| expert(&moe.experts[1])), fast: Some(fast), slots: None }
 }
 
 /// The layer for `rows` tokens on a stream with activations of type `act`.
