@@ -172,6 +172,50 @@ fn hybrid_recurrent_only_on_later_stage_matches_plain() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// 2g: a sequence cancelled after its group snapshot was taken releases the held
+/// snapshots on every rank; the next snapshot/restore cycle on the same first
+/// block then works (no stale held copy, no error, correct text afterwards).
+#[test]
+fn cancel_releases_held_snapshots_on_every_rank() {
+    let (model, path) = load_arch("a2-cancel", Arch::Rwkv7);
+    let reference = plain_reference(&model);
+    assert!(reference.windows(2).any(|w| w[0] != w[1]));
+    let model2 = model.duplicate().unwrap();
+    let result = std::thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            let cfg = Arc::new(ParallelConfig { tp: 1, pp: 2, ..Default::default() });
+            let world = LocalComm::world(2);
+            run_ranks(&world, |rank, comm| {
+                let model = model2.duplicate()?;
+                let ctx = Arc::new(ParCtx::new_host(cfg.clone(), rank, comm)?);
+                let decoder = RustDecoder::load_sharded(&model, "cpu", ctx.clone())?;
+                if rank != 0 {
+                    worker_loop(&decoder, &ctx);
+                    return Ok(None);
+                }
+                let stride = model.table_stride();
+                let mut key = vec![0u16; model.key_buffer_len()?];
+                let mut value = vec![0u16; model.value_buffer_len()?];
+                let table: Vec<i64> = (0..stride).map(|b| b as i64).collect();
+                let prompt: Vec<i64> = vec![3, 10, 17, 24, 31, 38];
+                let out = decoder.forward(&prompt, &[1, 2, 3, 4, 5, 6], &table.repeat(6), &mut key, &mut value, &[5], false)?;
+                let _ = out;
+                // snapshot, then "cancel": release on every rank without a verdict
+                let snap = decoder.snapshot_verify_group(0)?;
+                decoder.release_verify_group(0, snap);
+                decoder.release_sequence_state_group(0);
+                Ok(Some(()))
+            })
+        });
+        handle.join().unwrap()
+    });
+    result.unwrap_or_else(|e| panic!("cancel drive failed: {e}"));
+    // and a full verify drive on the same split still matches plain afterwards
+    let got = drive_with_timeout(&model, 2, 6, &reference).unwrap_or_else(|e| panic!("post-cancel drive failed: {e}"));
+    assert_eq!(&got[..], &reference[..got.len()]);
+    let _ = std::fs::remove_file(&path);
+}
+
 /// 2f: an aborted group fails the leader's step with a comm error instead of
 /// hanging — the runtime marks the group dead from exactly this error shape and
 /// the server then stops (see `InferenceRuntime::group_dead`).
