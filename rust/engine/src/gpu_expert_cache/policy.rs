@@ -1301,7 +1301,7 @@ impl Policy {
     }
 
     /// Consecutive helper batches that may fail before the helper is treated
-    /// as dead and switched off (point 4): a lost card fails every batch, and
+    /// as dead and switched off: a lost card fails every batch, and
     /// retrying it per layer per token would slow every step for ever.
     pub const HELPER_MAX_FAILURE_STREAK: u32 = 4;
 

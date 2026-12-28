@@ -501,7 +501,7 @@ mod tests {
         // Fewer experts than the cap: the primary holds them all, the helper
         // still gets nothing (primary-first leaves it nothing). A same-card
         // helper with slots comes from explicit slot counts, not from a budget
-        // split (point 11's shape: 25 % + 25 %).
+        // split (a quarter on each device).
         let (p2, h2) = plan_split_same_device(4 << 30, 10_000_000, 400, 300.0, 300.0);
         assert_eq!((p2, h2), (400, 0));
         let (p3, h3) = plan_split_same_device(4 << 30, 10_000_000, 1000, 300.0, 1.0);

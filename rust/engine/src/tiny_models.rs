@@ -2875,7 +2875,7 @@ mod tests {
                     }
                     if self.batch_start.get().is_none() {
                         self.batch_start.set(Some(now_micros()));
-                        // Sleep at the batch start (point 5): the whole batch
+                        // Sleep at the batch start: the whole batch
                         // (compute included) then sits behind the sleep, so the
                         // calling thread's grouped+host work has the full sleep
                         // to hide in - no core contention with the helper thread.
@@ -2893,7 +2893,7 @@ mod tests {
                 }
                 fn download(&mut self, dst: &mut [u8], src: &crate::backend::DeviceBuffer) -> Result<(), crate::backend::BackendError> {
                     // The batch interval [first upload, this download] is logged
-                    // for the concurrency proof (point 5); the sleep itself is in
+                    // for the concurrency proof; the sleep itself is in
                     // the first upload.
                     let out = self.inner.download(dst, src);
                     if let Some(start) = self.batch_start.take() {
@@ -3598,7 +3598,7 @@ mod tests {
     }
 
 
-    /// Point 5 of the review: the three parts of a slotted layer overlap,
+    /// The three parts of a slotted layer overlap,
     /// proven by event order, not by a wall-clock race. The helper batch
     /// sleeps 700 ms at its start; the primary stand-in logs its grouped
     /// kernel intervals and its uploads on the calling thread. The processor
@@ -3674,7 +3674,7 @@ mod tests {
     }
 
 
-    /// Point 6 of the review: the grouped helper path. On the CPU stand-in
+    /// The grouped helper path. On the CPU stand-in
     /// (grouped ops supported) a helper batch is ONE rows upload + ids +
     /// weights (3 transfers, 2-3 grouped kernel launches) instead of one
     /// upload and gated run per helper expert; the logits stay exact; and
@@ -3722,7 +3722,7 @@ mod tests {
     }
 
 
-    /// Point 7 of the review: the down projection's extra bytes (`perm`) reach
+    /// The down projection's extra bytes (`perm`) reach
     /// the helper's per-expert runs. The CPU probe conversion (mode
     /// `PROBE_Q8_0_EXTRA_SCALES`) carries per-row scales in the extra buffer
     /// and the CPU kernel applies them - the stand-in shape of CUDA's FP8M

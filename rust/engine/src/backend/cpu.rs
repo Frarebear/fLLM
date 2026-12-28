@@ -533,7 +533,7 @@ impl Backend for CpuBackend {
         if PROBE_MODE.load(std::sync::atomic::Ordering::Relaxed) != PROBE_OFF {
             let (device_type, bytes, extra) = self.expert_device_part(name, raw_bytes, quant_type, rows, cols, bias, 1.0, 0.0)?;
             let mut weight = self.upload_weight(name, &bytes, device_type, rows, cols, bias)?;
-            // Like the CUDA upload (point 7): the conversion's extra bytes ride
+            // Like the CUDA upload: the conversion's extra bytes ride
             // as the weight's `perm` buffer, so a load-time resident expert
             // carries them into its pool slot.
             if let Some(extra) = extra {
@@ -1104,7 +1104,7 @@ impl Stream for CpuStream {
             None
         };
 
-        // Probe extras (point 7): a `perm` buffer of per-row f32 scales (the
+        // Probe extras: a `perm` buffer of per-row f32 scales (the
         // FP8M stand-in shape) scales each output row. Production kinds carry
         // their perm in the weight buffer (`has_perm` below), never here, and
         // the probe mode is off outside tests.
@@ -3394,7 +3394,7 @@ pub(crate) const PROBE_F16_AS_F32: u8 = 2;
 pub(crate) const PROBE_Q8_0_GROWS: u8 = 3;
 /// Q8_0 conversions carry per-row f32 scales in the extra buffer (`perm` on the
 /// device weight), and `quantized_linear` applies them - the stand-in shape of
-/// CUDA's FP8M row scales / Q4ZP permutation extras (point 7).
+/// CUDA's FP8M row scales / Q4ZP permutation extras.
 #[cfg(test)]
 pub(crate) const PROBE_Q8_0_EXTRA_SCALES: u8 = 4;
 #[cfg(test)]

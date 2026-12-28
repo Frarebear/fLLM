@@ -1048,7 +1048,7 @@ fn a_higher_price_never_buys_more_promotions() {
     assert_eq!(counts[2..], [0, 0], "a promotion that costs 200 uses cannot pay within 60: {counts:?}");
 }
 
-/// Point 2 of the review: a hot expert that starts on the helper moves to the
+/// A hot expert that starts on the helper moves to the
 /// primary. One layer of 16 experts, 4 primary + 4 helper slots: the even
 /// initial fill puts experts 4..7 on the helper. Routing {4,5,6} every round
 /// makes them the hottest experts; after enough rounds they are primary
@@ -1089,7 +1089,7 @@ fn a_hot_helper_expert_moves_to_the_primary() {
     }
 }
 
-/// Point 3 of the review: when the measured gate switches the helper off, its
+/// When the measured gate switches the helper off, its
 /// residents become missing experts (candidates for the primary, counted as
 /// misses on route), never device hits on a dead cache.
 #[test]
@@ -1113,7 +1113,7 @@ fn a_switched_off_helpers_experts_become_missing() {
     assert!(p.slot_of(key(0, 4)) == SlotOf::Missing);
 }
 
-/// Point 4 of the review: a dead helper (every batch failing) is switched off
+/// A dead helper (every batch failing) is switched off
 /// after a few consecutive failures, not retried for ever; a success resets
 /// the streak.
 #[test]

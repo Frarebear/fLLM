@@ -1588,9 +1588,9 @@ mod tests {
     }
 
 
-    /// Point 8 of the review: `fllm-rs plan` and serve start compute the split
-    /// through the one `helper_split`, so the printed numbers are the started
-    /// numbers. The two cases from the review, through `helper_resplit` (the
+    /// `fllm-rs plan` and serve start compute the split through the one
+    /// `helper_split`, so the printed numbers are the started numbers. The two
+    /// arithmetic cases, through `helper_resplit` (the
     /// arithmetic `helper_split` calls): 512 experts of 80 MB beside two 24 GB
     /// budgets at equal speed - the primary keeps its full 300, the helper
     /// takes only the remaining 212 (never 256 + 256); and 512 experts of

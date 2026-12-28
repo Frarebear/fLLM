@@ -4700,7 +4700,7 @@ impl RustDecoder {
                 let routed = self.routes_from_ids(experts, _cfg.used, &ids_h, &w_h);
                 let helper_experts: Vec<usize> = chosen_set.iter().copied().filter(|&e| helper_of(e)).collect();
                 let missing: Vec<usize> = chosen_set.iter().copied().filter(|&e| !resident_of(e) && !helper_of(e)).collect();
-                // All three parts overlap (point 5): the helper thread runs its
+                // All three parts overlap: the helper thread runs its
                 // batch while this thread runs the grouped resident part on the
                 // device and then the missing experts on the processor, and only
                 // then joins. The step time is the maximum of the three parts,
@@ -4716,7 +4716,7 @@ impl RustDecoder {
                     // in place - while the helper thread is still running.
                     let host_out = self.moe_slots_host(layer_idx, moe, &routed, &missing, &host_in, rows, true)?;
                     // A panic in the helper thread joins as an error the caller
-                    // falls back on (point 4), never as a failed request.
+                    // falls back on, never as a failed request.
                     let helper_res = helper_handle.map(|h| h.join().map_err(|_| "the expert helper thread panicked".to_string()).and_then(|r| r));
                     Ok((resident_out, host_out, helper_res))
                 })?;

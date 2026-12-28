@@ -607,7 +607,7 @@ impl RustDecoder {
     }
 
     /// The processor fallback of one failed helper batch, on the *calling*
-    /// thread (point 4): the step thread is inside the decoder's pool install,
+    /// thread: the step thread is inside the decoder's pool install,
     /// so `moe_slots_host` runs with the thread pool exactly like the ordinary
     /// missing-expert part. Counts the failure; after
     /// `HELPER_MAX_FAILURE_STREAK` consecutive failures the helper is dead:
@@ -768,7 +768,7 @@ impl RustDecoder {
                     scale: expert.down.scale,
                     // The down extra bytes (perm/scales of the conversion, e.g.
                     // FP8M row scales or a Q4ZP permutation): the primary plain
-                    // run passes `dev.down_extra` the same way (point 7).
+                    // run passes `dev.down_extra` the same way.
                     perm: cell_down_extra.clone(),
                 },
             };
@@ -1007,7 +1007,7 @@ impl RustDecoder {
         Ok(())
     }
 
-    /// Release the helper pool after the gate switched the helper off (point 3):
+    /// Release the helper pool after the gate switched the helper off:
     /// null every helper table entry, synchronize the helper device, free the
     /// pool buffers and drop the pool. The policy has already made the experts
     /// missing (`Policy::switch_helper_off`); this mirrors the elastic shrink's
@@ -1086,7 +1086,7 @@ impl RustDecoder {
 }
 
 impl RustDecoder {
-    /// The grouped helper batch (point 6): one rows upload, the ids/weights
+    /// The grouped helper batch: one rows upload, the ids/weights
     /// uploads and grouped kernels over the helper tables, one download.
     /// Before: per helper expert - one rows upload, one gated run (3+ kernel
     /// launches) and one scatter per expert: for E helper experts, E uploads,
