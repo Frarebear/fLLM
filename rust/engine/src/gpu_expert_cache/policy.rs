@@ -1219,14 +1219,10 @@ impl Policy {
     /// never reopens inside a run: a seeded request must not change its text with
     /// the clock.
     pub fn note_helper_batch(&mut self, helper_s: f64, cpu_s: f64) -> bool {
-        #[cfg(test)]
-        eprintln!("[gate-diag] entry helper_s {:.4} cpu_s {:.8} off {}", helper_s, cpu_s, self.helper_switched_off);
         if !helper_s.is_finite() || !cpu_s.is_finite() || helper_s <= 0.0 || cpu_s <= 0.0 || self.helper_switched_off {
             return false;
         }
         self.helper_batch_count += 1;
-        #[cfg(test)]
-        eprintln!("[gate-diag] batch {} helper_s {:.4} cpu_s {:.6} gate {:.3}", self.helper_batch_count, helper_s, cpu_s, self.helper_gate);
         let ratio = helper_s / cpu_s;
         self.helper_gate = if self.helper_gate <= 0.0 { ratio } else { 0.8 * self.helper_gate + 0.2 * ratio };
         if self.helper_batches_judged() && self.helper_gate > 1.0 / 1.25 {

@@ -80,9 +80,27 @@ static ADAPT_TEST_OVERRIDE: Mutex<Option<bool>> = Mutex::new(None);
 /// something on one machine and nothing on another. The gate has its own tests with given prices.
 pub(crate) fn decoder_policy_config() -> PolicyConfig {
     #[cfg(test)]
-    return PolicyConfig { promote_cost_per_byte_s: 0.0, miss_cost_per_byte_s: 0.0, ..PolicyConfig::default() };
+    {
+        if let Some((read, row)) = PRICE_TEST_OVERRIDE.with(|c| c.get()) {
+            return PolicyConfig { miss_cost_per_byte_s: read, miss_cost_per_row_byte_s: row, ..PolicyConfig::default() };
+        }
+        return PolicyConfig { promote_cost_per_byte_s: 0.0, miss_cost_per_byte_s: 0.0, ..PolicyConfig::default() };
+    }
     #[cfg(not(test))]
     PolicyConfig::default()
+}
+
+#[cfg(test)]
+thread_local! {
+    static PRICE_TEST_OVERRIDE: std::cell::Cell<Option<(f64, f64)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Give the next decoder built on this thread the given miss prices (tests
+/// only: the measured-gate tests need a nonzero processor price, which the
+/// test config otherwise zeroes). Cleared by passing None.
+#[cfg(test)]
+pub fn set_prices_for_test(prices: Option<(f64, f64)>) {
+    PRICE_TEST_OVERRIDE.with(|c| c.set(prices));
 }
 
 /// The slot plan, the switch and the adaptation flag belong to the process. Every test that sets one of them holds this lock until its decoder is

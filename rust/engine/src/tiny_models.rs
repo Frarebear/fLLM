@@ -3786,8 +3786,11 @@ mod tests {
         crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
         crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
         crate::gpu_expert_cache::set_adapt_for_test(true);
+        // Nonzero processor prices (the test config zeroes them): with the
+        // default read price the sleeping helper loses every judged batch.
+        crate::gpu_expert_cache::set_prices_for_test(Some((1.0 / 4.0e9, 0.0)));
         let mut dec = RustDecoder::load(&model, "cpu").unwrap();
-        let (stand_in, _batches, _fail, _uploads, _fu, sleep_ms, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
+        crate::gpu_expert_cache::set_prices_for_test(None);
         dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
         dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
         crate::rust_decoder::clear_gpu_expert_slots();
@@ -3801,7 +3804,7 @@ mod tests {
         let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
         sleep_ms.store(0, std::sync::atomic::Ordering::Relaxed);
         let offs_after = crate::parallel::helper::snapshot().switch_offs;
-        eprintln!("expert-helper gate-off: switch-offs {offs_before} -> {offs_after}, batches {} -> {}, helper_s {:.3}s cpu_s {:.3}s", batches_before0, crate::parallel::helper::snapshot().batches, crate::parallel::helper::snapshot().helper_nanos as f64 / 1e9, crate::parallel::helper::snapshot().cpu_nanos as f64 / 1e9);
+        eprintln!("expert-helper gate-off: switch-offs {offs_before} -> {offs_after}, batches {} -> {}", batches_before0, crate::parallel::helper::snapshot().batches);
         assert!(offs_after > offs_before, "the gate never switched the slow helper off");
         let mut worst = 0f32;
         for (g, w) in got.logits.iter().zip(&reference.logits) {

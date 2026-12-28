@@ -41,6 +41,8 @@ pub(crate) use policy::trace_routing_for_test;
 pub use profile::{load_profile, profile_file_default, save_profile, PROFILE_VERSION};
 pub use state::{register, shared, unregister, Shared};
 pub use switch::{adapt_enabled, configure, configure_elastic, elastic_enabled, parse_switch, set_adapt_for_test, set_elastic_for_test, switch, switch_slots, Switch};
+#[cfg(test)]
+pub use switch::set_prices_for_test;
 pub(crate) use switch::decoder_policy_config;
 
 #[cfg(test)]
