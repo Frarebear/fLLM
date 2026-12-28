@@ -6055,6 +6055,16 @@ impl RustDecoder {
         if self.groups != 1 && !grouped_rms_norm_ok {
             missing.push("grouped RMSNorm");
         }
+        // the nanochat variant's smear/value-residual/backout path and Baichuan-M1's K/V
+        // convolution have no device kernels; naming them here makes `set_device` keep
+        // the model on the processor ("cannot run on the ... backend yet") instead of
+        // failing the first forward pass
+        if cfg.nanochat.is_some() {
+            missing.push("nanochat smear/value-residual/backout");
+        }
+        if cfg.kv_conv_window > 0 {
+            missing.push("Baichuan-M1 K/V convolution");
+        }
         missing
     }
 

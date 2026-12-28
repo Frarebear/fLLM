@@ -1011,6 +1011,35 @@ impl RustDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hybrid_tests::{baichuan_m1_specs, nanochat_variant_specs, scratch, write_checkpoint};
+    use crate::GgufModel;
+    use fllm_checkpoint::{convert_checkpoint, ConvertOptions, OutputDType};
+
+    fn decoder_of(kind: &str) -> RustDecoder {
+        let (config, specs) = if kind == "nanochat" { nanochat_variant_specs() } else { baichuan_m1_specs() };
+        let dir = scratch(&format!("{kind}-device-decision"));
+        write_checkpoint(&dir, config, &specs, 0x5eed_0006);
+        let gguf = dir.join("model.gguf");
+        convert_checkpoint(&dir, &gguf, ConvertOptions { output_dtype: OutputDType::F32, overwrite: false, spec_head: None }).unwrap();
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let decoder = RustDecoder::load(&model, "cpu").unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        decoder
+    }
+
+    /// The nanochat-variant smear and the Baichuan-M1 K/V convolution have no device
+    /// kernels: the device decision must refuse them by name ("cannot run on the ...
+    /// backend yet"), so `set_device` keeps such a model on the processor with one log
+    /// line instead of failing the first forward on a machine with a card.
+    #[test]
+    fn host_only_families_are_refused_by_the_device_decision() {
+        let nano = decoder_of("nanochat");
+        let missing = nano.backend_unsupported(true, true);
+        assert!(missing.iter().any(|m| m.contains("smear")), "nanochat variant must be refused by name, got {missing:?}");
+        let m1 = decoder_of("baichuan_m1");
+        let missing = m1.backend_unsupported(true, true);
+        assert!(missing.iter().any(|m| m.contains("convolution")), "Baichuan-M1 must be refused by name, got {missing:?}");
+    }
 
     #[test]
     fn step_checkpoints_are_taken_inside_a_run_and_reuse_their_buffers() {
