@@ -1141,5 +1141,122 @@ fn a_dead_helper_switches_off_after_consecutive_failures() {
     assert!(p.helper_switched_off());
     assert!(p.helper_slot_of(key(0, 4)).is_none(), "residents released with the switch-off");
     assert_eq!(p.helper_occupied_bytes(), 0);
+
+}
+/// A move from the helper to the primary is priced by what the expert costs
+/// on the helper today, not by the processor price: with a cheap helper and
+/// only a small heat advantage the move loses time and must not be named.
+#[test]
+fn a_cheap_helpers_hot_expert_stays_when_the_gain_is_small() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    assert!(p.helper_slot_of(key(0, 4)).is_some());
+    // Helper compute at a hundredth of the processor read price, staging at
+    // the default helper price.
+    p.note_helper_prices(7.66e-3 / (12u64 << 20) as f64, 1.0e-12);
+    for _ in 0..40 {
+        p.on_route(0, &[4]);
+        let promos = p.plan_round();
+        for promo in &promos {
+            assert_ne!(promo.incoming, key(0, 4), "the cheap helper's expert was moved despite the small gain");
+        }
+        p.apply(&promos);
+    }
+    assert!(p.helper_slot_of(key(0, 4)).is_some(), "expert 4 left the cheap helper");
+}
+
+/// With a large heat advantage the move is named as an exchange: the evicted
+/// primary victim takes the freed helper slot in the same round (same kind
+/// profile, fitting size), so no expert falls to the processor because of a
+/// move, and ownership stays unique at every apply.
+#[test]
+fn a_hot_helper_expert_exchanges_with_the_cold_primary_victim() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    p.note_helper_slot_class_bytes(vec![800; 4]);
+    // Helper compute at half the processor price: a big heat gap pays.
+    p.note_helper_prices(7.66e-3 / (12u64 << 20) as f64, (1.0 / 8.8e9) / 2.0);
+    let mut exchanged = false;
+    for _ in 0..60 {
+        // Expert 4 (helper) very hot; primary residents 1..3 warm, 0 coldest.
+        p.on_route(0, &[4, 4, 4, 1, 2, 3, 0]);
+        let promos = p.plan_round();
+        let helper_promos = p.plan_helper_round();
+        if promos.iter().any(|pr| pr.incoming == key(0, 4) && pr.from_helper_slot.is_some()) {
+            exchanged = true;
+        }
+        p.apply(&promos);
+        p.apply(&helper_promos);
+        for e in 0..16 {
+            let k = key(0, e);
+            assert!(!(p.primary_slot_of(k).is_some() && p.helper_slot_of(k).is_some()), "expert {e} on both devices");
+        }
+    }
+    assert!(exchanged, "no helper-to-primary move was ever named");
+    assert!(matches!(p.slot_of(key(0, 4)), SlotOf::Resident(_)), "expert 4 should end on the primary");
+    assert!(p.helper_slot_of(key(0, 0)).is_some(), "the evicted victim should hold a helper slot after the exchanges, got {:?}", p.slot_of(key(0, 0)));
+}
+
+/// Routing counters over rounds with moves: the processor's share (misses)
+/// must not rise because of moves - an exchanged victim stays a device hit.
+#[test]
+fn moves_do_not_raise_the_processor_share() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    p.note_helper_slot_class_bytes(vec![800; 4]);
+    p.note_helper_prices(7.66e-3 / (12u64 << 20) as f64, (1.0 / 8.8e9) / 2.0);
+    let mut misses_at_30 = 0u64;
+    for r in 0..60 {
+        p.on_route(0, &[4, 5, 6, 4, 5, 6, 0, 1]);
+        let promos = p.plan_round();
+        let helper_promos = p.plan_helper_round();
+        p.apply(&promos);
+        p.apply(&helper_promos);
+        if r == 29 {
+            misses_at_30 = p.stats().misses;
+        }
+    }
+    let later = p.stats().misses - misses_at_30;
+    eprintln!("processor misses in rounds 30..60 after exchanges: {later} (total {})", p.stats().misses);
+    assert_eq!(later, 0, "evicted victims kept falling to the processor after the moves settled");
+}
+
+/// Partial failure of an exchange pair keeps ownership unique: applying the
+/// swap and cancelling the exchange leaves the victim missing (never on both
+/// devices); cancelling the swap leaves both experts where they were.
+#[test]
+fn a_failed_exchange_half_keeps_ownership_unique() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    p.note_helper_slot_class_bytes(vec![800; 4]);
+    p.note_helper_prices(7.66e-3 / (12u64 << 20) as f64, (1.0 / 8.8e9) / 2.0);
+    let mut pair = None;
+    for _ in 0..60 {
+        p.on_route(0, &[4, 4, 4, 1, 2, 3, 0]);
+        let promos = p.plan_round();
+        if let Some(pos) = promos.iter().position(|pr| pr.incoming == key(0, 4) && pr.from_helper_slot.is_some()) {
+            let exchange = promos.iter().find(|pr| pr.to == PromoteTo::Helper && pr.incoming == promos[pos].victim).cloned();
+            pair = Some((promos, exchange));
+            break;
+        }
+        p.apply(&promos);
+    }
+    let (promos, exchange) = pair.expect("an exchange pair was never named");
+    let exchange = exchange.expect("the swap was named without its exchange");
+    let swap = promos.iter().find(|pr| pr.incoming == key(0, 4) && pr.from_helper_slot.is_some()).unwrap().clone();
+    // Exchange upload fails: apply the swap, cancel the exchange.
+    p.apply(std::slice::from_ref(&swap));
+    p.cancel_staged(std::slice::from_ref(&exchange));
+    assert!(matches!(p.slot_of(key(0, 4)), SlotOf::Resident(_)), "incoming should be primary");
+    assert!(p.slot_of(swap.victim) == SlotOf::Missing, "victim should be missing after its cancelled exchange, got {:?}", p.slot_of(swap.victim));
+    assert!(p.helper_slot_of(swap.victim).is_none());
+    for e in 0..16 {
+        let k = key(0, e);
+        assert!(!(p.primary_slot_of(k).is_some() && p.helper_slot_of(k).is_some()), "expert {e} on both devices");
+    }
 }
 

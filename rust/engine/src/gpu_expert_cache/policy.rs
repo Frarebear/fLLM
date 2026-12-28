@@ -290,6 +290,9 @@ pub struct Policy {
     helper_staged_fill: Vec<bool>,
     /// Slot profiles of the helper pool (same rule as `slot_profiles`).
     helper_slot_profiles: Vec<[u32; 3]>,
+    /// Total bytes of every helper slot's class (recorded at pool build):
+    /// the size an exchange victim must fit into the freed helper slot.
+    helper_slot_class_bytes: Vec<u64>,
     /// Bytes the helper pool occupies.
     helper_occupied_bytes: u64,
     /// Measured helper prices: staging seconds per byte to the helper device and
@@ -491,6 +494,7 @@ impl Policy {
             helper_staged_victim: vec![false; total],
             helper_staged_fill: Vec::new(),
             helper_slot_profiles: Vec::new(),
+            helper_slot_class_bytes: Vec::new(),
             helper_occupied_bytes: 0,
             helper_promote_cost_per_byte_s: 0.0,
             helper_s_per_row_byte: 0.0,
@@ -994,7 +998,11 @@ impl Policy {
             };
             if let Some(slot) = fill_slot {
                 if self.priced() {
-                    let saving = (Self::shrunk(self.evidence(f)) * horizon_factor) * self.miss_cost_s(bytes);
+                    // A helper resident moving to an empty primary slot saves only
+                    // the helper's price, not the processor's: it runs on the
+                    // helper today.
+                    let save_s = if self.helper_slots[f].is_some() { self.helper_row_cost_s(bytes) } else { self.miss_cost_s(bytes) };
+                    let saving = (Self::shrunk(self.evidence(f)) * horizon_factor) * save_s;
                     if saving <= price * self.cfg.safety.max(1.0) || !share_ok(named_cost_s, price) {
                         deferred += 1;
                         continue;
@@ -1018,13 +1026,36 @@ impl Policy {
                 // lists do not.)
                 continue;
             }
+            // An exchange with a helper-resident incoming: the victim takes the
+            // freed helper slot in the same round when its kind profile matches
+            // the incoming expert's and its bytes fit that slot's class, so no
+            // expert falls to the processor because of the move. The victim
+            // then costs the helper price (it was free on the primary), plus
+            // its own staging upload from the host; without an exchange it
+            // costs the processor price as a miss.
+            let from_helper = self.helper_slots[f];
+            let victim_bytes = self.sizes[victim_flat];
+            let exchange_fits = from_helper.is_some_and(|hslot| {
+                self.profile_of(victim_flat) == in_profile
+                    && self.helper_slot_class_bytes.get(hslot).copied().is_some_and(|cap| victim_bytes <= cap)
+            });
+            let mut price = price;
             if self.priced() {
-                let victim_bytes = self.sizes[victim_flat];
-                // The victim becoming a miss costs its predicted uses at its own byte price;
-                // the incoming becoming resident saves at the incoming price. Both scale with
-                // the same counts, so the net saving rate is in_count*miss(bytes) -
-                // victim_count*miss(victim_bytes), times the horizon uses.
-                let net_saving = Self::shrunk(self.evidence(f)) * self.miss_cost_s(bytes) - Self::shrunk(self.evidence(victim_flat)) * self.miss_cost_s(victim_bytes);
+                let (save_in, victim_cost) = if from_helper.is_some() {
+                    let victim_term = if exchange_fits {
+                        price += self.helper_promote_cost_s(victim_bytes);
+                        Self::shrunk(self.evidence(victim_flat)) * self.helper_row_cost_s(victim_bytes)
+                    } else {
+                        Self::shrunk(self.evidence(victim_flat)) * self.miss_cost_s(victim_bytes)
+                    };
+                    (Self::shrunk(self.evidence(f)) * self.helper_row_cost_s(bytes), victim_term)
+                } else {
+                    (
+                        Self::shrunk(self.evidence(f)) * self.miss_cost_s(bytes),
+                        Self::shrunk(self.evidence(victim_flat)) * self.miss_cost_s(victim_bytes),
+                    )
+                };
+                let net_saving = save_in - victim_cost;
                 let expected = net_saving.max(0.0) * horizon_factor;
                 if expected <= price * self.cfg.safety.max(1.0) || !share_ok(named_cost_s, price) {
                     deferred += 1;
@@ -1037,10 +1068,14 @@ impl Policy {
             }
             let victim = self.key_of(victim_flat);
             let slot = self.slots[victim_flat].expect("cold resident has a slot");
-            let victim_bytes = self.sizes[victim_flat];
-            out.push(Promotion { incoming, incoming_bytes: bytes, victim, victim_slot: slot, victim_bytes, fill: false, to: PromoteTo::Primary, from_helper_slot: self.helper_slots[f] });
+            out.push(Promotion { incoming, incoming_bytes: bytes, victim, victim_slot: slot, victim_bytes, fill: false, to: PromoteTo::Primary, from_helper_slot: from_helper });
             spent += bytes;
             named_cost_s += price;
+            if exchange_fits {
+                let hslot = from_helper.expect("exchange fits only with a helper slot");
+                out.push(Promotion { incoming: victim, incoming_bytes: victim_bytes, victim, victim_slot: hslot, victim_bytes: 0, fill: true, to: PromoteTo::Helper, from_helper_slot: None });
+                spent += victim_bytes;
+            }
         }
         self.last_deferred = deferred;
         self.stats.deferred += deferred;
@@ -1169,6 +1204,14 @@ impl Policy {
         }
     }
 
+    /// Record the class size (total bytes) of every helper pool slot (the
+    /// decoder knows each slot's class at pool build, like the profiles).
+    pub fn note_helper_slot_class_bytes(&mut self, classes: Vec<u64>) {
+        if classes.len() == self.helper_resident.len() {
+            self.helper_slot_class_bytes = classes;
+        }
+    }
+
     /// Report the measured helper prices: staging seconds per byte to the helper
     /// device, and helper compute seconds per routed row and byte. Exponential
     /// averages, like the primary prices.
@@ -1192,6 +1235,27 @@ impl Policy {
     /// The measured helper prices (staging per byte, compute per row and byte).
     pub fn helper_prices(&self) -> (f64, f64) {
         (self.helper_promote_cost_per_byte_s, self.helper_s_per_row_byte)
+    }
+
+    /// Seconds one routed row of an expert costs on the helper device (the
+    /// measured helper price), and on the processor: the two prices a
+    /// helper-to-primary move must be priced with. An unmeasured helper
+    /// price falls back to the processor price (the gate-off convention).
+    fn helper_row_cost_s(&self, bytes: u64) -> f64 {
+        let (_, s_per_row_byte) = self.helper_prices();
+        let helper = bytes as f64 * s_per_row_byte;
+        if helper > 0.0 {
+            helper
+        } else {
+            self.miss_cost_s(bytes)
+        }
+    }
+
+    /// Staging price of one expert to the helper device (its uploads come
+    /// from the host like every promotion's), 0 while unmeasured.
+    fn helper_promote_cost_s(&self, bytes: u64) -> f64 {
+        let (promote, _) = self.helper_prices();
+        bytes as f64 * promote
     }
 
     /// The price gate of a helper promotion: the expected saving of the incoming

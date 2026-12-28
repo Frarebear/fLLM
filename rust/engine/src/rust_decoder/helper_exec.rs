@@ -348,10 +348,12 @@ impl RustDecoder {
         }
         let (classes, slot_class, slot_index, file_profiles, counts) = self.pool_classes(&backend, &occupants, &eligible)?;
         let pool = Self::allocate_pool(&backend, &classes, &counts, slot_class, slot_index)?;
+        let slot_class_bytes: Vec<u64> = (0..count).map(|slot| pool.locate(slot).map_or(0, |(class, _)| pool.class_bytes.get(class).copied().unwrap_or(0))).collect();
         *self.helper_pool.lock().unwrap_or_else(|e| e.into_inner()) = Some(pool);
         {
             let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
             policy.note_helper_slot_profiles(file_profiles);
+            policy.note_helper_slot_class_bytes(slot_class_bytes);
         }
         Ok(())
     }
