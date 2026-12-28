@@ -6811,7 +6811,7 @@ impl App {
                 // The order on a first start is: language (the tour's own first
                 // step), then the engine page, then the tour -- so while the
                 // engine page is open the tour waits with its flag set.
-                if self.fs_open() {
+                if self.fs_open() || (self.fs_offer_pending && self.fs.offer.is_none() && !matches!(self.fs.state, crate::firststart::FsState::NothingNeeded)) {
                     return Task::none();
                 }
                 self.fs_offer_pending = false;
@@ -11754,7 +11754,7 @@ impl App {
         if self.fs.dismissed || self.fs.done {
             return self.release_waiting_tour();
         }
-        if matches!(self.fs.state, crate::firststart::FsState::Offer | crate::firststart::FsState::Ready | crate::firststart::FsState::NothingNeeded | crate::firststart::FsState::Offline { .. } | crate::firststart::FsState::Error { .. } | crate::firststart::FsState::NoRelease) {
+        if matches!(self.fs.state, crate::firststart::FsState::Offer | crate::firststart::FsState::NothingNeeded) {
             self.fs_offer_pending = false;
         }
         match step {

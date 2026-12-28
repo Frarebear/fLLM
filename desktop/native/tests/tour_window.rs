@@ -37,6 +37,12 @@ fn tour_loaded() -> Message {
     }
 }
 
+
+fn offer_decided_nothing(app: &mut App) {
+    let machine = fllm_app::gpudetect::Machine { cards: Vec::new(), os: "linux".into(), arch: "x86_64".into(), gui: false };
+    let _ = app.update(Message::FsMachine(machine));
+}
+
 fn app_with(store: Store) -> (App, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chats.json");
@@ -46,6 +52,7 @@ fn app_with(store: Store) -> (App, tempfile::TempDir) {
     }
     let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path);
     let _ = app.update(Message::Connected(Ok(ModelInfo::new("m", 4096))));
+    offer_decided_nothing(&mut app);
     (app, dir)
 }
 

@@ -15,6 +15,14 @@ fn loaded() -> Message {
     }
 }
 
+
+/// Completes this start's engine-offer decision with a card-less machine
+/// (the probe task is not run by tests): nothing is needed, so the tour may open.
+fn offer_decided_nothing(app: &mut App) {
+    let machine = fllm_app::gpudetect::Machine { cards: Vec::new(), os: "linux".into(), arch: "x86_64".into(), gui: false };
+    let _ = app.update(Message::FsMachine(machine));
+}
+
 fn model() -> Message {
     Message::Connected(Ok(ModelInfo::new("m", 4096)))
 }
@@ -25,6 +33,7 @@ fn the_first_start_shows_it_once_and_a_switch_of_the_model_does_not_bring_it_bac
     let (mut app, _t) = App::with("http://127.0.0.1:9".into(), dir.path().join("chats.json"));
     let first = app.update(model());
     assert_eq!(first.units(), 3, "the first answer asks for the hardware, the card and the release (the tour load runs beside the engine offer)");
+    offer_decided_nothing(&mut app);
     let _ = app.update(loaded());
     assert_eq!(app.tour, Some(0), "the tour opens");
     let _ = app.update(Message::TourSkip);
@@ -45,6 +54,7 @@ fn a_tour_that_was_never_seen_does_not_come_with_the_second_answer_of_the_server
     let (mut app, _t) = App::with("http://127.0.0.1:9".into(), dir.path().join("chats.json"));
     let _ = app.update(model());
     let _ = app.update(model());
+    offer_decided_nothing(&mut app);
     let _ = app.update(loaded());
     assert_eq!(app.tour, Some(0), "once, whoever answers first");
     let _ = app.update(Message::TourSkip);
