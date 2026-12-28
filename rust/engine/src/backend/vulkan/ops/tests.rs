@@ -1350,6 +1350,7 @@ fn sample_plans() -> Vec<OpPlan> {
         v.push(super::moe::plan_moe_gate_scale(5, 128).unwrap());
         v.push(super::attention::plan_attn_encoder(&[0, 5, 9], 2, 9, 4, 2, 64, 0.125, Some(4), Some(&[0, 7])).unwrap());
         v.push(super::recurrent::plan_logit_cap(100, 0.5, Some(30.0)).unwrap());
+        v.push(super::recurrent::plan_logit_row_scale(3, 100).unwrap());
         for has_bias in [false, true] {
             v.push(super::recurrent::plan_shortconv(1, &run, 256, 3, 128, has_bias).unwrap());
         }
