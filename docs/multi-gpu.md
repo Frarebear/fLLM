@@ -199,8 +199,9 @@ supervisor restarts it. Before this, a recurrent model on two stages with suffix
 no answer, SIGTERM did not end the server) and the server could answer "ok" with a dead group.
 
 What the clients see after such a failure (measured with a hook that fails one worker step on a running two-stage server):
-the request in flight fails (HTTP 500 with the comm error as the message; a streamed request ends with that error instead of
-its finish marker), `/health` and `/ready` answer 503 from that moment, and the process exits by itself — a supervisor, the
+the request in flight fails (HTTP 500 with the comm error as the message; a request sent after the failure is refused with
+503 before it starts), `/health` and `/ready` answer 503 from that moment, and the process exits by itself (measured: 0.1 s
+after the first failed request, exit code 1) — a supervisor, the
 desktop app or any other starter sees the exit and can start the server again. The desktop app does not restart a dead sidecar
 by itself: it polls the sidecar (`try_wait`) and its probes see the port go quiet, so the user gets the "no server" screen and
 starts it again from there (the Windows build starts the sidecar the same way, without a console window). A plain
