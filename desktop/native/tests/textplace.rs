@@ -26,24 +26,23 @@ fn no_text_of_any_language_lands_out_of_sight() {
                 // documents (Center lands glyphs at infinity for right-to-left text). The
                 // product must never set align_x on a text (source guard below), so only the
                 // alignment the app actually uses is asserted.
-                for align_x in [Alignment::Default] {
-                    let paragraph = Paragraph::with_text(Text {
-                        content: content.as_str(),
-                        bounds: Size::INFINITE,
-                        size: Pixels(13.0),
-                        line_height: LineHeight::default(),
-                        font,
-                        align_x,
-                        align_y: Vertical::Top,
-                        shaping: Shaping::Auto,
-                        wrapping: Wrapping::default(),
-                    });
-                    let width = paragraph.min_bounds().width;
-                    let far = paragraph.buffer().layout_runs().flat_map(|run| run.glyphs).any(|g| !(-1.0..=width + 40.0).contains(&g.x));
-                    if far || !width.is_finite() {
-                        let entry = bad.entry(format!("{lang} {font_name} {align_x:?}")).or_insert((0, content.clone()));
-                        entry.0 += 1;
-                    }
+                let paragraph = Paragraph::with_text(Text {
+                    content: content.as_str(),
+                    bounds: Size::INFINITE,
+                    size: Pixels(13.0),
+                    line_height: LineHeight::default(),
+                    font,
+                    align_x: Alignment::Default,
+                    align_y: Vertical::Top,
+                    shaping: Shaping::Auto,
+                    wrapping: Wrapping::default(),
+                });
+                let width = paragraph.min_bounds().width;
+                let far = paragraph.buffer().layout_runs().flat_map(|run| run.glyphs).any(|g| !(-1.0..=width + 40.0).contains(&g.x));
+                if far || !width.is_finite() {
+                    // Default is the only alignment under test, so the key names it plainly
+                    let entry = bad.entry(format!("{lang} {font_name}")).or_insert((0, content.clone()));
+                    entry.0 += 1;
                 }
             }
         }

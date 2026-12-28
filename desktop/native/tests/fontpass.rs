@@ -54,8 +54,8 @@ fn broken_copy(mut bytes: Vec<u8>, family: &str) -> Vec<u8> {
     for i in 0..count {
         let rec = name_off + 6 + i * 12;
         let mut r = [0u16; 6];
-        for j in 0..6 {
-            r[j] = be16(&bytes, rec + j * 2);
+        for (j, slot) in r.iter_mut().enumerate() {
+            *slot = be16(&bytes, rec + j * 2);
         }
         let at = storage + r[5] as usize;
         let string = if matches!(r[3], 1 | 4 | 6) {
