@@ -3874,12 +3874,13 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
         // Nonzero processor prices (the test config zeroes them): with the
         // default read price the sleeping helper loses every judged batch.
         crate::gpu_expert_cache::set_prices_for_test(Some((1.0 / 4.0e9, 0.0)));
-        eprintln!("[price-diag] test thread {:?}", std::thread::current().id());
         let mut dec = RustDecoder::load(&model, "cpu").unwrap();
-        crate::gpu_expert_cache::set_prices_for_test(None);
         let (stand_in, _batches, _fail, _uploads, _fu, sleep_ms, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
         dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
         dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        // The policy is built during the upload in init_backend, so the price
+        // override must stay set until after it.
+        crate::gpu_expert_cache::set_prices_for_test(None);
         crate::rust_decoder::clear_gpu_expert_slots();
         crate::rust_decoder::clear_gpu_expert_helper();
         crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
@@ -4061,10 +4062,12 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
         crate::gpu_expert_cache::set_adapt_for_test(true);
         crate::gpu_expert_cache::set_prices_for_test(Some((1.0 / 4.0e9, 0.0)));
         let mut dec = RustDecoder::load(&model, "cpu").unwrap();
-        crate::gpu_expert_cache::set_prices_for_test(None);
         let (stand_in, _batches, _fail, _uploads, _fu, sleep_ms, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
         dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
         dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        // The policy is built during the upload in init_backend, so the price
+        // override must stay set until after it.
+        crate::gpu_expert_cache::set_prices_for_test(None);
         crate::rust_decoder::clear_gpu_expert_slots();
         crate::rust_decoder::clear_gpu_expert_helper();
         crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);

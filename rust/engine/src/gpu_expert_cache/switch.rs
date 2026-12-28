@@ -81,7 +81,6 @@ static ADAPT_TEST_OVERRIDE: Mutex<Option<bool>> = Mutex::new(None);
 pub(crate) fn decoder_policy_config() -> PolicyConfig {
     #[cfg(test)]
     {
-        eprintln!("[price-diag] override {:?} thread {:?}", PRICE_TEST_OVERRIDE.with(|c| c.get()), std::thread::current().id());
         match PRICE_TEST_OVERRIDE.with(|c| c.get()) {
             Some((read, row)) => PolicyConfig { miss_cost_per_byte_s: read, miss_cost_per_row_byte_s: row, ..PolicyConfig::default() },
             None => PolicyConfig { promote_cost_per_byte_s: 0.0, miss_cost_per_byte_s: 0.0, ..PolicyConfig::default() },
