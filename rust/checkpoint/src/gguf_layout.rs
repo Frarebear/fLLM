@@ -50,6 +50,7 @@ pub static ARCH_LAYOUTS: &[ArchLayout] = &[
     ArchLayout { name: "qwen2", pairs: Split, proof: "llama.cpp graph shares the qwen3 layout (split pairs)" },
     ArchLayout { name: "qwen", pairs: Split, proof: "remote-code model; no fixture built" },
     ArchLayout { name: "baichuan", pairs: AdjacentOnlyInLlamaCpp, proof: "fixture:baichuan" },
+    ArchLayout { name: "baichuan_m1", pairs: Split, proof: "per-layer head counts and sliding flags; rotary over the whole per-layer head in split order; no llama.cpp converter" },
     ArchLayout { name: "llama", pairs: Adjacent, proof: "fixture:llama" },
     ArchLayout { name: "mistral", pairs: Adjacent, proof: "llama.cpp writes Mistral as llama (adjacent pairs)" },
     ArchLayout { name: "gemma", pairs: Split, proof: "llama.cpp graph rotates half-split pairs; tokenizer probe needs a real SPM fixture" },
