@@ -174,6 +174,15 @@ fn llama_derived_flags(metadata: &serde_json::Map<String, Value>, lit: &str) -> 
     (false, false)
 }
 
+/// The bundle's one tokenizer keeps special added tokens unsplit (the crate's
+/// `encode_special_tokens=true`): `encode`/`encode_without_bos` split them by hand, so the
+/// crate must not split them again in the gaps — and must not split them at all in
+/// `encode_plain`, where typed markers stay plain text. Set once at build; never cloned per call.
+fn plain_ready(mut tk: Tokenizer) -> Tokenizer {
+    tk.set_encode_special_tokens(true);
+    tk
+}
+
 impl TokenizerBundle {
     pub fn from_gguf(mapping: &MappedGguf) -> Result<Self, String> {
         Self::from_metadata(&mapping.index().metadata)
@@ -362,7 +371,7 @@ impl TokenizerBundle {
             .collect();
         let fim = fim_tokens(metadata, &special).map(Box::new);
         Ok(Self {
-            tokenizer,
+            tokenizer: plain_ready(tokenizer),
             special,
             skipped_special_ids,
             vocab_size: tokens.len(),
@@ -582,12 +591,12 @@ impl TokenizerBundle {
         let text = sentencepiece_text.as_deref().unwrap_or(text);
         // GGUF flags control BOS insertion in TokenizerBundle; disabling the HF
         // post-processor here prevents serialized templates from inserting it twice.
-        // encode_special_tokens=false keeps special literals the splitter rejected
-        // (single_word) as ordinary text here instead of matching again, on the one
-        // tokenizer (a second copy duplicated the whole vocabulary in memory).
-        let mut plain = self.tokenizer.clone();
-        plain.set_encode_special_tokens(false);
-        plain
+        // encode_special_tokens=true (set once at build) keeps special literals unsplit
+        // here, so a typed marker stays plain text pieces and the splitter's rejected
+        // matches (single_word) are never re-matched. Added tokens that are not special
+        // still split in the crate; encode_with_bos handles `self.special` before calling
+        // this, so gaps contain no special literal by construction.
+        self.tokenizer
             .encode(text, false)
             .map(|encoding| encoding.get_ids().to_vec())
             .map_err(|error| format!("GGUF tokenization failed: {error}"))
@@ -1693,7 +1702,7 @@ impl TokenizerBundle {
         special.sort_by(|a, b| b.lit.len().cmp(&a.lit.len()).then_with(|| a.lit.cmp(&b.lit)));
         let skipped: HashSet<u32> = special.iter().map(|s| s.id).collect();
         Some(TokenizerBundle {
-            tokenizer: tk,
+            tokenizer: plain_ready(tk),
             special,
             skipped_special_ids: skipped,
             vocab_size: vocab.len(),
@@ -1738,7 +1747,7 @@ impl TokenizerBundle {
         }
         special.sort_by(|a, b| b.lit.len().cmp(&a.lit.len()).then_with(|| a.lit.cmp(&b.lit)));
         Ok(TokenizerBundle {
-            tokenizer,
+            tokenizer: plain_ready(tokenizer),
             skipped_special_ids: special.iter().map(|s| s.id).collect(),
             special,
             vocab_size: grammar_bytes.len(),
@@ -2332,6 +2341,20 @@ mod tests {
         // Non-special EOS=11 must still NOT become BOS
         let (_, _, bos_plain, _) = resolve_eos_bos(&falcon_meta, &tokens, &[]).unwrap();
         assert!(bos_plain.is_empty());
+    }
+
+    #[test]
+    fn encode_plain_keeps_typed_special_markers_as_text_on_a_crate_backed_bundle() {
+        // encode_plain guarantees: a special literal typed as ordinary text yields the plain
+        // pieces of its characters, never the special id (server/TTS/decision rely on it).
+        // Crate-backed path (from_hf_json_bytes), not the synth-built qwen2 one.
+        let json = r#"{"version":"1.0","added_tokens":[{"id":1000,"content":"<|im_start|>","single_word":false,"lstrip":false,"rstrip":false,"normalized":false,"special":true},{"id":1001,"content":"<|end|>","single_word":false,"lstrip":false,"rstrip":false,"normalized":false,"special":true}],"normalizer":null,"pre_tokenizer":{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":true,"use_regex":true},"post_processor":null,"decoder":null,"model":{"type":"BPE","unk_token":null,"continuing_subword_prefix":"","end_of_word_suffix":"","fuse_unk":false,"vocab":{"a":0,"b":1,"<":2,"|":3,"i":4,"m":5,"_":6,"s":7,"t":8,">":9},"merges":[]}}"#;
+        let bundle = TokenizerBundle::from_hf_json_bytes(json.as_bytes()).unwrap();
+        let special_id = bundle.token_id_of("<|im_start|>").unwrap();
+        let plain = bundle.encode_plain("<|im_start|>").unwrap();
+        assert!(!plain.contains(&special_id), "encode_plain must not yield the special id, got {plain:?}");
+        assert!(plain.len() > 1, "typed marker must fall back to plain pieces, got {plain:?}");
+        assert_eq!(bundle.encode_without_bos("<|im_start|>").unwrap(), vec![special_id]);
     }
 
     #[test]
