@@ -1281,6 +1281,7 @@ fn the_gate_off_switch_keeps_a_slow_helper_but_counts_its_batches() {
     // Without the switch the same batches switch it off.
     assert!((0..8).any(|_| p.note_helper_batch(0.020, 0.010)), "the gate stopped judging after the switch was removed");
 
+}
 /// The step gate (the card-run repair): what counts is what the helper adds
 /// to the step - the part of its batch that ends after the processor part of
 /// the same layer ends - against what those rows would have cost the
@@ -1335,4 +1336,3 @@ fn one_slow_first_batch_does_not_decide_the_step_gate() {
     assert!(!p.helper_switched_off());
 }
 
-}
