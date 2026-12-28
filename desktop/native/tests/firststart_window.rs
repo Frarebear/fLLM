@@ -178,6 +178,10 @@ fn a_pending_swap_is_its_own_page_with_two_buttons_and_nothing_else() {
     assert!(ui.find(fllm_app::firststart_strings::download_engine()).is_err(), "no download button on the swap page");
     assert!(ui.find(fllm_app::firststart_strings::continue_without()).is_err(), "nothing else on the swap page");
     assert!(ui.find("An engine swap is waiting:").is_err(), "no dangling colon line");
+    // the page says one true thing: the engine has not answered on this
+    // page (an answer closes it), so the "answered" sentence must not stand here
+    assert!(ui.find(fllm_app::firststart_strings::swap_not_answered()).is_ok(), "the not-answered sentence is on the page");
+    assert!(ui.find("It answered just now, so this swap is confirmed. Keep it, or go back to the previous engine.").is_err(), "no sentence claims an answer that would have closed the page");
 }
 
 #[test]

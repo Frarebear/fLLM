@@ -427,9 +427,4 @@ pub fn swap_not_answered() -> &'static str {
     "It has not answered yet, so the previous engine is still the safe one."
 }
 
-/// The swap page's second sentence once the started engine answered: the
-/// swap is confirmed by the answer, and keeping or going back decides it.
-pub fn swap_answered() -> &'static str {
-    "It answered just now, so this swap is confirmed. Keep it, or go back to the previous engine."
-}
 
