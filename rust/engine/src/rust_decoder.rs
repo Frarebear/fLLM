@@ -5743,6 +5743,14 @@ impl RustDecoder {
         }
     }
 
+    /// The final output norm (its epsilon can differ from the layer epsilon: JetMoE).
+    fn norm_final(&self, x: &mut [f32], norm: &Norm) {
+        match self.cfg.norm {
+            NormKind::Rms => grouped_rms(x, &norm.weight, self.cfg.output_eps, self.groups),
+            NormKind::Layer => layer_norm(x, &norm.weight, norm.bias.as_deref(), self.cfg.output_eps),
+        }
+    }
+
     /// Norm behind the attention / feed-forward branch (its epsilon can differ from the main one).
     fn post_norm(&self, x: &mut [f32], norm: &Norm) {
         match self.cfg.norm {
@@ -10925,7 +10933,7 @@ impl RustDecoder {
                 &x_buf,
                 &dev_weights.final_norm,
                 dev_weights.final_norm_b.as_ref(),
-                cfg.eps,
+                cfg.output_eps,
                 self.groups,
             )?;
             stream.copy_buffer(&mut x_buf, &loop_normed).map_err(err)?;
@@ -10994,7 +11002,7 @@ impl RustDecoder {
                 &x_buf,
                 &dev_weights.final_norm,
                 dev_weights.final_norm_b.as_ref(),
-                cfg.eps,
+                cfg.output_eps,
                 self.groups,
             )?;
         }
@@ -15198,7 +15206,7 @@ impl RustDecoder {
                 for loop_idx in 0..loop_count {
                     self.host_layers(stage_layers.clone(), loop_idx * self.layers.len(), &mut x, &positions, tables, lengths, key, value, &mut trace, ple_inputs.as_deref(), &mut streams)?;
                     if loop_idx + 1 < loop_count && !cfg.skip_loop_final_norm {
-                        self.norm(&mut x, &self.final_norm);
+                        self.norm_final(&mut x, &self.final_norm);
                     }
                 }
             }
@@ -15211,7 +15219,7 @@ impl RustDecoder {
             }
             // Qwen3.8-Flash-Next, Inkling 2 and NemoChonk already apply their output norm (with final mix for Inkling 2)
             if cfg.qwen4.is_none() && cfg.inkling2.is_none() && cfg.nemochonk.is_none() {
-                self.norm(&mut x, &self.final_norm);
+                self.norm_final(&mut x, &self.final_norm);
             }
             if let Some(capture) = &mut capture {
                 capture.clear();

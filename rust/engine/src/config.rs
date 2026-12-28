@@ -610,6 +610,9 @@ pub struct ModelConfig {
     pub value_dim: usize,
     pub ff: usize,
     pub eps: f32,
+    /// Epsilon of the final output norm (the main epsilon unless the file names its own:
+    /// JetMoE layer norms take the class default 1e-6, its final norm the config value).
+    pub output_eps: f32,
     /// Epsilon of the norms behind the attention / feed-forward branches (Muse Glimmer: 1e-8).
     pub post_eps: f32,
     pub norm: NormKind,
@@ -1453,6 +1456,7 @@ impl ModelConfig {
             value_dim,
             ff,
             eps,
+            output_eps: mfloat(mapping, a, "attention.output_norm_epsilon").unwrap_or(eps),
             post_eps: mfloat(mapping, a, "attention.layer_norm_post_epsilon")
                 .unwrap_or(if a == "muse-glimmer" { 1e-8 } else { eps }),
             norm,
@@ -2284,6 +2288,7 @@ pub(crate) mod tests_support {
             value_dim: 16,
             ff: 64,
             eps: 1e-6,
+            output_eps: 1e-6,
             post_eps: 1e-6,
             norm: NormKind::Rms,
             rope: RopeConfig {
@@ -2444,6 +2449,34 @@ mod tests {
         let mut named = marks();
         named.push(("smollm3.rope.freq_base", Meta::F32(5e6)));
         assert_eq!(config_of("smollm3", named).rope.base, 5e6);
+    }
+
+    /// The output-norm epsilon defaults to the layer epsilon for every family; only a file
+    /// that names `attention.output_norm_epsilon` (JetMoE's split) separates them.
+    #[test]
+    fn output_epsilon_defaults_to_the_layer_epsilon() {
+        for arch in ["llama", "flex_olmo", "jetmoe", "nemotron_h", "nemotron_h_moe", "olmo_hybrid", "jamba"] {
+            let cfg = config_of(arch, vec![]);
+            assert_eq!(cfg.output_eps, cfg.eps, "{arch}: unnamed output epsilon must equal the layer epsilon");
+        }
+        let doge_extra: Vec<(&str, Meta)> = vec![("doge.attention.keep_window_size", Meta::U32(8))];
+        let cfg = config_of("doge", doge_extra);
+        assert_eq!(cfg.output_eps, cfg.eps, "doge: unnamed output epsilon must equal the layer epsilon");
+        for arch in ["lfm2_moe", "lfm2moe"] {
+            let extra: Vec<(&str, Meta)> = vec![
+                (Box::leak(format!("{arch}.shortconv.kernel").into_boxed_str()) as &str, Meta::U32(4)),
+                (Box::leak(format!("{arch}.shortconv.layer_flags").into_boxed_str()) as &str, Meta::Bools(vec![true, false])),
+            ];
+            let cfg = config_of(arch, extra);
+            assert_eq!(cfg.output_eps, cfg.eps, "{arch}: unnamed output epsilon must equal the layer epsilon");
+        }
+        let extra = vec![
+            ("jetmoe.attention.layer_norm_rms_epsilon", Meta::F32(1e-6)),
+            ("jetmoe.attention.output_norm_epsilon", Meta::F32(1e-5)),
+        ];
+        let cfg = config_of("jetmoe", extra);
+        assert_eq!(cfg.eps, 1e-6);
+        assert_eq!(cfg.output_eps, 1e-5);
     }
 
     /// Nemotron-H files of llama.cpp carry no expert_gating_func key; the graph routes with sigmoid.
