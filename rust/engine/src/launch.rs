@@ -13,7 +13,7 @@
 
 use std::io::{IsTerminal, Write};
 
-pub const HELP: &str = "usage: fllm-rs launch [--yes] [--plan] [--ctx N] [--device auto|cpu|BACKEND[:N]] [--port N] [--host ADDR] [--no-chat] [MODEL]\nA guided first start: detects this computer, lists the models that fit (installed first, then the catalog), lets you choose with the arrow keys or by number, shows the plan, downloads what is missing and starts the server.\n--yes: start the remembered (or listed-best) model without asking. --plan: only show the plan of the chosen/remembered model. MODEL: start with this model instead of asking (a local file, owner/repo[:QUANT], or a catalog alias like qwen3.5:9b). --no-chat: print the address and leave the server running in the background (its pid is printed) instead of opening the terminal chat. Without a terminal on stdin, launch needs --yes or MODEL and says so.";
+pub const HELP: &str = "usage: fllm-rs launch [--yes] [--plan] [--ctx N] [--device auto|cpu|BACKEND[:N]] [--port N] [--host ADDR] [--no-chat] [--moe-expert-helper auto|off|on|DEVICE|N] [MODEL]\nA guided first start: detects this computer, lists the models that fit (installed first, then the catalog), lets you choose with the arrow keys or by number, shows the plan, downloads what is missing and starts the server.\n--yes: start the remembered (or listed-best) model without asking. --plan: only show the plan of the chosen/remembered model. MODEL: start with this model instead of asking (a local file, owner/repo[:QUANT], or a catalog alias like qwen3.5:9b). --no-chat: print the address and leave the server running in the background (its pid is printed) instead of opening the terminal chat. Without a terminal on stdin, launch needs --yes or MODEL and says so.";
 
 /// Options of `fllm-rs launch`.
 #[derive(Debug, Default, Clone)]
@@ -22,6 +22,8 @@ pub struct LaunchOptions {
     pub plan_only: bool,
     pub ctx: Option<usize>,
     pub device: Option<String>,
+    /// `--moe-expert-helper` value, forwarded to `serve` unchanged (parsed there).
+    pub expert_helper: Option<String>,
     pub port: Option<u16>,
     pub host: Option<String>,
     pub no_chat: bool,
@@ -610,6 +612,10 @@ pub fn parse_args(args: &[String]) -> Result<LaunchOptions, String> {
             "--device" => {
                 i += 1;
                 o.device = Some(args.get(i).ok_or("--device needs a value")?.clone());
+            }
+            "--moe-expert-helper" => {
+                i += 1;
+                o.expert_helper = Some(args.get(i).ok_or("--moe-expert-helper needs a value")?.clone());
             }
             "--port" => {
                 i += 1;
@@ -1274,6 +1280,9 @@ pub fn start(reference: &str, options: &LaunchOptions, machine: &crate::plan::Ma
     }
     if let Some(device) = &options.device {
         command.arg("--device").arg(device);
+    }
+    if let Some(helper) = &options.expert_helper {
+        command.arg("--moe-expert-helper").arg(helper);
     }
     if crate::import::is_direct(&path) {
         command.args(import_options.to_args());

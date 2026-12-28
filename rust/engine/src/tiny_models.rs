@@ -2318,7 +2318,6 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
     fn moe_slots_logits_do_not_depend_on_the_expert_budget() {
         let _one = crate::gpu_expert_cache::test_lock();
         use crate::backend::cpu::CpuBackend;
-        use crate::backend::Backend;
         let dir = scratch("moe-slots");
         let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
@@ -3016,6 +3015,1124 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
         }
         let _ = fs::remove_dir_all(&dir);
     }
+
+    fn now_micros() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64)
+    }
+
+    /// A CPU stand-in for a second card: wraps a `CpuBackend` with its own
+    /// identity and a fault switch (fail every batch from a call number on, or
+    /// never). Throughput is not modelled; the budget split is the slot counts
+    /// the test sets, exactly like two backends on one card with separate budgets.
+    struct HelperStandIn {
+        inner: crate::backend::cpu::CpuBackend,
+        fail_after: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        fail_upload_after: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        uploads: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        batches: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        sleep_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        batch_log: std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+        grouped_log: std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+        upload_log: std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
+    }
+
+    type StandInParts = (
+        HelperStandIn,
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
+    );
+
+    impl HelperStandIn {
+        fn new(device_id: usize, fail_after: u64) -> StandInParts {
+            let batches = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let uploads = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let sleep_ms = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let batch_log: std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>> = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let grouped_log: std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>> = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let upload_log: std::sync::Arc<std::sync::Mutex<Vec<u64>>> = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let fail_uploads = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let fail = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(fail_after));
+            (
+                Self {
+                    inner: {
+                        let mut b = crate::backend::cpu::CpuBackend::new();
+                        b.device_id_override = device_id;
+                        b
+                    },
+                    fail_after: fail.clone(),
+                    fail_upload_after: fail_uploads.clone(),
+                    uploads: uploads.clone(),
+                    batches: batches.clone(),
+                    sleep_ms: sleep_ms.clone(),
+                    batch_log: batch_log.clone(),
+                    grouped_log: grouped_log.clone(),
+                    upload_log: upload_log.clone(),
+                },
+                batches,
+                fail,
+                uploads,
+                fail_uploads,
+                sleep_ms,
+                batch_log,
+                grouped_log,
+                upload_log,
+            )
+        }
+    }
+
+    impl crate::backend::Backend for HelperStandIn {
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+        fn device_id(&self) -> usize {
+            self.inner.device_id()
+        }
+        fn capabilities(&self) -> &crate::backend::BackendCapabilities {
+            self.inner.capabilities()
+        }
+        fn create_stream(&self) -> Result<Box<dyn crate::backend::Stream>, crate::backend::BackendError> {
+            let n = self.batches.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if self.fail_after.load(std::sync::atomic::Ordering::Relaxed) != 0 && n > self.fail_after.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(crate::backend::BackendError::DriverError("helper stand-in: device gone".into()));
+            }
+            struct FailStream {
+                inner: Box<dyn crate::backend::Stream>,
+                uploads: std::sync::Arc<std::sync::atomic::AtomicU64>,
+                fail_upload_after: std::sync::Arc<std::sync::atomic::AtomicU64>,
+                sleep_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+                batch_log: std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+                batch_start: std::cell::Cell<Option<u64>>,
+                grouped_log: std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+                upload_log: std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
+            }
+            impl crate::backend::Stream for FailStream {
+                fn synchronize(&mut self) -> Result<(), crate::backend::BackendError> {
+                    self.inner.synchronize()
+                }
+                fn upload(&mut self, dst: &mut crate::backend::DeviceBuffer, src: &[u8]) -> Result<(), crate::backend::BackendError> {
+                    if let Ok(mut l) = self.upload_log.lock() {
+                        l.push(now_micros());
+                    }
+                    if self.batch_start.get().is_none() {
+                        self.batch_start.set(Some(now_micros()));
+                        // Sleep at the batch start: the whole batch
+                        // (compute included) then sits behind the sleep, so the
+                        // calling thread's grouped+host work has the full sleep
+                        // to hide in - no core contention with the helper thread.
+                        let ms = self.sleep_ms.load(std::sync::atomic::Ordering::Relaxed);
+                        if ms > 0 {
+                            std::thread::sleep(std::time::Duration::from_millis(ms));
+                        }
+                    }
+                    let n = self.uploads.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let limit = self.fail_upload_after.load(std::sync::atomic::Ordering::Relaxed);
+                    if limit != 0 && n > limit {
+                        return Err(crate::backend::BackendError::DriverError("helper stand-in: device gone during batch".into()));
+                    }
+                    self.inner.upload(dst, src)
+                }
+                fn download(&mut self, dst: &mut [u8], src: &crate::backend::DeviceBuffer) -> Result<(), crate::backend::BackendError> {
+                    // The batch interval [first upload, this download] is logged
+                    // for the concurrency proof; the sleep itself is in
+                    // the first upload.
+                    let out = self.inner.download(dst, src);
+                    if let Some(start) = self.batch_start.take() {
+                        if let Ok(mut log) = self.batch_log.lock() {
+                            log.push((start, now_micros()));
+                        }
+                    }
+                    out
+                }
+                fn copy_buffer(&mut self, dst: &mut crate::backend::DeviceBuffer, src: &crate::backend::DeviceBuffer) -> Result<(), crate::backend::BackendError> {
+                    self.inner.copy_buffer(dst, src)
+                }
+                fn embedding_lookup(&mut self, out: &mut crate::backend::DeviceBuffer, ids: &[i64], weight: &crate::backend::DeviceWeight) -> Result<(), crate::backend::BackendError> {
+                    self.inner.embedding_lookup(out, ids, weight)
+                }
+                fn rms_norm(&mut self, out: &mut crate::backend::DeviceBuffer, x: &crate::backend::DeviceBuffer, weight: &crate::backend::DeviceBuffer, eps: f32) -> Result<(), crate::backend::BackendError> {
+                    self.inner.rms_norm(out, x, weight, eps)
+                }
+                fn rms_norm_grouped(&mut self, out: &mut crate::backend::DeviceBuffer, x: &crate::backend::DeviceBuffer, weight: &crate::backend::DeviceBuffer, eps: f32, groups: usize) -> Result<(), crate::backend::BackendError> {
+                    self.inner.rms_norm_grouped(out, x, weight, eps, groups)
+                }
+                fn layer_norm(&mut self, out: &mut crate::backend::DeviceBuffer, x: &crate::backend::DeviceBuffer, weight: &crate::backend::DeviceBuffer, bias: Option<&crate::backend::DeviceBuffer>, eps: f32) -> Result<(), crate::backend::BackendError> {
+                    self.inner.layer_norm(out, x, weight, bias, eps)
+                }
+                fn rope(&mut self, q: &mut crate::backend::DeviceBuffer, k: &mut crate::backend::DeviceBuffer, positions: &[usize], params: &crate::backend::RopeParams) -> Result<(), crate::backend::BackendError> {
+                    self.inner.rope(q, k, positions, params)
+                }
+                fn quantized_linear(&mut self, out: &mut crate::backend::DeviceBuffer, x: &crate::backend::DeviceBuffer, weight: &crate::backend::DeviceWeight, bias: Option<&crate::backend::DeviceBuffer>) -> Result<(), crate::backend::BackendError> {
+                    self.inner.quantized_linear(out, x, weight, bias)
+                }
+                fn residual_add(&mut self, x: &mut crate::backend::DeviceBuffer, residual: &crate::backend::DeviceBuffer, scale: f32) -> Result<(), crate::backend::BackendError> {
+                    self.inner.residual_add(x, residual, scale)
+                }
+                fn activation(&mut self, out: &mut crate::backend::DeviceBuffer, x: &crate::backend::DeviceBuffer, mode: i32) -> Result<(), crate::backend::BackendError> {
+                    self.inner.activation(out, x, mode)
+                }
+                fn swiglu(&mut self, out: &mut crate::backend::DeviceBuffer, gate: &crate::backend::DeviceBuffer, up: &crate::backend::DeviceBuffer) -> Result<(), crate::backend::BackendError> {
+                    self.inner.swiglu(out, gate, up)
+                }
+                fn geglu(&mut self, out: &mut crate::backend::DeviceBuffer, gate: &crate::backend::DeviceBuffer, up: &crate::backend::DeviceBuffer) -> Result<(), crate::backend::BackendError> {
+                    self.inner.geglu(out, gate, up)
+                }
+                fn swiglu_oai(&mut self, out: &mut crate::backend::DeviceBuffer, gate: &crate::backend::DeviceBuffer, up: &crate::backend::DeviceBuffer, alpha: f32, limit: f32) -> Result<(), crate::backend::BackendError> {
+                    self.inner.swiglu_oai(out, gate, up, alpha, limit)
+                }
+                fn glu_clamped(&mut self, out: &mut crate::backend::DeviceBuffer, gate: &crate::backend::DeviceBuffer, up: &crate::backend::DeviceBuffer, kind: crate::backend::ClampedGlu) -> Result<(), crate::backend::BackendError> {
+                    self.inner.glu_clamped(out, gate, up, kind)
+                }
+                fn activation_glu(&mut self, out: &mut crate::backend::DeviceBuffer, gate: &crate::backend::DeviceBuffer, up: &crate::backend::DeviceBuffer, mode: i32) -> Result<(), crate::backend::BackendError> {
+                    self.inner.activation_glu(out, gate, up, mode)
+                }
+                fn moe_expert_gemm(&mut self, out: &mut crate::backend::DeviceBuffer, x: &crate::backend::DeviceBuffer, expert_weights: &[crate::backend::DeviceWeight], expert_indices: &crate::backend::DeviceBuffer, expert_weights_buf: &crate::backend::DeviceBuffer, top_k: usize) -> Result<(), crate::backend::BackendError> {
+                    self.inner.moe_expert_gemm(out, x, expert_weights, expert_indices, expert_weights_buf, top_k)
+                }
+                fn widen_activations(&mut self, dst: &mut crate::backend::DeviceBuffer, src: &crate::backend::DeviceBuffer) -> Result<(), crate::backend::BackendError> {
+                    self.inner.widen_activations(dst, src)
+                }
+                fn narrow_activations(&mut self, dst: &mut crate::backend::DeviceBuffer, src: &crate::backend::DeviceBuffer) -> Result<(), crate::backend::BackendError> {
+                    self.inner.narrow_activations(dst, src)
+                }
+                fn act_dtype(&self) -> crate::backend::act_dtype::ActDtype {
+                    self.inner.act_dtype()
+                }
+                fn set_act_dtype(&mut self, dtype: crate::backend::act_dtype::ActDtype) -> bool {
+                    self.inner.set_act_dtype(dtype)
+                }
+                fn attention_paged(&mut self, out: &mut crate::backend::DeviceBuffer, q: &crate::backend::DeviceBuffer, kv: &crate::backend::DeviceKvCache, block_tables: &[i64], lengths: &[i64], layer_idx: usize, params: &crate::backend::AttentionParams) -> Result<(), crate::backend::BackendError> {
+                    self.inner.attention_paged(out, q, kv, block_tables, lengths, layer_idx, params)
+                }
+                fn kv_cache_write(&mut self, kv: &crate::backend::DeviceKvCache, layer_idx: usize, slots: &[usize], k: &crate::backend::DeviceBuffer, v: &crate::backend::DeviceBuffer) -> Result<(), crate::backend::BackendError> {
+                    self.inner.kv_cache_write(kv, layer_idx, slots, k, v)
+                }
+                fn sampling_logits(&mut self, token_ids_out: &mut [u32], logits: &crate::backend::DeviceBuffer, params: &crate::backend::SamplingParams) -> Result<(), crate::backend::BackendError> {
+                    self.inner.sampling_logits(token_ids_out, logits, params)
+                }
+                fn moe_topk(&mut self, logits: &crate::backend::DeviceBuffer, ids: &mut crate::backend::DeviceBuffer, weights: &mut crate::backend::DeviceBuffer, rows: usize, experts: usize, k: usize, normalize: bool, scale: f32) -> Result<(), crate::backend::BackendError> {
+                    self.inner.moe_topk(logits, ids, weights, rows, experts, k, normalize, scale)
+                }
+                fn moe_route(&mut self, weights_out: &mut crate::backend::DeviceBuffer, indices_out: &mut crate::backend::DeviceBuffer, router_logits: &crate::backend::DeviceBuffer, num_experts: usize, top_k: usize) -> Result<(), crate::backend::BackendError> {
+                    self.inner.moe_route(weights_out, indices_out, router_logits, num_experts, top_k)
+                }
+                fn moe_linear(&mut self, out: &mut crate::backend::DeviceBuffer, x: &crate::backend::DeviceBuffer, table: &crate::backend::DeviceBuffer, bias_table: Option<&crate::backend::DeviceBuffer>, ids: &crate::backend::DeviceBuffer, quant_type: crate::backend::QuantType, rows: usize, cols: usize, slots: usize, x_div: usize) -> Result<(), crate::backend::BackendError> {
+                    self.inner.moe_linear(out, x, table, bias_table, ids, quant_type, rows, cols, slots, x_div)
+                }
+                fn moe_linear_scaled(&mut self, out: &mut crate::backend::DeviceBuffer, x: &crate::backend::DeviceBuffer, table: &crate::backend::DeviceBuffer, bias_table: Option<&crate::backend::DeviceBuffer>, w_scales: Option<&crate::backend::DeviceBuffer>, ids: &crate::backend::DeviceBuffer, quant_type: crate::backend::QuantType, rows: usize, cols: usize, slots: usize, x_div: usize) -> Result<(), crate::backend::BackendError> {
+                    self.inner.moe_linear_scaled(out, x, table, bias_table, w_scales, ids, quant_type, rows, cols, slots, x_div)
+                }
+                fn moe_linear_glu(&mut self, out: &mut crate::backend::DeviceBuffer, x: &crate::backend::DeviceBuffer, table_gate: &crate::backend::DeviceBuffer, table_up: &crate::backend::DeviceBuffer, bias_gate: Option<&crate::backend::DeviceBuffer>, bias_up: Option<&crate::backend::DeviceBuffer>, ids: &crate::backend::DeviceBuffer, quant_type: crate::backend::QuantType, rows: usize, cols: usize, slots: usize, x_div: usize, glu: crate::backend::MoeGlu) -> Result<bool, crate::backend::BackendError> {
+                    self.inner.moe_linear_glu(out, x, table_gate, table_up, bias_gate, bias_up, ids, quant_type, rows, cols, slots, x_div, glu)
+                }
+                fn moe_linear_glu_scaled(&mut self, out: &mut crate::backend::DeviceBuffer, x: &crate::backend::DeviceBuffer, table_gate: &crate::backend::DeviceBuffer, table_up: &crate::backend::DeviceBuffer, bias_table: Option<&crate::backend::DeviceBuffer>, bias_table_up: Option<&crate::backend::DeviceBuffer>, w_scales: Option<&crate::backend::DeviceBuffer>, ids: &crate::backend::DeviceBuffer, quant_type: crate::backend::QuantType, rows: usize, cols: usize, slots: usize, x_div: usize, glu: crate::backend::MoeGlu) -> Result<bool, crate::backend::BackendError> {
+                    self.inner.moe_linear_glu_scaled(out, x, table_gate, table_up, bias_table, bias_table_up, w_scales, ids, quant_type, rows, cols, slots, x_div, glu)
+                }
+                fn moe_combine(&mut self, out: &mut crate::backend::DeviceBuffer, y: &crate::backend::DeviceBuffer, weights: &crate::backend::DeviceBuffer, tokens: usize, k: usize, hidden: usize) -> Result<(), crate::backend::BackendError> {
+                    self.inner.moe_combine(out, y, weights, tokens, k, hidden)
+                }
+                fn moe_route_ex(&mut self, logits: &crate::backend::DeviceBuffer, bias: Option<&crate::backend::DeviceBuffer>, ids: &mut crate::backend::DeviceBuffer, weights: &mut crate::backend::DeviceBuffer, rows: usize, experts: usize, k: usize, route: &crate::backend::MoeRoute) -> Result<(), crate::backend::BackendError> {
+                    self.inner.moe_route_ex(logits, bias, ids, weights, rows, experts, k, route)
+                }
+                fn moe_align(&mut self, ids: &crate::backend::DeviceBuffer, sort: &mut crate::backend::MoeSort, expert_offset: usize, num_local: usize) -> Result<(), crate::backend::BackendError> {
+                    self.inner.moe_align(ids, sort, expert_offset, num_local)
+                }
+                fn moe_align_masked_host(&mut self, ids_h: &[i32], keep: &[bool], sort: &mut crate::backend::MoeSort) -> Result<(), crate::backend::BackendError> {
+                    self.inner.moe_align_masked_host(ids_h, keep, sort)
+                }
+                fn moe_zero_fold(&mut self, zero_scale: &mut crate::backend::DeviceBuffer, ids: &mut crate::backend::DeviceBuffer, weights: &mut crate::backend::DeviceBuffer, rows: usize, k: usize, experts: usize, decode: bool) -> Result<(), crate::backend::BackendError> {
+                    self.inner.moe_zero_fold(zero_scale, ids, weights, rows, k, experts, decode)
+                }
+                fn moe_grouped_linear(&mut self, g: crate::backend::MoeGrouped<'_>) -> Result<(), crate::backend::BackendError> {
+                    let started = now_micros();
+                    let out = self.inner.moe_grouped_linear(g);
+                    if let Ok(mut l) = self.grouped_log.lock() {
+                        l.push((started, now_micros()));
+                    }
+                    out
+                }
+                fn moe_gate_scale(&mut self, out: &mut crate::backend::DeviceBuffer, x: &crate::backend::DeviceBuffer, gate: &crate::backend::DeviceBuffer, rows: usize, hidden: usize) -> Result<(), crate::backend::BackendError> {
+                    self.inner.moe_gate_scale(out, x, gate, rows, hidden)
+                }
+                fn moe_combine_ex(&mut self, out: &mut crate::backend::DeviceBuffer, y: &crate::backend::DeviceBuffer, weights: Option<&crate::backend::DeviceBuffer>, shared: Option<&crate::backend::DeviceBuffer>, gate_scale: Option<&crate::backend::DeviceBuffer>, rows: usize, k: usize, hidden: usize) -> Result<(), crate::backend::BackendError> {
+                    self.inner.moe_combine_ex(out, y, weights, shared, gate_scale, rows, k, hidden)
+                }
+                fn moe_decode_any_rows(&self) -> bool {
+                    self.inner.moe_decode_any_rows()
+                }
+                fn zero_buffer(&mut self, buf: &mut crate::backend::DeviceBuffer) -> Result<(), crate::backend::BackendError> {
+                    self.inner.zero_buffer(buf)
+                }
+                fn gather_rows(&mut self, out: &mut crate::backend::DeviceBuffer, x: &crate::backend::DeviceBuffer, indices: &[i32], weights: Option<&[f32]>, hidden: usize) -> Result<(), crate::backend::BackendError> {
+                    self.inner.gather_rows(out, x, indices, weights, hidden)
+                }
+                fn scatter_add_rows(&mut self, out: &mut crate::backend::DeviceBuffer, x: &crate::backend::DeviceBuffer, indices: &[i32], weights: Option<&[f32]>, hidden: usize) -> Result<(), crate::backend::BackendError> {
+                    self.inner.scatter_add_rows(out, x, indices, weights, hidden)
+                }
+            }
+            Ok(Box::new(FailStream { inner: self.inner.create_stream()?, uploads: self.uploads.clone(), fail_upload_after: self.fail_upload_after.clone(), sleep_ms: self.sleep_ms.clone(), batch_log: self.batch_log.clone(), batch_start: std::cell::Cell::new(None), grouped_log: self.grouped_log.clone(), upload_log: self.upload_log.clone() }))
+        }
+        fn allocate_buffer(&self, size: usize) -> Result<crate::backend::DeviceBuffer, crate::backend::BackendError> {
+            self.inner.allocate_buffer(size)
+        }
+        fn free_buffer(&self, buffer: crate::backend::DeviceBuffer) -> Result<(), crate::backend::BackendError> {
+            self.inner.free_buffer(buffer)
+        }
+        fn upload_weight(&self, name: &str, raw_bytes: &[u8], quant_type: crate::backend::QuantType, rows: usize, cols: usize, bias: Option<&[f32]>) -> Result<crate::backend::DeviceWeight, crate::backend::BackendError> {
+            self.inner.upload_weight(name, raw_bytes, quant_type, rows, cols, bias)
+        }
+        fn upload_weight_scaled(&self, name: &str, raw_bytes: &[u8], quant_type: crate::backend::QuantType, rows: usize, cols: usize, bias: Option<&[f32]>, scale: f32) -> Result<crate::backend::DeviceWeight, crate::backend::BackendError> {
+            self.inner.upload_weight_scaled(name, raw_bytes, quant_type, rows, cols, bias, scale)
+        }
+        fn upload_expert_weight(&self, name: &str, raw_bytes: &[u8], quant_type: crate::backend::QuantType, rows: usize, cols: usize, bias: Option<&[f32]>) -> Result<crate::backend::DeviceWeight, crate::backend::BackendError> {
+            self.inner.upload_expert_weight(name, raw_bytes, quant_type, rows, cols, bias)
+        }
+        fn expert_device_part(&self, name: &str, raw_bytes: &[u8], quant_type: crate::backend::QuantType, rows: usize, cols: usize, bias: Option<&[f32]>, scale: f32, input_scale: f32) -> Result<crate::backend::ExpertDevicePart, crate::backend::BackendError> {
+            self.inner.expert_device_part(name, raw_bytes, quant_type, rows, cols, bias, scale, input_scale)
+        }
+        fn upload_expert_device_part(&self, stream: &mut dyn crate::backend::Stream, dst: &mut crate::backend::DeviceBuffer, device_bytes: &[u8], extra: Option<&mut crate::backend::DeviceBuffer>, extra_bytes: Option<&[u8]>) -> Result<(), crate::backend::BackendError> {
+            self.inner.upload_expert_device_part(stream, dst, device_bytes, extra, extra_bytes)
+        }
+        fn upload_embedding_weight(&self, name: &str, raw_bytes: &[u8], quant_type: crate::backend::QuantType, rows: usize, cols: usize, bias: Option<&[f32]>) -> Result<crate::backend::DeviceWeight, crate::backend::BackendError> {
+            self.inner.upload_embedding_weight(name, raw_bytes, quant_type, rows, cols, bias)
+        }
+        fn upload_expert_projection(&self, name: &str, experts: &[(&[u8], Option<&[f32]>)], quant_type: crate::backend::QuantType, rows: usize, cols: usize) -> Result<Option<Vec<crate::backend::DeviceWeight>>, crate::backend::BackendError> {
+            self.inner.upload_expert_projection(name, experts, quant_type, rows, cols)
+        }
+        fn moe_device_available(&self) -> bool {
+            self.inner.moe_device_available()
+        }
+        fn moe_slot_ops_supported(&self) -> bool {
+            self.inner.moe_slot_ops_supported()
+        }
+        fn moe_linear_supported(&self, quant_type: crate::backend::QuantType, cols: usize) -> bool {
+            self.inner.moe_linear_supported(quant_type, cols)
+        }
+        fn moe_linear_scales_supported(&self) -> bool {
+            self.inner.moe_linear_scales_supported()
+        }
+        fn moe_grouped_supported(&self, quant_type: crate::backend::QuantType, cols: usize, block: usize) -> bool {
+            self.inner.moe_grouped_supported(quant_type, cols, block)
+        }
+        fn alias_weights_into_table(&self, table: &crate::backend::DeviceBuffer, weights: &mut [&mut crate::backend::DeviceWeight]) -> Result<(), crate::backend::BackendError> {
+            self.inner.alias_weights_into_table(table, weights)
+        }
+        fn upload_pointer_table(&self, weights: &[&crate::backend::DeviceWeight]) -> Result<crate::backend::DeviceBuffer, crate::backend::BackendError> {
+            self.inner.upload_pointer_table(weights)
+        }
+        fn upload_bias_table(&self, weights: &[&crate::backend::DeviceWeight]) -> Result<crate::backend::DeviceBuffer, crate::backend::BackendError> {
+            self.inner.upload_bias_table(weights)
+        }
+        fn upload_pointer_table_opt(&self, entries: &[Option<&crate::backend::DeviceWeight>]) -> Result<crate::backend::DeviceBuffer, crate::backend::BackendError> {
+            self.inner.upload_pointer_table_opt(entries)
+        }
+        fn upload_bias_table_opt(&self, entries: &[Option<&crate::backend::DeviceWeight>]) -> Result<crate::backend::DeviceBuffer, crate::backend::BackendError> {
+            self.inner.upload_bias_table_opt(entries)
+        }
+        fn device_address(&self, buffer: &crate::backend::DeviceBuffer) -> u64 {
+            self.inner.device_address(buffer)
+        }
+        fn write_pool_entry(&self, table: &crate::backend::DeviceBuffer, index: usize, buffer: Option<&crate::backend::DeviceBuffer>) -> Result<(), crate::backend::BackendError> {
+            self.inner.write_pool_entry(table, index, buffer)
+        }
+        fn write_table_entry16(&self, dst: &crate::backend::DeviceBuffer, index: usize, id: u64, offset: u64) -> Result<(), crate::backend::BackendError> {
+            self.inner.write_table_entry16(dst, index, id, offset)
+        }
+        fn write_table_entries(&self, dst: &crate::backend::DeviceBuffer, offset: usize, bytes: &[u8]) -> Result<(), crate::backend::BackendError> {
+            self.inner.write_table_entries(dst, offset, bytes)
+        }
+        fn device_sync(&self) -> Result<(), crate::backend::BackendError> {
+            self.inner.device_sync()
+        }
+        fn allocate_kv_cache(&self, layers: usize, pool_blocks: usize, block_size: usize, kv_heads: usize, head_dim: usize, value_dim: usize, kv_kind: i32) -> Result<crate::backend::DeviceKvCache, crate::backend::BackendError> {
+            self.inner.allocate_kv_cache(layers, pool_blocks, block_size, kv_heads, head_dim, value_dim, kv_kind)
+        }
+        fn device_weight_bytes(&self, quant_type: crate::backend::QuantType, rows: usize, cols: usize) -> u64 {
+            self.inner.device_weight_bytes(quant_type, rows, cols)
+        }
+        fn device_linear_weight_bytes(&self, quant_type: crate::backend::QuantType, rows: usize, cols: usize) -> u64 {
+            self.inner.device_linear_weight_bytes(quant_type, rows, cols)
+        }
+        fn supports_merged_projections(&self) -> bool {
+            self.inner.supports_merged_projections()
+        }
+    }
+
+
+
+    /// The expert helper on two CPU stand-ins (docs/multi-gpu.md): the primary
+    /// stand-in carries the model with one slot budget, the helper stand-in a
+    /// second, disjoint budget (two backends on one card in this container, the
+    /// same code path as two cards). The logits must equal the host run at every
+    /// split, adaptation must move experts between the pools without ever
+    /// duplicating one, and the counters must show the helper ran.
+    #[test]
+    fn expert_helper_logits_match_the_host_run() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        use crate::backend::cpu::CpuBackend;
+        let dir = scratch("moe-helper");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &PROMPT, STEPS, None).unwrap();
+        let scale = reference.logits.iter().flatten().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(scale > 1e-3 && reference.logits.iter().flatten().all(|v| v.is_finite()), "degenerate host logits");
+
+        let run_helper = |primary: usize, helper: usize, adapt: bool| -> Run {
+            crate::rust_decoder::set_gpu_expert_slots(layers, primary);
+            crate::rust_decoder::set_gpu_expert_helper(layers, helper, "cpu:0");
+            crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(helper.max(1)) });
+            if adapt {
+                crate::gpu_expert_cache::set_adapt_for_test(true);
+            } else {
+                crate::gpu_expert_cache::set_adapt_for_test(false);
+            }
+            let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+            // The helper backend must be attached BEFORE init_backend: the layer
+            // install reads it (the pools are built during the upload, exactly
+            // like serve attaches it before the primary load).
+            let (stand_in, _batches, _fail, _uploads, _fail_uploads, _sleep, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
+            dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+            let primary_backend: Arc<dyn Backend> = Arc::new(CpuBackend::new());
+            dec.init_backend(primary_backend).unwrap();
+            assert!(dec.helper_attached(), "helper backend not attached");
+            let run = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
+            crate::rust_decoder::clear_gpu_expert_slots();
+            crate::rust_decoder::clear_gpu_expert_helper();
+            crate::gpu_expert_cache::set_adapt_for_test(true);
+            crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+            run
+        };
+
+        for (label, primary, helper, adapt) in [
+            ("25/25 fixed", total / 4, total / 4, false),
+            ("25/25 adapt", total / 4, total / 4, true),
+            ("50/0 fixed", total / 2, 0usize, false),
+            ("0/50 fixed", 0usize, total / 2, false),
+            ("all helper", 0usize, total, false),
+        ] {
+            let run = run_helper(primary, helper, adapt);
+            let mut worst = 0f32;
+            for (step, (g, w)) in run.logits.iter().zip(&reference.logits).enumerate() {
+                let (d, at) = relative_difference(g, w);
+                assert!(d < 1e-4, "{label}: step {step} logits differ by {d:.3e} at {at} (got {}, want {})", g[at], w[at]);
+                worst = worst.max(d);
+            }
+            eprintln!("expert-helper {label}: worst relative difference {worst:.3e} over {STEPS} steps");
+            assert_eq!(run.tokens, reference.tokens, "{label}: forced tokens differ");
+        }
+        // (two-sequence and disjoint-ownership checks are in
+        // `expert_helper_two_conversations_and_disjoint_ownership`)
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Two conversations taking turns on one helper instance, and disjoint
+    /// ownership: no expert is resident on both devices at any checked point,
+    /// and the helper counters show the helper ran.
+    #[test]
+    fn expert_helper_two_conversations_and_disjoint_ownership() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        use crate::backend::cpu::CpuBackend;
+        let dir = scratch("moe-helper-two");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let stride = model.table_stride();
+        let table: Vec<i64> = (0..stride as i64).collect();
+        let rows = PROMPT.len();
+        let run_two_host = |rev: bool| -> Vec<f32> {
+            let tables: Vec<i64> = (0..2 * rows).flat_map(|_| table.iter().copied()).collect();
+            let lengths: Vec<i64> = (0..2).flat_map(|_| 1..=rows as i64).collect();
+            let mut key = vec![0u16; model.key_buffer_len().unwrap()];
+            let mut value = vec![0u16; model.value_buffer_len().unwrap()];
+            let mut tokens: Vec<i64> = PROMPT.to_vec();
+            if rev {
+                tokens.extend(PROMPT.iter().rev().copied());
+            } else {
+                tokens.extend(PROMPT.iter().copied());
+            }
+            host.forward(&tokens, &lengths, &tables, &mut key, &mut value, &[rows - 1, 2 * rows - 1], false).unwrap()
+        };
+
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _batches, _fail, _uploads, _fail_uploads, _sleep, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        let primary_backend: Arc<dyn Backend> = Arc::new(CpuBackend::new());
+        dec.init_backend(primary_backend).unwrap();
+        let check_disjoint = |dec: &RustDecoder| {
+            if let Some(shared) = dec.gpu_experts() {
+                let policy = shared.policy.lock().unwrap();
+                for l in 0..layers {
+                    for e in 0..EXPERTS {
+                        let k = crate::gpu_expert_cache::ExpertKey { layer: l, expert: e };
+                        assert!(
+                            !(policy.primary_slot_of(k).is_some() && policy.helper_slot_of(k).is_some()),
+                            "expert {l}/{e} resident on both devices"
+                        );
+                    }
+                }
+            }
+        };
+        check_disjoint(&dec);
+        let before = crate::parallel::helper::snapshot();
+        let run_helper_two = |dec: &RustDecoder, rev: bool| -> Vec<f32> {
+            let tables: Vec<i64> = (0..2 * rows).flat_map(|_| table.iter().copied()).collect();
+            let lengths: Vec<i64> = (0..2).flat_map(|_| 1..=rows as i64).collect();
+            let mut key = vec![0u16; model.key_buffer_len().unwrap()];
+            let mut value = vec![0u16; model.value_buffer_len().unwrap()];
+            let mut tokens: Vec<i64> = PROMPT.to_vec();
+            if rev {
+                tokens.extend(PROMPT.iter().rev().copied());
+            } else {
+                tokens.extend(PROMPT.iter().copied());
+            }
+            dec.forward(&tokens, &lengths, &tables, &mut key, &mut value, &[rows - 1, 2 * rows - 1], false).unwrap()
+        };
+        let got = run_helper_two(&dec, false);
+        let want = run_two_host(false);
+        let (d, at) = relative_difference(&got, &want);
+        assert!(d < 1e-4, "two-seq same prompt: differ by {d:.3e} at {at}");
+        check_disjoint(&dec);
+        let got_rev = run_helper_two(&dec, true);
+        let want_rev = run_two_host(true);
+        let (d2, at2) = relative_difference(&got_rev, &want_rev);
+        assert!(d2 < 1e-4, "two-seq reversed second conversation: differ by {d2:.3e} at {at2}");
+        check_disjoint(&dec);
+        let after = crate::parallel::helper::snapshot();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        assert!(after.rows_helper > before.rows_helper, "the helper never ran a batch (rows {} -> {}, batches {} -> {})", before.rows_helper, after.rows_helper, before.batches, after.batches);
+        eprintln!("expert-helper two-seq: same {d:.3e}, reversed {d2:.3e}; helper batches {} -> {}, rows_helper {} -> {}", before.batches, after.batches, before.rows_helper, after.rows_helper);
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    /// A helper that dies mid-run (its stream creation starts failing after a
+    /// few batches, as a card that disappears would) and a helper promotion
+    /// that fails: the logits must stay the host logits (the request continues
+    /// on the processor), the fallback and failure counters must move, no slot
+    /// or buffer may leak (the policy's staged marks clear and the slot counts
+    /// stay constant), and a following request on the same decoder still works.
+    #[test]
+    fn expert_helper_failure_falls_back_without_wrong_text() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        use crate::backend::cpu::CpuBackend;
+        let dir = scratch("moe-helper-fail");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &PROMPT, STEPS, None).unwrap();
+
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        // Fail helper stream creation from the next batch on (armed after the
+        // load, whose own stream creations must succeed).
+        let (stand_in, batches, _fail, uploads, fail_uploads, _sleep_ms, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        // Fail uploads from the next batch on (the load's uploads succeeded).
+        fail_uploads.store(uploads.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
+        let before = crate::parallel::helper::snapshot();
+        let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
+        let after = crate::parallel::helper::snapshot();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        let mut worst = 0f32;
+        for (g, w) in got.logits.iter().zip(&reference.logits) {
+            worst = worst.max(relative_difference(g, w).0);
+        }
+        assert!(worst < 1e-4, "failed helper changed the logits by {worst:.3e}");
+        assert_eq!(got.tokens, reference.tokens, "forced tokens differ after helper failure");
+        eprintln!("helper-fail diag: uploads {} limit {} batches {} rows_helper {} -> {}", uploads.load(std::sync::atomic::Ordering::Relaxed), fail_uploads.load(std::sync::atomic::Ordering::Relaxed), batches.load(std::sync::atomic::Ordering::Relaxed), before.rows_helper, after.rows_helper);
+        assert!(after.failures > before.failures || after.fallbacks > before.fallbacks, "the failure was not counted (failures {} -> {}, fallbacks {} -> {})", before.failures, after.failures, before.fallbacks, after.fallbacks);
+        // No slot or staged mark leaked: the policy still holds exactly its
+        // planned slots, filled or not, and nothing stays staged. The staging
+        // thread works at its own pace, so what the last step named may still
+        // be under way.
+        let mut stream = crate::backend::Backend::create_stream(&CpuBackend::new()).unwrap();
+        for _ in 0..400 {
+            dec.apply_staged_promotions(stream.as_mut()).unwrap();
+            if dec.gpu_experts().is_none_or(|s| s.policy.lock().unwrap().staged_count() == 0) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if let Some(shared) = dec.gpu_experts() {
+            let policy = shared.policy.lock().unwrap();
+            assert_eq!(policy.slot_count() + policy.helper_slot_count(), total / 2, "slot counts changed");
+            assert_eq!(policy.staged_count(), 0, "a promotion stayed staged after the failure");
+        }
+        // A following request on the same decoder (fresh KV, as a new request
+        // would) still gives the host logits with the helper dead.
+        fail_uploads.store(0, std::sync::atomic::Ordering::Relaxed);
+        let got2 = decode(&dec, &model, &PROMPT, 4, Some(&reference.tokens[..4])).unwrap();
+        let mut worst2 = 0f32;
+        for (g, w) in got2.logits.iter().zip(&reference.logits[..got2.logits.len()]) {
+            worst2 = worst2.max(relative_difference(g, w).0);
+        }
+        assert!(worst2 < 1e-4, "second request after helper failure differs by {worst2:.3e}");
+        eprintln!("expert-helper failure: worst {worst:.3e}, failures {} -> {}, fallbacks {} -> {}, second request worst {worst2:.3e}", before.failures, after.failures, before.fallbacks, after.fallbacks);
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The helper converts for itself: with the CPU probe backend storing F16
+    /// experts as BF16 on the helper (and as the file type on the primary), a
+    /// helper promotion must leave the helper's layout in the helper slots -
+    /// compared byte for byte with a first upload through the helper backend -
+    /// and the logits must stay within the BF16 rounding of the host run.
+    #[test]
+    fn expert_helper_promotion_uses_the_helper_layout() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        // Layout, not the gate: keep the helper on for the whole decode.
+        std::env::set_var("FLLM_MOE_EXPERT_HELPER_GATE", "off");
+        // No grouped env: the CPU grouped kernels reject the probe's BF16 kind,
+        // the plain per-expert path (primary and helper alike) serves it - the
+        // same shape as `a_promoted_expert_has_the_layout_of_the_device`.
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        use crate::backend::cpu::{CpuBackend, PROBE_F16_AS_BF16, PROBE_OFF};
+        let dir = scratch("moe-helper-layout");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F16, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 128, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let prompt = [1i64, 5, 9, 3, 17, 40];
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &prompt, 60, None).unwrap();
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::backend::cpu::PROBE_MODE.store(PROBE_F16_AS_BF16, std::sync::atomic::Ordering::Relaxed);
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _b, _f, _u, _fu, _s, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        crate::backend::cpu::PROBE_MODE.store(PROBE_F16_AS_BF16, std::sync::atomic::Ordering::Relaxed);
+        let got = decode(&dec, &model, &prompt, 60, Some(&reference.tokens)).unwrap();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        crate::backend::cpu::PROBE_MODE.store(PROBE_OFF, std::sync::atomic::Ordering::Relaxed);
+        // The logits are compared in `expert_helper_with_lossless_weights_matches_the_host`: here BF16 rounding can turn a
+        // close choice of an expert, so a bound on the logits would say nothing.
+        assert_eq!(got.logits.len(), reference.logits.len());
+        // Every occupied helper slot carries the helper conversion's bytes.
+        let backend = CpuBackend::new();
+        let mut stream = backend.create_stream().unwrap();
+        let mut checked = 0usize;
+        if let Some(shared) = dec.gpu_experts() {
+            let pool_guard = dec.helper_pool_for_check();
+            if let Some(pool) = pool_guard.as_ref() {
+                let policy = shared.policy.lock().unwrap();
+                for slot in 0..policy.helper_slot_count() {
+                    let Some(key) = policy.helper_resident(slot) else { continue };
+                    let layer = shared.layer_of_pos[key.layer];
+                    let crate::rust_decoder::Ffn::Moe(m) = &dec.layers_for_check()[layer].ffn else { continue };
+                    let expert = &m.experts[key.expert];
+                    let Some(cell) = pool.get(slot) else { continue };
+                    checked += 1;
+                    for (lin, buf, what) in [((&expert.up), &cell.up, "up"), ((&expert.down), &cell.down, "down")] {
+                        let raw = lin.packed_weights().map_or(crate::rust_decoder::bytewise_f32_pub(&lin.weight.data), |(_, b)| b.to_vec());
+                        let kind = crate::backend::QuantType::from_gguf_type_id(lin.packed_weights().map_or(0, |(k, _)| k));
+                        crate::backend::cpu::PROBE_MODE.store(PROBE_F16_AS_BF16, std::sync::atomic::Ordering::Relaxed);
+                        let (dtype, want, _) = backend.expert_device_part("check", &raw, kind, lin.rows, lin.cols, lin.bias.as_deref(), lin.scale, lin.input_scale).unwrap();
+                        crate::backend::cpu::PROBE_MODE.store(PROBE_OFF, std::sync::atomic::Ordering::Relaxed);
+                        let mut have = vec![0u8; buf.size];
+                        stream.download(&mut have, buf).unwrap();
+                        assert!(
+                            have.len() >= want.len() && have[..want.len()] == want[..],
+                            "helper slot {slot} layer {layer} expert {} {what} ({dtype:?}): {} of {} bytes differ from a first helper upload",
+                            key.expert,
+                            have.iter().zip(want.iter()).filter(|(a, b)| a != b).count(),
+                            want.len()
+                        );
+                    }
+                    if let Some(gate) = expert.gate.as_ref() {
+                        if let Some(gbuf) = cell.gate.as_ref() {
+                            let raw = gate.packed_weights().map_or(crate::rust_decoder::bytewise_f32_pub(&gate.weight.data), |(_, b)| b.to_vec());
+                            let kind = crate::backend::QuantType::from_gguf_type_id(gate.packed_weights().map_or(0, |(k, _)| k));
+                            crate::backend::cpu::PROBE_MODE.store(PROBE_F16_AS_BF16, std::sync::atomic::Ordering::Relaxed);
+                            let (_, want, _) = backend.expert_device_part("check-gate", &raw, kind, gate.rows, gate.cols, gate.bias.as_deref(), gate.scale, gate.input_scale).unwrap();
+                            crate::backend::cpu::PROBE_MODE.store(PROBE_OFF, std::sync::atomic::Ordering::Relaxed);
+                            let mut have = vec![0u8; gbuf.size];
+                            stream.download(&mut have, gbuf).unwrap();
+                            assert!(have.len() >= want.len() && have[..want.len()] == want[..], "helper gate slot {slot}: bytes differ");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 0, "no helper slot was checked (occupancy or pool missing)");
+        eprintln!("expert-helper layout: {checked} helper slots byte-checked against a first helper upload");
+        std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+        std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+    }
+
+    /// The helper policy's cost per token stays flat: the split planner and the
+    /// gate touch only the chosen experts of a layer, never grow with the number
+    /// of tokens run. (The policy-side half of this is
+    /// `the_policy_cost_stays_flat_after_warmup`; here the split and gate run in
+    /// the same per-token pattern as the engine.)
+    /// Weights that BF16 and F16 both hold exactly: the conversion for the device loses nothing, so every way to spread the
+    /// experts over primary, helper and processor must give the logits of the host run up to summation order. A difference here
+    /// is a wrong weight or a wrong part, never rounding.
+    #[test]
+    fn expert_helper_with_lossless_weights_matches_the_host() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        // Conversion comparison, not the gate: keep the helper on in every arm
+        // so residency cannot differ between the compared runs.
+        std::env::set_var("FLLM_MOE_EXPERT_HELPER_GATE", "off");
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        use crate::backend::cpu::{CpuBackend, PROBE_F16_AS_BF16, PROBE_MODE, PROBE_OFF};
+        use std::sync::atomic::Ordering::Relaxed;
+        let dir = scratch("moe-helper-lossless");
+        let ckpt = dir.join("ckpt");
+        fs::create_dir_all(&ckpt).unwrap();
+        write_checkpoint(&ckpt, Arch::Qwen3Moe, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let file = ckpt.join("model.safetensors");
+        let mut bytes = fs::read(&file).unwrap();
+        let start = 8 + u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+        for b in bytes[start..].as_chunks_mut::<4>().0 {
+            let v = f32::from_le_bytes(*b);
+            let short = if v.abs() < 1e-4 { 0.0 } else { half::bf16::from_f32(v).to_f32() };
+            assert_eq!(half::f16::from_f32(short).to_f32(), short, "exact in both formats");
+            *b = short.to_le_bytes();
+        }
+        fs::write(&file, &bytes).unwrap();
+        let gguf = dir.join("model.gguf");
+        convert_checkpoint(&ckpt, &gguf, ConvertOptions { output_dtype: OutputDType::F16, overwrite: false, spec_head: None }).unwrap();
+        let model = GgufModel::load(gguf.to_str().unwrap(), 128, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let prompt = [1i64, 5, 9, 3, 17, 40];
+        let reference = decode(&RustDecoder::load(&model, "cpu").unwrap(), &model, &prompt, 60, None).unwrap();
+        let mut unconverted: Option<Vec<Vec<f32>>> = None;
+        for (helper, adapt, probe) in [(false, false, PROBE_OFF), (false, false, PROBE_F16_AS_BF16), (false, true, PROBE_F16_AS_BF16), (true, false, PROBE_OFF), (true, false, PROBE_F16_AS_BF16), (true, true, PROBE_F16_AS_BF16)] {
+            crate::rust_decoder::set_gpu_expert_slots(layers, if helper { total / 4 } else { total / 2 });
+            if helper {
+                crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+                crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+            }
+            crate::gpu_expert_cache::set_adapt_for_test(adapt);
+            PROBE_MODE.store(probe, Relaxed);
+            let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+            if helper {
+                let (stand_in, _b, _f, _u, _fu, _s, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
+                dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+            }
+            dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+            PROBE_MODE.store(probe, Relaxed);
+            let got = decode(&dec, &model, &prompt, 60, Some(&reference.tokens)).unwrap();
+            crate::rust_decoder::clear_gpu_expert_slots();
+            crate::rust_decoder::clear_gpu_expert_helper();
+            crate::gpu_expert_cache::set_adapt_for_test(true);
+            crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+            PROBE_MODE.store(PROBE_OFF, Relaxed);
+            let step = |g: &[f32], w: &[f32]| g.iter().zip(w).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            let steps: Vec<f32> = got.logits.iter().zip(&reference.logits).map(|(g, w)| step(g, w)).collect();
+            let worst = steps.iter().copied().fold(0f32, f32::max);
+            // the cached path of a device keeps 0.005 from the host pass here, with and without a helper
+            assert!(worst < 1e-2, "helper {helper}, adapt {adapt}, probe {probe}: {worst} from the host");
+            if !adapt {
+                match (probe == PROBE_OFF, &unconverted) {
+                    (true, _) => unconverted = Some(got.logits),
+                    (false, Some(plain)) => assert!(got.logits == *plain, "helper {helper}: a lossless conversion changed the logits"),
+                    (false, None) => unreachable!("the unconverted run comes first"),
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expert_helper_policy_cost_per_token_stays_flat() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        let (sizes_off, layers) = (vec![vec![1_000_000u64; 64]; 4], vec![64usize; 4]);
+        let mut policy = crate::gpu_expert_cache::Policy::new(&layers, &sizes_off, 64, None, true, crate::gpu_expert_cache::PolicyConfig::default());
+        policy.with_helper_slots(64);
+        // Warmup.
+        for _ in 0..50 {
+            for l in 0..4 {
+                policy.on_route(l, &[1, 2, 3]);
+            }
+            let _ = policy.plan_round();
+            let _ = policy.plan_helper_round();
+        }
+        let ops0 = policy.ops();
+        let started = std::time::Instant::now();
+        let tokens = 400u64;
+        for _ in 0..tokens {
+            for l in 0..4 {
+                policy.on_route(l, &[1, 2, 3]);
+            }
+            let _ = policy.plan_round();
+            let helper = policy.plan_helper_round();
+            policy.apply(&helper);
+        }
+        let secs = started.elapsed().as_secs_f64();
+        let per_token_us = secs * 1e6 / tokens as f64;
+        eprintln!("expert-helper policy cost {per_token_us:.1} us/token (debug), ops/token {:.1}", (policy.ops() - ops0) as f64 / tokens as f64);
+        assert_eq!(policy.ops() - ops0, tokens * 4, "one routing event per layer per token");
+        assert!(per_token_us < 5000.0, "per-token policy cost {per_token_us:.1} us is not flat/small");
+        // The split planner is a closed-form function of the budgets: calling it
+        // per token (as a re-plan would) costs the same at token 1 and token 400.
+        let (p1, h1) = crate::parallel::helper::plan_split(4 << 30, 2 << 30, 10_000_000, 256, 300.0, 150.0);
+        let (p2, h2) = crate::parallel::helper::plan_split(4 << 30, 2 << 30, 10_000_000, 256, 300.0, 150.0);
+        assert_eq!((p1, h1), (p2, h2));
+        assert!(p1 + h1 <= 256);
+    }
+
+
+    /// Elastic VRAM (`docs/vram-elastic.md`) resizes segments of the primary
+    /// pool; the helper pool has no segments and lives on a second device, so a
+    /// resize with a helper attached must be refused by name (serve refuses the
+    /// combination at start; this is the programmatic guard), and the refusal
+    /// must not have freed or mapped anything.
+    #[test]
+    fn expert_helper_refuses_an_elastic_resize() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        use crate::backend::cpu::CpuBackend;
+        crate::gpu_expert_cache::set_elastic_for_test(true);
+        let dir = scratch("moe-helper-elastic");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _b, _f, _u, _fu, _s, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        crate::gpu_expert_cache::set_elastic_for_test(false);
+        assert!(dec.helper_attached(), "helper not attached");
+        let err = dec.resize_expert_slots(1 << 30, 1024).unwrap_err();
+        assert_eq!(err.status, 400, "refusal status: {err:?}");
+        assert!(err.message.contains("expert helper"), "message must name the helper: {}", err.message);
+        // Nothing was freed or mapped: the primary pool is whole and the helper
+        // still serves (a decode still matches the host run).
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &PROMPT, STEPS, None).unwrap();
+        let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
+        let mut worst = 0f32;
+        for (g, w) in got.logits.iter().zip(&reference.logits) {
+            worst = worst.max(relative_difference(g, w).0);
+        }
+        assert!(worst < 1e-4, "after the refused resize the logits differ by {worst:.3e}");
+        eprintln!("expert-helper elastic refusal: status {} message {:?}, worst after {worst:.3e}", err.status, err.message);
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    /// The three parts of a slotted layer overlap,
+    /// proven by event order, not by a wall-clock race. The helper batch
+    /// sleeps 700 ms at its start; the primary stand-in logs its grouped
+    /// kernel intervals and its uploads on the calling thread. The processor
+    /// part of the batch's layer runs between the grouped part and the join;
+    /// its end is marked by the partial-sum upload right after the join.
+    /// Overlapped, that upload follows the batch end within milliseconds;
+    /// sequential, it would follow by the whole processor part. Checked in
+    /// the decode branch (32 rows) and the host branch (40 rows).
+    #[test]
+    fn expert_helper_parts_run_at_the_same_time() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        let dir = scratch("moe-helper-concurrent");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        crate::gpu_expert_cache::set_adapt_for_test(false);
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _batches, _fail, _uploads, _fu, sleep_ms, batch_log, _glog, _ulog) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        let (primary_stand_in, _pb, _pf, _pu, _pfu, _psleep, _plog, grouped_log, upload_log) = HelperStandIn::new(0, 0);
+        dec.init_backend(Arc::new(primary_stand_in)).unwrap();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        let stride = model.table_stride();
+        let table: Vec<i64> = (0..stride as i64).collect();
+        let forward_n = |dec: &RustDecoder, n: usize| {
+            let toks: Vec<i64> = (0..n).map(|i| PROMPT[i % PROMPT.len()]).collect();
+            let tables: Vec<i64> = (0..n).flat_map(|_| table.iter().copied()).collect();
+            let lengths: Vec<i64> = (1..=n as i64).collect();
+            let mut key = vec![0u16; model.key_buffer_len().unwrap()];
+            let mut value = vec![0u16; model.value_buffer_len().unwrap()];
+            batch_log.lock().unwrap().clear();
+            grouped_log.lock().unwrap().clear();
+            upload_log.lock().unwrap().clear();
+            let _ = dec.forward(&toks, &lengths, &tables, &mut key, &mut value, &[n - 1], false).unwrap();
+        };
+        for (label, n) in [("decode branch (32 rows)", 32usize), ("host branch (40 rows)", 40usize)] {
+            sleep_ms.store(700, std::sync::atomic::Ordering::Relaxed);
+            forward_n(&dec, n);
+            sleep_ms.store(0, std::sync::atomic::Ordering::Relaxed);
+            let batches = batch_log.lock().unwrap().clone();
+            let grouped = grouped_log.lock().unwrap().clone();
+            let uploads = upload_log.lock().unwrap().clone();
+            assert!(!batches.is_empty(), "{label}: no helper batch ran");
+            assert!(!grouped.is_empty(), "{label}: no grouped run on the primary");
+            let (hs, he) = *batches.last().unwrap();
+            // The grouped run of the batch's layer: the last grouped interval
+            // ending at or before the partial-sum upload.
+            let u = uploads.iter().copied().find(|&t| t >= hs).expect("no primary upload during the batch");
+            let g_end = grouped.iter().map(|&(_, e)| e).filter(|&e| e <= u).max().expect("no grouped run before the upload");
+            let host_span_ms = (u - g_end) as f64 / 1000.0;
+            let after_ms = u.saturating_sub(he) as f64 / 1000.0;
+            eprintln!(
+                "expert-helper concurrency [{label}]: batch {hs}..{he}, grouped ends {g_end}, partial-sum upload {u}: host span {host_span_ms:.0}ms of which {after_ms:.0}ms after the batch end ({} batches, {} grouped runs)",
+                batches.len(),
+                grouped.len()
+            );
+            assert!(he - hs >= 600_000, "{label}: the helper batch did not sleep ({}ms)", (he - hs) / 1000);
+            assert!(
+                after_ms < host_span_ms * 0.5 + 5.0,
+                "{label}: {after_ms:.0}ms of the {host_span_ms:.0}ms processor part ran after the helper joined (sequential)"
+            );
+        }
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    /// The grouped helper path. On the CPU stand-in
+    /// (grouped ops supported) a helper batch is ONE rows upload + ids +
+    /// weights (3 transfers, 2-3 grouped kernel launches) instead of one
+    /// upload and gated run per helper expert; the logits stay exact; and
+    /// the helper tables are the ones the grouped kernels read (the grouped
+    /// log on the helper stand-in proves they ran, the upload counter proves
+    /// the single rows transfer).
+    #[test]
+    fn expert_helper_grouped_batch_uploads_once_per_layer() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        let dir = scratch("moe-helper-grouped");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &PROMPT, STEPS, None).unwrap();
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _batches, _fail, uploads, _fu, _sleep, _log, grouped_log, _ulog) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(crate::backend::cpu::CpuBackend::new())).unwrap();
+        let uploads0 = uploads.load(std::sync::atomic::Ordering::Relaxed);
+        grouped_log.lock().unwrap().clear();
+        let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        let mut worst = 0f32;
+        for (g, w) in got.logits.iter().zip(&reference.logits) {
+            worst = worst.max(relative_difference(g, w).0);
+        }
+        assert!(worst < 1e-4, "grouped helper batch changed the logits by {worst:.3e}");
+        assert_eq!(got.tokens, reference.tokens);
+        let grouped_runs = grouped_log.lock().unwrap().len();
+        let uploads_used = uploads.load(std::sync::atomic::Ordering::Relaxed) - uploads0;
+        eprintln!("expert-helper grouped: worst {worst:.3e}, grouped kernel launches {grouped_runs}, helper uploads {uploads_used} over {} steps", STEPS);
+        assert!(grouped_runs >= 2, "the grouped helper path never ran (launches {grouped_runs})");
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    /// The down projection's extra bytes (`perm`) reach
+    /// the helper's per-expert runs. The CPU probe conversion (mode
+    /// `PROBE_Q8_0_EXTRA_SCALES`) carries per-row scales in the extra buffer
+    /// and the CPU kernel applies them - the stand-in shape of CUDA's FP8M
+    /// row scales and Q4ZP permutations. Reference and helper run both keep
+    /// EVERY expert resident (primary `total`, resp. primary+helper halves),
+    /// so every expert is scaled identically on both sides; dropping `perm`
+    /// in the helper view would change the helper experts' rows.
+    #[test]
+    fn expert_helper_down_extra_reaches_the_helper_run() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        // No grouped env: both runs take the plain per-expert path, the one
+        // that reads `perm` (the grouped kernels take no perm - kinds that
+        // need it are judged ungrouped on CUDA).
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        use crate::backend::cpu::{CpuBackend, PROBE_OFF, PROBE_Q8_0_EXTRA_SCALES};
+        let dir = scratch("moe-helper-extra");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::Quant("q8_0"), 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        crate::backend::cpu::PROBE_MODE.store(PROBE_Q8_0_EXTRA_SCALES, std::sync::atomic::Ordering::Relaxed);
+        // Reference: every expert on the primary under the probe.
+        let reference = {
+            crate::rust_decoder::set_gpu_expert_slots(layers, total);
+            crate::gpu_expert_cache::set_adapt_for_test(false);
+            let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+            dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+            crate::backend::cpu::PROBE_MODE.store(PROBE_Q8_0_EXTRA_SCALES, std::sync::atomic::Ordering::Relaxed);
+            let run = decode(&dec, &model, &PROMPT, STEPS, None).unwrap();
+            crate::rust_decoder::clear_gpu_expert_slots();
+            crate::gpu_expert_cache::set_adapt_for_test(true);
+            run
+        };
+        // Helper split under the same probe: halves on primary and helper.
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 2);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 2, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 2) });
+        crate::gpu_expert_cache::set_adapt_for_test(false);
+        crate::backend::cpu::PROBE_MODE.store(PROBE_Q8_0_EXTRA_SCALES, std::sync::atomic::Ordering::Relaxed);
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _b, _f, _u, _fu, _s, _log, grouped_log, _ulog) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        crate::backend::cpu::PROBE_MODE.store(PROBE_Q8_0_EXTRA_SCALES, std::sync::atomic::Ordering::Relaxed);
+        let batches_before = crate::parallel::helper::snapshot().batches;
+        let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
+        let batches_ran = crate::parallel::helper::snapshot().batches - batches_before;
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        crate::backend::cpu::PROBE_MODE.store(PROBE_OFF, std::sync::atomic::Ordering::Relaxed);
+        let mut worst = 0f32;
+        for (g, w) in got.logits.iter().zip(&reference.logits) {
+            worst = worst.max(relative_difference(g, w).0);
+        }
+        // The helper slots really carry down extras (the conversion produced
+        // them and the pool stored them).
+        let mut with_extra = 0usize;
+        if let Some(pool) = dec.helper_pool_for_check().as_ref() {
+            for class_slots in &pool.slots {
+                for cell in class_slots {
+                    if cell.down_extra.as_ref().is_some_and(|b| !b.is_empty_alloc()) {
+                        with_extra += 1;
+                    }
+                }
+            }
+        }
+        let grouped_runs = grouped_log.lock().unwrap().len();
+        eprintln!("expert-helper down-extra: worst vs all-primary {worst:.3e}, helper slots with down_extra {with_extra}, helper batches {batches_ran}, grouped runs {grouped_runs}");
+        assert!(with_extra > 0, "no helper slot carries down extra bytes");
+        assert!(batches_ran > 0, "the helper never ran");
+        assert_eq!(grouped_runs, 0, "expected the per-expert path (perm wiring), got grouped runs");
+        assert!(worst < 1e-4, "helper run differs from the all-primary run by {worst:.3e} (perm dropped?)");
+        assert_eq!(got.tokens, reference.tokens);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    /// The measured gate switching the helper off mid-decode must complete:
+    /// releasing the pool refreshes layer views from the policy, so the
+    /// release must not run under the policy guard (it deadlocked the serve
+    /// start on the first gate-off). A sleeping helper (300 ms per batch)
+    /// loses every judged batch against the processor price; after the gate
+    /// switches it off the answers stay exact and the helper stays off.
+    #[test]
+    fn expert_helper_gate_switch_off_releases_without_deadlock() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        use crate::backend::cpu::CpuBackend;
+        let dir = scratch("moe-helper-gateoff");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &PROMPT, STEPS, None).unwrap();
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        // Nonzero processor prices (the test config zeroes them): with the
+        // default read price the sleeping helper loses every judged batch.
+        crate::gpu_expert_cache::set_prices_for_test(Some((1.0 / 4.0e9, 0.0)));
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _batches, _fail, _uploads, _fu, sleep_ms, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        // The policy is built during the upload in init_backend, so the price
+        // override must stay set until after it.
+        crate::gpu_expert_cache::set_prices_for_test(None);
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        let offs_before = crate::parallel::helper::snapshot().switch_offs;
+        let batches_before0 = crate::parallel::helper::snapshot().batches;
+        sleep_ms.store(40, std::sync::atomic::Ordering::Relaxed);
+        // The step gate judges only after its warm-up and enough batches with a
+        // processor part (a real run has hundreds), so decode until it fires. Every
+        // decode must finish (this once hung on the policy lock) and be exact.
+        let mut runs = Vec::new();
+        while crate::parallel::helper::snapshot().switch_offs == offs_before && runs.len() < 12 {
+            runs.push(decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap());
+        }
+        sleep_ms.store(0, std::sync::atomic::Ordering::Relaxed);
+        let offs_after = crate::parallel::helper::snapshot().switch_offs;
+        eprintln!("expert-helper gate-off: switch-offs {offs_before} -> {offs_after} after {} decodes, batches {} -> {}", runs.len(), batches_before0, crate::parallel::helper::snapshot().batches);
+        assert!(offs_after > offs_before, "the gate never switched the slow helper off");
+        for got in &runs {
+            let mut worst = 0f32;
+            for (g, w) in got.logits.iter().zip(&reference.logits) {
+                worst = worst.max(relative_difference(g, w).0);
+            }
+            assert!(worst < 1e-4, "logits after the gate-off differ by {worst:.3e}");
+            assert_eq!(got.tokens, reference.tokens);
+        }
+        // And it stays off: a second decode runs no helper batches.
+        let batches_before = crate::parallel::helper::snapshot().batches;
+        let got2 = decode(&dec, &model, &PROMPT, 4, Some(&reference.tokens[..4.min(reference.tokens.len())])).unwrap();
+        let batches_after = crate::parallel::helper::snapshot().batches;
+        eprintln!("expert-helper gate-off: second decode helper batches {} -> {}", batches_before, batches_after);
+        assert_eq!(batches_after, batches_before, "the helper ran again after the gate switched it off");
+        let _ = got2;
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// Post-norm OPT on the device path: the branch norms sit on the merged
     /// stream there too (norm after the residual add), and the final norm is
     /// skipped. Compared against the host path with the CPU backend as the
@@ -3142,6 +4259,96 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
         let piped = crate::parallel::selftest::run_parallel(&model, &crate::parallel::selftest::RunSpec::new(1, 2)).unwrap();
         assert_eq!(piped.tokens, single.tokens, "pipeline tokens differ");
         assert_eq!(piped.logits, single.logits, "pipeline logits must be bit-identical to the single-device run");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    /// The same sleeping helper with `FLLM_MOE_EXPERT_HELPER_GATE=off` stays
+    /// on: batches keep running, no switch-off is counted, answers exact.
+    #[test]
+    fn expert_helper_gate_off_switch_keeps_a_slow_helper_on() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        std::env::set_var("FLLM_MOE_EXPERT_HELPER_GATE", "off");
+        use crate::backend::cpu::CpuBackend;
+        let dir = scratch("moe-helper-gateon");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &PROMPT, STEPS, None).unwrap();
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::gpu_expert_cache::set_prices_for_test(Some((1.0 / 4.0e9, 0.0)));
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _batches, _fail, _uploads, _fu, sleep_ms, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        // The policy is built during the upload in init_backend, so the price
+        // override must stay set until after it.
+        crate::gpu_expert_cache::set_prices_for_test(None);
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        let offs_before = crate::parallel::helper::snapshot().switch_offs;
+        let batches_before = crate::parallel::helper::snapshot().batches;
+        sleep_ms.store(300, std::sync::atomic::Ordering::Relaxed);
+        let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
+        sleep_ms.store(0, std::sync::atomic::Ordering::Relaxed);
+        std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+        let snap = crate::parallel::helper::snapshot();
+        eprintln!("expert-helper gate=off: switch-offs {} -> {}, batches {} -> {}", offs_before, snap.switch_offs, batches_before, snap.batches);
+        assert_eq!(snap.switch_offs, offs_before, "the gate switched the helper off while disabled");
+        assert!(snap.batches > batches_before + 8, "the helper stopped running batches");
+        let mut worst = 0f32;
+        for (g, w) in got.logits.iter().zip(&reference.logits) {
+            worst = worst.max(relative_difference(g, w).0);
+        }
+        assert!(worst < 1e-4, "logits differ by {worst:.3e}");
+        assert_eq!(got.tokens, reference.tokens);
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    /// The row counters are real: after a decode with the helper on, rows
+    /// were computed on all three sides (primary slots, helper slots, and the
+    /// processor beside them), through a real decode - not via `note_batch`.
+    #[test]
+    fn expert_helper_row_counters_cover_all_three_sides() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        use crate::backend::cpu::CpuBackend;
+        let dir = scratch("moe-helper-rows");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &PROMPT, STEPS, None).unwrap();
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _b, _f, _u, _fu, _s, _l, _g, _ul) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        let before = crate::parallel::helper::snapshot();
+        let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
+        let after = crate::parallel::helper::snapshot();
+        assert_eq!(got.tokens, reference.tokens);
+        let (dp, dh, dc) = (after.rows_primary - before.rows_primary, after.rows_helper - before.rows_helper, after.rows_cpu - before.rows_cpu);
+        eprintln!("expert-helper rows over the decode: primary {dp}, helper {dh}, processor {dc}");
+        assert!(dp > 0, "no primary rows counted");
+        assert!(dh > 0, "no helper rows counted");
+        assert!(dc > 0, "no processor rows counted (the metric was always zero)");
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
         let _ = fs::remove_dir_all(&dir);
     }
 

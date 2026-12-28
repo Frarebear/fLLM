@@ -111,13 +111,58 @@ pub struct Promotion {
     pub victim_slot: usize,
     pub victim_bytes: u64,
     pub fill: bool,
+    /// The pool the incoming expert lands in (primary by default; the helper pool
+    /// for a helper promotion). A helper promotion's victim is a helper resident
+    /// (or the incoming expert itself for a fill), never a primary resident.
+    pub to: PromoteTo,
+    /// The helper slot the incoming expert currently occupies when it moves to
+    /// the primary (`Some` only for a helper-to-primary move): on a successful
+    /// apply the policy frees that helper slot (refilled in a later round).
+    /// `None` for every other promotion.
+    pub from_helper_slot: Option<usize>,
+}
+
+/// The device that owns an expert slot: the primary cache or the helper cache
+/// (docs/multi-gpu.md, "expert helper"). A promotion carries the device it fills;
+/// an expert is resident on at most one device at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Device {
+    #[default]
+    Primary,
+    Helper,
 }
 
 /// The slot of one expert, or the reason it has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlotOf {
     Resident(usize),
+    /// Resident on the helper device (the slot number counts within the helper pool).
+    Helper(usize),
     Missing,
+}
+
+impl SlotOf {
+    /// Whether the expert is resident on some device.
+    pub fn is_resident(&self) -> bool {
+        !matches!(self, SlotOf::Missing)
+    }
+
+    /// The device of the slot (`Primary` for a plain resident slot and for a miss).
+    pub fn device(&self) -> Device {
+        match self {
+            SlotOf::Helper(_) => Device::Helper,
+            _ => Device::Primary,
+        }
+    }
+}
+
+/// Where a promotion uploads to: the primary pool or the helper pool. The default
+/// is the primary, which is what every promotion was before the helper existed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PromoteTo {
+    #[default]
+    Primary,
+    Helper,
 }
 
 /// Counters for `/metrics` and the Studio status.
@@ -201,6 +246,23 @@ fn insert_coldest(list: &mut Vec<(usize, f32)>, idx: usize, count: f32, keep: us
     }
 }
 
+/// What the step gate knows of one kind of step: decayed sums over the judged batches of the time
+/// the helper added and of the time its rows would have cost the processor, the average processor
+/// price of a batch (the scale a single batch is limited by) and the number of judged batches.
+#[derive(Clone, Copy, Debug, Default)]
+struct StepSums {
+    added: f64,
+    saved: f64,
+    price: f64,
+    judged: u64,
+}
+
+impl StepSums {
+    fn ratio(&self) -> f64 {
+        if self.saved > 0.0 { self.added / self.saved } else { 0.0 }
+    }
+}
+
 /// The experts of every routed layer with their device size, the slot assignment and the counts.
 ///
 /// Invariants the caller relies on:
@@ -230,6 +292,48 @@ pub struct Policy {
     kinds: Vec<[u32; 3]>,
     /// Slot of every expert (`None`: not resident), flat.
     slots: Vec<Option<usize>>,
+    /// Slot of every expert on the helper device (`None`: not held there), flat.
+    /// An expert is in at most one of `slots` and `helper_slots` (disjoint ownership).
+    helper_slots: Vec<Option<usize>>,
+    /// Helper pool: expert in every helper slot (`None`: empty), flat indices.
+    helper_resident: Vec<Option<usize>>,
+    /// Round in which the expert entered its helper slot, flat.
+    helper_admitted_round: Vec<u64>,
+    /// Experts of the helper pool the caller is still reading (never victims), flat.
+    helper_in_flight: Vec<bool>,
+    /// Flat indices of the experts named by staged helper promotions, flat.
+    helper_staged_incoming: Vec<bool>,
+    helper_staged_victim: Vec<bool>,
+    helper_staged_fill: Vec<bool>,
+    /// Slot profiles of the helper pool (same rule as `slot_profiles`).
+    helper_slot_profiles: Vec<[u32; 3]>,
+    /// Total bytes of every helper slot's class (recorded at pool build):
+    /// the size an exchange victim must fit into the freed helper slot.
+    helper_slot_class_bytes: Vec<u64>,
+    /// Bytes the helper pool occupies.
+    helper_occupied_bytes: u64,
+    /// Measured helper prices: staging seconds per byte to the helper device and
+    /// the helper compute seconds per row and byte. Zero until measured; the
+    /// helper gate is off with either at zero (the count margin decides).
+    helper_promote_cost_per_byte_s: f64,
+    helper_s_per_row_byte: f64,
+    /// The helper was switched off for the rest of the run (too slow, or dead):
+    /// the plan round names no helper promotions any more.
+    helper_switched_off: bool,
+    /// Consecutive failed helper batches (reset by any success): a helper
+    /// whose batches keep failing is dead, not slow - switch it off instead
+    /// of retrying it on every layer of every token.
+    helper_failure_streak: u32,
+    /// Batches the step gate has seen (warm-ups included): the first
+    /// `HELPER_GATE_WARMUP` batches carry one-time costs (allocations, first
+    /// launches) and are not judged.
+    helper_step_seen: u64,
+    /// The step gate, for prompt pieces and for steps of one token.
+    helper_step: [StepSums; 2],
+    /// Measured processor seconds per expert row in this run, for prompt pieces and for
+    /// steps of one token (zero until measured): the price in layers where the primary and
+    /// the helper hold every routed expert and the processor has nothing to do.
+    helper_cpu_row_s: [f64; 2],
     /// Expert in every slot (`None`: empty), as a flat expert index.
     resident: Vec<Option<usize>>,
     /// Round in which the expert entered its slot (victim protection), flat.
@@ -333,7 +437,6 @@ impl Policy {
         };
         // (nested rows flatten to one profile per expert, in layer order)
         assert!(flat_kinds.is_empty() || flat_kinds.len() == total, "policy: kind profiles do not cover every expert");
-        let _ = &flat_kinds;
         let mut resident: Vec<Option<usize>> = vec![None; slot_count];
         let mut slots: Vec<Option<usize>> = vec![None; total];
         let mut occupied = 0u64;
@@ -408,6 +511,23 @@ impl Policy {
             sizes: flat_sizes,
             kinds: flat_kinds,
             slots,
+            helper_slots: vec![None; total],
+            helper_resident: Vec::new(),
+            helper_admitted_round: vec![0; total],
+            helper_in_flight: vec![false; total],
+            helper_staged_incoming: vec![false; total],
+            helper_staged_victim: vec![false; total],
+            helper_staged_fill: Vec::new(),
+            helper_slot_profiles: Vec::new(),
+            helper_slot_class_bytes: Vec::new(),
+            helper_occupied_bytes: 0,
+            helper_promote_cost_per_byte_s: 0.0,
+            helper_s_per_row_byte: 0.0,
+            helper_switched_off: false,
+            helper_failure_streak: 0,
+            helper_step_seen: 0,
+            helper_step: [StepSums::default(); 2],
+            helper_cpu_row_s: [0.0; 2],
             resident,
             admitted_round: vec![0; total],
             counts: vec![0.0f32; total],
@@ -480,10 +600,64 @@ impl Policy {
 
     /// The slot of `key`, or [`SlotOf::Missing`].
     pub fn slot_of(&self, key: ExpertKey) -> SlotOf {
-        match self.flat(key).and_then(|f| self.slots[f]) {
-            Some(slot) => SlotOf::Resident(slot),
+        match self.flat(key) {
+            Some(f) => match self.slots[f] {
+                Some(slot) => SlotOf::Resident(slot),
+                None => match self.helper_slots[f] {
+                    Some(slot) => SlotOf::Helper(slot),
+                    None => SlotOf::Missing,
+                },
+            },
             None => SlotOf::Missing,
         }
+    }
+
+    /// The primary slot of `key` (`None`: not on the primary, helper or missing).
+    pub fn primary_slot_of(&self, key: ExpertKey) -> Option<usize> {
+        self.flat(key).and_then(|f| self.slots[f])
+    }
+
+    /// The helper slot of `key` (`None`: not on the helper).
+    pub fn helper_slot_of(&self, key: ExpertKey) -> Option<usize> {
+        self.flat(key).and_then(|f| self.helper_slots[f])
+    }
+
+    /// Number of helper slots.
+    pub fn helper_slot_count(&self) -> usize {
+        self.helper_resident.len()
+    }
+
+    /// The expert in helper `slot` (`None`: empty or out of range).
+    pub fn helper_resident(&self, slot: usize) -> Option<ExpertKey> {
+        self.helper_resident.get(slot).copied().flatten().map(|f| self.key_of(f))
+    }
+
+    /// Filled helper slots (for the metrics snapshot; iterates the pool once).
+    pub fn helper_resident_iter(&self) -> impl Iterator<Item = ExpertKey> + '_ {
+        (0..self.helper_resident.len()).filter_map(move |s| self.helper_resident(s))
+    }
+
+    /// Bytes the helper pool occupies.
+    pub fn helper_occupied_bytes(&self) -> u64 {
+        self.helper_occupied_bytes
+    }
+
+    /// The resident experts of one layer on the helper device, ascending.
+    pub fn helper_resident_experts(&self, layer: usize) -> Vec<usize> {
+        let Some(&start) = self.layer_start.get(layer) else { return Vec::new() };
+        (0..self.layers[layer]).filter(|&e| self.helper_slots[start + e].is_some()).collect()
+    }
+
+    /// Whether the helper is switched off by the measured gate (see
+    /// [`Policy::note_helper_step`]); off means no helper promotions are named
+    /// and the executor routes helper experts to the processor instead.
+    pub fn helper_switched_off(&self) -> bool {
+        self.helper_switched_off
+    }
+
+    /// Whether a helper pool exists at all.
+    pub fn has_helper(&self) -> bool {
+        !self.helper_resident.is_empty()
     }
 
     /// The expert in `slot` (`None`: empty or out of range).
@@ -524,7 +698,14 @@ impl Policy {
             self.slow_counts[start + e] += 1.0;
             match self.slots[start + e] {
                 Some(_) => self.stats.hits += 1,
-                None => self.stats.misses += 1,
+                None => {
+                    if self.helper_slots[start + e].is_some() {
+                        // Resident on the helper: a device hit, not a processor miss.
+                        self.stats.hits += 1;
+                    } else {
+                        self.stats.misses += 1;
+                    }
+                }
             }
         }
     }
@@ -533,11 +714,12 @@ impl Policy {
     pub fn set_in_flight(&mut self, key: ExpertKey, on: bool) {
         if let Some(f) = self.flat(key) {
             self.in_flight[f] = on;
+            self.helper_in_flight[f] = on;
         }
     }
 
     pub fn is_in_flight(&self, key: ExpertKey) -> bool {
-        self.flat(key).is_some_and(|f| self.in_flight[f])
+        self.flat(key).is_some_and(|f| self.in_flight[f] || self.helper_in_flight[f])
     }
 
     /// Evidence-shrunk count for the price gate: `c^2 / (c + 2)`. A decayed count built from
@@ -763,7 +945,12 @@ impl Policy {
                     }
                 }
                 None => {
-                    if !self.staged_incoming[f]
+                    // A helper resident is a primary candidate like a missing expert
+                    // (hotter than the coldest primary resident it moves there);
+                    // `from_helper_slot` on the promotion frees its helper slot on
+                    // apply. Staged-incoming marks of either pool exclude it.
+                    if !self.helper_staged_incoming[f]
+                        && !self.staged_incoming[f]
                         && !self.blocked_permanent[f]
                         && self.round >= self.blocked_until[f]
                         && self.counts[f] > 0.0
@@ -837,13 +1024,17 @@ impl Policy {
             };
             if let Some(slot) = fill_slot {
                 if self.priced() {
-                    let saving = (Self::shrunk(self.evidence(f)) * horizon_factor) * self.miss_cost_s(bytes);
+                    // A helper resident moving to an empty primary slot saves only
+                    // the helper's price, not the processor's: it runs on the
+                    // helper today.
+                    let save_s = if self.helper_slots[f].is_some() { self.helper_row_cost_s(bytes) } else { self.miss_cost_s(bytes) };
+                    let saving = (Self::shrunk(self.evidence(f)) * horizon_factor) * save_s;
                     if saving <= price * self.cfg.safety.max(1.0) || !share_ok(named_cost_s, price) {
                         deferred += 1;
                         continue;
                     }
                 }
-                out.push(Promotion { incoming, incoming_bytes: bytes, victim: incoming, victim_slot: slot, victim_bytes: 0, fill: true });
+                out.push(Promotion { incoming, incoming_bytes: bytes, victim: incoming, victim_slot: slot, victim_bytes: 0, fill: true, to: PromoteTo::Primary, from_helper_slot: self.helper_slots[f] });
                 spent += bytes;
                 match fills_taken_by_profile.iter_mut().find(|(p, _)| *p == in_profile) {
                     Some((_, n)) => *n += 1,
@@ -861,13 +1052,36 @@ impl Policy {
                 // lists do not.)
                 continue;
             }
+            // An exchange with a helper-resident incoming: the victim takes the
+            // freed helper slot in the same round when its kind profile matches
+            // the incoming expert's and its bytes fit that slot's class, so no
+            // expert falls to the processor because of the move. The victim
+            // then costs the helper price (it was free on the primary), plus
+            // its own staging upload from the host; without an exchange it
+            // costs the processor price as a miss.
+            let from_helper = self.helper_slots[f];
+            let victim_bytes = self.sizes[victim_flat];
+            let exchange_fits = from_helper.is_some_and(|hslot| {
+                self.profile_of(victim_flat) == in_profile
+                    && self.helper_slot_class_bytes.get(hslot).copied().is_some_and(|cap| victim_bytes <= cap)
+            });
+            let mut price = price;
             if self.priced() {
-                let victim_bytes = self.sizes[victim_flat];
-                // The victim becoming a miss costs its predicted uses at its own byte price;
-                // the incoming becoming resident saves at the incoming price. Both scale with
-                // the same counts, so the net saving rate is in_count*miss(bytes) -
-                // victim_count*miss(victim_bytes), times the horizon uses.
-                let net_saving = Self::shrunk(self.evidence(f)) * self.miss_cost_s(bytes) - Self::shrunk(self.evidence(victim_flat)) * self.miss_cost_s(victim_bytes);
+                let (save_in, victim_cost) = if from_helper.is_some() {
+                    let victim_term = if exchange_fits {
+                        price += self.helper_promote_cost_s(victim_bytes);
+                        Self::shrunk(self.evidence(victim_flat)) * self.helper_row_cost_s(victim_bytes)
+                    } else {
+                        Self::shrunk(self.evidence(victim_flat)) * self.miss_cost_s(victim_bytes)
+                    };
+                    (Self::shrunk(self.evidence(f)) * self.helper_row_cost_s(bytes), victim_term)
+                } else {
+                    (
+                        Self::shrunk(self.evidence(f)) * self.miss_cost_s(bytes),
+                        Self::shrunk(self.evidence(victim_flat)) * self.miss_cost_s(victim_bytes),
+                    )
+                };
+                let net_saving = save_in - victim_cost;
                 let expected = net_saving.max(0.0) * horizon_factor;
                 if expected <= price * self.cfg.safety.max(1.0) || !share_ok(named_cost_s, price) {
                     deferred += 1;
@@ -880,15 +1094,36 @@ impl Policy {
             }
             let victim = self.key_of(victim_flat);
             let slot = self.slots[victim_flat].expect("cold resident has a slot");
-            let victim_bytes = self.sizes[victim_flat];
-            out.push(Promotion { incoming, incoming_bytes: bytes, victim, victim_slot: slot, victim_bytes, fill: false });
+            out.push(Promotion { incoming, incoming_bytes: bytes, victim, victim_slot: slot, victim_bytes, fill: false, to: PromoteTo::Primary, from_helper_slot: from_helper });
             spent += bytes;
             named_cost_s += price;
+            if exchange_fits {
+                let hslot = from_helper.expect("exchange fits only with a helper slot");
+                out.push(Promotion { incoming: victim, incoming_bytes: victim_bytes, victim, victim_slot: hslot, victim_bytes: 0, fill: true, to: PromoteTo::Helper, from_helper_slot: None });
+                spent += victim_bytes;
+            }
         }
         self.last_deferred = deferred;
         self.stats.deferred += deferred;
         self.last_named_cost_s = named_cost_s;
         for promo in &out {
+            // Marks live in the target device's tables: an exchange fill to the
+            // helper (named beside its swap above) marks the helper tables,
+            // exactly like the promotions `plan_helper_round` names.
+            if promo.to == PromoteTo::Helper {
+                if promo.fill {
+                    self.helper_staged_fill[promo.victim_slot] = true;
+                }
+                if let Some(f) = self.flat(promo.incoming) {
+                    self.helper_staged_incoming[f] = true;
+                }
+                if !promo.fill {
+                    if let Some(f) = self.flat(promo.victim) {
+                        self.helper_staged_victim[f] = true;
+                    }
+                }
+                continue;
+            }
             if promo.fill {
                 self.staged_fill[promo.victim_slot] = true;
             }
@@ -911,6 +1146,10 @@ impl Policy {
     /// `victim` (one entry, the same expert, for a fill).
     pub fn apply(&mut self, promos: &[Promotion]) {
         for promo in promos {
+            if promo.to == PromoteTo::Helper {
+                self.apply_helper_one(promo);
+                continue;
+            }
             let slot = promo.victim_slot;
             if slot >= self.resident.len() || promo.incoming.layer >= self.layers.len() || promo.incoming.expert >= self.layers[promo.incoming.layer] {
                 continue;
@@ -923,15 +1162,17 @@ impl Policy {
                 // ever being counted resident over freed buffers).
                 continue;
             }
+            let fresh_incoming = self.slots[incoming_flat].is_none()
+                && (self.helper_slots[incoming_flat].is_none() || promo.from_helper_slot == self.helper_slots[incoming_flat]);
             if promo.fill {
                 self.staged_fill[slot] = false;
-                if self.resident[slot].is_some() || self.slots[incoming_flat].is_some() {
+                if self.resident[slot].is_some() || !fresh_incoming {
                     continue;
                 }
                 self.stats.fills += 1;
             } else {
                 let Some(victim_flat) = self.flat(promo.victim) else { continue };
-                if self.resident[slot] != Some(victim_flat) || self.slots[incoming_flat].is_some() {
+                if self.resident[slot] != Some(victim_flat) || !fresh_incoming {
                     continue;
                 }
                 self.slots[victim_flat] = None;
@@ -945,7 +1186,433 @@ impl Policy {
             self.occupied_bytes += promo.incoming_bytes;
             self.stats.bytes_uploaded += promo.incoming_bytes;
             self.staged_incoming[incoming_flat] = false;
+            // A helper-to-primary move: the helper slot is free now (a later
+            // helper round refills it). Ownership flipped exactly here, after
+            // the primary bytes landed, so the expert was never on both devices
+            // in the policy at any observable moment.
+            if let Some(hslot) = promo.from_helper_slot {
+                if self.helper_slots[incoming_flat] == Some(hslot) {
+                    self.helper_slots[incoming_flat] = None;
+                    if self.helper_resident.get(hslot).copied().flatten() == Some(incoming_flat) {
+                        self.helper_resident[hslot] = None;
+                        self.helper_occupied_bytes = self.helper_occupied_bytes.saturating_sub(self.sizes[incoming_flat]);
+                    }
+                }
+                self.helper_staged_incoming[incoming_flat] = false;
+            }
         }
+    }
+
+    /// Give this policy a helper pool of `helper_slots` slots (the joint residency
+    /// table of the two caches). The initial helper set follows the seeded
+    /// ranking (the saved profile, hottest first; without one, the counts the
+    /// constructor's seed left, which are all zero, so the flat order stands in):
+    /// the policy fills the primary first (its constructor, from the same
+    /// ranking), then the helper takes the next experts of that ranking that are
+    /// not primary residents - never the hottest, which the primary already
+    /// holds, and never a duplicate. After the ranking is exhausted the fill
+    /// continues in flat order, so every helper slot is filled twice over the
+    /// expert table when slots allow.
+    pub fn with_helper_slots(&mut self, helper_slots: usize) {
+        if helper_slots == 0 || !self.helper_resident.is_empty() {
+            return;
+        }
+        self.helper_resident = vec![None; helper_slots];
+        self.helper_staged_fill = vec![false; helper_slots];
+        // Hottest first by the current counts (the seeded ranking left its
+        // counts behind), ties by flat order: the same order the saved profile
+        // would name. Experts the primary holds are skipped.
+        let mut order: Vec<usize> = (0..self.counts.len()).filter(|&f| self.slots[f].is_none()).collect();
+        order.sort_by(|&a, &b| self.counts[b].total_cmp(&self.counts[a]).then_with(|| a.cmp(&b)));
+        let mut next_free = 0usize;
+        for flat in order {
+            if next_free >= helper_slots {
+                break;
+            }
+            if self.helper_slots[flat].is_some() {
+                continue;
+            }
+            self.helper_resident[next_free] = Some(flat);
+            self.helper_slots[flat] = Some(next_free);
+            self.helper_occupied_bytes += self.sizes[flat];
+            next_free += 1;
+        }
+    }
+
+    /// Record the kind profile of every helper pool slot (the decoder knows each
+    /// slot's class at pool build; same rule as [`Policy::note_slot_profiles`]).
+    pub fn note_helper_slot_profiles(&mut self, profiles: Vec<[u32; 3]>) {
+        if profiles.len() == self.helper_resident.len() {
+            self.helper_slot_profiles = profiles;
+        }
+    }
+
+    /// Record the class size (total bytes) of every helper pool slot (the
+    /// decoder knows each slot's class at pool build, like the profiles).
+    pub fn note_helper_slot_class_bytes(&mut self, classes: Vec<u64>) {
+        if classes.len() == self.helper_resident.len() {
+            self.helper_slot_class_bytes = classes;
+        }
+    }
+
+    /// Report the measured helper prices: staging seconds per byte to the helper
+    /// device, and helper compute seconds per routed row and byte. Exponential
+    /// averages, like the primary prices.
+    pub fn note_helper_prices(&mut self, promote_s_per_byte: f64, s_per_row_byte: f64) {
+        if promote_s_per_byte.is_finite() && promote_s_per_byte > 0.0 {
+            self.helper_promote_cost_per_byte_s = if self.helper_promote_cost_per_byte_s > 0.0 {
+                0.8 * self.helper_promote_cost_per_byte_s + 0.2 * promote_s_per_byte
+            } else {
+                promote_s_per_byte
+            };
+        }
+        if s_per_row_byte.is_finite() && s_per_row_byte > 0.0 {
+            self.helper_s_per_row_byte = if self.helper_s_per_row_byte > 0.0 {
+                0.8 * self.helper_s_per_row_byte + 0.2 * s_per_row_byte
+            } else {
+                s_per_row_byte
+            };
+        }
+    }
+
+    /// The measured helper prices (staging per byte, compute per row and byte).
+    pub fn helper_prices(&self) -> (f64, f64) {
+        (self.helper_promote_cost_per_byte_s, self.helper_s_per_row_byte)
+    }
+
+    /// Seconds one routed row of an expert costs on the helper device (the
+    /// measured helper price), and on the processor: the two prices a
+    /// helper-to-primary move must be priced with. An unmeasured helper
+    /// price falls back to the processor price (the gate-off convention).
+    fn helper_row_cost_s(&self, bytes: u64) -> f64 {
+        let (_, s_per_row_byte) = self.helper_prices();
+        let helper = bytes as f64 * s_per_row_byte;
+        if helper > 0.0 {
+            helper
+        } else {
+            self.miss_cost_s(bytes)
+        }
+    }
+
+    /// Staging price of one expert to the helper device (its uploads come
+    /// from the host like every promotion's), 0 while unmeasured.
+    fn helper_promote_cost_s(&self, bytes: u64) -> f64 {
+        let (promote, _) = self.helper_prices();
+        bytes as f64 * promote
+    }
+
+    /// The price gate of a helper promotion: the expected saving of the incoming
+    /// expert over the stay (its host miss price, the same evidence shrinkage as
+    /// the primary gate) must beat the helper staging plus compute price by the
+    /// safety factor. With no measured helper price the gate is off.
+    fn helper_pays(&self, incoming_flat: usize, bytes: u64) -> bool {
+        let (promote, _) = self.helper_prices();
+        if promote <= 0.0 || self.miss_cost_per_byte_s <= 0.0 {
+            return true;
+        }
+        let decay = self.cfg.decay.clamp(0.0, 0.999) as f64;
+        let horizon_factor = (1.0 - decay) * self.cfg.horizon_tokens.max(1.0);
+        let saving = Self::shrunk(self.evidence(incoming_flat)) * horizon_factor * self.miss_cost_s(bytes);
+        let price = bytes as f64 * promote;
+        saving > price * self.cfg.safety.max(1.0)
+    }
+
+    /// Warm-up batches the step gate discards unjudged (one-time allocation
+    /// and first-launch costs live there).
+    pub const HELPER_GATE_WARMUP: u64 = 8;
+    /// Judged batches the step gate needs before it may switch off.
+    pub const HELPER_GATE_MIN_JUDGED: u64 = 64;
+    /// What an older batch still counts per newer one: the sums cover about the last 500
+    /// batches (some 30 tokens of a 16-layer model); shorter sums swing by half.
+    const HELPER_GATE_DECAY: f64 = 0.998;
+    /// The time one batch can add to the sums, in average processor prices: a batch that hangs
+    /// because the system was busy says nothing about the helper.
+    const HELPER_GATE_MAX_RATIO: f64 = 4.0;
+    /// The helper goes off when it adds this much more time than it saves. Below 1 it still pays,
+    /// and the switch-off is final, so it needs a clear loss and not a value near the balance.
+    const HELPER_GATE_OFF_RATIO: f64 = 1.25;
+
+    /// What `helper_rows` expert rows would cost the processor: `secs` over `work_rows` rows
+    /// is its own part of this layer. Without a part the average of the earlier ones of the
+    /// same kind (`single`: a step of one token) is used, zero when there was none yet.
+    pub fn helper_rows_on_processor_s(&mut self, secs: f64, work_rows: f64, helper_rows: usize, single: bool) -> f64 {
+        let known = &mut self.helper_cpu_row_s[usize::from(single)];
+        if secs.is_finite() && secs > 0.0 && work_rows > 0.0 {
+            let row_s = secs / work_rows;
+            *known = if *known > 0.0 { 0.9 * *known + 0.1 * row_s } else { row_s };
+            return row_s * helper_rows as f64;
+        }
+        *known * helper_rows as f64
+    }
+
+    /// One helper batch of one layer for the step gate: `helper_done_s` is
+    /// when the helper thread finished, `processor_done_s` when the processor
+    /// part of the same layer finished (both measured from the layer start in
+    /// the same threads that ran the parts), and `cpu_row_s` what the same
+    /// helper rows would have cost the processor in this run (its measured
+    /// seconds for its own part today, scaled by rows - never a byte model).
+    /// What counts is the excess: the time the helper ends after the
+    /// processor part, which is exactly the time it adds to the step (the
+    /// step ends at the slowest part). The gate compares the sums of both times over
+    /// about the last 500 batches, so a batch counts by the time it takes: many rows
+    /// can pay for the start-up cost of small batches. Steps of one token (`single`)
+    /// and prompt pieces have sums of their own, because one prompt piece takes as long
+    /// as a hundred single tokens and would hide them; the single tokens decide, and
+    /// the prompt pieces only until enough of those are judged. Above
+    /// `HELPER_GATE_OFF_RATIO` over at least `HELPER_GATE_MIN_JUDGED`
+    /// judged batches the helper is switched off for the rest of the run (returns
+    /// `true` on that batch). The first `HELPER_GATE_WARMUP` batches and batches
+    /// before the first measured processor price of the run are not judged. The verdict never reopens inside a run: a seeded
+    /// request must not change its text with the clock.
+    pub fn note_helper_step(&mut self, helper_done_s: f64, processor_done_s: f64, cpu_row_s: f64, single: bool) -> bool {
+        if !helper_done_s.is_finite() || !processor_done_s.is_finite() || !cpu_row_s.is_finite() || self.helper_switched_off {
+            return false;
+        }
+        self.helper_step_seen += 1;
+        if self.helper_step_seen <= Self::HELPER_GATE_WARMUP {
+            return false;
+        }
+        if cpu_row_s <= 0.0 {
+            return false;
+        }
+        let excess = (helper_done_s - processor_done_s).max(0.0);
+        let sums = &mut self.helper_step[usize::from(single)];
+        sums.judged += 1;
+        sums.price = if sums.judged == 1 { cpu_row_s } else { 0.98 * sums.price + 0.02 * cpu_row_s };
+        sums.added = Self::HELPER_GATE_DECAY * sums.added + excess.min(Self::HELPER_GATE_MAX_RATIO * cpu_row_s.max(sums.price));
+        sums.saved = Self::HELPER_GATE_DECAY * sums.saved + cpu_row_s;
+        let (ratio, judged) = self.helper_step_verdict();
+        if judged >= Self::HELPER_GATE_MIN_JUDGED
+            && ratio > Self::HELPER_GATE_OFF_RATIO
+            && crate::parallel::helper::gate_enabled()
+        {
+            self.switch_helper_off();
+            return true;
+        }
+        false
+    }
+
+    /// The step gate's current verdict numbers for the switch-off line: added over
+    /// saved time, and the judged batches behind it (of the kind of step that decides).
+    pub fn helper_step_verdict(&self) -> (f64, u64) {
+        let [prompt, single] = &self.helper_step;
+        let sums = if single.judged >= Self::HELPER_GATE_MIN_JUDGED { single } else { prompt };
+        (sums.ratio(), sums.judged)
+    }
+
+    /// Consecutive helper batches that may fail before the helper is treated
+    /// as dead and switched off: a lost card fails every batch, and
+    /// retrying it per layer per token would slow every step for ever.
+    pub const HELPER_MAX_FAILURE_STREAK: u32 = 4;
+
+    /// Note one failed helper batch (the executor fell back to the processor):
+    /// returns true on the batch that switches the helper off.
+    pub fn note_helper_failure(&mut self) -> bool {
+        if self.helper_switched_off {
+            return false;
+        }
+        self.helper_failure_streak += 1;
+        if self.helper_failure_streak >= Self::HELPER_MAX_FAILURE_STREAK {
+            self.switch_helper_off();
+            return true;
+        }
+        false
+    }
+
+    /// Note one successful helper batch: the failure streak resets.
+    pub fn note_helper_success(&mut self) {
+        self.helper_failure_streak = 0;
+    }
+
+    /// The current consecutive-failure streak (tests and status).
+    pub fn helper_failure_streak(&self) -> u32 {
+        self.helper_failure_streak
+    }
+
+    /// Switch the helper off for good (the measured gate judged it, or batches
+    /// keep failing): every helper resident becomes a missing expert again -
+    /// a candidate for the primary and a miss on route - and the helper slot
+    /// tables empty. The decoder releases the helper pool's buffers (it reads
+    /// `helper_switched_off` and sees empty tables). Returns whether this call
+    /// switched it off (the caller logs once).
+    pub fn switch_helper_off(&mut self) -> bool {
+        if self.helper_switched_off {
+            return false;
+        }
+        self.helper_switched_off = true;
+        for slot in self.helper_resident.iter_mut() {
+            *slot = None;
+        }
+        for (f, cell) in self.helper_slots.iter_mut().enumerate() {
+            if cell.is_some() {
+                *cell = None;
+                self.helper_staged_incoming[f] = false;
+            }
+        }
+        self.helper_occupied_bytes = 0;
+        self.helper_staged_incoming.iter_mut().for_each(|m| *m = false);
+        self.helper_staged_victim.iter_mut().for_each(|m| *m = false);
+        self.helper_staged_fill.iter_mut().for_each(|m| *m = false);
+        true
+    }
+
+    /// Apply one staged helper promotion (the helper twin of the primary move in
+    /// [`Policy::apply`]): the incoming expert leaves the missing set for its
+    /// helper slot, the victim (if any) becomes missing. Disjoint ownership is
+    /// re-checked here.
+    fn apply_helper_one(&mut self, promo: &Promotion) {
+        let slot = promo.victim_slot;
+        if slot >= self.helper_resident.len() || promo.incoming.layer >= self.layers.len() || promo.incoming.expert >= self.layers[promo.incoming.layer] {
+            return;
+        }
+        let incoming_flat = self.layer_start[promo.incoming.layer] + promo.incoming.expert;
+        if self.slots[incoming_flat].is_some() || self.helper_slots[incoming_flat].is_some() {
+            return;
+        }
+        if promo.fill {
+            self.helper_staged_fill[slot] = false;
+            if self.helper_resident[slot].is_some() {
+                return;
+            }
+            self.stats.fills += 1;
+        } else {
+            let Some(victim_flat) = self.flat(promo.victim) else { return };
+            if self.helper_resident[slot] != Some(victim_flat) {
+                return;
+            }
+            self.helper_slots[victim_flat] = None;
+            self.helper_staged_victim[victim_flat] = false;
+            self.helper_occupied_bytes = self.helper_occupied_bytes.saturating_sub(promo.victim_bytes);
+            self.stats.promotions += 1;
+        }
+        self.helper_resident[slot] = Some(incoming_flat);
+        self.helper_slots[incoming_flat] = Some(slot);
+        self.helper_admitted_round[incoming_flat] = self.round;
+        self.helper_occupied_bytes += promo.incoming_bytes;
+        self.stats.bytes_uploaded += promo.incoming_bytes;
+        self.helper_staged_incoming[incoming_flat] = false;
+    }
+
+    /// Helper promotions to name this round (called by the round planner when a
+    /// helper pool exists and the gate pays): fills of empty helper slots first,
+    /// then swaps of the coldest eligible helper residents for the hottest
+    /// everywhere-missing experts, under the same margin, victim protection,
+    /// per-profile cold lists and byte/count bounds as the primary round. The
+    /// named promotions are staged (victim still resident on the helper,
+    /// incoming still missing) until applied or cancelled, exactly like the
+    /// primary ones. Empty while the helper is switched off.
+    pub fn plan_helper_round(&mut self) -> Vec<Promotion> {
+        if self.helper_resident.is_empty() || self.helper_switched_off || !self.adapt {
+            // Decay already happened in plan_round; the helper counts share it.
+            return Vec::new();
+        }
+        let keep = self.cfg.max_promotions_per_round.max(1);
+        let mut hot: Vec<(usize, f32)> = Vec::new();
+        type ColdList = Vec<(usize, f32)>;
+        let mut cold_by_profile: Vec<([u32; 3], ColdList)> = Vec::new();
+        let mut empty: Vec<usize> = Vec::new();
+        let mut empty_by_profile: Vec<([u32; 3], Vec<usize>)> = Vec::new();
+        for f in 0..self.counts.len() {
+            match self.helper_slots[f] {
+                Some(_) => {
+                    if !self.helper_in_flight[f]
+                        && !self.helper_staged_victim[f]
+                        && self.round.saturating_sub(self.helper_admitted_round[f]) >= self.cfg.min_resident_rounds
+                    {
+                        let profile = self.profile_of(f);
+                        let entry = cold_by_profile.iter_mut().find(|(p, _)| *p == profile);
+                        match entry {
+                            Some((_, list)) => insert_coldest(list, f, self.counts[f], keep),
+                            None => cold_by_profile.push((profile, vec![(f, self.counts[f])])),
+                        }
+                    }
+                }
+                None => {
+                    if self.slots[f].is_none()
+                        && !self.helper_staged_incoming[f]
+                        && !self.staged_incoming[f]
+                        && !self.blocked_permanent[f]
+                        && self.round >= self.blocked_until[f]
+                        && self.counts[f] > 0.0
+                    {
+                        insert_hottest(&mut hot, f, self.counts[f], keep);
+                    }
+                }
+            }
+        }
+        for (slot, cell) in self.helper_resident.iter().enumerate() {
+            if cell.is_none() && !self.helper_staged_fill[slot] {
+                empty.push(slot);
+                let profile = self.helper_slot_profiles.get(slot).copied().unwrap_or([0; 3]);
+                match empty_by_profile.iter_mut().find(|(p, _)| *p == profile) {
+                    Some((_, list)) => list.push(slot),
+                    None => empty_by_profile.push((profile, vec![slot])),
+                }
+            }
+        }
+        let mut cold_pos_by_profile: Vec<([u32; 3], usize)> = Vec::new();
+        let mut out: Vec<Promotion> = Vec::new();
+        let mut spent = 0u64;
+        let mut fills_taken_by_profile: Vec<([u32; 3], usize)> = Vec::new();
+        for &(f, in_count) in &hot {
+            if out.len() >= keep {
+                break;
+            }
+            let bytes = self.sizes[f];
+            if !out.is_empty() && spent + bytes > self.cfg.max_bytes_per_round {
+                break;
+            }
+            if !self.helper_pays(f, bytes) {
+                continue;
+            }
+            let incoming = self.key_of(f);
+            let in_profile = self.profile_of(f);
+            let fill_slot = if self.profiled() && !self.helper_slot_profiles.is_empty() {
+                let taken = fills_taken_by_profile.iter().find(|(p, _)| *p == in_profile).map_or(0, |(_, n)| *n);
+                empty_by_profile.iter().find(|(p, _)| *p == in_profile).and_then(|(_, list)| list.get(taken)).copied()
+            } else {
+                let taken = fills_taken_by_profile.iter().map(|(_, n)| *n).sum::<usize>();
+                empty.get(taken).copied()
+            };
+            if let Some(slot) = fill_slot {
+                out.push(Promotion { incoming, incoming_bytes: bytes, victim: incoming, victim_slot: slot, victim_bytes: 0, fill: true, to: PromoteTo::Helper, from_helper_slot: None });
+                spent += bytes;
+                match fills_taken_by_profile.iter_mut().find(|(p, _)| *p == in_profile) {
+                    Some((_, n)) => *n += 1,
+                    None => fills_taken_by_profile.push((in_profile, 1)),
+                }
+                continue;
+            }
+            let cold_pos = cold_pos_by_profile.iter().find(|(p, _)| *p == in_profile).map_or(0, |(_, n)| *n);
+            let victim_of = cold_by_profile.iter().find(|(p, _)| *p == in_profile).and_then(|(_, list)| list.get(cold_pos)).copied();
+            let Some((victim_flat, victim_count)) = victim_of else { continue };
+            if in_count <= victim_count * self.cfg.margin + self.cfg.floor {
+                continue;
+            }
+            match cold_pos_by_profile.iter_mut().find(|(p, _)| *p == in_profile) {
+                Some((_, n)) => *n += 1,
+                None => cold_pos_by_profile.push((in_profile, 1)),
+            }
+            let victim = self.key_of(victim_flat);
+            let slot = self.helper_slots[victim_flat].expect("cold helper resident has a slot");
+            let victim_bytes = self.sizes[victim_flat];
+            out.push(Promotion { incoming, incoming_bytes: bytes, victim, victim_slot: slot, victim_bytes, fill: false, to: PromoteTo::Helper, from_helper_slot: None });
+            spent += bytes;
+        }
+        for promo in &out {
+            if promo.fill {
+                self.helper_staged_fill[promo.victim_slot] = true;
+            }
+            if let Some(f) = self.flat(promo.incoming) {
+                self.helper_staged_incoming[f] = true;
+            }
+            if !promo.fill {
+                if let Some(f) = self.flat(promo.victim) {
+                    self.helper_staged_victim[f] = true;
+                }
+            }
+        }
+        out
     }
 
     /// Normalize a failure reason to the short key the counters use (the full reason still
@@ -1027,6 +1694,19 @@ impl Policy {
     pub fn cancel_staged(&mut self, promos: &[Promotion]) {
         self.stats.failures += promos.len() as u64;
         for promo in promos {
+            if promo.to == PromoteTo::Helper {
+                if let Some(f) = self.flat(promo.incoming) {
+                    self.helper_staged_incoming[f] = false;
+                }
+                if promo.fill {
+                    if let Some(reserved) = self.helper_staged_fill.get_mut(promo.victim_slot) {
+                        *reserved = false;
+                    }
+                } else if let Some(f) = self.flat(promo.victim) {
+                    self.helper_staged_victim[f] = false;
+                }
+                continue;
+            }
             if let Some(f) = self.flat(promo.incoming) {
                 self.staged_incoming[f] = false;
             }
@@ -1054,6 +1734,27 @@ impl Policy {
     pub fn empty_slot(&mut self, promo: &Promotion) {
         self.stats.failures += 1;
         self.stats.emptied += 1;
+        if promo.to == PromoteTo::Helper {
+            if let Some(f) = self.flat(promo.incoming) {
+                self.helper_staged_incoming[f] = false;
+            }
+            if promo.fill {
+                if let Some(reserved) = self.helper_staged_fill.get_mut(promo.victim_slot) {
+                    *reserved = false;
+                }
+                return;
+            }
+            let Some(victim_flat) = self.flat(promo.victim) else { return };
+            self.helper_staged_victim[victim_flat] = false;
+            if self.helper_slots[victim_flat] == Some(promo.victim_slot) {
+                self.helper_slots[victim_flat] = None;
+                if self.helper_resident.get(promo.victim_slot).copied().flatten() == Some(victim_flat) {
+                    self.helper_resident[promo.victim_slot] = None;
+                    self.helper_occupied_bytes = self.helper_occupied_bytes.saturating_sub(self.sizes[victim_flat]);
+                }
+            }
+            return;
+        }
         if let Some(f) = self.flat(promo.incoming) {
             self.staged_incoming[f] = false;
         }
@@ -1167,9 +1868,10 @@ impl Policy {
     pub fn ranking(&self) -> Vec<ExpertKey> {
         let mut all: Vec<usize> = (0..self.counts.len()).collect();
         all.sort_by(|&a, &b| {
-            self.slots[b]
-                .is_some()
-                .cmp(&self.slots[a].is_some())
+            let res_a = self.slots[a].is_some() || self.helper_slots[a].is_some();
+            let res_b = self.slots[b].is_some() || self.helper_slots[b].is_some();
+            res_b
+                .cmp(&res_a)
                 .then_with(|| self.counts[b].total_cmp(&self.counts[a]))
                 .then(a.cmp(&b))
         });

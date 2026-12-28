@@ -206,6 +206,7 @@
   "Frames": "Кадры",
   "GPU layers": "Слои GPU",
   "GPU mem util": "Доля памяти GPU",
+  "Expert helper": "Помощник экспертов",
   "Generated image or video keyframe preview appears here. Works standalone or with local GGUF/Safetensors DiT checkpoints (Z-Image, FLUX, Qwen-Image, LTX-2.5, Wan2).": "Здесь появляется предпросмотр сгенерированного изображения или ключевого кадра видео. Работает само или с локальными контрольными точками DiT GGUF/Safetensors (Z-Image, FLUX, Qwen-Image, LTX-2.5, Wan).",
   "Guidance": "Направляющая сила",
   "Include the special start token": "Включать специальный начальный токен",

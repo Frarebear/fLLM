@@ -11158,7 +11158,7 @@ mod cuda_expert_conversion_tests {
     #[test]
     fn old_expert_upload_is_pinned_for_every_format() {
         let shapes = [(256usize, 512usize), (128, 256), (1024, 2048)];
-        let mut pin = |kind: QuantType, rows: usize, cols: usize, f: &CudaExpertFacts, expect: &Expect| {
+        let pin = |kind: QuantType, rows: usize, cols: usize, f: &CudaExpertFacts, expect: &Expect| {
             let raw = bytes(file_len(kind, rows, cols));
             let got = cuda_expert_host_part(f, "pin", &raw, kind, rows, cols, None, 1.0, 0.0).unwrap();
             match (got, expect) {

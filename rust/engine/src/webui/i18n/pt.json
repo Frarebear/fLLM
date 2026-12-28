@@ -206,6 +206,7 @@
   "Frames": "Fotogramas",
   "GPU layers": "Camadas GPU",
   "GPU mem util": "Util. memória GPU",
+  "Expert helper": "Ajudante de especialistas",
   "Generated image or video keyframe preview appears here. Works standalone or with local GGUF/Safetensors DiT checkpoints (Z-Image, FLUX, Qwen-Image, LTX-2.5, Wan2).": "A pré-visualização da imagem gerada ou do fotograma-chave de vídeo aparece aqui. Funciona sozinha ou com checkpoints DiT locais GGUF/Safetensors (Z-Image, FLUX, Qwen-Image, LTX-2.5, Wan).",
   "Guidance": "Orientação",
   "Include the special start token": "Incluir o token especial de início",

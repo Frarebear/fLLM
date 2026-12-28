@@ -206,6 +206,7 @@
   "Frames": "フレーム",
   "GPU layers": "GPU レイヤー",
   "GPU mem util": "GPU メモリ使用率",
+  "Expert helper": "エキスパート補助",
   "Generated image or video keyframe preview appears here. Works standalone or with local GGUF/Safetensors DiT checkpoints (Z-Image, FLUX, Qwen-Image, LTX-2.5, Wan2).": "生成画像または動画キーフレームのプレビューがここに表示されます。単独でも、ローカル GGUF/Safetensors DiT チェックポイント（Z-Image、FLUX、Qwen-Image、LTX-2.5、Wan）とでも動作します。",
   "Guidance": "ガイダンス",
   "Include the special start token": "特殊開始トークンを含める",

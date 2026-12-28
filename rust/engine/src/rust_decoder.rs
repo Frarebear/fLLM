@@ -17,6 +17,7 @@ use std::sync::Arc;
 mod mla_latent;
 mod moe_device;
 mod hot_experts;
+mod helper_exec;
 mod elastic;
 
 pub use elastic::{ElasticOutcome, ElasticRefused, ElasticState, ElasticStatus};
@@ -82,6 +83,11 @@ pub(crate) struct Expert {
 
 /// File bytes of one host expert (gate + up + down packed bytes, or the f32 rows when a
 /// projection is unpacked): the byte count the host miss price is measured over.
+#[cfg(test)]
+pub(crate) fn bytewise_f32_pub(data: &[f32]) -> Vec<u8> {
+    data.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
 fn expert_bytes_of(expert: &Expert) -> u64 {
     let proj = |l: &Linear| -> u64 {
         match l.packed_storage() {
@@ -156,6 +162,18 @@ pub(crate) struct Moe {
     post_expert_norm: Option<Vec<f32>>,
     /// RMS norm applied to the shared expert output before adding (`[hidden]`, Ergo).
     shared_norm: Option<Vec<f32>>,
+}
+
+impl Moe {
+    /// The work of one processor part, counted in rows of a routed expert: its routed rows and,
+    /// when it also ran the always-active expert, that one's rows scaled by its size.
+    fn host_work_rows(&self, routed_rows: usize, tokens: usize, with_shared: bool) -> f64 {
+        let shared = match (&self.shared, self.experts.first()) {
+            (Some((shared, _)), Some(expert)) if with_shared => tokens as f64 * expert_bytes_of(shared) as f64 / expert_bytes_of(expert).max(1) as f64,
+            _ => 0.0,
+        };
+        routed_rows as f64 + shared
+    }
 }
 
 /// Recurrent state of one Gated DeltaNet layer of one sequence.
@@ -1090,6 +1108,54 @@ fn gpu_expert_slots(layers: usize) -> Option<usize> {
         .map(|(_, slots)| slots)
 }
 
+/// The helper slot plan of the next device load (`(layers, helper slots, device
+/// spec)`), set beside [`set_gpu_expert_slots`] by serve: the second device holds
+/// the returned number of experts disjoint from the primary pool. Only applied to
+/// a decoder with exactly that many layers, like the primary plan.
+static GPU_EXPERT_HELPER_SLOTS: std::sync::Mutex<Option<(usize, usize, String)>> = std::sync::Mutex::new(None);
+
+thread_local! {
+    /// Serve asked for the CPU stand-in attach on its next cpu load (the
+    /// `--device cpu` expert-helper wiring). Thread-local so a concurrent
+    /// test load on another thread never attaches a backend it did not ask
+    /// for; consumed by the first cpu load on this thread.
+    static CPU_STANDIN_ATTACH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Arm the CPU stand-in attach for the next cpu load on this thread (serve's
+/// `--device cpu` helper wiring calls this before loading).
+pub fn arm_cpu_standin_attach() {
+    CPU_STANDIN_ATTACH.with(|c| c.set(true));
+}
+
+fn take_cpu_standin_attach() -> bool {
+    CPU_STANDIN_ATTACH.with(|c| c.replace(false))
+}
+
+/// Forget the helper slot plan (a new model load).
+pub fn clear_gpu_expert_helper() {
+    if let Ok(mut slot) = GPU_EXPERT_HELPER_SLOTS.lock() {
+        *slot = None;
+    }
+}
+
+/// Set the helper slot plan of the next device load.
+pub fn set_gpu_expert_helper(layers: usize, slots: usize, device: &str) {
+    if let Ok(mut slot) = GPU_EXPERT_HELPER_SLOTS.lock() {
+        *slot = Some((layers, slots, device.to_string()));
+    }
+}
+
+fn gpu_expert_helper(layers: usize) -> Option<(usize, String)> {
+    let guard = GPU_EXPERT_HELPER_SLOTS.lock().ok()?;
+    let (n, slots, device) = guard.as_ref()?;
+    if *n == layers {
+        Some((*slots, device.clone()))
+    } else {
+        None
+    }
+}
+
 /// One expert of a mixture-of-experts layer whose weights live on the device.
 pub struct DeviceExpert {
     pub gate: Option<crate::backend::DeviceWeight>,
@@ -1099,6 +1165,19 @@ pub struct DeviceExpert {
 
 /// The experts of a layer kept on the device: decode and prompt processing then need no host work for the weights.
 pub struct DeviceMoe {
+    /// Helper-device pointer tables of this layer (gate, up, down; one entry per
+    /// expert, null unless the expert is on the helper), on the helper backend.
+    /// `None` while the helper is off or the layer has no helper resident.
+    pub helper_tables: Option<(Option<crate::backend::DeviceBuffer>, crate::backend::DeviceBuffer, crate::backend::DeviceBuffer)>,
+    /// Helper bias and scale tables (the grouped path's, mirroring `LayerSlots`).
+    pub helper_bias_tables: helper_exec::HelperOptTables,
+    pub helper_scale_tables: helper_exec::HelperOptTables,
+    /// Whether the helper backend serves this layer grouped (one rows upload
+    /// and grouped kernels over the helper tables; else per-expert runs).
+    pub helper_grouped: bool,
+    /// Helper-device kinds and widths of this layer (the helper conversion's).
+    pub helper_kinds: [crate::backend::QuantType; 3],
+    pub helper_ff: usize,
     pub experts: Vec<Option<DeviceExpert>>,
     pub shared: Option<DeviceExpert>,
     /// Router weights and per-projection pointer tables for the fused decode path (`moe_fast`).
@@ -1132,6 +1211,12 @@ pub struct LayerSlots {
     pub grouped: bool,
     /// Number of resident experts of this layer.
     pub resident_count: usize,
+    /// Helper pool slot of every expert of the layer (`None`: not on the helper).
+    /// A slot number counts within the helper pool; an expert is in at most one
+    /// of `slot_of` and this view.
+    pub helper_slot_of: std::sync::Mutex<Vec<Option<usize>>>,
+    /// Number of resident experts of this layer on the helper.
+    pub helper_resident_count: usize,
 }
 
 /// One preallocated pool slot: the device buffers of one expert (gate, up, down; gate `None` for
@@ -1276,6 +1361,9 @@ pub struct StageShared {
     pub sources: std::sync::Mutex<Vec<Vec<StageExpertSources>>>,
     /// The backend whose host conversion the staging thread runs (set with the sources).
     pub backend: std::sync::Mutex<Option<std::sync::Arc<dyn crate::backend::Backend>>>,
+    /// The helper backend whose host conversion the staging of helper promotions
+    /// runs (set with the helper pool); each device converts for itself.
+    pub helper_backend: std::sync::Mutex<Option<std::sync::Arc<dyn crate::backend::Backend>>>,
     /// Slot-eligibility answers per (file kind, rows, cols), shared between the planner probe
     /// (`moe_slots_ok`) and the pool installer: one conversion per distinct projection, not per
     /// layer or per expert.
@@ -1296,6 +1384,7 @@ impl StageShared {
             shapes: std::sync::Mutex::new(Vec::new()),
             sources: std::sync::Mutex::new(Vec::new()),
             backend: std::sync::Mutex::new(None),
+            helper_backend: std::sync::Mutex::new(None),
             eligible: std::sync::Mutex::new(std::collections::HashMap::new()),
             policy: std::sync::Mutex::new(None),
             stop: std::sync::atomic::AtomicBool::new(false),
@@ -1309,7 +1398,13 @@ impl StageShared {
 /// over the three projections. `None` when the identity is outside the sources (never staged)
 /// or the conversion refuses the format.
 fn stage_parts(shared: &StageShared, promo: crate::gpu_expert_cache::Promotion) -> Option<Vec<StagePart>> {
-    let backend = shared.backend.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    // Each device converts for itself: a helper promotion is staged through the
+    // helper backend's host conversion, a primary one through the primary's.
+    let backend = if promo.to == crate::gpu_expert_cache::PromoteTo::Helper {
+        shared.helper_backend.lock().unwrap_or_else(|e| e.into_inner()).clone()?
+    } else {
+        shared.backend.lock().unwrap_or_else(|e| e.into_inner()).clone()?
+    };
     let sources = shared.sources.lock().unwrap_or_else(|e| e.into_inner());
     let shapes = shared.shapes.lock().unwrap_or_else(|e| e.into_inner());
     let row = sources.get(promo.incoming.layer)?;
@@ -2158,6 +2253,16 @@ pub struct KvResidentStats {
 }
 
 pub struct RustDecoder {
+    /// The expert helper (docs/multi-gpu.md): a second backend, its stream and
+    /// scratch, and the helper slot pool. `None` while the helper is off (the
+    /// default under `auto`); set once at load by `attach_helper`, never changed
+    /// while tokens run (a failed helper is gated off in the policy instead).
+    helper_backend: Option<Arc<dyn crate::backend::Backend>>,
+    helper_stream: Option<std::sync::Mutex<Box<dyn crate::backend::Stream>>>,
+    helper_scratch: Option<std::sync::Mutex<crate::backend::BufferPool>>,
+    helper_pool: std::sync::Mutex<Option<ExpertPool>>,
+    /// Host activations of the in-flight helper batch (the CPU part of the layer
+    /// reads the same rows from the same buffer; see `helper_exec`).
     mtp: Option<MtpProjection>,
     /// The hyper-connection NextN block loaded for MTP drafting (Qwen3.8-Flash-Next): when present,
     /// `forward_mtp_hidden` runs it instead of the single-stream block.
@@ -4211,6 +4316,10 @@ impl RustDecoder {
             backend_stream: None,
             backend_stream2: None,
             backend_weights: None,
+            helper_backend: None,
+            helper_stream: None,
+            helper_scratch: None,
+            helper_pool: std::sync::Mutex::new(None),
             expert_pool: std::sync::Mutex::new(None),
             elastic_state: std::sync::Mutex::new(ElasticState::default()),
             backend_kv: None,
@@ -4441,6 +4550,7 @@ impl RustDecoder {
                     .filter_map(|k| all_layers.iter().position(|&i| i == k.layer).map(|pos| ExpertKey { layer: pos, expert: k.expert }))
                     .collect::<Vec<_>>()
             });
+            let (helper_slots, helper_device_spec) = gpu_expert_helper(self.layers.len()).unwrap_or((0, String::new()));
             let mut policy = Policy::with_kinds(
                 &all_layers
                     .iter()
@@ -4459,6 +4569,11 @@ impl RustDecoder {
             if let Some(ranking) = &initial {
                 policy.seed_counts(ranking);
             }
+            // The helper pool of the joint table: disjoint from the primary set
+            // (filled after the primary, below), sized by the serve split.
+            if helper_slots > 0 {
+                policy.with_helper_slots(helper_slots);
+            }
             let expert_bytes_total: u64 = sizes.iter().flatten().sum();
             let shared = std::sync::Arc::new(Shared {
                 policy: std::sync::Mutex::new(policy),
@@ -4469,6 +4584,8 @@ impl RustDecoder {
                 deterministic: !adapt,
                 model_path: model_id,
                 layer_of_pos: all_layers.clone(),
+                helper_device: helper_device_spec.clone(),
+                helper_slots,
             });
             crate::gpu_expert_cache::register(std::sync::Arc::clone(&shared));
             self.set_gpu_experts(shared);
@@ -4538,7 +4655,12 @@ impl RustDecoder {
                     {
                         let policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner()).clone();
                         if let Some(shared) = policy {
-                            shared.policy.lock().unwrap_or_else(|e| e.into_inner()).note_staged(bytes, staged_s);
+                            if promo.to == crate::gpu_expert_cache::PromoteTo::Helper {
+                                let per_byte = if bytes > 0 { staged_s / bytes as f64 } else { 0.0 };
+                                shared.policy.lock().unwrap_or_else(|e| e.into_inner()).note_helper_prices(per_byte, 0.0);
+                            } else {
+                                shared.policy.lock().unwrap_or_else(|e| e.into_inner()).note_staged(bytes, staged_s);
+                            }
                         }
                     }
                     eprintln!(
@@ -4632,7 +4754,20 @@ impl RustDecoder {
         if let (Some(shared), Some(pos)) = (self.gpu_experts(), self.gpu_policy_pos_of(layer_idx)) {
             let policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
             for (e, cell) in out.iter_mut().enumerate() {
-                *cell = policy.slot_of(crate::gpu_expert_cache::ExpertKey { layer: pos, expert: e }) != crate::gpu_expert_cache::SlotOf::Missing;
+                *cell = policy.primary_slot_of(crate::gpu_expert_cache::ExpertKey { layer: pos, expert: e }).is_some();
+            }
+        }
+        out
+    }
+
+    /// Helper-resident experts of one layer from the policy (the helper side of
+    /// the split; disjoint from the primary set by construction).
+    fn helper_resident_from_policy(&self, layer_idx: usize, experts: usize) -> Vec<bool> {
+        let mut out = vec![false; experts];
+        if let (Some(shared), Some(pos)) = (self.gpu_experts(), self.gpu_policy_pos_of(layer_idx)) {
+            let policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
+            for (e, cell) in out.iter_mut().enumerate() {
+                *cell = policy.helper_slot_of(crate::gpu_expert_cache::ExpertKey { layer: pos, expert: e }).is_some();
             }
         }
         out
@@ -4708,6 +4843,9 @@ impl RustDecoder {
         // construction: promotions update both before the next step reads either).
         let resident_vec0 = self.slots_resident_from_policy(layer_idx, moe.experts.len());
         let resident_of = |e: usize| -> bool { resident_vec0.get(e).copied().unwrap_or(false) };
+        let helper_vec0 = self.helper_resident_from_policy(layer_idx, moe.experts.len());
+        let helper_active = self.helper_active();
+        let helper_of = |e: usize| -> bool { helper_active && helper_vec0.get(e).copied().unwrap_or(false) };
         let experts = moe.experts.len();
         // --- decode: route on the device, one small download decides the split ---
         let decode_rows = rows <= Self::host_stream_min_tokens();
@@ -4744,11 +4882,14 @@ impl RustDecoder {
                 // Union + miss flag, policy counting.
                 let mut chosen_set: Vec<usize> = Vec::new();
                 let mut any_missing = false;
+                let mut any_helper = false;
                 for &e in &ids_h {
                     let e = e as usize;
                     if e < experts && !chosen_set.contains(&e) {
                         chosen_set.push(e);
-                        if !resident_of(e) {
+                        if helper_of(e) {
+                            any_helper = true;
+                        } else if !resident_of(e) {
                             any_missing = true;
                         }
                     }
@@ -4757,12 +4898,14 @@ impl RustDecoder {
                     let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
                     policy.on_route(pos, &chosen_set);
                 }
-                if !any_missing {
+                if !any_missing && !any_helper {
                     // Nothing else is transferred: the whole layer (with its shared expert, joined
                     // once in the device combination) runs on the device. The ids/weights buffers
                     // above hold the routing this chunk needs, but `moe_device` re-routes in its
                     // own buffers (unchanged whole-layer behaviour); the download was the split
-                    // decision only.
+                    // decision only. A helper-held chosen expert takes the split branch below:
+                    // the primary pool tables hold a hole for it, so the whole-layer run would
+                    // silently drop its contribution.
                     scratch.recycle(both);
                     let out = self.slots_device_whole(stream, scratch, layer_idx, dm, x, rows)?;
                     return Ok(out);
@@ -4770,19 +4913,66 @@ impl RustDecoder {
                 // Something is missing: fetch the hidden states (the third and last download of
                 // this layer, only on this branch), run the resident part grouped on the device
                 // from the ids/weights already on the card (`both`, no re-upload), and the
-                // missing ones on the processor at the same time.
+                // missing ones on the processor at the same time. The helper part (when the
+                // chosen set holds helper residents) runs on its own thread and stream at
+                // the same time and is added between the primary and the processor parts:
+                // the sums land in the fixed order primary, helper, processor, so the
+                // result never depends on who finishes first.
                 let mut host_in = vec![0f32; rows * hidden];
                 stream.download(cast_f32_to_u8_mut(&mut host_in), x).map_err(err)?;
                 let ids_dev = both.slice(0, pairs * 4).map_err(err)?;
                 let weights_dev = both.slice(pairs * 4, pairs * 4).map_err(err)?;
-                let resident_out = self.moe_slots_grouped_rows(stream, scratch, layer_idx, dm, f, dev, x, rows, &ids_dev, &weights_dev, &ids_h, false)?;
+                let routed = self.routes_from_ids(experts, _cfg.used, &ids_h, &w_h);
+                let helper_experts: Vec<usize> = chosen_set.iter().copied().filter(|&e| helper_of(e)).collect();
+                let missing: Vec<usize> = chosen_set.iter().copied().filter(|&e| !resident_of(e) && !helper_of(e)).collect();
+                // All three parts overlap: the helper thread runs its
+                // batch while this thread runs the grouped resident part on the
+                // device and then the missing experts on the processor, and only
+                // then joins. The step time is the maximum of the three parts,
+                // not their sum.
+                let layer_started = std::time::Instant::now();
+                let (resident_out, host_out, helper_res, helper_done_s, processor_done_s, cpu_part) = std::thread::scope(|scope| -> Result<_, String> {
+                    let helper_handle = if helper_experts.is_empty() {
+                        None
+                    } else {
+                        Some(scope.spawn(|| self.helper_batch_host(layer_idx, moe, dm, &routed, &helper_experts, &host_in, rows)))
+                    };
+                    let resident_out = self.moe_slots_grouped_rows(stream, scratch, layer_idx, dm, f, dev, x, rows, &ids_dev, &weights_dev, &ids_h, false)?;
+                    // Missing part on the processor (all threads), from the mapping,
+                    // in place - while the helper thread is still running. Its finish
+                    // (from the layer start) is the processor clock of the step gate.
+                    let host_started = std::time::Instant::now();
+                    let host_out = self.moe_slots_host(layer_idx, moe, &routed, &missing, &host_in, rows, true)?;
+                    let processor_done_s = layer_started.elapsed().as_secs_f64();
+                    let cpu_secs = host_started.elapsed().as_secs_f64();
+                    let cpu_rows: usize = missing.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
+                    // A panic in the helper thread joins as an error the caller
+                    // falls back on, never as a failed request.
+                    let helper_res = helper_handle.map(|h| h.join().map_err(|_| "the expert helper thread panicked".to_string()).and_then(|r| r));
+                    let helper_done_s = layer_started.elapsed().as_secs_f64();
+                    let cpu_part = (cpu_secs, moe.host_work_rows(cpu_rows, rows, true));
+                    Ok((resident_out, host_out, helper_res, helper_done_s, processor_done_s, cpu_part))
+                })?;
+                if matches!(helper_res, Some(Ok(_))) {
+                    let helper_rows: usize = helper_experts.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
+                    self.helper_step_judge(helper_done_s, processor_done_s, cpu_part, helper_rows, rows == 1);
+                }
+                {
+                    // The row counters of the other two sides of this layer
+                    // (the helper rows ride the batch's own note).
+                    let primary_rows: usize = chosen_set.iter().filter(|&&e| resident_of(e)).map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
+                    let primary_bytes: u64 = chosen_set.iter().filter(|&&e| resident_of(e)).filter_map(|&e| moe.experts.get(e)).map(expert_bytes_of).sum();
+                    let cpu_rows: usize = missing.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
+                    crate::parallel::helper::note_rows(primary_rows as u64, cpu_rows as u64, primary_bytes);
+                }
+                let helper_out = match helper_res {
+                    None => None,
+                    Some(Ok((host, _done_s))) => Some(host),
+                    Some(Err(reason)) => Some(self.helper_fallback(layer_idx, moe, &routed, &helper_experts, &host_in, rows, &reason)?),
+                };
                 // Only the parent buffer goes back to the pool (the slices are views of it;
                 // recycling them too would hand the same allocation out twice).
                 scratch.recycle(both);
-                // Missing part on the processor (all threads), from the mapping, in place.
-                let routed = self.routes_from_ids(experts, _cfg.used, &ids_h, &w_h);
-                let missing: Vec<usize> = chosen_set.iter().copied().filter(|&e| !resident_of(e)).collect();
-                let host_out = self.moe_slots_host(layer_idx, moe, &routed, &missing, &host_in, rows, true)?;
                 let mut acc = match resident_out {
                     Some(b) => b,
                     None => {
@@ -4791,6 +4981,12 @@ impl RustDecoder {
                         z
                     }
                 };
+                if let Some(helper_host) = helper_out {
+                    let mut buf = scratch.acquire(rows * hidden * 4).map_err(err)?;
+                    stream.upload(&mut buf, cast_f32_to_u8(&helper_host)).map_err(err)?;
+                    stream.residual_add(&mut acc, &buf, 1.0).map_err(err)?;
+                    scratch.recycle(buf);
+                }
                 {
                     let mut buf = scratch.acquire(rows * hidden * 4).map_err(err)?;
                     stream.upload(&mut buf, cast_f32_to_u8(&host_out)).map_err(err)?;
@@ -4914,8 +5110,12 @@ impl RustDecoder {
         }
         let resident_vec = self.slots_resident_from_policy(layer_idx, moe.experts.len());
         let resident_expert = |e: usize| resident_vec.get(e).copied().unwrap_or(false);
-        let any_missing = chosen.iter().any(|&e| !resident_expert(e));
+        let helper_vec = self.helper_resident_from_policy(layer_idx, moe.experts.len());
+        let helper_active = self.helper_active();
+        let helper_expert = |e: usize| helper_active && helper_vec.get(e).copied().unwrap_or(false);
+        let any_missing = chosen.iter().any(|&e| !resident_expert(e) && !helper_expert(e));
         let any_resident = chosen.iter().any(|&e| resident_expert(e));
+        let any_helper = chosen.iter().any(|&e| helper_expert(e));
         let mut acc: Option<crate::backend::DeviceBuffer> = None;
         let mut shared_included = false;
         // The grouped resident run joins the shared expert in its combination (with its gate);
@@ -4927,13 +5127,13 @@ impl RustDecoder {
             acc = self.moe_slots_device(stream, scratch, layer_idx, moe, dm, x, rows, &routed)?;
             shared_included = acc.is_some() && slots.grouped;
         }
-        if any_missing {
+        if any_missing || any_helper {
             // The CPU prompt share (docs/moe-prompt.md): for a prompt piece the split is
             // decided per layer from the measured prices. The experts the processor takes run
             // in a scoped thread while the streamed part is launched below; their weights
             // never travel over the bus. Decode-size pieces (below the stream threshold)
             // run everything missing on the processor, nothing streamed.
-            let missing_all: Vec<usize> = chosen.iter().copied().filter(|&e| !resident_expert(e)).collect();
+            let missing_all: Vec<usize> = chosen.iter().copied().filter(|&e| !resident_expert(e) && !helper_expert(e)).collect();
             let decode_cpu = self.gpu_expert_cpu_wants(layer_idx, moe, rows, &chosen);
             let shared_experts: Vec<usize> = if decode_cpu {
                 missing_all.clone()
@@ -4954,14 +5154,27 @@ impl RustDecoder {
             // only the routed table, the input and this decoder; the stream and the scratch
             // pool stay with this thread. A panic in the thread joins as an error, never as
             // a silent empty sum.
-            type ShareScopeOut = (Option<crate::backend::DeviceBuffer>, Option<Result<Vec<f32>, String>>);
-            let (streamed, cpu_out): ShareScopeOut = std::thread::scope(|scope| -> Result<ShareScopeOut, String> {
+            let helper_experts: Vec<usize> = chosen.iter().copied().filter(|&e| helper_expert(e)).collect();
+            type HostScopeOut = (Option<crate::backend::DeviceBuffer>, Option<Result<Vec<f32>, String>>, Option<Result<(Vec<f32>, f64), String>>, f64, f64, (f64, f64));
+            let layer_started = std::time::Instant::now();
+            let (streamed, cpu_out, helper_out, helper_done_s, processor_done_s, cpu_part): HostScopeOut = std::thread::scope(|scope| -> Result<_, String> {
                 let handle = if shared_experts.is_empty() {
                     None
                 } else {
-                    let started = std::time::Instant::now();
-                    let h = scope.spawn(|| self.moe_slots_host_inner(layer_idx, moe, &routed, &shared_experts, host_in, rows, with_shared_cpu));
-                    Some((started, h))
+                    // timed on its own thread: the join below also waits for the streamed part
+                    Some(scope.spawn(|| {
+                        let started = std::time::Instant::now();
+                        let out = self.moe_slots_host_inner(layer_idx, moe, &routed, &shared_experts, host_in, rows, with_shared_cpu);
+                        (out, started.elapsed().as_secs_f64())
+                    }))
+                };
+                // The helper side runs on its own thread and stream at the same time as
+                // the processor share and the streamed part; its sum is added between
+                // the primary and the processor parts (fixed order, see below).
+                let helper_handle = if helper_experts.is_empty() {
+                    None
+                } else {
+                    Some(scope.spawn(|| self.helper_batch_host(layer_idx, moe, dm, &routed, &helper_experts, host_in, rows)))
                 };
                 // Stream only the missing experts the processor did not take. The streamed
                 // part carries the shared expert exactly when no CPU part ran; where the
@@ -4979,11 +5192,17 @@ impl RustDecoder {
                     stream.upload(&mut buf, cast_f32_to_u8(&host_out)).map_err(err)?;
                     streamed = Some(buf);
                 }
-                let cpu_out = match handle {
-                    Some((started, h)) => {
-                        let out = h.join().map_err(|_| "the CPU prompt share thread panicked".to_string());
-                        let secs = started.elapsed().as_secs_f64();
+                let mut processor_done_s = 0f64;
+                let mut cpu_part = (0f64, 0f64);
+                let cpu_out: Option<Result<Vec<f32>, String>> = match handle {
+                    Some(h) => {
+                        let (out, secs) = match h.join() {
+                            Ok((out, secs)) => (Ok(out), secs),
+                            Err(_) => (Err("the CPU prompt share thread panicked".to_string()), 0.0),
+                        };
+                        processor_done_s = layer_started.elapsed().as_secs_f64();
                         let shared_rows: usize = shared_experts.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
+                        cpu_part = (secs, moe.host_work_rows(shared_rows, rows, with_shared_cpu));
                         crate::moe_share::note_cpu_time(cpu_bytes, shared_rows, secs);
                         if out.is_ok() {
                             if let Some(shared) = self.gpu_experts() {
@@ -4991,12 +5210,48 @@ impl RustDecoder {
                                 policy.note_miss(cpu_bytes, shared_rows, secs);
                             }
                         }
-                        Some(out?)
+                        Some(out.and_then(|r| r))
                     }
                     None => None,
                 };
-                Ok((streamed, cpu_out))
+                let helper_out: Option<Result<(Vec<f32>, f64), String>> = helper_handle.map(|h| h.join().map_err(|_| "the expert helper thread panicked".to_string()).and_then(|r| r));
+                let helper_done_s = layer_started.elapsed().as_secs_f64();
+                Ok((streamed, cpu_out, helper_out, helper_done_s, processor_done_s, cpu_part))
             })?;
+            if matches!(helper_out, Some(Ok(_))) {
+                let helper_rows: usize = helper_experts.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
+                self.helper_step_judge(helper_done_s, processor_done_s, cpu_part, helper_rows, rows == 1);
+            }
+            {
+                // The row counters of the other two sides of this layer
+                // (the helper rows ride the batch's own note; the processor
+                // rows are the prompt-share experts plus the streamed rest,
+                // which also ran on the processor's sums when the backend
+                // could not stream them - those count as processor rows).
+                let primary_rows: usize = chosen.iter().filter(|&&e| resident_expert(e)).map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
+                let primary_bytes: u64 = chosen.iter().filter(|&&e| resident_expert(e)).filter_map(|&e| moe.experts.get(e)).map(expert_bytes_of).sum();
+                let cpu_rows: usize = shared_experts.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum::<usize>()
+                    + stream_missing.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum::<usize>();
+                crate::parallel::helper::note_rows(primary_rows as u64, cpu_rows as u64, primary_bytes);
+            }
+            // Fixed addition order: primary buffer, helper sum, processor sums, streamed
+            // part. The helper sum lands between the primary and the processor parts,
+            // so the result never depends on which side finished first.
+            if let Some(helper_res) = helper_out {
+                let helper_host = match helper_res {
+                    Ok((host, _done_s)) => host,
+                    Err(reason) => self.helper_fallback(layer_idx, moe, &routed, &helper_experts, host_in, rows, &reason)?,
+                };
+                let mut buf = scratch.acquire(rows * hidden * 4).map_err(err)?;
+                stream.upload(&mut buf, cast_f32_to_u8(&helper_host)).map_err(err)?;
+                match acc.as_mut() {
+                    Some(device_part) => {
+                        stream.residual_add(device_part, &buf, 1.0).map_err(err)?;
+                        scratch.recycle(buf);
+                    }
+                    None => acc = Some(buf),
+                }
+            }
             // The shared expert is included exactly once: the CPU part ran with it when the
             // grouped resident run did not join it, the streamed part otherwise (see above);
             // when both ran, the streamed part was launched without it.
@@ -5457,6 +5712,11 @@ impl RustDecoder {
     /// The host layers for the slot-check command (the expert tensors it compares against).
     pub(crate) fn layers_for_check(&self) -> &[Layer] {
         &self.layers
+    }
+
+    /// The helper pool guard for the slot-check and tests (read back after a decode).
+    pub fn helper_pool_for_check(&self) -> std::sync::MutexGuard<'_, Option<ExpertPool>> {
+        self.helper_pool.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Whether this dispatch position starts a new token step (the layer index wrapped or jumped
@@ -6097,6 +6357,33 @@ impl RustDecoder {
                     }
                     crate::placement::note_whole_model_on_cpu(name, kind, why);
                 }
+                // A planned expert helper on the CPU stand-in (`--device cpu
+                // --moe-expert-helper cpu:...`): attach a CPU backend as the
+                // primary stand-in and the helper backend by spec, exactly as
+                // `attach_accelerator` does for a card, so the slot wiring runs
+                // end to end through serve. Without a helper plan the CPU path
+                // stays backend-less host compute, as before.
+                if take_cpu_standin_attach() {
+                    if let Some((helper_slots, helper_spec)) = gpu_expert_helper(self.layers.len()) {
+                        if helper_slots > 0 && !helper_spec.is_empty() {
+                        let helper_backend = crate::devices::create_backend(&helper_spec)
+                            .map_err(|e| format!("the expert helper device {helper_spec} cannot be created ({e}); the start stops here"))?;
+                        self.attach_helper_backend(helper_backend, &helper_spec)?;
+                        self.note_helper_staging_backend();
+                        let backend = crate::devices::create_backend("cpu")
+                            .map_err(|e| format!("the CPU stand-in backend cannot be created ({e})"))?;
+                        self.init_backend(backend)?;
+                        self.note_helper_staging_backend();
+                        if let Some(shared) = self.gpu_experts() {
+                            let (prim, help) = {
+                                let policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
+                                (policy.slot_count(), policy.helper_slot_count())
+                            };
+                            crate::parallel::helper::note_loaded(&shared.helper_device.clone(), prim, help);
+                        }
+                        }
+                    }
+                }
                 return Ok(());
             }
             match self.attach_accelerator(&backend, index) {
@@ -6164,9 +6451,38 @@ impl RustDecoder {
             return Err(format!("Prism Hadamard-rotated weights cannot run on the {selected_backend} device yet"));
         }
         crate::placement::begin_load(&Self::device_name(selected_backend, selected_dev_id), selected_backend);
+        // The expert helper (docs/multi-gpu.md): create its backend before the
+        // primary load so the slot install on the helper pool runs through its
+        // own conversion. An explicit helper that cannot be created fails the
+        // start here with the device named; under `auto` nothing is created.
+        if let Some((helper_slots, _device)) = gpu_expert_helper(self.layers.len()) {
+            if helper_slots > 0 {
+                let helper_switch = crate::parallel::helper::switch();
+                let helper_spec = match &helper_switch {
+                    crate::parallel::helper::HelperSwitch::On { device: Some(d), .. } => d.clone(),
+                    _ => gpu_expert_helper(self.layers.len()).map(|(_, d)| d).unwrap_or_default(),
+                };
+                if !helper_spec.is_empty() {
+                    let helper_backend = crate::devices::create_backend(&helper_spec).map_err(|e| format!("the expert helper device {helper_spec} cannot be created ({e}); the primary device alone was asked for, so the start stops here"))?;
+                    self.attach_helper_backend(helper_backend, &helper_spec)?;
+                    self.note_helper_staging_backend();
+                }
+            }
+        }
         let (backend, kind_label) = open_accelerator_backend(selected_backend, selected_dev_id)?;
         let is_cuda_native = kind_label == "cuda";
-        self.init_backend(backend)?;
+        let init_res = self.init_backend(backend);
+        if init_res.is_ok() && self.helper_backend.is_some() {
+            self.note_helper_staging_backend();
+            if let Some(shared) = self.gpu_experts() {
+                let (prim, help) = {
+                    let policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
+                    (policy.slot_count(), policy.helper_slot_count())
+                };
+                crate::parallel::helper::note_loaded(&shared.helper_device.clone(), prim, help);
+            }
+        }
+        init_res?;
         if is_cuda_native {
             #[cfg(feature = "cuda")]
             set_device_sampling_default(true);
@@ -7792,6 +8108,7 @@ impl RustDecoder {
                     // not budget. The resident set of a layer comes from the shared policy, built once
                     // when the first eligible layer is uploaded (`gpu_expert_layer_slots`).
                     let slot_layer = gpu_expert_slots(self.layers.len()).is_some() && self.moe_slots_ok(moe, i);
+                    let helper_layer = slot_layer && self.helper_backend.is_some() && self.helper_layer_ok(moe, i);
                     let slot_resident: Vec<usize> = if slot_layer { self.gpu_expert_layer_slots(i, moe) } else { Vec::new() };
                     let upload_only: &dyn Fn(usize) -> bool = if slot_layer {
                         let set = &slot_resident;
@@ -8172,7 +8489,17 @@ impl RustDecoder {
                     } else {
                         None
                     };
-                    Some(DeviceMoe { experts, shared, fast, slots })
+                    // The helper pool (docs/multi-gpu.md): the helper-resident experts of
+                    // this layer are uploaded through the helper backend's own host
+                    // conversion into the helper pool slots, and its pointer tables are
+                    // built on the helper backend. Each device converts for itself: the
+                    // bytes and kinds here are the helper device's, never the primary's.
+                    let (helper_tables, helper_bias_tables, helper_scale_tables, helper_grouped, helper_kinds, helper_ff) = if helper_layer {
+                        self.install_helper_layer(i, moe, &backend, slots.as_ref().is_some_and(|s| s.grouped))?
+                    } else {
+                        (None, (None, None, None), (None, None, None), false, slots.as_ref().map_or([crate::backend::QuantType::F32; 3], |s| s.kinds), slots.as_ref().map_or(0, |s| s.ff))
+                    };
+                    Some(DeviceMoe { helper_tables, helper_bias_tables, helper_scale_tables, helper_grouped, helper_kinds, helper_ff, experts, shared, fast, slots })
                 }
                 _ => None,
             };
@@ -16597,6 +16924,8 @@ impl RustDecoder {
             && !self.m3_device
             // the hot-expert slot pool uploads promoted experts and reads the routing back in the middle of a step
             && weights.layers.iter().all(|l| l.moe.as_ref().is_none_or(|m| m.slots.is_none()))
+            // the expert helper transfers rows to a second device in the middle of a step
+            && self.helper_backend.is_none()
             && ((self.ink2_device
                 && weights.ink2.is_some()
                 && std::env::var_os("FLLM_INK2_GRAPH").is_some())
@@ -18925,7 +19254,7 @@ fn plan_and_pool_agree_on_the_number_of_slots() {
         };
         assert!(!missing.is_empty(), "the layer needs an expert without a slot");
         let incoming = missing[0];
-        let promo = Promotion { incoming, incoming_bytes: 1, victim, victim_slot: 0, victim_bytes: 1, fill: false };
+        let promo = Promotion { incoming, incoming_bytes: 1, victim, victim_slot: 0, victim_bytes: 1, fill: false, to: crate::gpu_expert_cache::PromoteTo::Primary, from_helper_slot: None };
         let mut parts = stage_parts(&dec.gpu_stage, promo).unwrap();
         // Grow the up part beyond its slot: the size check must fire before any upload.
         let grown = parts[1].bytes.len() + 4096;
@@ -18961,7 +19290,7 @@ fn plan_and_pool_agree_on_the_number_of_slots() {
         let shared = dec.gpu_experts().unwrap();
         let weights = dec.backend_weights.clone().unwrap();
         let mut stream = dec.backend.clone().unwrap().create_stream().unwrap();
-        let promotion = |incoming: ExpertKey, victim: ExpertKey, fill: bool| Promotion { incoming, incoming_bytes: 1, victim, victim_slot: 0, victim_bytes: 1, fill };
+        let promotion = |incoming: ExpertKey, victim: ExpertKey, fill: bool| Promotion { incoming, incoming_bytes: 1, victim, victim_slot: 0, victim_bytes: 1, fill, to: crate::gpu_expert_cache::PromoteTo::Primary, from_helper_slot: None };
         let (victim, missing) = {
             let mut policy = shared.policy.lock().unwrap();
             let victim = policy.resident(0).unwrap();

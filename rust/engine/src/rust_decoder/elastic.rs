@@ -174,6 +174,16 @@ impl RustDecoder {
         if shared.policy.lock().unwrap_or_else(|e| e.into_inner()).slot_count() == 0 {
             return Err(ElasticRefused::new(400, "this model has no hot-expert slot pool, so there is no VRAM to give back"));
         }
+        // A helper pool is a second expert cache on a second device with no
+        // segments: a resize here would free primary memory behind the reserve
+        // while the helper stays mapped. Serve refuses the combination at
+        // start; this guard covers the programmatic path (docs/multi-gpu.md).
+        if self.helper_attached() {
+            return Err(ElasticRefused::new(
+                400,
+                "elastic VRAM cannot resize while an expert helper is attached: the helper pool on the second device has no segments and would stay mapped behind the reserve (start the server with --vram-elastic or with --moe-expert-helper, not both)",
+            ));
+        }
         let Some(backend) = self.accelerator_backend() else {
             return Err(ElasticRefused::new(400, "elastic VRAM needs a device backend (this model runs on the host)"));
         };

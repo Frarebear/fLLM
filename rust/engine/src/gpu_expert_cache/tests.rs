@@ -305,7 +305,7 @@ fn replay(policy: &mut Policy, rounds_every: usize) -> (u64, u64) {
     for (i, (layer, chosen)) in trace().iter().enumerate() {
         for &e in chosen {
             match policy.slot_of(key(*layer, e)) {
-                SlotOf::Resident(_) => hits += 1,
+                SlotOf::Resident(_) | SlotOf::Helper(_) => hits += 1,
                 SlotOf::Missing => misses += 1,
             }
         }
@@ -650,7 +650,7 @@ fn the_flat_scan_matches_a_naive_reference_and_memory_stays_bounded() {
             assert_eq!(p.slot_of(promo.incoming), SlotOf::Missing, "step {step}: staged incoming already resident");
             if !promo.fill {
                 assert_ne!(p.slot_of(promo.victim), SlotOf::Missing, "step {step}: staged victim not resident");
-                assert_eq!(promo.victim_slot, match p.slot_of(promo.victim) { SlotOf::Resident(s) => s, SlotOf::Missing => usize::MAX });
+                assert_eq!(promo.victim_slot, match p.slot_of(promo.victim) { SlotOf::Resident(s) | SlotOf::Helper(s) => s, SlotOf::Missing => usize::MAX });
                 named_victim.push(promo.victim);
             }
             assert!(!named_in.contains(&promo.incoming));
@@ -830,7 +830,7 @@ fn adaptation_pays_its_price_on_skewed_changing_and_uniform_traces() {
         for chosen in &trace {
             for &e in chosen {
                 match adapt.slot_of(key(0, e)) {
-                    SlotOf::Resident(_) => ah += 1,
+                    SlotOf::Resident(_) | SlotOf::Helper(_) => ah += 1,
                     SlotOf::Missing => am += 1,
                 }
             }
@@ -851,7 +851,7 @@ fn adaptation_pays_its_price_on_skewed_changing_and_uniform_traces() {
         for chosen in &trace {
             for &e in chosen {
                 match fixed_policy.slot_of(key(0, e)) {
-                    SlotOf::Resident(_) => fh += 1,
+                    SlotOf::Resident(_) | SlotOf::Helper(_) => fh += 1,
                     SlotOf::Missing => fm += 1,
                 }
             }
@@ -1046,4 +1046,386 @@ fn a_higher_price_never_buys_more_promotions() {
     assert!(counts[0] > 0, "{counts:?}");
     assert!(counts.windows(2).all(|w| w[0] >= w[1]), "{counts:?}");
     assert_eq!(counts[2..], [0, 0], "a promotion that costs 200 uses cannot pay within 60: {counts:?}");
+}
+
+/// A hot expert that starts on the helper moves to the
+/// primary. One layer of 16 experts, 4 primary + 4 helper slots: the even
+/// initial fill puts experts 4..7 on the helper. Routing {4,5,6} every round
+/// makes them the hottest experts; after enough rounds they are primary
+/// residents, their helper slots are refilled with colder experts, and no
+/// expert is ever on both devices.
+#[test]
+fn a_hot_helper_expert_moves_to_the_primary() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    // The even fill: primary holds 0..3, the helper the next four (4..7).
+    assert!(p.helper_slot_of(key(0, 4)).is_some(), "expert 4 starts on the helper");
+    assert!(p.helper_slot_of(key(0, 5)).is_some());
+    assert!(p.helper_slot_of(key(0, 6)).is_some());
+    for _ in 0..60 {
+        p.on_route(0, &[4, 5, 6]);
+        let promos = p.plan_round();
+        let helper_promos = p.plan_helper_round();
+        p.apply(&promos);
+        p.apply(&helper_promos);
+    }
+    for e in [4usize, 5, 6] {
+        match p.slot_of(key(0, e)) {
+            SlotOf::Resident(_) => {}
+            other => panic!("hot expert {e} should be on the primary after 60 rounds, got {other:?}"),
+        }
+    }
+    // The vacated helper slots were refilled with colder experts.
+    assert_eq!(p.helper_slot_count(), 4);
+    assert!(p.helper_resident_iter().count() > 0, "helper slots refilled after the moves");
+    // Disjointness held throughout.
+    for e in 0..16 {
+        let k = key(0, e);
+        assert!(
+            !(p.primary_slot_of(k).is_some() && p.helper_slot_of(k).is_some()),
+            "expert {e} on both devices"
+        );
+    }
+}
+
+/// When the measured gate switches the helper off, its
+/// residents become missing experts (candidates for the primary, counted as
+/// misses on route), never device hits on a dead cache.
+#[test]
+fn a_switched_off_helpers_experts_become_missing() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    assert!(p.helper_slot_of(key(0, 4)).is_some(), "expert 4 starts on the helper");
+    let hits_before = p.stats().hits;
+    p.on_route(0, &[4]);
+    assert_eq!(p.stats().hits, hits_before + 1, "helper resident counts as a hit while on");
+    // The step gate: the helper ends 14 ms after the processor part on every
+    // batch, against a 10 ms measured processor price for its rows.
+    let switched = (0..96).any(|_| p.note_helper_step(0.024, 0.010, 0.010, true));
+    assert!(switched, "the gate switched the helper off");
+    assert!(p.helper_switched_off());
+    assert!(p.helper_slot_of(key(0, 4)).is_none(), "helper resident released");
+    assert_eq!(p.helper_occupied_bytes(), 0);
+    let (hits, misses) = (p.stats().hits, p.stats().misses);
+    p.on_route(0, &[4]);
+    assert_eq!(p.stats().hits, hits, "no hit on a released expert");
+    assert_eq!(p.stats().misses, misses + 1, "released expert is a miss again");
+    assert!(p.slot_of(key(0, 4)) == SlotOf::Missing);
+}
+
+/// A dead helper (every batch failing) is switched off
+/// after a few consecutive failures, not retried for ever; a success resets
+/// the streak.
+#[test]
+fn a_dead_helper_switches_off_after_consecutive_failures() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    assert!(p.helper_slot_of(key(0, 4)).is_some());
+    // Three failures, then a success: the streak resets.
+    for _ in 0..3 {
+        assert!(!p.note_helper_failure());
+    }
+    assert_eq!(p.helper_failure_streak(), 3);
+    p.note_helper_success();
+    assert_eq!(p.helper_failure_streak(), 0);
+    assert!(!p.helper_switched_off());
+    // Four in a row: dead.
+    let mut switched_at = 0;
+    for i in 1..=Policy::HELPER_MAX_FAILURE_STREAK {
+        if p.note_helper_failure() {
+            switched_at = i;
+        }
+    }
+    assert_eq!(switched_at, Policy::HELPER_MAX_FAILURE_STREAK, "switches off on the fourth consecutive failure");
+    assert!(p.helper_switched_off());
+    assert!(p.helper_slot_of(key(0, 4)).is_none(), "residents released with the switch-off");
+    assert_eq!(p.helper_occupied_bytes(), 0);
+
+}
+/// A move from the helper to the primary is priced by what the expert costs
+/// on the helper today, not by the processor price: with a cheap helper and
+/// only a small heat advantage the move loses time and must not be named.
+#[test]
+fn a_cheap_helpers_hot_expert_stays_when_the_gain_is_small() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    assert!(p.helper_slot_of(key(0, 4)).is_some());
+    // Helper compute at a hundredth of the processor read price, staging at
+    // the default helper price.
+    p.note_helper_prices(7.66e-3 / (12u64 << 20) as f64, 1.0e-12);
+    for _ in 0..40 {
+        p.on_route(0, &[4]);
+        let promos = p.plan_round();
+        for promo in &promos {
+            assert_ne!(promo.incoming, key(0, 4), "the cheap helper's expert was moved despite the small gain");
+        }
+        p.apply(&promos);
+    }
+    assert!(p.helper_slot_of(key(0, 4)).is_some(), "expert 4 left the cheap helper");
+}
+
+/// With a large heat advantage the move is named as an exchange: the evicted
+/// primary victim takes the freed helper slot in the same round (same kind
+/// profile, fitting size), so no expert falls to the processor because of a
+/// move, and ownership stays unique at every apply.
+#[test]
+fn a_hot_helper_expert_exchanges_with_the_cold_primary_victim() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    p.note_helper_slot_class_bytes(vec![800; 4]);
+    // Helper compute at half the processor price: a big heat gap pays.
+    p.note_helper_prices(7.66e-3 / (12u64 << 20) as f64, (1.0 / 8.8e9) / 2.0);
+    let mut exchanged = false;
+    for _ in 0..60 {
+        // Expert 4 (helper) very hot; primary residents 1..3 warm, 0 coldest.
+        p.on_route(0, &[4, 4, 4, 1, 2, 3, 0]);
+        let promos = p.plan_round();
+        let helper_promos = p.plan_helper_round();
+        if promos.iter().any(|pr| pr.incoming == key(0, 4) && pr.from_helper_slot.is_some()) {
+            exchanged = true;
+        }
+        p.apply(&promos);
+        p.apply(&helper_promos);
+        for e in 0..16 {
+            let k = key(0, e);
+            assert!(!(p.primary_slot_of(k).is_some() && p.helper_slot_of(k).is_some()), "expert {e} on both devices");
+        }
+    }
+    assert!(exchanged, "no helper-to-primary move was ever named");
+    assert!(matches!(p.slot_of(key(0, 4)), SlotOf::Resident(_)), "expert 4 should end on the primary");
+    assert!(p.helper_slot_of(key(0, 0)).is_some(), "the evicted victim should hold a helper slot after the exchanges, got {:?}", p.slot_of(key(0, 0)));
+}
+
+/// Routing counters over rounds with moves: the processor's share (misses)
+/// must not rise because of moves - an exchanged victim stays a device hit.
+#[test]
+fn moves_do_not_raise_the_processor_share() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    p.note_helper_slot_class_bytes(vec![800; 4]);
+    p.note_helper_prices(7.66e-3 / (12u64 << 20) as f64, (1.0 / 8.8e9) / 2.0);
+    let mut misses_at_30 = 0u64;
+    for r in 0..60 {
+        p.on_route(0, &[4, 5, 6, 4, 5, 6, 0, 1]);
+        let promos = p.plan_round();
+        let helper_promos = p.plan_helper_round();
+        p.apply(&promos);
+        p.apply(&helper_promos);
+        if r == 29 {
+            misses_at_30 = p.stats().misses;
+        }
+    }
+    let later = p.stats().misses - misses_at_30;
+    eprintln!("processor misses in rounds 30..60 after exchanges: {later} (total {})", p.stats().misses);
+    assert_eq!(later, 0, "evicted victims kept falling to the processor after the moves settled");
+}
+
+/// Partial failure of an exchange pair keeps ownership unique: applying the
+/// swap and cancelling the exchange leaves the victim missing (never on both
+/// devices); cancelling the swap leaves both experts where they were.
+#[test]
+fn a_failed_exchange_half_keeps_ownership_unique() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    p.note_helper_slot_class_bytes(vec![800; 4]);
+    p.note_helper_prices(7.66e-3 / (12u64 << 20) as f64, (1.0 / 8.8e9) / 2.0);
+    let mut pair = None;
+    for _ in 0..60 {
+        p.on_route(0, &[4, 4, 4, 1, 2, 3, 0]);
+        let promos = p.plan_round();
+        if let Some(pos) = promos.iter().position(|pr| pr.incoming == key(0, 4) && pr.from_helper_slot.is_some()) {
+            let exchange = promos.iter().find(|pr| pr.to == PromoteTo::Helper && pr.incoming == promos[pos].victim).cloned();
+            pair = Some((promos, exchange));
+            break;
+        }
+        p.apply(&promos);
+    }
+    let (promos, exchange) = pair.expect("an exchange pair was never named");
+    let exchange = exchange.expect("the swap was named without its exchange");
+    let swap = *promos.iter().find(|pr| pr.incoming == key(0, 4) && pr.from_helper_slot.is_some()).unwrap();
+    // Exchange upload fails: apply the swap, cancel the exchange.
+    p.apply(std::slice::from_ref(&swap));
+    p.cancel_staged(std::slice::from_ref(&exchange));
+    assert!(matches!(p.slot_of(key(0, 4)), SlotOf::Resident(_)), "incoming should be primary");
+    assert!(p.slot_of(swap.victim) == SlotOf::Missing, "victim should be missing after its cancelled exchange, got {:?}", p.slot_of(swap.victim));
+    assert!(p.helper_slot_of(swap.victim).is_none());
+    for e in 0..16 {
+        let k = key(0, e);
+        assert!(!(p.primary_slot_of(k).is_some() && p.helper_slot_of(k).is_some()), "expert {e} on both devices");
+    }
+}
+
+/// With `FLLM_MOE_EXPERT_HELPER_GATE=off` the measured gate never switches
+/// the helper off, however slow its batches prove; the batches are still
+/// counted. The dead-helper switch-off (consecutive failures) stays active.
+#[test]
+fn the_gate_off_switch_keeps_a_slow_helper_but_counts_its_batches() {
+    let _one = crate::gpu_expert_cache::test_lock();
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    std::env::set_var("FLLM_MOE_EXPERT_HELPER_GATE", "off");
+    let switched_any = (0..96).any(|_| p.note_helper_step(0.024, 0.010, 0.010, true));
+    std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+    assert!(!switched_any, "the gate switched the helper off while disabled");
+    assert!(!p.helper_switched_off());
+    assert_eq!(p.helper_step_verdict().1, 96 - Policy::HELPER_GATE_WARMUP, "batches stopped being counted");
+    assert!(p.helper_slot_of(key(0, 4)).is_some(), "residents released while the gate was off");
+    // Without the switch the same batches switch it off.
+    assert!((0..8).any(|_| p.note_helper_step(0.024, 0.010, 0.010, true)), "the gate stopped judging after the switch was removed");
+}
+
+/// The step gate: what counts is what the helper adds
+/// to the step - the part of its batch that ends after the processor part of
+/// the same layer ends - against what those rows would have cost the
+/// processor measured in this run. Three controlled cases:
+///
+/// 1. The helper batch (0.60 ms) is slower than the byte
+///    model's processor price (0.44 ms) but finishes inside the shadow of
+///    the measured processor part (1.00 ms): the helper stays on.
+/// 2. A helper that really makes the step longer (ends 0.40 ms after the
+///    processor part, every batch): it goes off.
+/// 3. One slow first batch (cold allocations) does not decide: discarded
+///    with the warm-up batches.
+#[test]
+fn the_step_gate_keeps_a_helper_that_hides_in_the_processor_shadow() {
+    let _one = crate::gpu_expert_cache::test_lock();
+    std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    for _ in 0..24 {
+        assert!(!p.note_helper_step(0.00060, 0.00100, 0.00044, true), "helper inside the processor shadow switched off");
+    }
+    assert!(!p.helper_switched_off());
+    assert!(p.helper_slot_of(key(0, 4)).is_some(), "residents released though the helper paid");
+}
+
+#[test]
+fn the_step_gate_switches_off_a_helper_that_lengthens_every_step() {
+    let _one = crate::gpu_expert_cache::test_lock();
+    std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    let mut switched_at = None;
+    for i in 0..96 {
+        if p.note_helper_step(0.00240, 0.00100, 0.00100, true) {
+            switched_at = Some(i);
+            break;
+        }
+    }
+    assert!(switched_at.is_some(), "a helper lengthening every step never went off");
+    assert!(p.helper_switched_off());
+    assert!(p.helper_slot_of(key(0, 4)).is_none(), "residents not released on switch-off");
+}
+
+#[test]
+fn one_slow_first_batch_does_not_decide_the_step_gate() {
+    let _one = crate::gpu_expert_cache::test_lock();
+    std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    // Cold first batch: ends a full millisecond after the processor part.
+    assert!(!p.note_helper_step(0.00200, 0.00100, 0.00100, true));
+    for _ in 0..24 {
+        assert!(!p.note_helper_step(0.00060, 0.00100, 0.00100, true), "one slow first batch decided");
+    }
+    assert!(!p.helper_switched_off());
+}
+
+
+/// One batch that hangs (the system was busy for a moment) says nothing about the
+/// helper: it stays on, wherever in the run the hang happens. Batches without a processor
+/// price do not count towards the verdict.
+#[test]
+fn one_hanging_batch_does_not_decide_the_step_gate() {
+    let _one = crate::gpu_expert_cache::test_lock();
+    std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+    let (sizes, layers) = tables(1, 16, 100);
+    for hang_at in [8, 12, 20, 39, 40, 41, 60, 200] {
+        let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+        p.with_helper_slots(4);
+        for i in 0..260 {
+            let helper = if i == hang_at { 0.300 } else { 0.00060 };
+            assert!(!p.note_helper_step(helper, 0.00100, 0.00044, true), "a hang in batch {hang_at} switched the helper off");
+        }
+    }
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    for _ in 0..200 {
+        assert!(!p.note_helper_step(0.00200, 0.0, 0.0, true));
+    }
+    assert!(!p.note_helper_step(0.300, 0.00100, 0.00044, true), "the first batch with a price decided alone");
+}
+
+/// Once the primary and the helper hold every expert the text needs, the processor has no
+/// part any more. Its last measured price keeps the gate working: a helper that takes 42 ms
+/// for what the processor did in 2 ms still goes off, and prompt prices stay out of it.
+#[test]
+fn the_step_gate_judges_layers_without_a_processor_part() {
+    let _one = crate::gpu_expert_cache::test_lock();
+    std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    assert_eq!(p.helper_rows_on_processor_s(0.0, 0.0, 2, true), 0.0, "no price before the first measurement");
+    assert!((p.helper_rows_on_processor_s(0.090, 90.0, 10, false) - 0.010).abs() < 1e-9);
+    assert_eq!(p.helper_rows_on_processor_s(0.0, 0.0, 2, true), 0.0, "a prompt price was used for a single token");
+    assert!((p.helper_rows_on_processor_s(0.002, 1.0, 2, true) - 0.004).abs() < 1e-9);
+    let mut off = false;
+    for _ in 0..96 {
+        let price = p.helper_rows_on_processor_s(0.0, 0.0, 1, true);
+        assert!((price - 0.002).abs() < 1e-9);
+        off |= p.note_helper_step(0.042, 0.0, price, true);
+    }
+    assert!(off, "a helper far slower than the processor stayed on");
+}
+
+/// What counts is time, not the number of batches: many small batches that lose a little and
+/// a few large ones that save much are a gain, and near the balance the helper stays.
+#[test]
+fn the_step_gate_weighs_batches_by_their_time() {
+    let _one = crate::gpu_expert_cache::test_lock();
+    std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    for i in 0..2000 {
+        // three of four batches: 0.3 ms added for 0.2 ms saved; the fourth: 0.5 ms for 2 ms
+        let off = if i % 4 == 3 { p.note_helper_step(0.0015, 0.001, 0.002, true) } else { p.note_helper_step(0.0013, 0.001, 0.0002, true) };
+        assert!(!off, "switched off in batch {i} although it saves time, ratio {:.2}", p.helper_step_verdict().0);
+    }
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    for _ in 0..2000 {
+        assert!(!p.note_helper_step(0.00195, 0.001, 0.001, true), "switched off although it still pays");
+    }
+}
+
+/// A prompt that gains much does not cover for single tokens that lose: one prompt piece takes as
+/// long as a hundred of them. Until enough single tokens are judged the prompt pieces decide.
+#[test]
+fn the_step_gate_keeps_prompts_and_single_tokens_apart() {
+    let _one = crate::gpu_expert_cache::test_lock();
+    std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    for _ in 0..1000 {
+        assert!(!p.note_helper_step(0.041, 0.040, 0.060, false), "a prompt that gains switched the helper off");
+    }
+    let at = (1..=200).find(|_| p.note_helper_step(0.0025, 0.0005, 0.0009, true));
+    assert_eq!(at, Some(Policy::HELPER_GATE_MIN_JUDGED as usize), "slow single tokens stayed hidden behind the prompt");
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    assert!((0..200).any(|_| p.note_helper_step(0.200, 0.040, 0.060, false)), "a helper that is slow in prompts stayed on");
 }

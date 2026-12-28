@@ -435,9 +435,14 @@ fn short_request_finishes_before_long_batch() {
 /// A server that ends answers the open batch with 503 and does not wait for its texts.
 #[test]
 fn shutdown_answers_the_open_batch() {
-    let (port, stop, server) = tiny_server();
+    let queue = std::sync::Arc::new(super::server::ModelQueue::default());
+    let (port, stop, server) = tiny_server_on(queue.clone());
     let batch = std::thread::spawn(move || post_extract(port, &long_batch()));
-    std::thread::sleep(std::time::Duration::from_millis(30));
+    // the batch is open once its texts are queued, however long the machine takes to send it
+    while queue.idle() {
+        assert!(!batch.is_finished(), "the batch ended before the server was asked to stop");
+        std::thread::yield_now();
+    }
     let asked = std::time::Instant::now();
     stop.send(()).unwrap();
     let (status, raw) = batch.join().unwrap();

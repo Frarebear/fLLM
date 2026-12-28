@@ -38,6 +38,8 @@ pub(in crate::server) struct LoadOptions {
     pub tensor_parallel: Option<usize>,
     /// MoE expert host RAM cache size (`auto`, `off`, or MiB number).
     pub expert_cache_mb: Option<String>,
+    /// Second card as expert helper (`auto`, `off`, `on`, device spec, or slot count).
+    pub expert_helper: Option<String>,
     /// Safetensors direct loading (`auto`, `direct`, or `cache` -> `--direct` / `--no-direct-load`).
     pub direct_load: Option<String>,
     /// LoRA adapter path (`--lora PATH`).
@@ -58,6 +60,7 @@ const NPU_MODE_FLAGS: &[&str] = &["--npu-mode"];
 const GPU_MEM_FLAGS: &[&str] = &["--gpu-memory-utilization"];
 const TP_FLAGS: &[&str] = &["--tensor-parallel", "--tensor-parallel-size", "-tp"];
 const EXPERT_CACHE_FLAGS: &[&str] = &["--expert-cache-mb"];
+const EXPERT_HELPER_FLAGS: &[&str] = &["--moe-expert-helper"];
 const LORA_FLAGS: &[&str] = &["--lora"];
 const MULTI_STEP_FLAGS: &[&str] = &["--multi-step", "--num-scheduler-steps"];
 const SPECULATIVE_FLAGS: &[&str] = &[
@@ -139,6 +142,15 @@ impl LoadOptions {
         }
         if !is_auto(get("tensor_parallel")) {
             options.tensor_parallel = Some(whole_number(get("tensor_parallel"), "Tensor parallel GPUs", 1, 16)?);
+        }
+        if !is_auto(get("expert_helper")) {
+            let val = get("expert_helper");
+            let raw = val.as_str().unwrap_or_default().trim().to_owned();
+            // The same parser (and refusals) as the serve flag.
+            crate::parallel::helper::parse_switch(&raw).map_err(|e| format!("Expert helper: {e}"))?;
+            if !raw.is_empty() {
+                options.expert_helper = Some(raw);
+            }
         }
         if !is_auto(get("expert_cache_mb")) {
             let val = get("expert_cache_mb");
@@ -233,6 +245,7 @@ impl LoadOptions {
             "gpu_memory_utilization": self.gpu_memory_utilization,
             "tensor_parallel": self.tensor_parallel,
             "expert_cache_mb": self.expert_cache_mb,
+            "expert_helper": self.expert_helper,
             "direct_load": self.direct_load,
             "lora": self.lora,
             "multi_step": self.multi_step,
@@ -279,6 +292,9 @@ impl LoadOptions {
         if self.expert_cache_mb.is_some() {
             all.extend(EXPERT_CACHE_FLAGS);
         }
+        if self.expert_helper.is_some() {
+            all.extend(EXPERT_HELPER_FLAGS);
+        }
         if self.lora.is_some() {
             all.extend(LORA_FLAGS);
         }
@@ -322,6 +338,9 @@ impl LoadOptions {
         }
         if let Some(exp) = &self.expert_cache_mb {
             out.extend(["--expert-cache-mb".to_owned(), exp.clone()]);
+        }
+        if let Some(helper) = &self.expert_helper {
+            out.extend(["--moe-expert-helper".to_owned(), helper.clone()]);
         }
         match self.direct_load.as_deref() {
             Some("direct") => out.push("--direct".to_owned()),
@@ -491,6 +510,7 @@ pub(in crate::server) fn active_options_json(args: &[String]) -> Value {
         "gpu_memory_utilization": given(GPU_MEM_FLAGS),
         "tensor_parallel": given(TP_FLAGS),
         "expert_cache_mb": given(EXPERT_CACHE_FLAGS),
+        "expert_helper": given(EXPERT_HELPER_FLAGS),
         "direct_load": direct_load,
         "lora": flag_value(args, LORA_FLAGS),
         "multi_step": given(MULTI_STEP_FLAGS),

@@ -204,6 +204,13 @@ pub(crate) fn take_fused_norm_eps() -> Vec<f32> {
 /// Host CPU backend device.
 pub struct CpuBackend {
     capabilities: BackendCapabilities,
+    /// Identity of a stand-in device (two CPU stand-ins with different budgets
+    /// and storage types pass through here: expert uploads are converted by the
+    /// owning backend's `expert_device_part`, so a stand-in that stores a
+    /// different type converts differently and the helper path must compare by
+    /// content after every promotion). 0 for the real CPU backend.
+    #[cfg(test)]
+    pub(crate) device_id_override: usize,
     /// Free-memory figure for `free_device_bytes` (`None` in production: the stand-in
     /// answers 0, unknown, like every backend that cannot report it). Tests set it to
     /// a small device-like figure, never the host RAM, so a grow-back sized from it
@@ -267,6 +274,8 @@ impl CpuBackend {
         ];
         all_quants.extend(QuantType::mlx_affine_common());
         Self {
+            #[cfg(test)]
+            device_id_override: 0,
             capabilities: BackendCapabilities {
                 name: "CPU".to_string(),
                 supported_quants: all_quants,
@@ -318,7 +327,14 @@ impl Backend for CpuBackend {
     }
 
     fn device_id(&self) -> usize {
-        0
+        #[cfg(test)]
+        {
+            self.device_id_override
+        }
+        #[cfg(not(test))]
+        {
+            0
+        }
     }
 
     fn free_device_bytes(&self) -> u64 {
@@ -380,7 +396,10 @@ impl Backend for CpuBackend {
     }
 
     fn moe_slot_ops_supported(&self) -> bool {
-        self.moe_device_available()
+        // Every operation the slot path calls is implemented here; the env gate
+        // above selects the grouped kernels, not the slot operations (the plain
+        // per-expert path serves a slotted layer without them).
+        true
     }
 
     fn moe_grouped_supported(&self, _quant_type: QuantType, _cols: usize, _block: usize) -> bool {
@@ -495,6 +514,10 @@ impl Backend for CpuBackend {
                 other.resize(raw_bytes.len() + rows, 0);
                 Ok((QuantType::Q8_0, other, None))
             }
+            PROBE_Q8_0_EXTRA_SCALES if quant_type == QuantType::Q8_0 => {
+                let scales: Vec<u8> = (0..rows).flat_map(|r| (1.0f32 + (r % 3) as f32 * 0.25).to_le_bytes()).collect();
+                Ok((QuantType::Q8_0, raw_bytes.to_vec(), Some(scales)))
+            }
             _ => Ok((quant_type, raw_bytes.to_vec(), None)),
         }
     }
@@ -525,8 +548,17 @@ impl Backend for CpuBackend {
         // BF16 files as FP16; here the other way round). The host part is `expert_device_part`
         // above; the upload goes through it so both paths share the conversion.
         if PROBE_MODE.load(std::sync::atomic::Ordering::Relaxed) != PROBE_OFF {
-            let (device_type, bytes, _) = self.expert_device_part(name, raw_bytes, quant_type, rows, cols, bias, 1.0, 0.0)?;
-            return self.upload_weight(name, &bytes, device_type, rows, cols, bias);
+            let (device_type, bytes, extra) = self.expert_device_part(name, raw_bytes, quant_type, rows, cols, bias, 1.0, 0.0)?;
+            let mut weight = self.upload_weight(name, &bytes, device_type, rows, cols, bias)?;
+            // Like the CUDA upload: the conversion's extra bytes ride
+            // as the weight's `perm` buffer, so a load-time resident expert
+            // carries them into its pool slot.
+            if let Some(extra) = extra {
+                let buf = self.allocate_buffer(extra.len().max(4))?;
+                with_buffer_slice_mut(&buf, |dst| dst[..extra.len()].copy_from_slice(&extra))?;
+                weight.perm = Some(buf);
+            }
+            return Ok(weight);
         }
         self.upload_weight(name, raw_bytes, quant_type, rows, cols, bias)
     }
@@ -1089,6 +1121,21 @@ impl Stream for CpuStream {
             None
         };
 
+        // Probe extras: a `perm` buffer of per-row f32 scales (the
+        // FP8M stand-in shape) scales each output row. Production kinds carry
+        // their perm in the weight buffer (`has_perm` below), never here, and
+        // the probe mode is off outside tests.
+        #[cfg(test)]
+        let probe_scales: Option<Vec<f32>> = if PROBE_MODE.load(std::sync::atomic::Ordering::Relaxed) == PROBE_Q8_0_EXTRA_SCALES {
+            match weight.perm.as_ref() {
+                Some(p) => Some(read_f32(p)?),
+                None => None,
+            }
+        } else {
+            None
+        };
+        #[cfg(not(test))]
+        let probe_scales: Option<Vec<f32>> = None;
         // One weight row at a time keeps the dequantized copy at cols values.
         let mut out_data = vec![0.0f32; batch * rows];
         for r in 0..rows {
@@ -1111,6 +1158,9 @@ impl Stream for CpuStream {
                 }
                 if let Some(bias_vec) = &b_data {
                     sum += bias_vec[r];
+                }
+                if let Some(scales) = &probe_scales {
+                    sum *= scales.get(r).copied().unwrap_or(1.0);
                 }
                 out_data[b * rows + r] = sum;
             }
@@ -3539,6 +3589,11 @@ pub(crate) const PROBE_F16_AS_BF16: u8 = 1;
 pub(crate) const PROBE_F16_AS_F32: u8 = 2;
 #[cfg(test)]
 pub(crate) const PROBE_Q8_0_GROWS: u8 = 3;
+/// Q8_0 conversions carry per-row f32 scales in the extra buffer (`perm` on the
+/// device weight), and `quantized_linear` applies them - the stand-in shape of
+/// CUDA's FP8M row scales / Q4ZP permutation extras.
+#[cfg(test)]
+pub(crate) const PROBE_Q8_0_EXTRA_SCALES: u8 = 4;
 #[cfg(test)]
 pub(crate) static PROBE_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(PROBE_OFF);
 /// Fail the Nth `upload_expert_device_part` call (1-based; 0 disables). The

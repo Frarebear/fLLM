@@ -29,6 +29,11 @@ Other serve flags
 sampling `--temp`/`--top-p`/`--top-k`/`--min-p`/…, `--lora`,
 `--draft-model`, `--embeddings`/`--pooling`, `--mmproj`, `--api-key`,
 `--model-name`) behave as [configuration.md](../configuration.md) documents.
+`--moe-expert-helper auto|off|on|DEVICE|N` puts a second, disjoint expert cache
+on another device (`FLLM_MOE_EXPERT_HELPER` sets it too; `auto` stays off until
+a card run shows a gain): [multi-gpu.md](../multi-gpu.md). `fllm-rs launch`
+forwards the same flag, and `fllm-rs plan MODEL --moe-expert-helper DEVICE`
+prints the planned split.
 
 ## Device selection
 

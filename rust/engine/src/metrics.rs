@@ -524,6 +524,7 @@ fllm_spec_speedup_estimate {:.6}",
         crate::expert_cache::render_metrics(&mut out);
         crate::gpu_expert_cache::render_metrics(&mut out);
         crate::moe_share::render_metrics(&mut out);
+        crate::parallel::helper::render_metrics(&mut out);
         #[cfg(feature = "cuda")]
         {
             let t = crate::backend::cuda::moe::ternary_grouped_launches();

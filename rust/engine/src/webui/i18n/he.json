@@ -206,6 +206,7 @@
   "Frames": "פריימים",
   "GPU layers": "שכבות GPU",
   "GPU mem util": "ניצולת זיכרון GPU",
+  "Expert helper": "מסייע מומחים",
   "Generated image or video keyframe preview appears here. Works standalone or with local GGUF/Safetensors DiT checkpoints (Z-Image, FLUX, Qwen-Image, LTX-2.5, Wan2).": "תצוגה מקדימה של תמונה שנוצרה או של פריים מפתח של וידאו מופיעה כאן. עובד לבד או עם נקודות ביקורת DiT מקומיות של GGUF/Safetensors ‏(Z-Image, FLUX, Qwen-Image, LTX-2.5, Wan).",
   "Guidance": "הדרכה",
   "Include the special start token": "כלול את טוקן ההתחלה המיוחד",

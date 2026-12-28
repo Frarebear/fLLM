@@ -206,6 +206,7 @@
   "Frames": "帧",
   "GPU layers": "GPU 层",
   "GPU mem util": "GPU 内存利用率",
+  "Expert helper": "专家助手",
   "Generated image or video keyframe preview appears here. Works standalone or with local GGUF/Safetensors DiT checkpoints (Z-Image, FLUX, Qwen-Image, LTX-2.5, Wan2).": "生成图片或视频关键帧的预览会显示在这里。可独立工作，或与本地 GGUF/Safetensors DiT 检查点一起使用 (Z-Image, FLUX, Qwen-Image, LTX-2.5, Wan)。",
   "Guidance": "引导",
   "Include the special start token": "包含特殊起始标记",

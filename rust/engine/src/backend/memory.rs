@@ -46,6 +46,15 @@ pub struct MemoryPlan {
     pub expert_slots: usize,
     pub expert_slot_bytes: u64,
     pub expert_bytes_total: u64,
+    /// Helper slots of the expert-helper mode (`--moe-expert-helper`, docs/multi-gpu.md):
+    /// the same experts stay resident only on their owner device; the primary keeps
+    /// `expert_slots` and the helper takes the remainder of the expert total up to
+    /// its budget. Zero when the helper is off (the default under `auto`, until a
+    /// card measurement shows a gain) or not created (the start log says why).
+    pub helper_expert_slots: usize,
+    pub helper_expert_slot_bytes: u64,
+    /// Helper device spec in force for this plan (`cuda:1`), when a helper is planned.
+    pub helper_device: String,
     /// All routed experts of the model (layers x experts per layer): the denominator of `expert_share`.
     pub expert_total: usize,
     pub expert_share: f64,
@@ -84,6 +93,190 @@ pub fn expert_slot_budget(budget_bytes: u64, dense_bytes: u64, kv_bytes: u64, sc
     }
     let slots = ((room / avg_expert_bytes) as usize).min(total_experts);
     (slots, slots as u64 * avg_expert_bytes)
+}
+
+/// The helper budget of one plan: what the helper device may spend on expert
+/// slots, from the helper device's free memory less the reserve every helper
+/// carries (driver context and workspaces; `parallel::helper::HELPER_RESERVE_BYTES`).
+/// `None` when no helper is planned. The speed is the device's reported or class
+/// weight-read bandwidth (the same figures the layer-split planner uses).
+pub struct HelperPlan {
+    pub device: String,
+    pub slots: usize,
+    pub bytes: u64,
+    /// The helper device spec becomes the primary spec when named explicitly is
+    /// the same device (one card, two backends with separate budgets).
+    pub same_device: bool,
+    /// The explicit slot count the user typed (`--moe-expert-helper cuda:0:256`
+    /// or a bare number), if any: on the primary's own device it is the only
+    /// sizing (a budget split there leaves the helper nothing).
+    pub explicit_slots: Option<usize>,
+}
+
+/// Split the slot budget between primary and helper for one plan. Returns
+/// `(helper_slots, helper_bytes, helper_device)`; the primary keeps its count
+/// except that the combined resident count never exceeds the expert total.
+/// The helper budget and speed are read from the device inventory for the named
+/// device (or the next device of the primary backend for a bare switch); a
+/// device that is missing, slower than the processor read rate, or without the
+/// slot operations takes no slots (the plan keeps the primary pool alone and the
+/// start log says why). `auto` and `off` plan none.
+/// Split a finished plan's slot counts between primary and helper (serve and
+/// `fllm-rs plan` both call this, so plan and start agree): the primary keeps
+/// the plan's slot count (primary-first: an expert on the primary costs no
+/// transfer, so the helper never takes slots away from it), and the helper
+/// takes the remainder of the expert total up to its own budget or explicit
+/// slot count. Speed decides only whether the helper is used at all (a helper
+/// at or below the processor read rate gets 0). On the primary's own device a
+/// budget split leaves the helper nothing (the primary took the budget); only
+/// explicit slot counts size a same-device helper. Returns
+/// `(primary, helper)`; a 0 helper is not created (the caller logs why).
+pub fn helper_resplit(plan: &MemoryPlan, helper: &HelperPlan, _primary_speed_gbs: f64, helper_speed_gbs: f64) -> (usize, usize) {
+    let primary = plan.expert_slots.min(plan.expert_total);
+    if !crate::parallel::helper::helper_pays_by_speed(helper_speed_gbs) {
+        return (primary, 0);
+    }
+    let left = plan.expert_total.saturating_sub(primary);
+    let helper = if helper.same_device {
+        helper.explicit_slots.map_or(0, |cap| cap.min(left))
+    } else {
+        helper.slots.min(left)
+    };
+    (primary, helper)
+}
+
+/// The one split computation serve (`--moe-expert-helper`) and `fllm-rs plan`
+/// both run, so the printed plan and the started server agree by construction:
+/// the helper plan from the inventory, both speeds, then `helper_resplit`.
+/// `Ok(None)` = helper not used (off/auto, or its speed does not pay); the
+/// caller logs why. `avg_expert` is the plan's average expert size.
+pub fn helper_split(
+    plan: &MemoryPlan,
+    primary_spec: &str,
+    switch: &crate::parallel::helper::HelperSwitch,
+    utilization: f64,
+) -> Result<Option<(HelperPlan, usize, usize)>, String> {
+    let avg = if plan.expert_slots > 0 { plan.expert_slot_bytes / plan.expert_slots as u64 } else { 0 };
+    let Some(hp) = helper_plan(primary_spec, switch, avg, plan.expert_total, utilization)? else {
+        return Ok(None);
+    };
+    let primary = crate::devices::parse_spec(primary_spec)?;
+    let primary_speed = crate::devices::planning_device(&primary.kind, primary.index.unwrap_or(0), utilization)
+        .map(|d| d.speed_gbs)
+        .unwrap_or(0.0);
+    let (hs, hi) = crate::devices::parse_spec(&hp.device).map(|s| (s.kind, s.index.unwrap_or(0))).unwrap_or_default();
+    let helper_speed = crate::devices::planning_device(&hs, hi, utilization).map(|d| d.speed_gbs).unwrap_or(0.0);
+    let (prim, help) = helper_resplit(plan, &hp, primary_speed, helper_speed);
+    Ok(Some((hp, prim, help)))
+}
+
+/// Can the primary plan plus this helper plan live on their devices together?
+/// For a same-device helper with explicit counts both pools draw on the one
+/// card budget: the combined expert bytes must fit what the plan's budget
+/// leaves after the dense weights, KV, scratch and overhead. Returns the
+/// refusal text (with the numbers) or `None`.
+pub fn helper_combined_refusal(plan: &MemoryPlan, helper: &HelperPlan, primary: usize, helper_slots: usize) -> Option<String> {
+    if !helper.same_device {
+        return None;
+    }
+    let avg = if plan.expert_total > 0 && plan.expert_bytes_total > 0 {
+        plan.expert_bytes_total / plan.expert_total as u64
+    } else {
+        0
+    };
+    if avg == 0 {
+        return None;
+    }
+    let dense = plan.estimated_model_bytes.saturating_sub(plan.expert_bytes_total);
+    let fixed = dense
+        .saturating_add(plan.kv_cache_bytes)
+        .saturating_add(plan.planned_scratch_bytes)
+        .saturating_add(plan.overhead_bytes);
+    let room = plan.budget_bytes.saturating_sub(fixed);
+    let want = (primary + helper_slots) as u64 * avg;
+    if want > room {
+        return Some(format!(
+            "the expert helper on the same device as the primary needs {} slots ({} + {}), {:.2} GiB of expert slots, but only {:.2} GiB of the device budget is left after the weights, KV cache, scratch and overhead (largest possible combined: {} slots)",
+            primary + helper_slots,
+            primary,
+            helper_slots,
+            want as f64 / (1u64 << 30) as f64,
+            room as f64 / (1u64 << 30) as f64,
+            (room / avg) as usize
+        ));
+    }
+    None
+}
+
+/// The helper plan for an explicit helper switch and the primary device, from the
+/// device inventory: the helper device spec, its slot count and bytes, and
+/// whether it is the primary's own device (two backends on one card). `None`
+/// with the reason named by `why` when the helper cannot be planned (the caller
+/// logs it and keeps the primary pool alone; an explicit helper request that
+/// names a missing device is an error at the caller, never a silent fall-back).
+pub fn helper_plan(primary_spec: &str, helper_switch: &crate::parallel::helper::HelperSwitch, avg_expert_bytes: u64, total_experts: usize, utilization: f64) -> Result<Option<HelperPlan>, String> {
+    let crate::parallel::helper::HelperSwitch::On { device, slots: cap } = helper_switch else {
+        return Ok(None);
+    };
+    let primary = crate::devices::parse_spec(primary_spec)?;
+    let primary_kind = primary.kind.as_str();
+    let primary_index = primary.index.unwrap_or(0);
+    let (helper_kind, helper_index) = match device {
+        Some(spec) => {
+            let parsed = crate::devices::parse_spec(spec)?;
+            (parsed.kind, parsed.index.unwrap_or(0))
+        }
+        None => {
+            // The next device of the primary backend (or, for a CPU primary, the
+            // first accelerator the inventory lists: the helper pool then still
+            // proves the split on the CPU backend, which is the stand-in).
+            let mut found = None;
+            for entry in crate::devices::inventory() {
+                if entry.backend == primary_kind && entry.local_index != primary_index {
+                    found = Some((entry.backend.to_string(), entry.local_index));
+                    break;
+                }
+                if primary_kind == "cpu" && found.is_none() && entry.backend != "cpu" {
+                    found = Some((entry.backend.to_string(), entry.local_index));
+                }
+            }
+            match found {
+                Some(v) => v,
+                None => {
+                    return Err(format!(
+                        "the expert helper needs a second device, but none was found next to {primary_spec} (name one explicitly, for example --moe-expert-helper {}:1)",
+                        primary_kind
+                    ))
+                }
+            }
+        }
+    };
+    let same_device = helper_kind == primary_kind && helper_index == primary_index;
+    let entry = crate::devices::find_entry(&helper_kind, helper_index)
+        .ok_or_else(|| format!("the expert helper device {helper_kind}:{helper_index} is not in the device inventory (see `fllm-rs devices`)"))?;
+    if !slot_plan_supported_for(&helper_kind) {
+        return Err(format!(
+            "the expert helper device {helper_kind}:{helper_index} ({}) does not implement the expert slot operations; the helper stays off (the primary cache runs alone)",
+            entry.info.name
+        ));
+    }
+    let planning = crate::devices::planning_device(&helper_kind, helper_index, utilization)?;
+    if !crate::parallel::helper::helper_pays_by_speed(planning.speed_gbs) {
+        return Ok(None);
+    }
+    let budget = planning.budget_bytes;
+    let room = budget.saturating_sub(crate::parallel::helper::HELPER_RESERVE_BYTES);
+    let mut slots = room.checked_div(avg_expert_bytes).map_or(0, |n| (n as usize).min(total_experts));
+    if let Some(cap) = cap {
+        slots = slots.min(*cap);
+    }
+    Ok(Some(HelperPlan {
+        device: format!("{helper_kind}:{helper_index}"),
+        slots,
+        bytes: slots as u64 * avg_expert_bytes,
+        same_device,
+        explicit_slots: *cap,
+    }))
 }
 
 /// Largest prompt piece the automatic planner may choose (rows). Bigger pieces spread each
@@ -629,7 +822,7 @@ impl MemoryPlan {
             && (explicit || !fits_completely)
             && !matches!(gpu_layers_arg, Some(s) if s != "auto")
             && std::env::var_os("FLLM_NO_GPU_EXPERT_SLOTS").is_none();
-        let (expert_slots, expert_slot_bytes, expert_share, uses_slots) = if slot_plan_live && (!fits_completely || explicit) {
+        let (expert_slots, _slot_bytes, expert_share, uses_slots) = if slot_plan_live && (!fits_completely || explicit) {
             let protected_kv = kv_cache_bytes.max(min_blocks * kv_block_bytes);
             let dense_ffn = layer_ffn.saturating_sub(routed_expert_bytes);
             let dense = non_layer_bytes + total_layers as u64 * attn_per_layer + dense_ffn;
@@ -676,7 +869,13 @@ impl MemoryPlan {
         } else {
             (0, 0, 0.0, false)
         };
-        let host_expert_bytes = routed_expert_bytes.saturating_sub(expert_slot_bytes.min(routed_expert_bytes));
+        // The plan itself is primary-only; serve splits with `helper_split` once it
+        // knows both devices (see there).
+        let (helper_expert_slots, helper_expert_slot_bytes, helper_device) = (0usize, 0u64, String::new());
+        let expert_slots = expert_slots.min(total_routed_experts.saturating_sub(helper_expert_slots));
+        let expert_slot_bytes = expert_slots as u64 * avg_expert;
+        let host_expert_bytes = routed_expert_bytes
+            .saturating_sub((expert_slot_bytes + helper_expert_slot_bytes).min(routed_expert_bytes));
 
         Ok(Self {
             total_vram_bytes: total_vram,
@@ -700,6 +899,9 @@ impl MemoryPlan {
             expert_slots,
             expert_slot_bytes,
             expert_bytes_total: routed_expert_bytes,
+            helper_expert_slots,
+            helper_expert_slot_bytes,
+            helper_device,
             expert_total: total_routed_experts,
             expert_share,
             uses_slots,
@@ -1383,6 +1585,74 @@ mod tests {
             let again = planned_piece(&PiecePlan { current: piece, ..base(budget) });
             assert_eq!(again, piece, "re-planning at budget {budget} must keep the paid piece");
         }
+    }
+
+
+    /// `fllm-rs plan` and serve start compute the split through the one
+    /// `helper_split`, so the printed numbers are the started numbers. The two
+    /// arithmetic cases, through `helper_resplit` (the
+    /// arithmetic `helper_split` calls): 512 experts of 80 MB beside two 24 GB
+    /// budgets at equal speed - the primary keeps its full 300, the helper
+    /// takes only the remaining 212 (never 256 + 256); and 512 experts of
+    /// 40 MB where the primary alone holds all 512 - the helper gets 0 and is
+    /// not created. Speed only gates: a helper at the processor read rate
+    /// gets 0 however much room is left.
+    #[test]
+    fn helper_split_is_primary_first_and_plan_matches_serve() {
+        fn plan(slots: usize, total: usize, avg: u64) -> MemoryPlan {
+            MemoryPlan {
+                expert_slots: slots,
+                expert_slot_bytes: slots as u64 * avg,
+                helper_expert_slots: 0,
+                helper_expert_slot_bytes: 0,
+                helper_device: String::new(),
+                expert_total: total,
+                expert_bytes_total: total as u64 * avg,
+                estimated_model_bytes: 0,
+                kv_cache_bytes: 0,
+                planned_scratch_bytes: 0,
+                overhead_bytes: 0,
+                budget_bytes: 0,
+                total_vram_bytes: 0,
+                free_vram_bytes: 0,
+                utilization: 0.9,
+                bytes_per_layer: 0,
+                non_layer_bytes: 0,
+                scratchpad_bytes: 0,
+                kv_block_count: 0,
+                kv_logical_blocks: 0,
+                all_on_device_kv_blocks: 0,
+                offload_layers: 0,
+                total_layers: 0,
+                marlin_q4k_dual: false,
+                marlin_q4k_extra_bytes: 0,
+                expert_share: 0.0,
+                uses_slots: false,
+                host_expert_bytes: 0,
+                kv_resident_window_bytes: 0,
+                kv_resident_host_bytes: 0,
+                kv_resident_freed_bytes: 0,
+                kv_resident_complete_fits: true,
+            }
+        }
+        let hp = |slots: usize| HelperPlan { device: "cuda:1".into(), slots, bytes: 0, same_device: false, explicit_slots: None };
+        // 24 GB / 80 MB = 300 slots per device, same speed.
+        let p800 = plan(300, 512, 80_000_000);
+        assert_eq!(helper_resplit(&p800, &hp(300), 1000.0, 1000.0), (300, 212));
+        // Everything fits on the primary: helper gets nothing, is not created.
+        let p400 = plan(512, 512, 40_000_000);
+        assert_eq!(helper_resplit(&p400, &hp(400), 1000.0, 600.0), (512, 0));
+        // Speed is the gate, not the ratio: a slow helper gets 0 despite room.
+        assert_eq!(helper_resplit(&p800, &hp(300), 1000.0, crate::parallel::helper::CPU_EXPERT_READ_GBS), (300, 0));
+        assert_eq!(helper_resplit(&p800, &hp(300), 1000.0, 0.0), (300, 0));
+        // The helper never exceeds its own budget nor the remainder.
+        assert_eq!(helper_resplit(&p800, &hp(100), 1000.0, 1000.0), (300, 100));
+        // Same device: only explicit counts size the helper, and only the remainder.
+        let same = HelperPlan { device: "cuda:0".into(), slots: 300, bytes: 0, same_device: true, explicit_slots: Some(64) };
+        assert_eq!(helper_resplit(&p800, &same, 1000.0, 1000.0), (300, 64));
+        let same_none = HelperPlan { device: "cuda:0".into(), slots: 300, bytes: 0, same_device: true, explicit_slots: None };
+        assert_eq!(helper_resplit(&p800, &same_none, 1000.0, 1000.0), (300, 0));
+        eprintln!("helper split: 300+212 (80MB case), 512+0 (fits case), speed gate at {} GB/s", crate::parallel::helper::CPU_EXPERT_READ_GBS);
     }
 
 }
