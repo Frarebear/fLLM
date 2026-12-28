@@ -27,7 +27,9 @@ behaviour between versions).
   untouched.
 
 ### Added
-- **Interface in ten languages (en, de, fr, es, pt, ru, zh, ja, ko, he):** the desktop app and the web Studio share one catalogue (`rust/engine/src/webui/i18n/*.json`, `{0}` placeholders, plural forms for ru and he, English fallback) behind `tr()`/`trPlural()` (Studio) and `crate::i18n::tr` (app). The first start follows the system language and offers the picker (`App::first_start_window`, before any download); Settings > Appearance changes it at once, no restart. Numbers, dates and sizes follow the language. Hebrew ships Noto Sans Hebrew (112 KB, OFL); CJK faces stay the system's with a named missing-font note. The catalogue and source-scan tests fail on any missing, unused, differently-placeholdered or bypassing string; the removed-soon files are listed as pending. German is written by hand (informal "du"); the other languages were translated with care and are not native-speaker checked. See [docs/user/localization.md](docs/user/localization.md), `README.de.md` and `docs/lang/`.
+- **Interface in ten languages (en, de, fr, es, pt, ru, zh, ja, ko, he)** in the desktop app and the web Studio.
+- The first start follows the system language; Settings > Appearance changes it at once, without a restart.
+- Translations other than English and German are not checked by native speakers.
 - **Elastic VRAM (`--vram-elastic`, `POST /v1/vram`):** the running server gives device memory
   back to other programs and takes it again, without a restart and without a changed answer.
   The hot-expert pool lives in 512 MiB segments; a shrink releases the coldest segments above
