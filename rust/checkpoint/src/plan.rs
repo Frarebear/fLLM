@@ -4263,28 +4263,30 @@ mod tests {
     #[allow(clippy::type_complexity)]
     fn released_nemotron_h_configs_plan_with_their_real_values() {
         // (repo, pattern, arch, heads, kv, head_dim, mamba_num_heads, mamba_head_dim, experts, per_tok)
-        let cases: &[(&str, &str, &str, u64, u64, u64, u64, u64, u64, u64)] = &[
+        // (repo, pattern, arch, heads, kv, head_dim, mamba_num_heads, mamba_head_dim, experts, per_tok,
+        //  hidden, intermediate, moe_intermediate, moe_shared_intermediate)
+        let cases: &[(&str, &str, &str, u64, u64, u64, u64, u64, u64, u64, u64, u64, Option<u64>, Option<u64>)] = &[
             (
                 "NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
                 "MEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEMEM*EMEMEMEME",
-                "nemotron_h_moe", 32, 2, 128, 64, 64, 128, 6,
+                "nemotron_h_moe", 32, 2, 128, 64, 64, 128, 6, 2688, 1856, Some(1856), Some(3712),
             ),
             (
                 "NVIDIA-Nemotron-3-Super-120B-A12B-BF16",
                 "MEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEMEM*EMEMEMEM*EMEMEMEMEM*EMEMEMEMEM*EMEMEMEMEM*EMEMEMEM*EMEMEMEME",
-                "nemotron_h_moe", 32, 2, 128, 128, 64, 512, 22,
+                "nemotron_h_moe", 32, 2, 128, 128, 64, 512, 22, 4096, 2688, Some(2688), Some(5376),
             ),
             (
                 "NVIDIA-Nemotron-Nano-9B-v2",
                 "M-M-M-MM-M-M-M*-M-M-M*-M-M-M-M*-M-M-M-M*-M-MM-M-M-M-M-M-",
-                "nemotron_h", 40, 8, 128, 128, 80, 0, 0,
+                "nemotron_h", 40, 8, 128, 128, 80, 0, 0, 4480, 15680, None, None,
             ),
         ];
-        for (repo, pattern, arch, heads, kv, head_dim, m_heads, m_dim, experts, per_tok) in cases {
-            let cfg = json!({
+        for (repo, pattern, arch, heads, kv, head_dim, m_heads, m_dim, experts, per_tok, hidden, intermediate, moe_ff, moe_shared_ff) in cases {
+            let mut cfg = json!({
                 "model_type": "nemotron_h",
-                "hidden_size": 1024,
-                "intermediate_size": 512,
+                "hidden_size": hidden,
+                "intermediate_size": intermediate,
                 "num_attention_heads": heads,
                 "num_key_value_heads": kv,
                 "head_dim": head_dim,
@@ -4293,11 +4295,15 @@ mod tests {
                 "ssm_state_size": 128,
                 "n_routed_experts": experts,
                 "num_experts_per_tok": per_tok,
-                "moe_intermediate_size": 256,
-                "moe_shared_expert_intermediate_size": 256,
-                "vocab_size": 1000,
+                "vocab_size": 131072,
                 "hybrid_override_pattern": pattern,
             });
+            if let Some(v) = moe_ff {
+                cfg["moe_intermediate_size"] = json!(v);
+            }
+            if let Some(v) = moe_shared_ff {
+                cfg["moe_shared_expert_intermediate_size"] = json!(v);
+            }
             let plan = Plan::from_config(&cfg).unwrap_or_else(|e| panic!("{repo}: {e}"));
             assert_eq!(plan.arch, *arch, "{repo}");
             assert_eq!(&plan.kinds, pattern.as_bytes(), "{repo}: block kinds");
@@ -4327,7 +4333,7 @@ mod tests {
             "num_experts_per_tok": 6,
             "moe_intermediate_size": 1856,
             "moe_shared_expert_intermediate_size": 1856,
-            "vocab_size": 1000,
+            "vocab_size": 131072,
             "layers_block_type": ["mamba", "moe", "mamba", "moe", "mamba", "attention", "moe"],
         });
         let plan = Plan::from_config(&lightning).unwrap();
