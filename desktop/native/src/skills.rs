@@ -441,7 +441,7 @@ pub fn delete_window<'a>(
 ) -> Element<'a, Message> {
     let window = container(
         column![
-            text(title).size(16).font(crate::models::bold()),
+            text(crate::i18n::tr(title, &[])).size(16).font(crate::models::bold()),
             text(sentence).size(13).color(t.fg_soft),
             row![
                 Space::new().width(Length::Fill),
@@ -840,7 +840,7 @@ fn task_row<'a>(
 /// `models::card` with a title that is built on the spot: the task form changes between *New
 /// task* and *Edit the task*, so its title is owned instead of borrowed from the page.
 fn titled_card<'a>(t: Tokens, title: String, body: Element<'a, Message>) -> Element<'a, Message> {
-    container(column![text(title).size(13).color(t.fg_soft), body].spacing(12))
+    container(column![text(crate::i18n::tr(title, &[])).size(13).color(t.fg_soft), body].spacing(12))
         .padding(16)
         .width(Length::Fill)
         .style(theme::card(t, theme::R_LG, false))
@@ -850,7 +850,7 @@ fn titled_card<'a>(t: Tokens, title: String, body: Element<'a, Message>) -> Elem
 /// One field of the task form (`app-card-item column` of the page).
 fn field<'a>(t: Tokens, title: &'a str, control: Element<'a, Message>) -> Element<'a, Message> {
     column![
-        text(title)
+        text(crate::i18n::tr(title, &[]))
             .size(13)
             .color(t.fg)
             .font(Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT }),
@@ -887,7 +887,7 @@ fn switch<'a>(
     message: fn(bool) -> Message,
 ) -> Element<'a, Message> {
     row![
-        text(title).size(13).color(t.fg),
+        text(crate::i18n::tr(title, &[])).size(13).color(t.fg),
         Space::new().width(Length::Fill),
         crate::settings::segmented(
             t,

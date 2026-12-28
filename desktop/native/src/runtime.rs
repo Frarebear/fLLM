@@ -59,7 +59,7 @@ pub fn section<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
 /// The card with a red ring and a red title (`border:1px solid var(--destructive)` of the two
 /// cards that can do damage).
 fn danger_card<'a>(t: Tokens, title: &'a str, body: Element<'a, Message>) -> Element<'a, Message> {
-    container(column![text(title).size(13).font(bold()).color(t.danger), body].spacing(12))
+    container(column![text(crate::i18n::tr(title, &[])).size(13).font(bold()).color(t.danger), body].spacing(12))
         .padding(16)
         .width(Length::Fill)
         .style(move |_| iced::widget::container::Style {
@@ -77,7 +77,7 @@ fn switch<'a>(t: Tokens, on: bool, enabled: bool, when_on: Message, when_off: Me
     let mut r = row![].spacing(2);
     for (label, selected, message) in [("On", on, when_on), ("Off", !on, when_off)] {
         r = r.push(
-            button(text(label).size(13).width(Length::Fill).align_x(Alignment::Center))
+            button(text(crate::i18n::tr(label, &[])).size(13).width(Length::Fill).align_x(Alignment::Center))
                 .on_press_maybe(enabled.then_some(message))
                 .width(70.0)
                 .padding([5, 10])
