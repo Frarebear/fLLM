@@ -1047,3 +1047,45 @@ fn a_higher_price_never_buys_more_promotions() {
     assert!(counts.windows(2).all(|w| w[0] >= w[1]), "{counts:?}");
     assert_eq!(counts[2..], [0, 0], "a promotion that costs 200 uses cannot pay within 60: {counts:?}");
 }
+
+/// Point 2 of the review: a hot expert that starts on the helper moves to the
+/// primary. One layer of 16 experts, 4 primary + 4 helper slots: the even
+/// initial fill puts experts 4..7 on the helper. Routing {4,5,6} every round
+/// makes them the hottest experts; after enough rounds they are primary
+/// residents, their helper slots are refilled with colder experts, and no
+/// expert is ever on both devices.
+#[test]
+fn a_hot_helper_expert_moves_to_the_primary() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    // The even fill: primary holds 0..3, the helper the next four (4..7).
+    assert!(p.helper_slot_of(key(0, 4)).is_some(), "expert 4 starts on the helper");
+    assert!(p.helper_slot_of(key(0, 5)).is_some());
+    assert!(p.helper_slot_of(key(0, 6)).is_some());
+    for _ in 0..60 {
+        p.on_route(0, &[4, 5, 6]);
+        let promos = p.plan_round();
+        let helper_promos = p.plan_helper_round();
+        p.apply(&promos);
+        p.apply(&helper_promos);
+    }
+    for e in [4usize, 5, 6] {
+        match p.slot_of(key(0, e)) {
+            SlotOf::Resident(_) => {}
+            other => panic!("hot expert {e} should be on the primary after 60 rounds, got {other:?}"),
+        }
+    }
+    // The vacated helper slots were refilled with colder experts.
+    assert_eq!(p.helper_slot_count(), 4);
+    assert!(p.helper_resident_iter().count() > 0, "helper slots refilled after the moves");
+    // Disjointness held throughout.
+    for e in 0..16 {
+        let k = key(0, e);
+        assert!(
+            !(p.primary_slot_of(k).is_some() && p.helper_slot_of(k).is_some()),
+            "expert {e} on both devices"
+        );
+    }
+}
+

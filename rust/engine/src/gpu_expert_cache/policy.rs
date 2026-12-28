@@ -115,6 +115,11 @@ pub struct Promotion {
     /// for a helper promotion). A helper promotion's victim is a helper resident
     /// (or the incoming expert itself for a fill), never a primary resident.
     pub to: PromoteTo,
+    /// The helper slot the incoming expert currently occupies when it moves to
+    /// the primary (`Some` only for a helper-to-primary move): on a successful
+    /// apply the policy frees that helper slot (refilled in a later round).
+    /// `None` for every other promotion.
+    pub from_helper_slot: Option<usize>,
 }
 
 /// The device that owns an expert slot: the primary cache or the helper cache
@@ -906,10 +911,10 @@ impl Policy {
                     }
                 }
                 None => {
-                    if self.helper_slots[f].is_some() {
-                        // Resident on the helper: never a primary victim or candidate.
-                        continue;
-                    }
+                    // A helper resident is a primary candidate like a missing expert
+                    // (hotter than the coldest primary resident it moves there);
+                    // `from_helper_slot` on the promotion frees its helper slot on
+                    // apply. Staged-incoming marks of either pool exclude it.
                     if !self.helper_staged_incoming[f]
                         && !self.staged_incoming[f]
                         && !self.blocked_permanent[f]
@@ -991,7 +996,7 @@ impl Policy {
                         continue;
                     }
                 }
-                out.push(Promotion { incoming, incoming_bytes: bytes, victim: incoming, victim_slot: slot, victim_bytes: 0, fill: true, to: PromoteTo::Primary });
+                out.push(Promotion { incoming, incoming_bytes: bytes, victim: incoming, victim_slot: slot, victim_bytes: 0, fill: true, to: PromoteTo::Primary, from_helper_slot: self.helper_slots[f] });
                 spent += bytes;
                 match fills_taken_by_profile.iter_mut().find(|(p, _)| *p == in_profile) {
                     Some((_, n)) => *n += 1,
@@ -1029,7 +1034,7 @@ impl Policy {
             let victim = self.key_of(victim_flat);
             let slot = self.slots[victim_flat].expect("cold resident has a slot");
             let victim_bytes = self.sizes[victim_flat];
-            out.push(Promotion { incoming, incoming_bytes: bytes, victim, victim_slot: slot, victim_bytes, fill: false, to: PromoteTo::Primary });
+            out.push(Promotion { incoming, incoming_bytes: bytes, victim, victim_slot: slot, victim_bytes, fill: false, to: PromoteTo::Primary, from_helper_slot: self.helper_slots[f] });
             spent += bytes;
             named_cost_s += price;
         }
@@ -1075,15 +1080,17 @@ impl Policy {
                 // ever being counted resident over freed buffers).
                 continue;
             }
+            let fresh_incoming = self.slots[incoming_flat].is_none()
+                && (self.helper_slots[incoming_flat].is_none() || promo.from_helper_slot == self.helper_slots[incoming_flat]);
             if promo.fill {
                 self.staged_fill[slot] = false;
-                if self.resident[slot].is_some() || self.slots[incoming_flat].is_some() || self.helper_slots[incoming_flat].is_some() {
+                if self.resident[slot].is_some() || !fresh_incoming {
                     continue;
                 }
                 self.stats.fills += 1;
             } else {
                 let Some(victim_flat) = self.flat(promo.victim) else { continue };
-                if self.resident[slot] != Some(victim_flat) || self.slots[incoming_flat].is_some() || self.helper_slots[incoming_flat].is_some() {
+                if self.resident[slot] != Some(victim_flat) || !fresh_incoming {
                     continue;
                 }
                 self.slots[victim_flat] = None;
@@ -1097,76 +1104,57 @@ impl Policy {
             self.occupied_bytes += promo.incoming_bytes;
             self.stats.bytes_uploaded += promo.incoming_bytes;
             self.staged_incoming[incoming_flat] = false;
+            // A helper-to-primary move: the helper slot is free now (a later
+            // helper round refills it). Ownership flipped exactly here, after
+            // the primary bytes landed, so the expert was never on both devices
+            // in the policy at any observable moment.
+            if let Some(hslot) = promo.from_helper_slot {
+                if self.helper_slots[incoming_flat] == Some(hslot) {
+                    self.helper_slots[incoming_flat] = None;
+                    if self.helper_resident.get(hslot).copied().flatten() == Some(incoming_flat) {
+                        self.helper_resident[hslot] = None;
+                        self.helper_occupied_bytes = self.helper_occupied_bytes.saturating_sub(self.sizes[incoming_flat]);
+                    }
+                }
+                self.helper_staged_incoming[incoming_flat] = false;
+            }
         }
     }
 
     /// Give this policy a helper pool of `helper_slots` slots (the joint residency
-    /// table of the two caches). The initial helper set is the coldest missing
-    /// experts after the primary has taken its own: the policy fills the primary
-    /// first (its constructor), then the helper takes the next experts in the
-    /// even fill order that are not primary residents, so the two pools are
-    /// disjoint from the first token. Experts held by a saved profile were already
-    /// placed on the primary; the helper fill never duplicates them.
+    /// table of the two caches). The initial helper set follows the seeded
+    /// ranking (the saved profile, hottest first; without one, the counts the
+    /// constructor's seed left, which are all zero, so the flat order stands in):
+    /// the policy fills the primary first (its constructor, from the same
+    /// ranking), then the helper takes the next experts of that ranking that are
+    /// not primary residents - never the hottest, which the primary already
+    /// holds, and never a duplicate. After the ranking is exhausted the fill
+    /// continues in flat order, so every helper slot is filled twice over the
+    /// expert table when slots allow.
     pub fn with_helper_slots(&mut self, helper_slots: usize) {
         if helper_slots == 0 || !self.helper_resident.is_empty() {
             return;
         }
-        let total: usize = self.layers.iter().sum();
         self.helper_resident = vec![None; helper_slots];
         self.helper_staged_fill = vec![false; helper_slots];
+        // Hottest first by the current counts (the seeded ranking left its
+        // counts behind), ties by flat order: the same order the saved profile
+        // would name. Experts the primary holds are skipped.
+        let mut order: Vec<usize> = (0..self.counts.len()).filter(|&f| self.slots[f].is_none()).collect();
+        order.sort_by(|&a, &b| self.counts[b].total_cmp(&self.counts[a]).then_with(|| a.cmp(&b)));
         let mut next_free = 0usize;
-        let put = |flat: usize, slots: &mut Vec<Option<usize>>, resident: &mut Vec<Option<usize>>, occupied: &mut u64, next_free: &mut usize| {
-            while *next_free < resident.len() && resident[*next_free].is_some() {
-                *next_free += 1;
-            }
-            if *next_free >= resident.len() || slots[flat].is_some() {
-                return false;
-            }
-            let slot = *next_free;
-            resident[slot] = Some(flat);
-            slots[flat] = Some(slot);
-            *occupied += self.sizes[flat];
-            true
-        };
-        // Even fill over the experts that are missing everywhere, mirroring the
-        // primary constructor: round-robin over layers, striding inside a layer.
-        let mut stride = vec![0usize; self.layers.len()];
-        let mut done = 0usize;
-        while done < helper_slots {
-            let mut progressed = false;
-            for l in 0..self.layers.len() {
-                if done >= helper_slots {
-                    break;
-                }
-                let n = self.layers[l];
-                if n == 0 {
-                    continue;
-                }
-                for _ in 0..n {
-                    let e = stride[l] % n;
-                    stride[l] += 1;
-                    let flat = self.layer_start[l] + e;
-                    if self.slots[flat].is_none() && self.helper_slots[flat].is_none() {
-                        let mut resident = std::mem::take(&mut self.helper_resident);
-                        let mut slots_h = std::mem::take(&mut self.helper_slots);
-                        let mut occ = self.helper_occupied_bytes;
-                        let ok = put(flat, &mut slots_h, &mut resident, &mut occ, &mut next_free);
-                        self.helper_resident = resident;
-                        self.helper_slots = slots_h;
-                        self.helper_occupied_bytes = occ;
-                        if ok {
-                            done += 1;
-                        }
-                        progressed = true;
-                        break;
-                    }
-                }
-            }
-            if !progressed {
+        for flat in order {
+            if next_free >= helper_slots {
                 break;
             }
+            if self.helper_slots[flat].is_some() {
+                continue;
+            }
+            self.helper_resident[next_free] = Some(flat);
+            self.helper_slots[flat] = Some(next_free);
+            self.helper_occupied_bytes += self.sizes[flat];
+            next_free += 1;
         }
-        let _ = total;
     }
 
     /// Record the kind profile of every helper pool slot (the decoder knows each
@@ -1363,7 +1351,7 @@ impl Policy {
                 empty.get(taken).copied()
             };
             if let Some(slot) = fill_slot {
-                out.push(Promotion { incoming, incoming_bytes: bytes, victim: incoming, victim_slot: slot, victim_bytes: 0, fill: true, to: PromoteTo::Helper });
+                out.push(Promotion { incoming, incoming_bytes: bytes, victim: incoming, victim_slot: slot, victim_bytes: 0, fill: true, to: PromoteTo::Helper, from_helper_slot: None });
                 spent += bytes;
                 match fills_taken_by_profile.iter_mut().find(|(p, _)| *p == in_profile) {
                     Some((_, n)) => *n += 1,
@@ -1384,7 +1372,7 @@ impl Policy {
             let victim = self.key_of(victim_flat);
             let slot = self.helper_slots[victim_flat].expect("cold helper resident has a slot");
             let victim_bytes = self.sizes[victim_flat];
-            out.push(Promotion { incoming, incoming_bytes: bytes, victim, victim_slot: slot, victim_bytes, fill: false, to: PromoteTo::Helper });
+            out.push(Promotion { incoming, incoming_bytes: bytes, victim, victim_slot: slot, victim_bytes, fill: false, to: PromoteTo::Helper, from_helper_slot: None });
             spent += bytes;
         }
         for promo in &out {

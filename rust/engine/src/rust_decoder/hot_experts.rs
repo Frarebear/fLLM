@@ -581,6 +581,21 @@ impl RustDecoder {
                 }
             }
         }
+        // A helper-to-primary move: the incoming expert left the helper, so its
+        // helper table entry is nulled now (the policy already freed the slot;
+        // the helper view refresh below follows). A failed move leaves the
+        // helper copy and table entry untouched.
+        for promo in &applied {
+            if let Some(hslot) = promo.from_helper_slot {
+                if let Some(layer) = shared.layer_of_pos.get(promo.incoming.layer).copied() {
+                    let entries: &[(usize, usize, bool)] = &[(layer, promo.incoming.expert, false)];
+                    let _ = hslot;
+                    if let Err(reason) = self.rewrite_helper_tables(&weights, entries, promo.victim_slot, None) {
+                        crate::backend::log_once("helper-move-null", &format!("helper-to-primary move: could not null the helper entry: {reason}"));
+                    }
+                }
+            }
+        }
         for layer in touched {
             self.refresh_layer_slot_of(&weights, layer);
             self.refresh_helper_layer_slot_of(&weights, layer);
@@ -658,11 +673,14 @@ impl RustDecoder {
         {
             let policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
             let incoming_now = policy.slot_of(promo.incoming);
+            // A helper-to-primary move legitimately finds the incoming expert on
+            // the helper; every other promotion must find it missing.
+            let incoming_fresh = incoming_now == crate::gpu_expert_cache::SlotOf::Missing
+                || promo.from_helper_slot.is_some_and(|hs| incoming_now == crate::gpu_expert_cache::SlotOf::Helper(hs));
             let stale = if promo.fill {
-                policy.resident(promo.victim_slot).is_some() || incoming_now != crate::gpu_expert_cache::SlotOf::Missing
+                policy.resident(promo.victim_slot).is_some() || !incoming_fresh
             } else {
-                policy.slot_of(promo.victim) != crate::gpu_expert_cache::SlotOf::Resident(promo.victim_slot)
-                    || incoming_now != crate::gpu_expert_cache::SlotOf::Missing
+                policy.slot_of(promo.victim) != crate::gpu_expert_cache::SlotOf::Resident(promo.victim_slot) || !incoming_fresh
             };
             if stale {
                 return Err("stale promotion: its slot changed since it was planned".to_string());
