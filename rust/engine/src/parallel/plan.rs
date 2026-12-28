@@ -315,9 +315,9 @@ mod tests {
     fn whole_model_state_families_are_refused_for_parallelism_by_name() {
         use crate::hybrid_tests::{baichuan_m1_specs, nanochat_variant_specs, scratch, write_checkpoint};
         use crate::GgufModel;
-        for (kind, cfg_json, specs) in [
-            ("nanochat", nanochat_variant_specs().0, nanochat_variant_specs().1),
-            ("baichuan_m1", baichuan_m1_specs().0, baichuan_m1_specs().1),
+        for (kind, word, cfg_json, specs) in [
+            ("nanochat", "smear", nanochat_variant_specs().0, nanochat_variant_specs().1),
+            ("baichuan_m1", "convolution", baichuan_m1_specs().0, baichuan_m1_specs().1),
         ] {
             let dir = scratch(&format!("par-refuse-{kind}"));
             write_checkpoint(&dir, cfg_json, &specs, 0x5eed_0009);
@@ -327,7 +327,7 @@ mod tests {
             for (tp, pp) in [(2, 1), (1, 2)] {
                 let par = ParallelConfig { tp, pp, ..ParallelConfig::default() };
                 let err = check_model(model.mapping(), model.config(), &par, false).unwrap_err();
-                assert!(err.contains("cannot run with"), "{kind} tp={tp} pp={pp}: {err}");
+                assert!(err.contains(word), "{kind} tp={tp} pp={pp}: refusal does not name the reason ({word}): {err}");
             }
             let _ = std::fs::remove_dir_all(dir);
         }
