@@ -396,7 +396,7 @@ impl RustDecoder {
                 Self::nemo_write(&mut streams, mix_w, write_w, &fout, rows, hidden);
             }
         }
-        let head_w = self.final_norm.weight.as_slice();
+        let head_w = self.final_norm.as_ref().expect("NemoChonk files carry an output norm").weight.as_slice();
         Ok(stream_read(&streams, &model.head_read, rows, hidden, Some(head_w), cfg.eps))
     }
 

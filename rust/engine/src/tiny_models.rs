@@ -41,6 +41,9 @@ pub(crate) enum Arch {
     Qwen2Moe,
     /// Qwen3.5 style hybrid: layer 0 gated DeltaNet, layer 1 full attention with an output gate, dense feed-forward
     Qwen35,
+    /// Same hybrid reversed (attention layer 0, gated DeltaNet layer 1): a split puts
+    /// the recurrent layer only on a later stage.
+    Qwen35Rev,
     K2Horizon,
     Deepseek,
     Exaone,
@@ -380,11 +383,15 @@ fn config_json(arch: Arch) -> Value {
             cfg["num_local_experts"] = EXPERTS.into();
             cfg["num_experts_per_tok"] = TOP_K.into();
         }
-        Arch::Qwen35 => {
+        Arch::Qwen35 | Arch::Qwen35Rev => {
             cfg["model_type"] = "qwen3_5".into();
             cfg["architectures"] = json!(["Qwen3_5ForCausalLM"]);
             cfg["head_dim"] = HEAD_DIM.into();
-            cfg["layer_types"] = json!(["linear_attention", "full_attention"]);
+            cfg["layer_types"] = if arch == Arch::Qwen35Rev {
+                json!(["full_attention", "linear_attention"])
+            } else {
+                json!(["linear_attention", "full_attention"])
+            };
             cfg["full_attention_interval"] = 2.into();
             cfg["attn_output_gate"] = true.into();
             cfg["partial_rotary_factor"] = 0.25.into();
@@ -651,8 +658,8 @@ pub(crate) fn write_checkpoint(dir: &Path, arch: Arch, seed: u64) {
     entries.push(linear(&mut rng, head_name, VOCAB, HIDDEN, 1.5));
     let norm_name = match arch { Arch::Exaone | Arch::ExaoneWindowed | Arch::Qwen => "transformer.ln_f.weight", Arch::ChatGLM => "transformer.encoder.final_layernorm.weight", _ => "model.norm.weight" };
     entries.push(norm(&mut rng, norm_name, HIDDEN));
-    let qwen_style = matches!(arch, Arch::Qwen3 | Arch::Qwen3Moe | Arch::Qwen35);
-    if arch == Arch::Qwen35 || arch == Arch::VaultGemma {
+    let qwen_style = matches!(arch, Arch::Qwen3 | Arch::Qwen3Moe | Arch::Qwen35 | Arch::Qwen35Rev);
+    if matches!(arch, Arch::Qwen35 | Arch::Qwen35Rev) || arch == Arch::VaultGemma {
         // zero-centred norm weights (the model computes x * (1 + w))
         entries.pop();
         entries.push(zero_norm(&mut rng, "model.norm.weight", HIDDEN));
@@ -732,6 +739,10 @@ pub(crate) fn write_checkpoint(dir: &Path, arch: Arch, seed: u64) {
             qwen35_layer(&mut rng, &mut entries, &p, layer == 0);
             continue;
         }
+        if arch == Arch::Qwen35Rev {
+            qwen35_layer(&mut rng, &mut entries, &p, layer == 1);
+            continue;
+        }
         entries.push(norm(&mut rng, &format!("{p}.input_layernorm.weight"), HIDDEN));
         if arch != Arch::Cohere2Moe {
             entries.push(norm(&mut rng, &format!("{p}.post_attention_layernorm.weight"), HIDDEN));
@@ -748,7 +759,7 @@ pub(crate) fn write_checkpoint(dir: &Path, arch: Arch, seed: u64) {
             entries.push(linear(&mut rng, &format!("{p}.self_attn.g_proj.weight"), HEADS, HIDDEN, 1.0));
         }
         match arch {
-            Arch::Qwen35 => unreachable!("handled by qwen35_layer"),
+            Arch::Qwen35 | Arch::Qwen35Rev => unreachable!("handled by qwen35_layer"),
             Arch::Exaone | Arch::ExaoneWindowed | Arch::ChatGLM | Arch::VaultGemma | Arch::Qwen | Arch::Baichuan | Arch::Rwkv7 | Arch::Rwkv6 | Arch::Qwen4 => unreachable!("handled above"),
             Arch::Mellum => {
                 if layer < 1 {
@@ -2759,4 +2770,133 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&dir);
     }
+    /// Post-norm OPT on the device path: the branch norms sit on the merged
+    /// stream there too (norm after the residual add), and the final norm is
+    /// skipped. Compared against the host path with the CPU backend as the
+    /// device double.
+    #[test]
+    fn opt_post_norm_matches_host_on_the_device_path() {
+        use crate::backend::cpu::CpuBackend;
+        const H: usize = 32;
+        const HEADS: usize = 4;
+        const FF: usize = 64;
+        let dir = scratch("opt_postnorm_tiny");
+        let cfg = json!({
+            "architectures": ["OPTForCausalLM"], "model_type": "opt",
+            "hidden_size": H, "num_hidden_layers": 2, "num_attention_heads": HEADS,
+            "ffn_dim": FF, "max_position_embeddings": 128, "vocab_size": VOCAB,
+            "bos_token_id": 1, "eos_token_id": 2, "pad_token_id": 3,
+            "do_layer_norm_before": false, "activation_function": "relu",
+            "tie_word_embeddings": false, "layer_norm_epsilon": 1e-5
+        });
+        write_support_files(&dir, &cfg);
+        let mut rng = Rng(0x6f7074);
+        let mut entries = Vec::new();
+        let bias = |rng: &mut Rng, name: &str, n: usize| Entry {
+            name: name.into(),
+            shape: vec![n],
+            values: (0..n).map(|_| 0.1 * rng.unit()).collect(),
+        };
+        entries.push(linear(&mut rng, "model.decoder.embed_tokens.weight", VOCAB, H, 1.0));
+        entries.push(linear(&mut rng, "model.decoder.embed_positions.weight", 130, H, 0.5));
+        for l in 0..2usize {
+            let p = format!("model.decoder.layers.{l}");
+            for (nm, out, inp) in [
+                ("self_attn.q_proj", H, H), ("self_attn.k_proj", H, H),
+                ("self_attn.v_proj", H, H), ("self_attn.out_proj", H, H),
+                ("fc1", FF, H), ("fc2", H, FF),
+            ] {
+                entries.push(linear(&mut rng, &format!("{p}.{nm}.weight"), out, inp, 1.0));
+                entries.push(bias(&mut rng, &format!("{p}.{nm}.bias"), out));
+            }
+            entries.push(norm(&mut rng, &format!("{p}.self_attn_layer_norm.weight"), H));
+            entries.push(bias(&mut rng, &format!("{p}.self_attn_layer_norm.bias"), H));
+            entries.push(norm(&mut rng, &format!("{p}.final_layer_norm.weight"), H));
+            entries.push(bias(&mut rng, &format!("{p}.final_layer_norm.bias"), H));
+        }
+        entries.push(linear(&mut rng, "lm_head.weight", VOCAB, H, 1.0));
+        entries.push(bias(&mut rng, "lm_head.bias", VOCAB));
+        write_safetensors(&dir.join("model.safetensors"), &entries);
+        let gguf = dir.join("model.gguf");
+        convert_checkpoint(&dir, &gguf, ConvertOptions::default()).unwrap();
+        let summary = compare_with_host("opt_postnorm", &gguf, Arc::new(CpuBackend::new()), tolerance(1e-4), (0, 0)).unwrap();
+        println!("{summary}");
+        // Pipeline split (one layer per stage): the skipped final norm lives
+        // on the last stage only, and the logits must be bit-identical to
+        // the single-device run.
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 2, 1).unwrap();
+        let single = crate::parallel::selftest::run_single(&model, 16).unwrap();
+        let piped = crate::parallel::selftest::run_parallel(&model, &crate::parallel::selftest::RunSpec::new(1, 2)).unwrap();
+        assert_eq!(piped.tokens, single.tokens, "pipeline tokens differ");
+        assert_eq!(piped.logits, single.logits, "pipeline logits must be bit-identical to the single-device run");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Original-name BitNet checkpoints carry the BitLinear activation
+    /// quantization, for which no device kernel exists: every layer must be
+    /// reported as a host layer (with the reason printed at load), never
+    /// silently computed differently on the device.
+    #[test]
+    fn bitnet_activation_quant_layers_stay_on_the_host() {
+        use crate::backend::cpu::CpuBackend;
+        const H: usize = 32;
+        const HEADS: usize = 4;
+        const KV: usize = 2;
+        const HD: usize = 8;
+        const FF: usize = 64;
+        let dir = scratch("bitnet_orig_tiny");
+        let cfg = json!({
+            "architectures": ["BitnetForCausalLM"], "model_type": "llama",
+            "hidden_size": H, "num_hidden_layers": 2, "num_attention_heads": HEADS,
+            "num_key_value_heads": KV, "intermediate_size": FF, "vocab_size": VOCAB,
+            "max_position_embeddings": 128, "rms_norm_eps": 1e-5, "rope_theta": 10000.0,
+            "hidden_act": "relu2", "tie_word_embeddings": false,
+            "weight_bits": 1, "input_bits": 8,
+            "bos_token_id": 1, "eos_token_id": 2
+        });
+        write_support_files(&dir, &cfg);
+        let mut rng = Rng(0x6269746e6574);
+        let mut entries = Vec::new();
+        entries.push(linear(&mut rng, "model.embed_tokens.weight", VOCAB, H, 1.0));
+        for l in 0..2usize {
+            let p = format!("model.layers.{l}");
+            entries.push(norm(&mut rng, &format!("{p}.input_layernorm.weight"), H));
+            entries.push(linear(&mut rng, &format!("{p}.self_attn.q_proj.weight"), HEADS * HD, H, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.self_attn.k_proj.weight"), KV * HD, H, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.self_attn.v_proj.weight"), KV * HD, H, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.self_attn.o_proj.weight"), H, HEADS * HD, 1.0));
+            entries.push(norm(&mut rng, &format!("{p}.self_attn.inner_attn_ln.weight"), H));
+            entries.push(norm(&mut rng, &format!("{p}.post_attention_layernorm.weight"), H));
+            entries.push(linear(&mut rng, &format!("{p}.mlp.gate_proj.weight"), FF, H, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.mlp.up_proj.weight"), FF, H, 1.0));
+            entries.push(linear(&mut rng, &format!("{p}.mlp.down_proj.weight"), H, FF, 1.0));
+            entries.push(norm(&mut rng, &format!("{p}.mlp.ffn_layernorm.weight"), FF));
+        }
+        entries.push(norm(&mut rng, "model.norm.weight", H));
+        entries.push(linear(&mut rng, "lm_head.weight", VOCAB, H, 1.0));
+        write_safetensors(&dir.join("model.safetensors"), &entries);
+        let gguf = dir.join("model.gguf");
+        convert_checkpoint(&dir, &gguf, ConvertOptions::default()).unwrap();
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let mut device = RustDecoder::load(&model, "cpu").unwrap();
+        // Every layer needs the host, so attaching a backend is refused with
+        // the reason named (never a silent different answer on the device).
+        let err = device.init_backend(Arc::new(CpuBackend::new())).unwrap_err();
+        assert!(err.contains("BitLinear activation quantization"), "refusal must name the reason: {err}");
+        // Tensor parallelism is refused by name before any rank reads
+        // weights: a rank's slice of the attention output / down
+        // projection would take the activation-quantization maximum over
+        // the slice, not the full width.
+        let par = crate::parallel::ParallelConfig { tp: 2, ..Default::default() };
+        let err = crate::parallel::plan::check_model(model.mapping(), model.config(), &par, false).unwrap_err();
+        assert!(err.contains("BitLinear activation quantization"), "TP refusal must name the reason: {err}");
+        // Pipeline split (one layer per stage) gives the bits of one device.
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 2, 1).unwrap();
+        let single = crate::parallel::selftest::run_single(&model, 16).unwrap();
+        let piped = crate::parallel::selftest::run_parallel(&model, &crate::parallel::selftest::RunSpec::new(1, 2)).unwrap();
+        assert_eq!(piped.tokens, single.tokens, "pipeline tokens differ");
+        assert_eq!(piped.logits, single.logits, "pipeline logits must be bit-identical to the single-device run");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }

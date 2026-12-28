@@ -86,7 +86,12 @@ pub fn check_model(mapping: &MappedGguf, cfg: &ModelConfig, par: &ParallelConfig
         problems.push(format!("--pipeline-parallel-size {} is larger than the {} layers of the model", par.pp, cfg.layers));
     }
     if tp > 1 {
-        let unsupported = if cfg.mla.is_some() {
+        let unsupported = if cfg.bitnet_activation_quant {
+            // The per-token maximum is over the whole hidden width; a rank
+            // sees only its heads' slice of the attention output (and its
+            // slice of the down projection), which changes the scale.
+            Some("BitLinear activation quantization (per-token maximum over the full width)")
+        } else if cfg.mla.is_some() {
             Some("multi-head latent attention")
         } else if cfg.delta.is_some() {
             Some("Gated DeltaNet layers")

@@ -877,7 +877,7 @@ impl RustDecoder {
             embedding: Embedding::load_named(model, "token_embd.weight")?,
             layers: vec![layer],
             head: Linear::load(mapping, "output", cfg.vocab, hidden)?,
-            final_norm: Norm { weight: vec![1.0; hidden], bias: None },
+            final_norm: Some(Norm { weight: vec![1.0; hidden], bias: None }),
             ple: None,
             altup: None,
             rope: model.rope_shared(),

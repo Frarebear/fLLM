@@ -1440,6 +1440,11 @@ impl Plan {
             _ if matches!(arch, "arcee" | "bitnet" | "jais2" | "nanochat" | "nemotron" | "persimmon" | "ergo") => {
                 &["relu2"]
             }
+            // Original 1bitLLM checkpoints: model_type "llama" with the
+            // BitnetForCausalLM architecture and relu2 in the config.
+            _ if arch == "llama" && cfg.get("hidden_act").and_then(Value::as_str) == Some("relu2") => {
+                &["relu2"]
+            }
             _ if arch == "apertus" => &["xielu"],
             _ if arch == "phi" => &["gelu_new", "gelu_pytorch_tanh", "gelu_fast", "gelu"],
             _ if arch == "muse-glimmer" => &["silu"],
@@ -1525,6 +1530,14 @@ impl Plan {
             return Err("invalid rms_norm_eps".into());
         }
         f!("attention.layer_norm_rms_epsilon", eps);
+        if activation == "relu2" {
+            meta.push((format!("{arch}.hidden_act"), Meta::Str("relu2".into())));
+        }
+        // Original 1bitLLM checkpoints ship `input_bits`; their BitLinear
+        // rounds every activation to 8 bits per token at inference.
+        if cfg.get("input_bits").is_some() {
+            meta.push((format!("{arch}.bitnet_activation_quant"), Meta::Bool(true)));
+        }
 
         // sliding window attention
         let layer_types: Vec<String> = cfg
@@ -3531,6 +3544,9 @@ impl Plan {
                 "feedforward_residual_gate.weight" => Some(("ffn_res_gate.weight", false)),
                 "self_attn.attn_sub_norm.weight" => Some(("attn_sub_norm.weight", false)),
                 "mlp.ffn_sub_norm.weight" => Some(("ffn_sub_norm.weight", false)),
+                // 1bitLLM original checkpoints name the sub-norms after the modules
+                "self_attn.inner_attn_ln.weight" => Some(("attn_sub_norm.weight", false)),
+                "mlp.ffn_layernorm.weight" => Some(("ffn_sub_norm.weight", false)),
                 "self_attn.gate_proj.weight" | "self_attn.g_proj.weight" => Some(("attn_gate.weight", false)),
                 "self_attn.sinks" | "self_attn.attention_sink_bias" => Some(("attn_sinks.weight", false)),
                 "post_norm1.weight" => Some(("post_attention_norm.weight", false)),
