@@ -1602,7 +1602,7 @@ impl ModelConfig {
                             // llama.cpp Jamba files name no dt_b_c_rms_eps: its graph applies the norms with the
                             // model's RMS eps (build_norm in models/mamba-base.cpp), which transformers also uses
                             // (config.rms_norm_eps for dt/B/C layernorms). Own files write the key explicitly.
-                            fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta).then(|| eps)
+                            fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta).then_some(eps)
                         }),
                     })
                 })
@@ -2450,7 +2450,7 @@ mod tests {
     #[test]
     fn nemotron_h_without_a_gating_key_routes_with_sigmoid() {
         for arch in ["nemotron_h", "nemotron_h_moe"] {
-            let extra = vec![
+            let extra = [
                 (format!("{arch}.expert_count"), Meta::U32(4)),
                 (format!("{arch}.expert_used_count"), Meta::U32(2)),
                 (format!("{arch}.expert_weights_norm"), Meta::Bool(true)),
@@ -2467,7 +2467,7 @@ mod tests {
     #[test]
     fn lfm2moe_without_a_norm_key_renormalises_the_expert_weights() {
         let arch = "lfm2moe";
-        let extra = vec![
+        let extra = [
             (format!("{arch}.expert_count"), Meta::U32(4)),
             (format!("{arch}.expert_used_count"), Meta::U32(2)),
             (format!("{arch}.expert_gating_func"), Meta::U32(2)),

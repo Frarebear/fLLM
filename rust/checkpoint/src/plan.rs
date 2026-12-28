@@ -4110,6 +4110,7 @@ mod tests {
     /// derive the same block kinds, architecture name and head geometry from each config.
     /// Three gated repositories (Nemotron-H-8B/47B/56B) could not be fetched anonymously.
     #[test]
+    #[allow(clippy::type_complexity)]
     fn released_nemotron_h_configs_plan_with_their_real_values() {
         // (repo, pattern, arch, heads, kv, head_dim, mamba_num_heads, mamba_head_dim, experts, per_tok)
         let cases: &[(&str, &str, &str, u64, u64, u64, u64, u64, u64, u64)] = &[

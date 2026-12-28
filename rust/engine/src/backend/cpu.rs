@@ -2537,13 +2537,13 @@ fn attention_paged(
                     decays.push((dt[h] * sp).exp());
                 }
                 scores.clear();
-                for pos in 0..n {
+                for (pos, &decay) in decays.iter().enumerate() {
                     let slot = slot_of(pos);
                     let mut s = 0.0f32;
                     for (d, &qv) in q_data[(r * heads + h) * dk..(r * heads + h + 1) * dk].iter().enumerate() {
                         s += qv * key.value(slot, kh * dk + d);
                     }
-                    scores.push(s * params.scale + decays[pos]);
+                    scores.push(s * params.scale + decay);
                 }
                 if n > keep {
                     let mut order: Vec<usize> = (0..n).collect();

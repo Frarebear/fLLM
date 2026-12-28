@@ -8060,14 +8060,14 @@ impl RustDecoder {
                             dt.extend_from_slice(&d.dt[..heads * width]);
                         } else {
                             let group = (heads / kv_heads.max(1)).max(1);
-                            for g in 0..kv_heads {
+                            for &a_g in &d.a[..kv_heads] {
                                 for _ in 0..group {
-                                    dt.push(d.a[g]);
+                                    dt.push(a_g);
                                 }
                             }
-                            for g in 0..kv_heads {
+                            for dt_g in d.dt.chunks(width) {
                                 for _ in 0..group {
-                                    dt.extend_from_slice(&d.dt[g * width..(g + 1) * width]);
+                                    dt.extend_from_slice(dt_g);
                                 }
                             }
                         }
