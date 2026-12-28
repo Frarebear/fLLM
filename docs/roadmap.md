@@ -44,8 +44,8 @@ and [model-coverage.md](model-coverage.md).
 
 | Item | State | Notes |
 | --- | --- | --- |
-| Headless agent (`fllm-rs agent -p`) | removed | the coding agent was removed; for programming with an agent use PrimeCortex or another agent with fLLM as its server |
-| Telegram and Matrix gateway (`fllm-rs gateway telegram|matrix`) | removed | it ran the agent loop with tools, not a plain chat; scheduled chat tasks can still deliver to Telegram |
+| Headless agent (`fllm-rs agent -p`) | removed | see *Removed* in the changelog |
+| Telegram and Matrix gateway (`fllm-rs gateway telegram|matrix`) | removed | see *Removed* in the changelog |
 | Delivery of scheduled-task results (webhook, ntfy, Telegram) | done | `deliver` field of a task; Telegram token from `FLLM_TELEGRAM_TOKEN` |
 | Other messengers (Discord, Signal, mail) | planned | would need a plain-chat gateway first |
 | Profiles that split skills, memory and tasks | planned | `--profile` splits only sessions, `SOUL.md` and gateway positions |

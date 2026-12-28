@@ -185,16 +185,12 @@ cd desktop/native && cargo run --release                    # FLLM_URL=http://ho
   report arrives). The table of *Chats answered at the same time* (`GET /slots`) closes the pane.
   Eleven fixtures of the Studio's own pure zone, seven unit tests, seven window tests with five
   drawings, ten mutations.
-- Runtime card: how freely the app works — the three cards of `runtime.js`. *Sandbox for agent
-  commands* with its description, the modes `off`/`workspace`/`strict` (dead while turbo is on or
-  `FLLM_SANDBOX` chose for this server), the line of `show()` with ` · ` between its parts and the
-  block of `Enforced:`/`Not enforced:`/`Verification:`; *Computer use* and *Turbo* on red rings with
-  their warnings, the On/Off switches and the two limit boxes that send only a rounded number of at
-  least one (`Math.round`, and the server clamps to 600 and 5000). Both switches ask the question of
-  `confirmDialog` before they go on, over the dim of `.modal-backdrop`, and the line of `rtStatus`
-  says `Saved.`, the message of the server, or `Could not read the setting: …`. `GET`/`POST
-  /api/studio/runtime`, and nothing of a card is drawn before an answer came. Five unit tests, four
-  window tests with two drawings, eight mutations.
+- Runtime card: how freely the app works — the *Turbo* switch on a red ring with its warning
+  (`rtTurbo` of `runtime.js`). It asks the question of `confirmDialog` before it goes on, over the
+  dim of `.modal-backdrop`, and the line of `rtStatus` says `Saved.`, the message of the server, or
+  `Could not read the setting: …`. `GET`/`POST /api/studio/runtime`, and nothing of the card is drawn
+  before an answer came. (The sandbox and computer-use cards of the removed coding agent are gone;
+  an old `runtime.json` with their keys still loads.) Four window tests with one drawing.
 - Providers: the other servers and cloud services next to the local one, in the two cards of
   `providers.js`. *Model providers* lists every provider with its line (`kind`, *this computer or
   network*, *key saved*/*no key*, *N models*), its address and its actions — the On box, *Test and
@@ -225,15 +221,11 @@ cd desktop/native && cargo run --release                    # FLLM_URL=http://ho
 - Settings search: the box over the column of settings pages that keeps what every word of the
   question is in, marks the best card after Enter and asks the same box from the command palette.
   Seven unit tests, three window tests, seven mutations.
-- Plugins, hooks and sub-agents: *Plugins* with its list and its two install rows, *Hooks* with
-  the eleven events of the loop and the rows of their hooks, and *Sub-agents* with its list, the
-  form behind its buttons and the sample that tries the instructions. Thirteen unit tests, four
-  window tests, ten mutations.
-- Skills: *Skills* with the list and its editor, *Skill improvements* with the feed of changes,
-  the drafts of the model behind their dialogs and *Consolidate now*, *Write a skill* with the
-  template, *Scheduled tasks* with its rows and *New task* with its schedule preview, and the two
-  cards of `skilllibrary.js` — the skills that come with the app and the finder for GitHub and
-  skills.sh. Eleven unit tests, four window tests, six mutations.
+- Skills: *Skills* with the list and its editor, *Write a skill* with the template, *Scheduled
+  tasks* with its rows and *New task* with its schedule preview, and the two cards of
+  `skilllibrary.js` — the skills that come with the app and the finder for GitHub and skills.sh.
+  (The learning cards — usage notes, revisions, *Consolidate now* — went with self-learning.)
+  Eleven unit tests, four window tests, six mutations.
 - MCP servers: *Tools (MCP)* with the list of what runs and the Resources box of every row
   (list, Read, *This server publishes no resources.*), *Find servers* with its two sources, its
   rows and the *Use* buttons that fill the form, and *Add a server* with its six fields, *Save and
@@ -277,17 +269,13 @@ cd desktop/native && cargo run --release                    # FLLM_URL=http://ho
   dims the window behind it the way `.modal-backdrop` does in the Studio (55 percent black; iced
   has no blur, so only the colour comes across), and a test reads that rule out of the Studio's
   stylesheet instead of typing it. A click beside a dialog still closes it; the two dropdowns of
-  the top bar (the assistant menu, the session mailbox) are no modals and stay undimmed. One unit
+  the top bar (the assistant menu) are no modals and stay undimmed. One unit
   test. They are layers of the *window*, not of the chat page: the palette, the picker, every
   dialog and the overlay of a switching server open on every page (the Models and Code pages build
   their own page and used to return before the stack existed, so `Mod+K` there drew nothing), and
   the dim covers the window, sidebar included, the way the Studio's fixed `.modal-backdrop` does.
   The switching overlay is one of them — a dialog box over the dim whose click does nothing
   (`data-modal-static`). Two window tests.
-- Session mailbox: notes one session leaves for another wait in the workspace and show up as a badge
-  *Inbox (n)* on the top bar. The panel lists them with what they say about themselves; one click puts
-  a note into the message (a blank line between what was written and what comes from another session),
-  another marks it read. Four window tests with one drawing, three mutations.
 - Usage and cost: the settings card counts the tokens of every answer per model and shows what
   they cost with the prices entered (dollars per million; the longest matching pattern wins, `*`
   matches any tail). The table carries every model with its answers, input, output and cost plus the
@@ -368,43 +356,6 @@ cd desktop/native && cargo run --release                    # FLLM_URL=http://ho
   the async fallback, errors as `name: message`, the value of the last line, five seconds at most
   — and its output appears under the block (*Running…* then *Done in N ms*, the lines and `->`
   value; the same button becomes *Stop*).
-- Code (sidebar > Code): a coding agent in a folder. Open a folder (type the path, *Choose…* for the folder dialog of the server's computer, or one of the last six), tell the agent what to do; the model
-  gets the server's agent tools (read, search, edit, run commands, ...) and answers with tool calls, which the window runs through
-  `/api/studio/agent/tool` and feeds back until the model answers without one (at most 30 model calls per message). Every call is a card:
-  an edit shows the lines it removes and adds on tinted bands before it runs, a command shows itself, the result follows. Two
-switches of the page's side *Settings* block sit in the column to the right of the conversation: *Check my edits automatically*
-runs a diagnostics check after every finished edit and gives the model its first problems with the result (the card shows them
-under *Automatic check*), and *Review my work before it counts as done* (`/autoreview on` or `off`) makes the agent read its own
-diff and the diagnostics again before a run counts as done — two rounds at most, their feedback going to the model unseen while
-the notice *Reviewing my own changes…* stands in the list. `/check`, `/review staged` and `/security-review` ask the server for a
-review over a card of their own. `/worktree new <name>` (also `wt`) creates a git worktree and
-moves the agent into it, `/worktree leave` comes back to the main folder, `/worktree remove
-<name>` deletes one and a bare `/worktree` lists them with the branch and path; `/batch <name>
-<task>` does the same and then runs the task there as a run of its own, so the main folder stays
-untouched. `/spec` plans a feature before it is coded: with no words it lists the specs of
-`.fllm/specs/`, `/spec NAME what you want` has the agent write `requirements.md`, `design.md`
-and `tasks.md` and `/spec run NAME [N]` does the next open task (or task N); the side shows each
-spec with its files, its tasks as checkboxes and a *Run next task* button, and the list is read
-again when a run ends. The steering files of the folder come with the instructions the server
-sends. The hooks of the agent loop fire from the same places the page
-fires them: what `user_prompt_submit` answers rides along with the prompt of every run (a message, `/init`, a custom command, `/batch`, a spec's task) in `[hooks]`, a blocked
-stop hook notices in the list, sends the model its words unseen and runs it once more, and a card
-that starts waiting tells the server about it — the window asks only when the list read for the
-card holds that event. Reading and the
-  agent's own notes run alone; the rest asks (*Allow* / *Deny*; a denial goes back to the model) unless you pick *Edit freely* or *Everything*,
-  and switching the mode releases the calls that wait. The switch of automatic approval (`/autoapprove on|off` in the box of the page, on by default and kept with the window's store) runs what the
-  Studio's table calls harmless — reading, building and testing commands — without a question and says so under the card as *Approved on its own: …*; everything else still asks. *Stop* ends the stream and the running commands. The bar under the conversation counts
-  the file changes and undoes the last one or all of them. *Plan* is the plan agent: it is offered only the tools that read, refuses anything else, and answers with a plan; *Carry out the plan* then goes back to the mode you had and tells the agent to do it. The instructions of the folder (`AGENTS.md`, `CLAUDE.md` and the like, nearest first), the notes the agent kept and your profile are read from the server and are part of the model's instructions (the empty screen names the files it read). Besides the server's tools the model has `todo_write` / `todo_read` (a task list that the window keeps and shows above the box) and `ask_user` (a question with answer buttons; you can also type the answer in the box), and the tools of the connected MCP servers (`/api/studio/mcp/tools`, named `mcp__server__tool`; they ask first like a command). The commands of the Studio's table are answered in the box where
-the page answers them: `/help` lists the forty-six built-ins, `/clear` and `/new` start over,
-`/status` shares its output with the next message, `/init` sends the plan of the page,
-`/personality` writes the prompt and the store, `/allow`, `/deny` and `/rules` keep the parsed
-rules per folder, `/remember` and `/forget` keep the notes, `/turbo` and `/sandbox` ask the
-runtime behind a confirm, and custom commands from `.fllm/commands` run with `ARGUMENTS`. How a
-call is answered is the page's decision: a rule of `/deny` blocks it before anything else asks,
-an allow-rule, the mode or a key *Always* remembered on the card run it without a question (the
-button shows what it remembers, `Always (npm)` for a command, and a new session asks again),
-turbo answers everything, and plan mode refuses everything that does not read. The screen and
-input tools are not offered. Sub-agents work: `task` starts `explore` (reads), `general` or a custom agent of the folder as a conversation of its own, up to four at a time, with its own cards inside the task's card and the same questions for what it changes; `create_agent` writes a new one. A call repeated three times in a row is refused. The conversation of each folder is kept (`code-sessions.json` next to the chats, the newest 200 items; a call that had not finished comes back as interrupted) and returns when the folder is opened again; *New session* forgets it.
 - Long chats: the conversation draws the newest 60 messages; *Show 60 earlier messages* adds the next older ones. Laying out every message on every
   frame of a stream cost 63 ms for 800 messages (release build, `cargo run --release --example view_bench -- 50 200 800`); with the window the
   build and layout of the view stay at about 6 ms however long the chat is (opening an 800-message chat still parses its markdown once, 124 ms).

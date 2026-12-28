@@ -170,20 +170,22 @@ page in your default browser (`--no-open` keeps it closed). All other `serve` op
   try them, and *Read answers automatically*. Markdown marks and code blocks are not spoken; long text is read in pieces. A stop
   button appears next to the microphone while it speaks (Esc stops it too). Other parts of the page can call
   `window.fllmSpeak(text)` and `window.fllmStopSpeaking()`.
-* **Alerts.** When an answer that took more than 20 seconds, or a Code agent run, finishes while the window is not in front, a system
+* **Alerts.** When an answer that took more than 20 seconds finishes while the window is not in front, a system
   notification is shown (the browser asks for permission once) and, if switched on, a short tone is played. Both are optional in
   Settings, Voice and alerts.
 
-## The coding agent: removed
+## Removed
 
-The Studio no longer has a coding agent: the Code page with its folder tools, sub-agents, hooks, review, worktrees,
-terminals, sandboxes and plugins is gone, and so are `fllm-rs agent`, `fllm-rs gateway` and the `/api/studio/agent/*`
-routes. For programming with an agent, use [PrimeCortex](https://github.com/Marco-Lu2508/PrimeCortex) or another agent
-(Claude Code, Codex, OpenCode) with fLLM as its server at `http://127.0.0.1:8000/v1` (see
-[Coding with fLLM](coding.md)). Sessions the Code page saved stay as files; nothing reads them any more. What stayed:
-the chat with pictures, documents and RAG, web search and research, MCP servers and tools in the chat, scheduled chat
-tasks, skills as ordinary folders, and the APIs other programs use (`/v1/chat/completions`, `/v1/responses` with tools,
-`/v1/messages`, `/infill`, realtime).
+Self-learning, the controlled browser and computer use, and the built-in coding agent (Code page with its folder
+tools, sub-agents, hooks, review, specs, worktrees, terminal, sandboxes and plugins; `fllm-rs agent`, `gateway` and
+the `/api/studio/agent/*` routes) are gone. For programming, browser or computer work use
+[PrimeCortex](https://github.com/Marco-Lu2508/PrimeCortex) or another agent (Claude Code, Codex, OpenCode) with fLLM
+as its server at `http://127.0.0.1:8000/v1` (see [Coding with fLLM](coding.md)). Plain web reading stays:
+`web_fetch` and `web_search` are ordinary HTTP requests that refuse private addresses and need no browser. What
+stayed: the chat with pictures, documents and RAG, research, MCP servers and tools in the chat, scheduled chat
+tasks, skills as ordinary folders, and the APIs other programs use (`/v1/chat/completions`, `/v1/responses` with
+tools, `/v1/messages`, `/infill`, realtime). Your files stay: Code-page session files, skills and old settings
+(including a `runtime.json` with the removed keys) load; the keys are ignored.
 
 ## Models
 
@@ -400,17 +402,7 @@ stays keyword-only and says so — the chat server itself does not embed. The se
 
 Settings > *Runtime* holds the **turbo** switch: no permission questions at all — every tool call runs, deny rules
 included. It is a loud red switch with a confirmation, it stays off until somebody turns it on, and the choice is kept
-in `runtime.json` (`FLLM_TURBO` in the service file wins over the page). The command sandbox of the removed coding
-agent is gone with it; an old `runtime.json` with a `sandbox` key still loads and the key is ignored.
-
-## Computer use and the browser: removed
-
-fLLM no longer drives a browser or your screen and keyboard. The agent's controlled browser, computer use with its
-Settings > Runtime switch, the browser panel and their routes (`/api/studio/agent/browser`, `/api/studio/agent/computer`)
-are gone; an old `runtime.json` with their keys still loads and the keys are ignored. For browser and computer work use
-[PrimeCortex](https://github.com/Marco-Lu2508/PrimeCortex) or another agent with fLLM as its server
-(`http://127.0.0.1:8000/v1`). Plain web reading stays: the agent's `web_fetch` and `web_search` tools are ordinary HTTP
-requests that refuse private addresses and need no browser, and the chat's own web search never used one.
+in `runtime.json` (`FLLM_TURBO` in the service file wins over the page).
 
 ## Web search that needs no server
 

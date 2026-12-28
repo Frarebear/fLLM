@@ -194,5 +194,5 @@ FLLM_MODEL_NAME=my-model docker compose up -d
 - The image build is also what the `docker.yml` workflow runs (see [ci.md](ci.md)); release binaries are built by the
   `release.yml` workflow.
 - The images contain no web browser, and none is needed: the agent's controlled browser was removed with the coding
-  agent (see [Computer use and the browser: removed](user/studio.md#computer-use-and-the-browser-removed)). Plain web
+  agent (see [*Removed*](user/studio.md#removed)). Plain web
   reading (`web_fetch`, `web_search`) is ordinary HTTP and works in the container as it does outside it.
