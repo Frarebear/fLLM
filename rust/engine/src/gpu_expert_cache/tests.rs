@@ -1296,6 +1296,7 @@ fn the_gate_off_switch_keeps_a_slow_helper_but_counts_its_batches() {
 ///    with the warm-up batches.
 #[test]
 fn the_step_gate_keeps_a_helper_that_hides_in_the_processor_shadow() {
+    let _one = crate::gpu_expert_cache::test_lock();
     let (sizes, layers) = tables(1, 16, 100);
     let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
     p.with_helper_slots(4);
@@ -1308,6 +1309,7 @@ fn the_step_gate_keeps_a_helper_that_hides_in_the_processor_shadow() {
 
 #[test]
 fn the_step_gate_switches_off_a_helper_that_lengthens_every_step() {
+    let _one = crate::gpu_expert_cache::test_lock();
     let (sizes, layers) = tables(1, 16, 100);
     let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
     p.with_helper_slots(4);
@@ -1325,6 +1327,7 @@ fn the_step_gate_switches_off_a_helper_that_lengthens_every_step() {
 
 #[test]
 fn one_slow_first_batch_does_not_decide_the_step_gate() {
+    let _one = crate::gpu_expert_cache::test_lock();
     let (sizes, layers) = tables(1, 16, 100);
     let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
     p.with_helper_slots(4);
