@@ -193,7 +193,12 @@ fn bitnet_weight_quant(
         let w = match t.dtype.as_str() {
             "F32" => 4,
             "F16" | "BF16" => 2,
-            _ => return Ok(Vec::new()),
+            other => {
+                return Err(CheckpointError::Invalid(format!(
+                    "BitNet weight quantization cannot read {} (dtype {other}); refusing to pass it through unquantized",
+                    t.name
+                )))
+            }
         };
         let data = t.payload.as_slice();
         let n = data.len() / w;
@@ -230,14 +235,12 @@ fn bitnet_weight_quant(
                     crate::gguf::append_converted(&mut bytes, &od, qv)
                         .map_err(|e| CheckpointError::Invalid(e.to_string()))?;
                 }
+                let bytes_len = bytes.len();
                 out.push(Tensor {
                     name: t.name.clone(),
                     dtype: od,
                     shape: t.shape.clone(),
-                    payload: safetensors::Payload::Owned(
-                        std::sync::Arc::new(bytes.clone()),
-                        0..bytes.len(),
-                    ),
+                    payload: safetensors::Payload::Owned(std::sync::Arc::new(bytes), 0..bytes_len),
                 });
                 continue;
             }
@@ -303,11 +306,12 @@ fn opt_fold_projections(
             crate::gguf::append_converted(&mut bytes, &od, v)
                 .map_err(|e| CheckpointError::Invalid(e.to_string()))?;
         }
+        let bytes_len = bytes.len();
         Ok(Tensor {
             name: String::new(),
             dtype: od,
             shape: Vec::new(),
-            payload: safetensors::Payload::Owned(std::sync::Arc::new(bytes.clone()), 0..bytes.len()),
+            payload: safetensors::Payload::Owned(std::sync::Arc::new(bytes), 0..bytes_len),
         })
     };
     let mut by_name: std::collections::HashMap<String, usize> = Default::default();
@@ -4631,5 +4635,35 @@ mod mpt_shape_tests {
         assert!(err.contains("200 rows") && err.contains("192") && err.contains("288"), "other shapes are refused by name: {err}");
         // kv_n_heads == heads: grouped and full widths coincide at 3*hidden.
         assert_eq!(mpt_kv_heads_from_shape(288, 6, 6, 96, 16), Ok(6));
+    }
+}
+
+#[cfg(test)]
+mod bitnet_weight_quant_tests {
+    use super::{bitnet_weight_quant, ConvertOptions};
+    use crate::safetensors::{Payload, Tensor};
+
+    fn f32_tensor(name: &str, shape: Vec<u64>, vals: &[f32]) -> Tensor {
+        let bytes: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+        Tensor {
+            name: name.into(),
+            dtype: "F32".into(),
+            shape,
+            payload: Payload::Owned(std::sync::Arc::new(bytes), 0..vals.len() * 4),
+        }
+    }
+
+    fn read_f32(t: &Tensor) -> Vec<f32> {
+        let data = t.payload.as_slice();
+        data.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+    }
+
+    #[test]
+    fn unknown_dtype_is_refused_by_name_not_passed_through() {
+        let mut t = f32_tensor("model.layers.0.self_attn.q_proj.weight", vec![1, 2], &[1.0, 2.0]);
+        t.dtype = "I8".into();
+        let err = bitnet_weight_quant(vec![t], &ConvertOptions::default()).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("q_proj.weight") && msg.contains("I8"), "refusal names tensor and dtype: {msg}");
     }
 }
