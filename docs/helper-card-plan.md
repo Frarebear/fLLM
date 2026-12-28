@@ -7,24 +7,37 @@ measured gate that keeps or drops the helper can only be judged on hardware.
 This page is the exact run list for that measurement. Every number reported from
 a run must name the card pair, the model file, the quantization and the raw log.
 
-## 1. One card, two backends (the container-runnable shape)
+## 1. One card, two pools (the first real-card run)
 
-Two backends on one card with separate budgets exercise the same code path as
-two cards (the helper backend is created by spec, its pool by its own budget).
-On a single CUDA card use two CUDA contexts via `cuda:0` and `cuda:1` is **not**
-possible (one device) - use the Vulkan CPU stand-in or, on a Vulkan-capable
-machine, two Vulkan devices. The exact commands:
+The code accepts the primary's own device as the helper: two backends on one
+card, each with its own slot pool and budget (`cuda:0` primary +
+`cuda:0:<N>` helper, explicit counts on both sides - a budget split on the
+same device leaves the helper nothing, by design). This proves conversion,
+tables, kernels, promotion and plan/start agreement on the cheapest card
+before any second card exists. The exact commands:
 
 ```
-fllm-rs plan MODEL.gguf --device vulkan:0 --moe-expert-helper vulkan:1
-fllm-rs serve --model MODEL.gguf --device vulkan:0 --moe-expert-helper vulkan:1
-fllm-rs serve --model MODEL.gguf --device vulkan:0 --moe-expert-helper 256
+fllm-rs plan MODEL.gguf --device cuda:0 --moe-expert-helper cuda:0:256
+fllm-rs serve --model MODEL.gguf --device cuda:0 --gpu-expert-cache 975M --moe-expert-helper cuda:0:256
+fllm-rs serve --model MODEL.gguf --device cuda:0 --gpu-expert-cache 975M
+fllm-rs serve --model MODEL.gguf --device cuda:0
 ```
+
+The third command is the primary-alone arm at the same primary slot count;
+the fourth keeps every expert resident. As a Colab job (build, slot-ops
+selftest, OLMoE Q4_K_M, five alternating rounds, log-probabilities, helper
+counters, failure-tolerant, under 60 minutes including the build):
+`scripts/helper_card_job.py` - upload it with the source archive as `src.tgz`
+and a `src.ok` holding the archive's sha256, in the form of the other card
+jobs. It sizes both pools from `fllm-rs plan --json` (25% + 25% of the routed
+experts) instead of trusting a hand-computed megabyte figure.
 
 Check from the log and `/metrics`: primary slots and helper slots planned
-(disjoint sum at most the routed total), `fllm_expert_helper_rows` grows with
-decode steps, `fllm_expert_helper_bytes_in/out` are the rows transfer, and the
-answers equal the same run without the helper (same seed, greedy).
+(disjoint sum at most the routed total, same-device refusal if the two pools
+exceed the one budget), `fllm_moe_expert_helper_rows_helper_total` grows with
+decode steps, `fllm_moe_expert_helper_bytes_sent_total` /
+`_returned_total` are the rows transfer, and the log-probabilities equal the
+primary-alone run at the same primary count (same texts, greedy).
 
 Plan figures to record: primary slots, helper slots, average expert bytes, the
 rows/bytes per token from the counters, and the wall time per token against the
