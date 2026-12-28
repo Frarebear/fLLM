@@ -162,15 +162,6 @@ pub fn confirm_window<'a>(t: Tokens, kind: Confirm) -> Element<'a, Message> {
 }
 
 
-/// The notice when the turbo switch changes (`/turbo` of the Code page; the settings page says
-/// the same when its switch is saved).
-pub fn turbo_notice(on: bool) -> &'static str {
-    if on {
-        "Turbo is on: every tool call runs, nothing asks."
-    } else {
-        "Turbo is off: the usual permission questions are back."
-    }
-}
 
 
 #[cfg(test)]

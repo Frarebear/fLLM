@@ -62,44 +62,28 @@ fn save_png(app: &App, name: &str, say: &str, confirm: Option<Confirm>) {
     shot.matches_image(dir.join(format!("{name}.png"))).expect("the picture is written");
 }
 
-/// The answer of `GET /api/studio/runtime` as the server sends it: a workspace sandbox that
-/// works, turbo off, and a status that says what is enforced.
+/// The answer of `GET /api/studio/runtime` as the server sends it now: the turbo switch and
+/// the file it lives in. (An older installation's answer carried the sandbox fields too; the
+/// removed keys are simply not read.)
 fn answer(turbo: bool) -> Status {
     serde_json::from_value(json!({
-        "sandbox": if turbo { "off" } else { "workspace" },
-        "sandbox_from_env": false,
         "turbo": turbo,
-        "file": "/home/marco/.fllm/runtime.json",
-        "sandbox_available": true,
-        "sandbox_status": {
-            "mode": "workspace", "active": !turbo, "requested": null,
-            "sandbox": {"available": true, "path": "/usr/bin/bwrap", "reason": null},
-            "platform": "linux", "mechanism": "bubblewrap",
-            "enforced": ["the filesystem outside the workspace"],
-            "not_enforced": ["the network"],
-            "verification": "the paths of /proc/self/mountinfo",
-            "default_mode": "workspace", "terminal": {"available": true}
-        }
+        "file": "/home/marco/.fllm/runtime.json"
     }))
     .expect("the answer of the server")
 }
 
-/// The three cards with the lines of that answer, and the boxes with the numbers in it.
+/// The Runtime page: the one card that is left, with its switch and its line.
 #[test]
-fn the_two_cards_say_what_the_server_said() {
+fn the_turbo_card_says_what_the_server_said() {
     let (mut app, _dir) = app("dark");
     let _ = app.update(Message::Go(View::Settings));
     let _ = app.update(Message::RuntimeLoaded(Ok(answer(false))));
 
     let mut ui = sim(&app);
-    ui.find("Sandbox for agent commands").expect("the first card");
-    ui.find(fllm_app::runtime::SANDBOX_HELP).expect("its description");
-    ui.find("sandbox: workspace · bubblewrap is active").expect("the line under the radios");
-    let status = answer(false);
-    let details = fllm_app::runtime::sandbox_details(status.sandbox_status.as_ref().expect("the status"));
-    ui.find(details.as_str()).expect("the block of the status");
-    ui.find("Turbo").expect("the second card");
+    ui.find("Turbo").expect("the card");
     ui.find("Enable turbo").expect("its switch");
+    ui.find(fllm_app::runtime::TURBO_HELP).expect("its description");
     save_png(&app, "runtime-cards", "", None);
 }
 
@@ -114,7 +98,7 @@ fn a_switch_asks_before_it_goes_on_and_the_answer_says_so() {
     let _ = app.update(Message::RuntimeTurbo(true));
     assert_eq!(app.runtime_confirm, Some(Confirm::Turbo), "the Studio asks first");
     let mut ui = sim(&app);
-    ui.find("Turbo removes every permission question and the sandbox. Continue?")
+    ui.find("Turbo removes every permission question. Continue?")
         .expect("the question of `confirmDialog`");
     save_png(&app, "runtime-confirm", "", Some(Confirm::Turbo));
     drop(ui);
@@ -128,8 +112,7 @@ fn a_switch_asks_before_it_goes_on_and_the_answer_says_so() {
     let _ = app.update(Message::RuntimeSaved(Ok(answer(true))));
     let mut ui = sim(&app);
     ui.find("Saved.").expect("the line of rtStatus");
-    ui.find("sandbox: off · sandbox is off · turbo is on: no questions, sandbox off")
-        .expect("the card follows the answer");
+    ui.find("Turbo").expect("the card follows the answer");
 }
 
 /// A server that does not answer says so in the line of `rtStatus` (`Could not read the
@@ -144,5 +127,5 @@ fn a_read_that_failed_says_what_went_wrong() {
     ui.find("Could not read the setting: no server at http://127.0.0.1:9: connection refused")
         .expect("the line of rtStatus");
     // nothing of the card is drawn before an answer came (`status: None`)
-    assert!(ui.find("sandbox:").is_err(), "no line of a status that was never read");
+    assert!(ui.find("Turbo is on").is_err(), "no line of a status that was never read");
 }
