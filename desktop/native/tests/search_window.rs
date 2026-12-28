@@ -33,6 +33,8 @@ fn sim(app: &App) -> Simulator<'_, Message> {
 /// sentence each, and an empty list.
 #[test]
 fn the_pane_starts_the_way_the_page_builds_it() {
+    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fllm_app::i18n::set_language("en");
     let (mut app, _dir) = app("dark");
     let _ = app.update(Message::Go(View::Settings));
 
@@ -41,7 +43,7 @@ fn the_pane_starts_the_way_the_page_builds_it() {
     ui.find("Web search engines").expect("the title of the second card");
     // both descriptions are one paragraph, the way `app-item-desc` of the page is drawn — the
     // sentence is found whole, so it is not put together out of pieces beside each other
-    ui.find(DOC_HELP).expect("the description of the first card as one sentence");
+    ui.find("Documents are cut into passages and ranked by keyword (BM25) in this browser. With an embeddings server the ranking becomes hybrid: half keyword, half meaning, so a passage is found even when the question uses another word for the same thing. Nothing to install: run fllm-rs serve --encoder <model> or point it at any OpenAI-compatible /v1/embeddings. Leave the field empty to keep keyword-only search.").expect("the description of the first card as one sentence");
     ui.find(ENGINES_HELP).expect("the description of the second card as one sentence");
     ui.find("No engine yet.").expect("the list before anything was added");
     ui.find("Save").expect("the save button of the embeddings card");
@@ -122,6 +124,8 @@ fn the_list_follows_its_answer_and_the_buttons_work_on_it() {
 /// The embeddings card reads its setting, saves what is in the box and tests the server.
 #[test]
 fn the_embeddings_card_reads_saves_and_tests() {
+    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fllm_app::i18n::set_language("en");
     let (mut app, _dir) = app("light");
     let _ = app.update(Message::Go(View::Settings));
 

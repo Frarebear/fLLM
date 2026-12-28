@@ -116,6 +116,8 @@ fn the_three_cards_say_what_the_server_said() {
 /// `rtStatus`).
 #[test]
 fn a_switch_asks_before_it_goes_on_and_the_answer_says_so() {
+    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fllm_app::i18n::set_language("en");
     let (mut app, _dir) = app("light");
     let _ = app.update(Message::Go(View::Settings));
     let _ = app.update(Message::RuntimeLoaded(Ok(answer(false, false))));
@@ -175,6 +177,8 @@ fn a_limit_box_keeps_what_was_typed_and_a_text_sends_nothing() {
 /// setting: …` of `load()`).
 #[test]
 fn a_read_that_failed_says_what_went_wrong() {
+    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fllm_app::i18n::set_language("en");
     let (mut app, _dir) = app("light");
     let _ = app.update(Message::Go(View::Settings));
     let _ = app.update(Message::RuntimeLoaded(Err("no server at http://127.0.0.1:9: connection refused".into())));

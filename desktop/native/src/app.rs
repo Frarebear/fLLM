@@ -4417,7 +4417,7 @@ impl App {
                 Task::none()
             }
             Message::ConnectLoaded(Err(e)) => {
-                self.connect_say = format!("Could not read the settings: {e}");
+                self.connect_say = crate::i18n::tr("Could not read the settings: {0}", std::slice::from_ref(&e));
                 Task::none()
             }
             Message::ConnectTool(id) => {
