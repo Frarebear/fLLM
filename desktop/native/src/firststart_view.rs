@@ -195,6 +195,8 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart) -> Element<'a, Message> {
         FsState::SwapPending { to_version, variant, .. } => {
             // its own page: one sentence, the two buttons that decide it, nothing else
             body = body.push(text(crate::firststart_strings::swap_sentence(*variant, to_version)).size(13).color(t.fg_soft));
+            body = body.push(text(crate::firststart_strings::swap_not_answered()).size(13).color(t.fg_soft));
+            body = body.push(text(crate::firststart_strings::swap_answered()).size(12).color(t.muted));
             actions = actions
                 .push(primary(t, crate::firststart_strings::swap_keep(), fs_msg(crate::firststart::FsEvent::SwapKeep)))
                 .push(ghost(t, crate::firststart_strings::swap_back(), fs_msg(crate::firststart::FsEvent::SwapBack)));

@@ -46,16 +46,26 @@ mkdir -p "$OUT"
 APPDIR="$OUT/.AppDir"
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/applications"
-# the small runtime libraries (see the header): copied from the build machine
-# when present; a missing one is named, never silently skipped -- the CI start
-# test in a clean container is what proves the set is enough
+# the small runtime libraries (see the header): copied from the build machine.
+# A missing one fails the build, naming every missing library: an AppImage
+# built without one starts only on machines that happen to carry it, and the
+# clean-container start test would be the first to say so -- too late.
+# (Their own NEEDED entries are libc6, libX11, libXext, libxcb, libXau,
+# libXdmcp and libffi -- part of what a bare desktop has, and in the deb's
+# Depends below; the graphics drivers stay unbundled on purpose.)
+missing=""
 for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libXcursor.so.1 libXfixes.so.3 libXi.so.6 libXrandr.so.2 libXinerama.so.1 libXrender.so.1 libxcb-xkb.so.1 libxcb-cursor.so.0 libwayland-cursor.so.0 libwayland-egl.so.1; do
   found=""
   for d in /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu /usr/lib /lib ${EXTRA_LIB_DIRS:-}; do
     if [ -e "$d/$lib" ]; then found="$d/$lib"; break; fi
   done
-  if [ -n "$found" ]; then cp -L "$found" "$APPDIR/usr/lib/$lib"; else echo "build-linux-installers.sh: WARNING $lib not found on this machine; the AppImage will need it from the system" >&2; fi
+  if [ -n "$found" ]; then cp -L "$found" "$APPDIR/usr/lib/$lib"; else missing="$missing $lib"; fi
 done
+if [ -n "$missing" ]; then
+  echo "build-linux-installers.sh: ERROR these runtime libraries are missing on this machine:$missing" >&2
+  echo "build-linux-installers.sh: install the packages that provide them (see Depends in the deb this script writes), then build again; refusing to write an AppImage that cannot start" >&2
+  exit 1
+fi
 for f in fllm-app fllm-rs variant.txt README.txt LICENSE NOTICE THIRD_PARTY.md; do
   if [ -e "$BUNDLE/$f" ]; then cp "$BUNDLE/$f" "$APPDIR/usr/bin/$f"; fi
 done
