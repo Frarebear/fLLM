@@ -8086,7 +8086,7 @@ impl RustDecoder {
                     // built on the helper backend. Each device converts for itself: the
                     // bytes and kinds here are the helper device's, never the primary's.
                     let (helper_tables, helper_bias_tables, helper_scale_tables, helper_grouped, helper_kinds, helper_ff) = if helper_layer {
-                        self.install_helper_layer(i, moe, &backend)?
+                        self.install_helper_layer(i, moe, &backend, slots.as_ref().is_some_and(|s| s.grouped))?
                     } else {
                         (None, (None, None, None), (None, None, None), false, slots.as_ref().map_or([crate::backend::QuantType::F32; 3], |s| s.kinds), slots.as_ref().map_or(0, |s| s.ff))
                     };

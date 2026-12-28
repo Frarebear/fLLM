@@ -54,6 +54,7 @@ type HelperCell = (
     Option<crate::backend::DeviceBuffer>,
     Option<crate::backend::DeviceBuffer>,
     Option<crate::backend::DeviceBuffer>,
+    Option<crate::backend::DeviceBuffer>,
 );
 /// The helper pointer tables of one layer (gate, up, down).
 type HelperTables = (Option<crate::backend::DeviceBuffer>, crate::backend::DeviceBuffer, crate::backend::DeviceBuffer);
@@ -357,7 +358,7 @@ impl RustDecoder {
     /// conversion, `expert_device_part`, so a BF16 file lands as the helper
     /// stores it, exactly like a first upload there). Returns the tables, the
     /// helper kinds (from that conversion) and the layer width.
-    pub(super) fn install_helper_layer(&self, layer: usize, moe: &Moe, _primary_backend: &Arc<dyn crate::backend::Backend>) -> Result<(Option<HelperTables>, (Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>), (Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>), bool, [crate::backend::QuantType; 3], usize), String> {
+    pub(super) fn install_helper_layer(&self, layer: usize, moe: &Moe, _primary_backend: &Arc<dyn crate::backend::Backend>, primary_grouped: bool) -> Result<(Option<HelperTables>, (Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>), (Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>, Option<crate::backend::DeviceBuffer>), bool, [crate::backend::QuantType; 3], usize), String> {
         let shared = self.gpu_experts().ok_or("expert helper layer without a policy")?;
         let pos = self.gpu_policy_pos_of(layer).ok_or("expert helper layer not in the policy")?;
         let backend = self.helper_backend.clone().ok_or("expert helper without a backend")?;
@@ -498,8 +499,10 @@ impl RustDecoder {
         };
         let ff = moe.experts.first().map(|e| e.up.rows).unwrap_or(0);
         // Grouped when the helper backend serves this layer's kinds grouped
-        // (the same support question the primary asks of its fast tables).
-        let helper_grouped = tables.is_some() && {
+        // AND the primary serves the layer grouped: both sides then take the
+        // same path shape (the grouped kernels take no `perm`, so a kind that
+        // needs extras must stay plain on both sides).
+        let helper_grouped = primary_grouped && tables.is_some() && {
             let block = crate::backend::moe::moe_block_for(512, moe.experts.len().max(1));
             let (gate_cols, up_cols, down_cols) = moe.experts.first().map_or((0, 0, 0), |e| (e.gate.as_ref().unwrap_or(&e.up).cols, e.up.cols, e.down.cols));
             backend.moe_grouped_supported(kinds[0], gate_cols, block)
@@ -662,7 +665,7 @@ impl RustDecoder {
                 .map(|&e| {
                     let slot = dm.slots.as_ref().and_then(|s| s.helper_slot_of.lock().unwrap_or_else(|x| x.into_inner()).get(e).copied().flatten());
                     slot.and_then(|s| pool.get(s))
-                        .map(|c| (c.up.clone(), c.down.clone(), c.gate.clone(), c.gate_bias.clone(), c.up_bias.clone(), c.down_bias.clone(), c.gate_extra.clone(), c.up_extra.clone()))
+                        .map(|c| (c.up.clone(), c.down.clone(), c.gate.clone(), c.gate_bias.clone(), c.up_bias.clone(), c.down_bias.clone(), c.gate_extra.clone(), c.up_extra.clone(), c.down_extra.clone()))
                 })
                 .collect()
         };
@@ -689,7 +692,7 @@ impl RustDecoder {
             if assigned.is_empty() {
                 continue;
             }
-            let Some((cell_up, cell_down, cell_gate, cell_gate_bias, cell_up_bias, cell_down_bias, cell_gate_extra, _cell_up_extra)) = cells.get(hi).cloned().flatten() else {
+            let Some((cell_up, cell_down, cell_gate, cell_gate_bias, cell_up_bias, cell_down_bias, cell_gate_extra, cell_up_extra, cell_down_extra)) = cells.get(hi).cloned().flatten() else {
                 // The policy moved this expert off the helper between the split
                 // decision and the batch: the caller falls back to the processor
                 // for the whole batch (never a partial wrong sum).
@@ -742,7 +745,7 @@ impl RustDecoder {
                     cols: expert.up.cols,
                     bias: cell_up_bias.clone(),
                     scale: expert.up.scale,
-                    perm: _cell_up_extra.clone(),
+                    perm: cell_up_extra.clone(),
                 },
                 down: crate::backend::DeviceWeight {
                     name: format!("blk.{layer_idx}.helper{e}.down"),
@@ -752,7 +755,10 @@ impl RustDecoder {
                     cols: expert.down.cols,
                     bias: cell_down_bias.clone(),
                     scale: expert.down.scale,
-                    perm: None,
+                    // The down extra bytes (perm/scales of the conversion, e.g.
+                    // FP8M row scales or a Q4ZP permutation): the primary plain
+                    // run passes `dev.down_extra` the same way (point 7).
+                    perm: cell_down_extra.clone(),
                 },
             };
             let expert_mode = if view.gate.is_some() { mode } else { GluMode::Plain(plain_act) };

@@ -3662,4 +3662,84 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+
+    /// Point 7 of the review: the down projection's extra bytes (`perm`) reach
+    /// the helper's per-expert runs. The CPU probe conversion (mode
+    /// `PROBE_Q8_0_EXTRA_SCALES`) carries per-row scales in the extra buffer
+    /// and the CPU kernel applies them - the stand-in shape of CUDA's FP8M
+    /// row scales and Q4ZP permutations. Reference and helper run both keep
+    /// EVERY expert resident (primary `total`, resp. primary+helper halves),
+    /// so every expert is scaled identically on both sides; dropping `perm`
+    /// in the helper view would change the helper experts' rows.
+    #[test]
+    fn expert_helper_down_extra_reaches_the_helper_run() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        // No grouped env: both runs take the plain per-expert path, the one
+        // that reads `perm` (the grouped kernels take no perm - kinds that
+        // need it are judged ungrouped on CUDA).
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        use crate::backend::cpu::{CpuBackend, PROBE_OFF, PROBE_Q8_0_EXTRA_SCALES};
+        let dir = scratch("moe-helper-extra");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::Quant("q8_0".into()), 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        crate::backend::cpu::PROBE_MODE.store(PROBE_Q8_0_EXTRA_SCALES, std::sync::atomic::Ordering::Relaxed);
+        // Reference: every expert on the primary under the probe.
+        let reference = {
+            crate::rust_decoder::set_gpu_expert_slots(layers, total);
+            crate::gpu_expert_cache::set_adapt_for_test(false);
+            let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+            dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+            crate::backend::cpu::PROBE_MODE.store(PROBE_Q8_0_EXTRA_SCALES, std::sync::atomic::Ordering::Relaxed);
+            let run = decode(&dec, &model, &PROMPT, STEPS, None).unwrap();
+            crate::rust_decoder::clear_gpu_expert_slots();
+            crate::gpu_expert_cache::set_adapt_for_test(true);
+            run
+        };
+        // Helper split under the same probe: halves on primary and helper.
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 2);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 2, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 2) });
+        crate::gpu_expert_cache::set_adapt_for_test(false);
+        crate::backend::cpu::PROBE_MODE.store(PROBE_Q8_0_EXTRA_SCALES, std::sync::atomic::Ordering::Relaxed);
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _b, _f, _u, _fu, _s, _log, grouped_log, _ulog) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        crate::backend::cpu::PROBE_MODE.store(PROBE_Q8_0_EXTRA_SCALES, std::sync::atomic::Ordering::Relaxed);
+        let batches_before = crate::parallel::helper::snapshot().batches;
+        let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
+        let batches_ran = crate::parallel::helper::snapshot().batches - batches_before;
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        crate::backend::cpu::PROBE_MODE.store(PROBE_OFF, std::sync::atomic::Ordering::Relaxed);
+        let mut worst = 0f32;
+        for (g, w) in got.logits.iter().zip(&reference.logits) {
+            worst = worst.max(relative_difference(g, w).0);
+        }
+        // The helper slots really carry down extras (the conversion produced
+        // them and the pool stored them).
+        let mut with_extra = 0usize;
+        if let Some(pool) = dec.helper_pool_for_check().as_ref() {
+            for class_slots in &pool.slots {
+                for cell in class_slots {
+                    if cell.down_extra.as_ref().is_some_and(|b| !b.is_empty_alloc()) {
+                        with_extra += 1;
+                    }
+                }
+            }
+        }
+        let grouped_runs = grouped_log.lock().unwrap().len();
+        eprintln!("expert-helper down-extra: worst vs all-primary {worst:.3e}, helper slots with down_extra {with_extra}, helper batches {batches_ran}, grouped runs {grouped_runs}");
+        assert!(with_extra > 0, "no helper slot carries down extra bytes");
+        assert!(batches_ran > 0, "the helper never ran");
+        assert_eq!(grouped_runs, 0, "expected the per-expert path (perm wiring), got grouped runs");
+        assert!(worst < 1e-4, "helper run differs from the all-primary run by {worst:.3e} (perm dropped?)");
+        assert_eq!(got.tokens, reference.tokens);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }
