@@ -533,7 +533,8 @@ impl RustDecoder {
                     };
                     if switched {
                         crate::parallel::helper::note_switched_off("expert helper slower than the processor on measured batches");
-                        eprintln!("[fllm-rs] expert helper switched off: measured helper batches are slower than computing the same experts on the processor (the experts now run on the processor beside the primary cache)");
+                        eprintln!("[fllm-rs] expert helper switched off: measured helper batches are slower than computing the same experts on the processor (its experts are missing again and run on the processor beside the primary cache)");
+                        self.release_helper_pool();
                     }
                     if helper_s > 0.0 && bytes > 0 {
                         let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
@@ -881,6 +882,69 @@ impl RustDecoder {
             write(&tables.2, cell.map(|c| &c.down))?;
         }
         Ok(())
+    }
+
+    /// Release the helper pool after the gate switched the helper off (point 3):
+    /// null every helper table entry, synchronize the helper device, free the
+    /// pool buffers and drop the pool. The policy has already made the experts
+    /// missing (`Policy::switch_helper_off`); this mirrors the elastic shrink's
+    /// order (tables first, sync, then free) on the helper device. Idempotent:
+    /// with no pool attached it does nothing. Called between steps by the
+    /// executor when it observes the switch-off, and by a later layer's split
+    /// decision through `helper_active` returning false afterwards.
+    pub(super) fn release_helper_pool(&self) {
+        let Some(backend) = self.helper_backend.clone() else { return };
+        let Some(weights) = self.backend_weights.clone() else { return };
+        // Null the tables (present=false for every expert of every slotted layer).
+        let entries: Vec<(usize, usize, bool)> = weights
+            .layers
+            .iter()
+            .enumerate()
+            .filter_map(|(layer, lw)| {
+                let dm = lw.moe.as_ref()?;
+                let slots = dm.slots.as_ref()?;
+                let n = slots.helper_slot_of.lock().unwrap_or_else(|e| e.into_inner()).len();
+                Some((0..n).map(move |e| (layer, e, false)))
+            })
+            .flatten()
+            .collect();
+        let _ = entries.len();
+        if let Err(e) = self.rewrite_helper_tables(&weights, &entries, 0, None) {
+            crate::backend::log_once("expert-helper-release-tables", &format!("expert helper switch-off: could not null the helper tables ({e}); the pool is freed anyway and no layer will read them (the helper is off)"));
+        }
+        if let Err(e) = backend.synchronize_device() {
+            crate::backend::log_once("expert-helper-release-sync", &format!("expert helper switch-off: synchronizing the helper device failed ({e}); its buffers are freed anyway (the helper is off)"));
+        }
+        let mut pool_guard = self.helper_pool.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pool) = pool_guard.take() {
+            for class_slots in &pool.slots {
+                for cell in class_slots {
+                    for buf in [&cell.gate, &cell.gate_bias, &cell.gate_extra, &cell.up_extra, &cell.down_extra] {
+                        if let Some(b) = buf.clone() {
+                            if !b.is_empty_alloc() {
+                                let _ = backend.free_buffer(b);
+                            }
+                        }
+                    }
+                    for b in [&cell.up, &cell.down] {
+                        if !b.is_empty_alloc() {
+                            let _ = backend.free_buffer(b.clone());
+                        }
+                    }
+                    for b in [&cell.up_bias, &cell.down_bias] {
+                        if let Some(b) = b.clone() {
+                            if !b.is_empty_alloc() {
+                                let _ = backend.free_buffer(b);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        drop(pool_guard);
+        for layer in 0..weights.layers.len() {
+            self.refresh_helper_layer_slot_of(&weights, layer);
+        }
     }
 
     /// Refresh one layer's helper slot view from the policy (after a helper

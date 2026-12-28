@@ -1222,7 +1222,7 @@ impl Policy {
         let ratio = helper_s / cpu_s;
         self.helper_gate = if self.helper_gate <= 0.0 { ratio } else { 0.8 * self.helper_gate + 0.2 * ratio };
         if self.helper_batches_judged() && self.helper_gate > 1.0 / 1.25 {
-            self.helper_switched_off = true;
+            self.switch_helper_off();
             return true;
         }
         false
@@ -1230,6 +1230,33 @@ impl Policy {
 
     fn helper_batches_judged(&self) -> bool {
         self.helper_batch_count >= 8
+    }
+
+    /// Switch the helper off for good (the measured gate judged it, or batches
+    /// keep failing): every helper resident becomes a missing expert again -
+    /// a candidate for the primary and a miss on route - and the helper slot
+    /// tables empty. The decoder releases the helper pool's buffers (it reads
+    /// `helper_switched_off` and sees empty tables). Returns whether this call
+    /// switched it off (the caller logs once).
+    pub fn switch_helper_off(&mut self) -> bool {
+        if self.helper_switched_off {
+            return false;
+        }
+        self.helper_switched_off = true;
+        for slot in self.helper_resident.iter_mut() {
+            *slot = None;
+        }
+        for (f, cell) in self.helper_slots.iter_mut().enumerate() {
+            if cell.is_some() {
+                *cell = None;
+                self.helper_staged_incoming[f] = false;
+            }
+        }
+        self.helper_occupied_bytes = 0;
+        self.helper_staged_incoming.iter_mut().for_each(|m| *m = false);
+        self.helper_staged_victim.iter_mut().for_each(|m| *m = false);
+        self.helper_staged_fill.iter_mut().for_each(|m| *m = false);
+        true
     }
 
     /// Apply one staged helper promotion (the helper twin of the primary move in

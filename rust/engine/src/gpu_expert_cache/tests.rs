@@ -1089,3 +1089,27 @@ fn a_hot_helper_expert_moves_to_the_primary() {
     }
 }
 
+/// Point 3 of the review: when the measured gate switches the helper off, its
+/// residents become missing experts (candidates for the primary, counted as
+/// misses on route), never device hits on a dead cache.
+#[test]
+fn a_switched_off_helpers_experts_become_missing() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    assert!(p.helper_slot_of(key(0, 4)).is_some(), "expert 4 starts on the helper");
+    let hits_before = p.stats().hits;
+    p.on_route(0, &[4]);
+    assert_eq!(p.stats().hits, hits_before + 1, "helper resident counts as a hit while on");
+    let switched = (0..8).any(|_| p.note_helper_batch(0.020, 0.010));
+    assert!(switched, "the gate switched the helper off");
+    assert!(p.helper_switched_off());
+    assert!(p.helper_slot_of(key(0, 4)).is_none(), "helper resident released");
+    assert_eq!(p.helper_occupied_bytes(), 0);
+    let (hits, misses) = (p.stats().hits, p.stats().misses);
+    p.on_route(0, &[4]);
+    assert_eq!(p.stats().hits, hits, "no hit on a released expert");
+    assert_eq!(p.stats().misses, misses + 1, "released expert is a miss again");
+    assert!(p.slot_of(key(0, 4)) == SlotOf::Missing);
+}
+
