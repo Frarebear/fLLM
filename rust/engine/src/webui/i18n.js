@@ -153,6 +153,23 @@ function applyUiLanguage() {
   root.dir = uiIsRtl() ? 'rtl' : 'ltr';
   root.classList.toggle('rtl', uiIsRtl());
   document.title = tr('fLLM Studio');
+  document.querySelectorAll('[data-i18n-parts]').forEach((el) => {
+    const key = el.getAttribute('data-i18n-parts');
+    const parts = [...el.children];
+    const tpl = tr(key);
+    // split the translation at {0} {1} ... and re-insert the original children in order
+    const re = /\{(\d+)\}/g;
+    const nodes = [];
+    let last = 0, m;
+    while ((m = re.exec(tpl)) !== null) {
+      if (m.index > last) nodes.push(document.createTextNode(tpl.slice(last, m.index)));
+      const part = parts[Number(m[1])];
+      if (part) nodes.push(part.cloneNode(true));
+      last = m.index + m[0].length;
+    }
+    if (last < tpl.length) nodes.push(document.createTextNode(tpl.slice(last)));
+    if (nodes.length) { el.replaceChildren(...nodes); }
+  });
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     // A node with element children (an icon, a link) keeps its children: annotating it would erase
     // them. The leaf-only rule is enforced by tests/i18n-shellparse.js; here we skip and report.

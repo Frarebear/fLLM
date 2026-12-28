@@ -35,7 +35,7 @@ pub struct Field {
 pub const ANSWERS: &[Field] = &[
     Field { key: "output_cache", id: "engOutputCache", title: "Remember identical answers", help: "When the same request with temperature 0 comes again, the saved answer is returned at once instead of being computed again. Requests with a temperature above 0, with images, tools or streaming never use it.", kind: Kind::Choice(&[("exact", "On"), ("off", "Off")]) },
     Field { key: "output_cache_mb", id: "engCacheMb", title: "Memory for saved answers", help: "The cache never grows beyond this size; the oldest answers go first.", kind: Kind::Number("MB", 1) },
-    Field { key: "output_cache_ttl", id: "engCacheTtl", title: "Keep answers for", help: "After this time a saved answer is dropped.", kind: Kind::Number("seconds", 1) },
+    Field { key: "output_cache_ttl", id: "engCacheTtl", title: "Keep answers for (seconds)", help: "After this time a saved answer is dropped.", kind: Kind::Number("", 1) },
     Field { key: "cache_scope", id: "engCacheScope", title: "Who shares saved answers", help: "“Everyone” shares one cache. “Per key and user” keeps the answers of each API key (and the user field of the request) apart; a request that has neither is not saved. Use it when several people use the server.", kind: Kind::Choice(&[("global", "Everyone"), ("tenant", "Per key and user"), ("off", "Nobody (no saving)")]) },
 ];
 
@@ -58,7 +58,7 @@ pub const DISK: &[Field] = &[
 
 /// *Telemetry*.
 pub const TELEMETRY: &[Field] = &[
-    Field { key: "otel_endpoint", id: "engOtelEndpoint", title: "Send traces to", help: "The address of an OpenTelemetry collector (for example http://127.0.0.1:4318). Nothing is sent while it is empty. Only timings and sizes are sent, never the text of a conversation.", kind: Kind::Text("off") },
+    Field { key: "otel_endpoint", id: "engOtelEndpoint", title: "Send traces to (empty = off)", help: "The address of an OpenTelemetry collector (for example http://127.0.0.1:4318). Nothing is sent while it is empty. Only timings and sizes are sent, never the text of a conversation.", kind: Kind::Text("") },
     Field { key: "otel_service", id: "engOtelService", title: "Name of this server", help: "How the server is called in the traces.", kind: Kind::Text("") },
 ];
 

@@ -29,7 +29,7 @@
         '<div class="app-card"><div class="app-card-title">' + tr("Answers that were given before") + '</div>' +
         row('', tr("Remember identical answers"), tr("When the same request with temperature 0 comes again, the saved answer is returned at once instead of being computed again. Requests with a temperature above 0, with images, tools or streaming never use it."), select('engOutputCache', [['exact', 'On'], ['off', 'Off']])) +
         row('', tr("Memory for saved answers"), tr("The cache never grows beyond this size; the oldest answers go first."), number('engCacheMb', 1) + ' <span class="app-item-desc">MB</span>') +
-        row('', tr("Keep answers for"), tr("After this time a saved answer is dropped."), number('engCacheTtl', 1) + ' <span class="app-item-desc">' + tr("seconds") + '</span>') +
+        row('', tr("Keep answers for (seconds)"), tr("After this time a saved answer is dropped."), number('engCacheTtl', 1)) +
         row('', tr("Who shares saved answers"), tr("“Everyone” shares one cache. “Per key and user” keeps the answers of each API key (and the user field of the request) apart; a request that has neither is not saved. Use it when several people use the server."), select('engCacheScope', [['global', tr("Everyone")], ['tenant', tr("Per key and user")], ['off', tr("Nobody (no saving)")]])) +
         '<div class="app-item-desc mono" id="engCacheStats" style="padding:8px 4px 0;font-size:11px;"></div>' +
         '<div style="display:flex;gap:8px;padding:8px 4px 0;"><button class="btn btn-ghost" id="engCacheClear">' + tr("Empty the cache now") + '</button></div>' +
@@ -51,7 +51,7 @@
         '<div style="display:flex;gap:8px;flex-wrap:wrap;padding:8px 4px 0;"><button class="btn btn-ghost" id="engKvClear">' + tr("Delete the blocks on disk") + '</button><button class="btn btn-ghost" id="engPrefixClear">' + tr("Forget the shared prompts in memory") + '</button></div>' +
         '</div>' +
         '<div class="app-card" style="margin-top:12px;"><div class="app-card-title">' + tr("Telemetry") + '</div>' +
-        row('', tr("Send traces to"), tr("The address of an OpenTelemetry collector (for example http://127.0.0.1:4318). Nothing is sent while it is empty. Only timings and sizes are sent, never the text of a conversation."), '<input type="text" id="engOtelEndpoint" class="ui-input mono" style="width:min(260px,100%);flex:1 1 180px;" placeholder="' + tr("off") + '" autocomplete="off">') +
+        row('', tr("Send traces to (empty = off)"), tr("The address of an OpenTelemetry collector (for example http://127.0.0.1:4318). Nothing is sent while it is empty. Only timings and sizes are sent, never the text of a conversation."), '<input type="text" id="engOtelEndpoint" class="ui-input mono" style="width:min(260px,100%);flex:1 1 180px;" placeholder="" autocomplete="off">') +
         row('', tr("Name of this server"), tr("How the server is called in the traces."), '<input type="text" id="engOtelService" class="ui-input mono" style="width:min(180px,100%);" autocomplete="off">') +
         '<div class="app-item-desc mono" id="engOtelStats" style="padding:8px 4px 0;font-size:11px;"></div>' +
         '</div>' +

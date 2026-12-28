@@ -350,7 +350,7 @@
       clearTimeout(run.timer);
       run.worker.terminate();
       RUNS.delete(card);
-      card.querySelector('[data-run-code]')?.replaceChildren(document.createTextNode('Run'));
+      card.querySelector('[data-run-code]')?.replaceChildren(document.createTextNode(tr("Run")));
       const status = card.querySelector('.run-status');
       if (status && why) { status.textContent = why; status.classList.add('is-warn'); }
     }

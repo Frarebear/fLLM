@@ -232,22 +232,52 @@ test('the end punctuation of a translation matches its key (the shifted-block gu
   assert.deepStrictEqual(bad, [], `end punctuation differs:\n${bad.slice(0, 8).join('\n')}`);
 });
 
-test('no catalogue key is a glued fragment (one key per sentence)', () => {
-  // A key that begins or ends with a space is glued to its neighbour in code, so the word
-  // order of the sentence is fixed in the source and wrong in languages that order words
-  // differently (Japanese, Korean, Hebrew, German). One key per sentence, {0} for the
-  // inserted part. Reviewed exceptions keep their reason here.
+test('no catalogue key is a sentence fragment (one key per sentence, parts over placeholders)', () => {
+  // A fragment begins with , . ; : ) or a lower-case conjunction/preposition followed by
+  // text, or ends with ( or , or a preposition/article: in every such case the word order
+  // was fixed in the source, which is wrong where words order differently. One key per
+  // sentence instead, with code/link/kbd parts at {0} placeholders; in shell.html the
+  // pieces ride on data-i18n-parts (the key names them left to right). Short allow list
+  // with reasons; everything else is red.
   const KEEP = {
+    ' · saved to {0}': 'a trailing tag on the built-records line',
+    'About me and how to answer': 'a settings tab title (begins with a capitalised heading word)',
+    'After the first answer the model gives a new chat a short title.': 'a complete sentence whose first word is capitalised',
+    'After this time a saved answer is dropped.': 'a complete sentence whose first word is capitalised',
+    'By default the page follows the light or dark setting of your system.': 'a complete sentence whose first word is capitalised',
+    'For example: Answer as a support engineer for our product. Use the documents below.': 'a complete sentence whose first word is capitalised',
+    'For example: I am a nurse. Keep answers short, use metric units, and explain medical terms.': 'a complete sentence whose first word is capitalised',
+    'On': 'a toggle state word (On/Off), not a preposition',
+    'Side A': 'a comparison side label, not a sentence fragment',
+    'Temp A': 'a sampler label (A = the first table), not a sentence fragment',
+    'When a long answer (over 20 seconds) finishes while this window is not in front.': 'a help sentence whose first word is capitalised',
+    'When memory runs out': 'a card title whose first word is capitalised',
+    'When the same request with temperature 0 comes again, the saved answer is returned at once instead of being computed again. Requests with a temperature above 0, with images, tools or streaming never use it.': 'a complete sentence whose first word is capitalised',
+    'Rules.\n': 'a test fixture line in assistants.rs, not interface text',
+    'one\\ntwo\\nthree\\nfour\\nfive': 'a test fixture in assistants.rs, not interface text',
     ' · sees images': 'a trailing tag on a model name, not a sentence',
     ' · key set': 'a trailing tag on a search row, not a sentence',
-    ' (token from the environment)': 'a parenthetical tag appended to Signed in as {0}{1}.',
-    ' · saved to {0}': 'a trailing tag on the built-records line',
     ' (cannot be created here)': 'a parenthetical tag on a file name',
-    'Rules.\n': 'a test fixture line in assistants.rs, not interface text',
-    'one\ntwo\nthree\nfour\nfive': 'a test fixture in assistants.rs, not interface text',
+    ' (token from the environment)': 'a parenthetical tag appended once to Signed in as {0}.',
+    'Sign in': 'a button label ("Sign in" ends with an English verb, not an article)',
+    'Memory: on': 'a switch row label (the word "on" is the state, not a preposition)',
+    'Personalization: on': 'a chip label (the word "on" is the state, not a preposition)',
+    'about {0} tokens': 'a count approximation prefix, one word followed by a number',
+    'about {0} / {1} tokens': 'a count approximation prefix, one word followed by numbers',
+    'on this computer': 'a location label under the model row, not a glued continuation',
   };
-  const bad = enKeys.filter((k) => !KEEP[k] && (k !== k.trim() || k.endsWith('\n')));
-  assert.deepStrictEqual(bad, [], `fragment keys (leading/trailing space or newline):\n${bad.slice(0, 10).join('\n')}`);
+  const bad = [];
+  for (const k of enKeys) {
+    if (KEEP[k]) continue;
+    const flags = [];
+    if (/^[,.;:!?)\]]/.test(k)) flags.push('begins with punctuation');
+    if (/^(and|or|but|so|then|with|without|in|on|at|to|for|from|by|via|until|while|when|if|as|than|into|over|under|after|before|between|about|against|through|toward|within|along)\s/i.test(k)
+      && /^[a-z]/.test(k) && k.split(' ').length > 1) flags.push('begins with a conjunction/preposition');
+    if (/(\b(a|an|the|to|of|in|on|at|for|from|by|with|without|or|and|as)\s*$|[(,]\s*$)/i.test(k)) flags.push('ends with a fragment');
+    if (k !== k.trim()) flags.push('leading/trailing space');
+    if (flags.length) bad.push(`${flags.join(', ')}: ${JSON.stringify(k.slice(0, 90))}`);
+  }
+  assert.deepStrictEqual(bad, [], `sentence-fragment keys:\n${bad.slice(0, 25).join('\n')}`);
 });
 
 test('the visible buttons of the repaired block read as themselves in every language', () => {

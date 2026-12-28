@@ -939,7 +939,7 @@ fn task_form_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
     );
     body = body.push(field(
         t,
-        "Also send the result to",
+        "Also send the result to (webhook, ntfy or Telegram)",
         input(
             t,
             "webhook:https://... | ntfy:https://ntfy.host/topic | telegram:CHAT_ID",

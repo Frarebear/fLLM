@@ -72,7 +72,7 @@
         if (loaded.snippet) out.appendChild(block(loaded.snippet.title, loaded.snippet.text));
         if ((loaded.start || []).length) out.appendChild(block(tr("Start"), loaded.start.join('\n')));
         const hasKey = typeof state !== 'undefined' && state && state.apiKeyRequired;
-        status.textContent = tr("The key \"fllm\" is a placeholder") + (hasKey ? tr("; this server wants a real key, put yours in its place.") : tr(": this server accepts any value."));
+        status.textContent = hasKey ? tr("The key \"fllm\" is a placeholder; this server wants a real key, put yours in its place.") : tr("The key \"fllm\" is a placeholder: this server accepts any value.");
       }
 
       async function load() {
