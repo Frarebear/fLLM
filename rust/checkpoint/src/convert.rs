@@ -174,8 +174,6 @@ pub fn check_config(root: &Path) -> Result<ConfigCheck, CheckpointError> {
     })
 }
 
-#[allow(clippy::type_complexity)]
-
 /// The 1bitLLM authors' `weight_quant`: round each linear weight to
 /// {-1, 0, 1} times the mean absolute value of its tensor (clamped at
 /// 1e-5), applied per tensor. llama.cpp's converter folds the same
@@ -211,8 +209,7 @@ fn bitnet_weight_quant(
         }
         Ok(out)
     };
-    let mut out = Vec::with_capacity(dense.len());
-    for t in dense {
+    let fold = |t: Tensor| -> Result<Tensor, CheckpointError> {
         let is_target = t.shape.len() == 2 && targets.iter().any(|&tg| t.name.ends_with(tg));
         if is_target {
             let vals = read(&t)?;
@@ -236,18 +233,40 @@ fn bitnet_weight_quant(
                         .map_err(|e| CheckpointError::Invalid(e.to_string()))?;
                 }
                 let bytes_len = bytes.len();
-                out.push(Tensor {
+                return Ok(Tensor {
                     name: t.name.clone(),
                     dtype: od,
                     shape: t.shape.clone(),
                     payload: safetensors::Payload::Owned(std::sync::Arc::new(bytes), 0..bytes_len),
                 });
-                continue;
             }
         }
-        out.push(t);
-    }
-    Ok(out)
+        Ok(t)
+    };
+    use rayon::prelude::*;
+    dense.into_par_iter().map(fold).collect()
+}
+
+/// `rows x proj` times `proj x hidden`, summed in f64 over `proj` in ascending order. One matrix row is added at a time,
+/// so memory is read in sequence, and the rows are spread over the thread pool (opt-350m: 50272 x 512 x 1024, twice).
+fn fold_rows(vals: &[f32], matrix: &[f32], proj: usize, hidden: usize) -> Vec<f32> {
+    use rayon::prelude::*;
+    let mut out = vec![0f32; vals.len() / proj * hidden];
+    out.par_chunks_mut(hidden).zip(vals.par_chunks_exact(proj)).for_each_init(
+        || vec![0f64; hidden],
+        |acc, (out, row)| {
+            acc.fill(0.0);
+            for (&v, column) in row.iter().zip(matrix.chunks_exact(hidden)) {
+                for (a, &m) in acc.iter_mut().zip(column) {
+                    *a += f64::from(v) * f64::from(m);
+                }
+            }
+            for (o, &a) in out.iter_mut().zip(acc.iter()) {
+                *o = a as f32;
+            }
+        },
+    );
+    out
 }
 
 /// OPT projected embeddings: fold `project_in` into the embedding table and
@@ -334,7 +353,14 @@ fn opt_fold_projections(
             return Err(format!("OPT project_out.weight has shape {:?}, expected [{proj}, {hidden}]", t.shape).into());
         }
     }
-    let pin = read(&proj_in)?;
+    // stored `[hidden, proj]`; the fold reads both projections as `[proj, hidden]`
+    let stored_in = read(&proj_in)?;
+    let mut pin = vec![0f32; stored_in.len()];
+    for (c, row) in stored_in.chunks_exact(proj).enumerate() {
+        for (k, &v) in row.iter().enumerate() {
+            pin[k * hidden + c] = v;
+        }
+    }
     let pout = match &proj_out {
         Some(t) => read(t)?,
         None => Vec::new(),
@@ -354,32 +380,14 @@ fn opt_fold_projections(
             let rows = vals.len() / proj;
             if proj_out.is_some() && is_head {
                 // head: [vocab, proj] x project_out^T [proj, hidden]
-                let mut folded = vec![0f32; rows * hidden];
-                for r in 0..rows {
-                    for c in 0..hidden {
-                        let mut acc = 0f64;
-                        for k in 0..proj {
-                            acc += vals[r * proj + k] as f64 * pout[k * hidden + c] as f64;
-                        }
-                        folded[r * hidden + c] = acc as f32;
-                    }
-                }
+                let folded = fold_rows(&vals, &pout, proj, hidden);
                 let mut nt = write(&folded, &t.dtype)?;
                 nt.name = t.name.clone();
                 nt.shape = vec![rows as u64, hidden as u64];
                 out.push(nt);
             } else if is_emb {
                 // embedding: [vocab, proj] x project_in^T [proj, hidden]
-                let mut folded = vec![0f32; rows * hidden];
-                for r in 0..rows {
-                    for c in 0..hidden {
-                        let mut acc = 0f64;
-                        for k in 0..proj {
-                            acc += vals[r * proj + k] as f64 * pin[c * proj + k] as f64;
-                        }
-                        folded[r * hidden + c] = acc as f32;
-                    }
-                }
+                let folded = fold_rows(&vals, &pin, proj, hidden);
                 let mut nt = write(&folded, &t.dtype)?;
                 nt.name = t.name.clone();
                 nt.shape = vec![rows as u64, hidden as u64];
@@ -388,16 +396,7 @@ fn opt_fold_projections(
                 // (embedding needs E @ Pin^T, head needs E @ Pout^T): untie by
                 // emitting the folded output explicitly.
                 if tied_head && proj_out.is_some() {
-                    let mut head = vec![0f32; rows * hidden];
-                    for r in 0..rows {
-                        for c in 0..hidden {
-                            let mut acc = 0f64;
-                            for k in 0..proj {
-                                acc += vals[r * proj + k] as f64 * pout[k * hidden + c] as f64;
-                            }
-                            head[r * hidden + c] = acc as f32;
-                        }
-                    }
+                    let head = fold_rows(&vals, &pout, proj, hidden);
                     let mut ht = write(&head, &t.dtype)?;
                     ht.name = "lm_head.weight".into();
                     ht.shape = vec![rows as u64, hidden as u64];
@@ -440,6 +439,7 @@ fn mpt_kv_heads_from_shape(
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub fn prepare_checkpoint(
     input: &Path,
     options: ConvertOptions,
@@ -666,10 +666,9 @@ pub fn prepare_checkpoint(
         let w = all
             .iter()
             .find(|t| t.name.ends_with("attn.Wqkv.weight") || t.name.ends_with("blocks.0.attn.Wqkv.weight"))
-            .map(|t| t.shape.first().copied())
-            .flatten()
+            .and_then(|t| t.shape.first().copied())
             .unwrap_or(0);
-        mpt_kv_heads_from_shape(w, kv_heads, heads, hidden, head_dim).map_err(|e| CheckpointError::Invalid(e))?
+        mpt_kv_heads_from_shape(w, kv_heads, heads, hidden, head_dim).map_err(CheckpointError::Invalid)?
     } else {
         kv_heads
     };
@@ -4840,6 +4839,31 @@ mod mpt_shape_tests {
         assert!(err.contains("200 rows") && err.contains("192") && err.contains("288"), "other shapes are refused by name: {err}");
         // kv_n_heads == heads: grouped and full widths coincide at 3*hidden.
         assert_eq!(mpt_kv_heads_from_shape(288, 6, 6, 96, 16), Ok(6));
+    }
+}
+
+#[cfg(test)]
+mod opt_fold_tests {
+    use super::fold_rows;
+
+    #[test]
+    fn the_fold_has_the_bits_of_the_plain_triple_loop() {
+        let (rows, proj, hidden) = (37usize, 13usize, 24usize);
+        let value = |i: usize| ((i * 7919 % 1009) as f32 - 504.0) * 1.37e-3;
+        let vals: Vec<f32> = (0..rows * proj).map(value).collect();
+        let matrix: Vec<f32> = (0..proj * hidden).map(|i| value(i + 5)).collect();
+        let mut want = vec![0f32; rows * hidden];
+        for r in 0..rows {
+            for c in 0..hidden {
+                let mut acc = 0f64;
+                for k in 0..proj {
+                    acc += f64::from(vals[r * proj + k]) * f64::from(matrix[k * hidden + c]);
+                }
+                want[r * hidden + c] = acc as f32;
+            }
+        }
+        let got = fold_rows(&vals, &matrix, proj, hidden);
+        assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
     }
 }
 

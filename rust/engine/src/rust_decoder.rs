@@ -11049,21 +11049,20 @@ impl RustDecoder {
         let mut final_normed = scratch.acquire(rows * hidden * 4).map_err(err)?;
         if let Some(carried) = carried_norm.take() {
             scratch.recycle(std::mem::replace(&mut final_normed, carried));
-        } else if q4_dev.is_some() || self.ink2_device || dev_weights.final_norm.is_none() {
-            // Qwen3.8-Flash-Next has no output norm: the gate that collapsed the streams normalised them.
-            // Post-norm OPT likewise has no final norm (`final_norm` is None), so the stream passes through.
-            stream.copy_buffer(&mut final_normed, &x_buf).map_err(err)?;
-        } else {
+        } else if let Some(final_norm) = dev_weights.final_norm.as_ref().filter(|_| q4_dev.is_none() && !self.ink2_device) {
             device_norm(
                 &mut **stream,
                 cfg.norm,
                 &mut final_normed,
                 &x_buf,
-                dev_weights.final_norm.as_ref().expect("the copy branch above took the None case"),
+                final_norm,
                 dev_weights.final_norm_b.as_ref(),
                 cfg.eps,
                 self.groups,
             )?;
+        } else {
+            // Qwen3.8-Flash-Next and Inkling 2 normalised the stream before this point; post-norm OPT has no final norm
+            stream.copy_buffer(&mut final_normed, &x_buf).map_err(err)?;
         }
 
         // narrow activations: the hidden-state capture, the embeddings API and the output head work on FP32 rows
