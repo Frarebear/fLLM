@@ -15,6 +15,39 @@ use std::time::{Duration, Instant};
 const OP_SET: u8 = 1;
 const OP_GET: u8 = 2;
 
+/// Handshake tail after the rank: the group protocol number and a magic word.
+/// An older build sends only the rank (8 bytes) and then frames; the acceptor
+/// therefore reads the rank first, then waits briefly for the tail: complete and
+/// magic-matching means a peer of this build generation, anything else (timeout,
+/// partial, wrong magic) is an older build and the group is refused here — before
+/// anything is loaded — with one sentence. The older side reads our tail as a
+/// frame header (channel = protocol, length = magic) and closes the connection
+/// with a read error in its log; it cannot be told in words, because it has no
+/// protocol field to answer with.
+const HELLO_MAGIC: u32 = 0x464c_4c4d; // "FLLM"
+const HELLO_WAIT: Duration = Duration::from_secs(5);
+
+fn hello_tail() -> [u8; 8] {
+    let mut out = [0u8; 8];
+    out[0..4].copy_from_slice(&crate::parallel::ctx::PROTOCOL.to_le_bytes());
+    out[4..8].copy_from_slice(&HELLO_MAGIC.to_le_bytes());
+    out
+}
+
+/// Read the handshake tail from an accepted socket: `Some(protocol)` for a peer
+/// of this build generation, `None` for an older build (only the rank arrived).
+fn read_hello_tail(stream: &mut TcpStream) -> Option<u32> {
+    let _ = stream.set_read_timeout(Some(HELLO_WAIT));
+    let mut tail = [0u8; 8];
+    let got = stream.read_exact(&mut tail).is_ok();
+    let _ = stream.set_read_timeout(None);
+    if !got {
+        return None;
+    }
+    let magic = u32::from_le_bytes(tail[4..8].try_into().unwrap());
+    (magic == HELLO_MAGIC).then(|| u32::from_le_bytes(tail[0..4].try_into().unwrap()))
+}
+
 fn io_error(context: &str, error: std::io::Error) -> String {
     format!("{context}: {error}")
 }
@@ -309,6 +342,21 @@ impl SocketFabric {
                     if peer >= accept_shared.size || peer <= accept_shared.rank {
                         return Err(format!("unexpected connection from rank {peer}"));
                     }
+                    match read_hello_tail(&mut stream) {
+                        Some(protocol) if protocol == crate::parallel::ctx::PROTOCOL => {}
+                        Some(protocol) => {
+                            return Err(format!(
+                                "rank {peer} speaks protocol {protocol}, this rank speaks protocol {}: start every rank from the same binary",
+                                crate::parallel::ctx::PROTOCOL
+                            ));
+                        }
+                        None => {
+                            return Err(format!(
+                                "rank {peer} runs an older build (it sent no protocol number): start every rank from the same binary (this rank speaks protocol {})",
+                                crate::parallel::ctx::PROTOCOL
+                            ));
+                        }
+                    }
                     adopt(&accept_shared, peer, stream)?;
                 }
                 Ok(())
@@ -317,7 +365,9 @@ impl SocketFabric {
         for peer in 0..rank {
             let address = String::from_utf8_lossy(&store.get(&format!("fabric/{group}/addr/{peer}"))?).into_owned();
             let mut stream = connect_retry(&address, timeout)?;
-            stream.write_all(&(rank as u64).to_le_bytes()).map_err(|e| io_error("handshake", e))?;
+            let mut hello = (rank as u64).to_le_bytes().to_vec();
+            hello.extend_from_slice(&hello_tail());
+            stream.write_all(&hello).map_err(|e| io_error("handshake", e))?;
             adopt(&shared, peer, stream)?;
         }
         accept.join().map_err(|_| "the accept thread panicked".to_owned())??;
@@ -465,5 +515,42 @@ mod tests {
         assert!(bad.validate().is_err());
         let missing = RendezvousConfig { nnodes: 2, node_rank: 1, master_addr: String::new(), master_port: 1 };
         assert!(missing.validate().unwrap_err().contains("--master-addr"));
+    }
+
+    #[test]
+    fn hello_tail_distinguishes_an_older_build() {
+        // a peer of this build generation: rank + protocol + magic
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            let mut hello = (1u64).to_le_bytes().to_vec();
+            hello.extend_from_slice(&hello_tail());
+            s.write_all(&hello).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+        });
+        let (mut accepted, _) = listener.accept().unwrap();
+        let mut rank = [0u8; 8];
+        accepted.read_exact(&mut rank).unwrap();
+        assert_eq!(u64::from_le_bytes(rank), 1);
+        assert_eq!(read_hello_tail(&mut accepted), Some(crate::parallel::ctx::PROTOCOL));
+        client.join().unwrap();
+
+        // an older build: only the 8 rank bytes, then frames much later (after its
+        // load) — the tail read times out and the peer counts as an older build
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.write_all(&(1u64).to_le_bytes()).unwrap();
+            std::thread::sleep(Duration::from_secs(7));
+        });
+        let (mut accepted, _) = listener.accept().unwrap();
+        let mut rank = [0u8; 8];
+        accepted.read_exact(&mut rank).unwrap();
+        let started = Instant::now();
+        assert_eq!(read_hello_tail(&mut accepted), None);
+        assert!(started.elapsed() >= HELLO_WAIT, "older peer must be given the hello window");
+        client.join().unwrap();
     }
 }
