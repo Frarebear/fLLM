@@ -19,7 +19,7 @@ pub struct Tip {
 /// The two paragraphs of the first step (`tourBody` step 0 of `voice.js`).
 pub const WELCOME: [&str; 2] = [
     "fLLM runs language models on your own computer, on the processor or on any graphics card. Your chats, files and models stay on this machine.",
-    "It is a chat, a coding agent and a model manager in one program, and it speaks the same API as the big services, so other tools can use it too.",
+    "It is a chat and a model manager in one program, and it speaks the same API as the big services, so other tools can use it too.",
 ];
 
 /// What the body of a step has to say — the branches of `tourBody` of `voice.js`, each its own.

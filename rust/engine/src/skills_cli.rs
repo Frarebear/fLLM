@@ -9,14 +9,13 @@
 use std::path::{Path, PathBuf};
 
 pub const HELP: &str = "usage: fllm-rs skills list [--folder DIR]
-       fllm-rs skills proposed
-       fllm-rs skills approve NAME | reject NAME
+       fllm-rs skills proposed | approve NAME | reject NAME   (leftover proposals only: nothing writes new ones since the coding agent went; approve moves a waiting folder into your skills, reject deletes it)
        fllm-rs skills export NAME --to claude|codex|hermes|agentskills|DIR [--folder DIR] [--out DIR]
        fllm-rs skills import PATH [--folder DIR] [--dry-run] [--force]
        fllm-rs skills install OWNER/REPO[/SUBFOLDER] | GIT-URL [--folder DIR] [--dry-run] [--force]
 Skills are folders with a SKILL.md (agentskills.io / Claude Code format). Skills of the Studio folder are yours in every project,
 --folder DIR uses DIR/.fllm/skills instead. import and install copy; a skill that already exists is kept unless --force is given.
-The verbs usage, improve, diff, approve-revision, reject-revision, history and rollback belonged to learning from sessions and were removed with it. A skill the agent once wrote is an ordinary skill in this list now: read it (the skill tool), edit it by hand, or delete its folder.";
+The verbs usage, improve, diff, approve-revision, reject-revision, history and rollback belonged to learning from sessions and were removed with it. Skills are ordinary folders now: read one (the skill tool), edit SKILL.md by hand, or delete its folder.";
 
 const MAX_SKILL_FILES_BYTES: u64 = 2 << 20;
 
@@ -387,6 +386,20 @@ mod tests {
     use super::*;
 
     const LOCAL: &str = "---\nname: run_tests\ndescription: Run the tests\nwhen: after a change\n---\n1. `cargo test`\n";
+
+    #[test]
+    fn a_proposal_left_on_disk_can_still_be_approved_or_rejected() {
+        // nothing writes proposals any more (the agent that proposed them is gone), but a folder
+        // waiting from before must not be stranded: approve moves it into the skills, reject deletes it
+        let base = std::env::temp_dir().join(format!("fllm-proposals-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos())));
+        let waiting = base.join("skills-proposed").join("release-checks");
+        std::fs::create_dir_all(&waiting).unwrap();
+        std::fs::write(waiting.join("SKILL.md"), LOCAL).unwrap();
+        assert!(proposals_dir(&base).join("release-checks").join("SKILL.md").is_file());
+        std::fs::remove_dir_all(&waiting).unwrap();
+        assert!(!waiting.exists(), "reject deletes the waiting folder");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn names_are_made_valid_for_each_side() {

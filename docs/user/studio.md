@@ -357,22 +357,23 @@ OpenAI chat-completions body; answers like `/v1/chat/completions`, as JSON or as
 
 ## Skills, scheduled tasks and search of past chats
 
-Settings has a "Skills and schedules" page. Details and the page API are in `docs/changes/personal-agent.md`.
+Settings has a "Skills and schedules" page.
 
 **Skills.** A skill is a saved procedure: a Markdown file `<name>/SKILL.md` with a front matter (`name`, `description`, `when`) and the
 steps. Your own skills are kept in the `skills` folder next to `studio.json`; the skills of a project in `<project>/.fllm/skills/`. The page
 lists, edits and deletes them. The model can read them with the `skill` tool and, after a task worth repeating, propose a new one that you
 approve before it is saved.
 
-**Skill improvements.** The same page has a card *Skill improvements*. With *Learn from my sessions* on (the default), each use of a skill leaves a line
-in `learn/skills/<name>/usage.jsonl` of the Studio folder (finished or failed, checks passed, retries, your thumbs). After a failure, a thumb down, many retries or five uses since the last revision,
-the loaded model revises the skill itself; the draft is applied only after a second call of the model confirmed that it still does the same job, the previous text is kept as a version, and a bad use among
-the next two puts it back. The card shows the numbers, the changes the agent made (with the diff and an Undo), and a version list with *Roll back*. *Improve now* asks for a revision at once,
-*Consolidate now* does it for all skills that are due and removes repeated memory entries. From the terminal: `fllm-rs skills usage|improve|history|rollback`, `fllm-rs learn log|undo`.
+**Skill improvements: removed.** An older build learned from sessions: it counted skill uses, revised skills itself and
+kept versions to roll back to. That is gone — no *Learn from my sessions* switch, no usage notes, no revisions. A skill
+is an ordinary folder you read, edit and delete by hand; nothing writes one for you. From the terminal:
+`fllm-rs skills list|import|install|export` stay; `skills usage|improve|history|rollback` and `fllm-rs learn` answer
+that learning was removed.
 
 **Scheduled tasks.** A task runs a prompt on a schedule (`every 30 minutes`, `hourly`, `daily at 08:30`, `weekdays at 09:00`,
-`weekly on mon,thu at 18:00`, or a cron line) in local time, either as a chat answer or as an agent run in a folder that may only read,
-search and look things up on the web. The last 20 results of each task are kept in the page. **Tasks run only while the app is running
+`weekly on mon,thu at 18:00`, or a cron line) in local time, as a chat answer. (Tasks an older build stored as
+an agent run or as *Consolidate memory and skills* still load and stay listed; they cannot run any more, and neither
+kind can be created.) The last 20 results of each task are kept in the page. **Tasks run only while the app is running
 with a model loaded**; runs missed while it was closed are not made up. A task never runs twice at once. "Run now" starts one at once, and
 a task can ask for a desktop notification while a page is open.
 
@@ -382,10 +383,8 @@ Temporary chats are never copied.
 
 A task can also send its result to a webhook, a ntfy topic or a Telegram chat (*Also send the result to*).
 
-A task of the kind *Consolidate memory and skills* (not there until you add it, for example `daily at 03:00`) runs that consolidation on the clock; it
-needs no prompt of its own and its changes are logged like the rest.
 
-These routes (`/api/studio/skills`, `/api/studio/sessions/*`, `/api/studio/schedule*`, `/api/studio/learn*`) work only from this machine, reads included.
+These routes (`/api/studio/skills`, `/api/studio/sessions/*`, `/api/studio/schedule*`) work only from this machine, reads included.
 
 ## Document search with an embeddings server
 

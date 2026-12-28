@@ -302,7 +302,7 @@
       function tourBody() {
         if (tour.step === 0) {
           return '<p>fLLM runs language models on your own computer, on the processor or on any graphics card. Your chats, files and models stay on this machine.</p>' +
-            '<p>It is a chat, a coding agent and a model manager in one program, and it speaks the same API as the big services, so other tools can use it too.</p>';
+            '<p>It is a chat and a model manager in one program, and it speaks the same API as the big services, so other tools can use it too.</p>';
         }
         if (tour.step === 1) {
           if (state.hardware) {

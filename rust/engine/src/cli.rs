@@ -91,7 +91,7 @@ pub fn dispatch(args: &[String]) -> Result<bool, String> {
             std::process::exit(1);
         }
         "learn" => {
-            eprintln!("fllm-rs learn was removed with learning from sessions. Your files stay where they are: skills are ordinary skill folders now (fllm-rs skills list), memory stays in agent-memory.md and .fllm/memory.md, and the profile file is no longer read. Nothing is learned from a run any more.");
+            eprintln!("fllm-rs learn was removed with learning from sessions. Your files stay where they are: skills are ordinary skill folders now (fllm-rs skills list), the old agent memory files (agent-memory.md, .fllm/memory.md) stay on disk unread, and the profile file is no longer read. Nothing is learned from a run any more.");
             std::process::exit(1);
         }
         "doctor" | "update" | "sessions" => {
@@ -217,7 +217,7 @@ TYPE: q4_0, q4_1, q5_0, q5_1, q8_0, q4_k_s, q4_k_m, q5_k_s, q5_k_m, q6_k. Float 
         "gateway" => "fllm-rs gateway was removed with the coding agent. Use PrimeCortex or another agent with this server (http://127.0.0.1:8000/v1).",
         "agent" => "fllm-rs agent was removed with the coding agent. Use PrimeCortex or another agent with this server (http://127.0.0.1:8000/v1).",
         "skills" => crate::skills_cli::HELP,
-        "learn" => "fllm-rs learn was removed with learning from sessions. Skills stay ordinary folders (fllm-rs skills list); memory stays in agent-memory.md and .fllm/memory.md.",
+        "learn" => "fllm-rs learn was removed with learning from sessions. Skills stay ordinary folders (fllm-rs skills list); the old agent memory files stay on disk unread.",
         "import" => "fllm-rs import was removed with the coding agent.",
         "doctor" => crate::doctor::DOCTOR_HELP,
         "insights" | "usage" => "fllm-rs insights was removed with the coding agent.",

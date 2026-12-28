@@ -2768,7 +2768,7 @@ impl App {
                         return Task::batch([a, b]);
                     }
                 }
-                self.toast = Some(if hit.from_copy { "This session is only in the copy on the computer; it is not in this app.".into() } else { "Open the Code page to continue this session.".into() });
+                self.toast = Some(if hit.from_copy { "This session is only in the copy on the computer; it is not in this app.".into() } else { "A saved session of the Code page: the page is removed, the file stays on disk.".into() });
                 Task::none()
             }
             Message::PastIndexOn(on) => {
