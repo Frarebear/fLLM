@@ -493,9 +493,6 @@ fn wait_for_replaced_pid() {
     }
 }
 
-/// The Studio must stay usable when its model cannot be loaded (unsupported architecture, broken file, not enough memory): it then
-/// serves the model page with the reason instead of ending, so the app never sits in front of a window that stays empty.
-
 /// Wire the expert slot plan (and the expert-helper split) into the decoder's
 /// slot globals. Shared by the device branch and the CPU stand-in branch
 /// (`--device cpu` with an explicit helper or slot cache), so both starts run
@@ -538,9 +535,9 @@ fn wire_expert_slots(
         let mut helper_device = String::new();
         if helper_switch.is_on() {
             let primary_spec = format!("{selected_backend}:{selected_index}");
-            match fllm_engine::backend::memory::helper_split(&plan, &primary_spec, &helper_switch, gpu_memory_utilization) {
+            match fllm_engine::backend::memory::helper_split(plan, &primary_spec, &helper_switch, gpu_memory_utilization) {
                 Ok(Some((hp, prim, help))) => {
-                    if let Some(refusal) = fllm_engine::backend::memory::helper_combined_refusal(&plan, &hp, prim, help) {
+                    if let Some(refusal) = fllm_engine::backend::memory::helper_combined_refusal(plan, &hp, prim, help) {
                         return Err(refusal);
                     }
                     helper_slots = help;
@@ -581,6 +578,11 @@ fn wire_expert_slots(
     }
     Ok(())
 }
+
+
+/// The Studio must stay usable when its model cannot be loaded (unsupported architecture, broken file, not enough memory): it then
+/// serves the model page with the reason instead of ending, so the app never sits in front of a window that stays empty.
+
 
 
 fn main() {
