@@ -5418,6 +5418,19 @@ fn decode_chat_text(
     decode_reply_text(tokenizer, ids, spec, false)
 }
 
+/// The ids of a chat reply without its trailing chat-only end-of-turn tokens: such a token ends
+/// the answer without becoming part of its text, like an EOS. Only the tail is cut — with
+/// `ignore_eos` a chat answer that ran past several blank lines keeps the inner ones and loses
+/// only a trailing one if generation happened to end on it. Raw completions never call this.
+fn strip_trailing_eot<'a>(tokenizer: &TokenizerBundle, ids: &'a [u32]) -> &'a [u32] {
+    let eot = tokenizer.eot_ids();
+    let mut end = ids.len();
+    while end > 0 && eot.contains(&ids[end - 1]) {
+        end -= 1;
+    }
+    &ids[..end]
+}
+
 /// Completion variant of [`decode_chat_text`]: a plain completion keeps the leading space of a
 /// SentencePiece answer (see `TokenizerBundle::decode_completion`); chat replies pass `false`.
 fn decode_reply_text(
@@ -5426,18 +5439,7 @@ fn decode_reply_text(
     spec: Option<&ReasoningSpec>,
     completion: bool,
 ) -> Result<String, String> {
-    // A chat-only end-of-turn token (RWKV's blank line) ends the answer without becoming part of
-    // it: like an EOS it is dropped from the chat text (a raw completion keeps it).
-    let ids: &[u32] = if completion {
-        ids
-    } else {
-        let eot = tokenizer.eot_ids();
-        let mut end = ids.len();
-        while end > 0 && eot.contains(&ids[end - 1]) {
-            end -= 1;
-        }
-        &ids[..end]
-    };
+    let ids: &[u32] = if completion { ids } else { strip_trailing_eot(tokenizer, ids) };
     match spec {
         Some(spec) if !spec.keep.is_empty() => tokenizer.decode_keeping(ids, &spec.keep),
         _ if completion => tokenizer.decode_completion(ids),
@@ -6064,17 +6066,7 @@ async fn ollama_generate_inner(
                         }
                         ids.push(event.token_id as u32);
                         state2.metrics.generated_tokens.fetch_add(1, Ordering::Relaxed);
-                        // a chat-only end-of-turn token ends the answer without joining its text
-                        let visible_ids: &[u32] = if is_chat {
-                            let eot = state2.tokenizer.eot_ids();
-                            let mut end = ids.len();
-                            while end > 0 && eot.contains(&ids[end - 1]) {
-                                end -= 1;
-                            }
-                            &ids[..end]
-                        } else {
-                            &ids
-                        };
+                        let visible_ids: &[u32] = if is_chat { strip_trailing_eot(&state2.tokenizer, &ids) } else { &ids };
                         let full = match state2.tokenizer.decode_keeping(visible_ids, &tool_keep) {
                             Ok(full) => full,
                             Err(error) => {
@@ -6148,17 +6140,7 @@ async fn ollama_generate_inner(
                         .metrics
                         .generated_tokens
                         .fetch_add(1, Ordering::Relaxed);
-                    // a chat-only end-of-turn token ends the answer without joining its text
-                    let visible_ids: &[u32] = if is_chat {
-                        let eot = state.tokenizer.eot_ids();
-                        let mut end = ids.len();
-                        while end > 0 && eot.contains(&ids[end - 1]) {
-                            end -= 1;
-                        }
-                        &ids[..end]
-                    } else {
-                        &ids
-                    };
+                    let visible_ids: &[u32] = if is_chat { strip_trailing_eot(&state.tokenizer, &ids) } else { &ids };
                     let full = match state.tokenizer.decode_keeping(visible_ids, &tool_keep) {
                         Ok(full) => full,
                         Err(error) => return api::ollama_extra::error(StatusCode::INTERNAL_SERVER_ERROR, &error),
