@@ -2,6 +2,16 @@
 use llguidance::{api::TopLevelGrammar, Matcher, ParserFactory};
 use serde_json::{json, Value};
 
+/// Canonical text of the grammar a request resolves to, for the response-cache key: the final
+/// grammar (GBNF converted, schema as sent), serialized. Two spellings of the same schema may
+/// key differently — a miss, never a wrong answer.
+pub fn grammar_key(body: &Value) -> Result<String, String> {
+    match request_grammar(body)? {
+        None => Ok(String::new()),
+        Some(grammar) => serde_json::to_string(&grammar).map_err(|e| format!("grammar key: {e}")),
+    }
+}
+
 pub fn request_grammar(body: &Value) -> Result<Option<TopLevelGrammar>, String> {
     if let Some(grammar) = body.get("grammar") {
         let text = grammar.as_str().ok_or("grammar must be a string")?;

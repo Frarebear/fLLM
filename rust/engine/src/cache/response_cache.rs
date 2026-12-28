@@ -96,20 +96,17 @@ impl Fingerprint {
 
     /// Whether the answer to this request is determined at all — only then may it be cached.
     pub fn cacheable(&self) -> Result<(), String> {
-        let number = |name: &str| {
-            self.sampling
-                .iter()
-                .find(|(k, _)| k == name)
-                .and_then(|(_, v)| v.parse::<f64>().ok())
-        };
-        if let Some(temperature) = number("temperature") {
-            if temperature > 0.0 {
+        // `temperature` is stored as the float's bits and `choices` as the choice count: the
+        // builder in cache_gate already refuses both, this is the same check at the type's edge.
+        let entry = |name: &str| self.sampling.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        if let Some(bits) = entry("temperature") {
+            if bits.parse::<u64>().ok().is_some_and(|b| b != 0) {
                 return Err("temperature is not 0, the answer would differ".to_owned());
             }
         }
-        if let Some(n) = number("n") {
-            if n > 1.0 {
-                return Err("n > 1".to_owned());
+        if let Some(choices) = entry("choices") {
+            if choices.parse::<usize>().ok().is_some_and(|c| c != 1) {
+                return Err("choices is not 1".to_owned());
             }
         }
         Ok(())
