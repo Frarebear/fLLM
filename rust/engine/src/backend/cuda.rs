@@ -7321,7 +7321,7 @@ impl Stream for CudaStream {
         if q.size < rows * heads * dk * 4 || out.size < rows * heads * dv * 4 || !matches!(kv.kv_kind, 1 | 2) || dk > MAX_ATTENTION_DIM || dv > MAX_ATTENTION_DIM {
             return Err(invalid("Doge attention buffers or cache format outside what the kernel reads"));
         }
-        if dt.len() < params.num_kv_heads + params.num_kv_heads * params.num_kv_heads * dv {
+        if dt.len() < params.num_heads + params.num_heads * params.num_kv_heads * dv {
             return Err(invalid("Doge decay weights shorter than the layer needs"));
         }
         let slots = kv.slots();

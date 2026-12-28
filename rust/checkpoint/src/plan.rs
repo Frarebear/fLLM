@@ -3050,6 +3050,7 @@ impl Plan {
             }
             "model.final_norm.weight" if self.arch == "recurrent_gemma" => return Ok(norm("output_norm.weight")),
             "model.embed_tokens.weight"
+            | "model.word_embed.weight"
             | "model.word_embeddings.weight"
             | "transformer.wte.weight"
             | "transformer.embedding.word_embeddings.weight" => return Ok(plain("token_embd.weight")),
@@ -4103,6 +4104,84 @@ mod tests {
         let p_nem = Plan::from_config(&nemotron35).unwrap();
         assert_eq!(p_nem.arch, "nemotron_h_moe");
         assert_eq!(p_nem.kinds, b"ME*E");
+    }
+
+    /// The released Nemotron-H repositories (fetched configs, December 2026): the plan must
+    /// derive the same block kinds, architecture name and head geometry from each config.
+    /// Three gated repositories (Nemotron-H-8B/47B/56B) could not be fetched anonymously.
+    #[test]
+    fn released_nemotron_h_configs_plan_with_their_real_values() {
+        // (repo, pattern, arch, heads, kv, head_dim, mamba_num_heads, mamba_head_dim, experts, per_tok)
+        let cases: &[(&str, &str, &str, u64, u64, u64, u64, u64, u64, u64)] = &[
+            (
+                "NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
+                "MEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEMEM*EMEMEMEME",
+                "nemotron_h_moe", 32, 2, 128, 64, 64, 128, 6,
+            ),
+            (
+                "NVIDIA-Nemotron-3-Super-120B-A12B-BF16",
+                "MEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEMEM*EMEMEMEM*EMEMEMEMEM*EMEMEMEMEM*EMEMEMEMEM*EMEMEMEM*EMEMEMEME",
+                "nemotron_h_moe", 32, 2, 128, 128, 64, 512, 22,
+            ),
+            (
+                "NVIDIA-Nemotron-Nano-9B-v2",
+                "M-M-M-MM-M-M-M*-M-M-M*-M-M-M-M*-M-M-M-M*-M-MM-M-M-M-M-M-",
+                "nemotron_h", 40, 8, 128, 128, 80, 0, 0,
+            ),
+        ];
+        for (repo, pattern, arch, heads, kv, head_dim, m_heads, m_dim, experts, per_tok) in cases {
+            let cfg = json!({
+                "model_type": "nemotron_h",
+                "hidden_size": 1024,
+                "intermediate_size": 512,
+                "num_attention_heads": heads,
+                "num_key_value_heads": kv,
+                "head_dim": head_dim,
+                "mamba_num_heads": m_heads,
+                "mamba_head_dim": m_dim,
+                "ssm_state_size": 128,
+                "n_routed_experts": experts,
+                "num_experts_per_tok": per_tok,
+                "moe_intermediate_size": 256,
+                "moe_shared_expert_intermediate_size": 256,
+                "vocab_size": 1000,
+                "hybrid_override_pattern": pattern,
+            });
+            let plan = Plan::from_config(&cfg).unwrap_or_else(|e| panic!("{repo}: {e}"));
+            assert_eq!(plan.arch, *arch, "{repo}");
+            assert_eq!(&plan.kinds, pattern.as_bytes(), "{repo}: block kinds");
+            let get = |k: &str| {
+                plan.meta
+                    .iter()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_else(|| panic!("{repo}: missing {k}"))
+            };
+            assert!(matches!(get(&format!("{arch}.attention.head_count")), Meta::U32(v) if v as u64 == *heads), "{repo}");
+            assert!(matches!(get(&format!("{arch}.attention.head_count_kv")), Meta::U32(v) if v as u64 == *kv), "{repo}");
+            assert!(matches!(get(&format!("{arch}.attention.key_length")), Meta::U32(v) if v as u64 == *head_dim), "{repo}");
+        }
+        // NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4 names the blocks in layers_block_type.
+        let lightning = json!({
+            "model_type": "nemotron_h",
+            "hidden_size": 2688,
+            "intermediate_size": 1856,
+            "num_attention_heads": 32,
+            "num_key_value_heads": 2,
+            "head_dim": 128,
+            "mamba_num_heads": 64,
+            "mamba_head_dim": 64,
+            "ssm_state_size": 128,
+            "n_routed_experts": 128,
+            "num_experts_per_tok": 6,
+            "moe_intermediate_size": 1856,
+            "moe_shared_expert_intermediate_size": 1856,
+            "vocab_size": 1000,
+            "layers_block_type": ["mamba", "moe", "mamba", "moe", "mamba", "attention", "moe"],
+        });
+        let plan = Plan::from_config(&lightning).unwrap();
+        assert_eq!(plan.arch, "nemotron_h_moe");
+        assert_eq!(plan.kinds, b"MEMEM*E");
     }
 
     #[test]

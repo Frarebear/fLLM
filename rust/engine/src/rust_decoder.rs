@@ -539,10 +539,15 @@ fn softplus(x: f32) -> f32 {
 }
 
 impl DogeLayer {
-    /// The decay bias `exp(A * softplus(dt_proj(value)))` of every key head for one key's values (`kv_heads * value_dim`).
-    fn decay(&self, values: &[f32], out: &mut [f32]) {
+    /// The decay bias `exp(A * softplus(dt_proj(value)))` of every query head for one key's values (`kv_heads * value_dim`).
+    /// Released checkpoints carry `num_attention_heads` decays (one per query head, the key's group mapping query heads to key heads);
+    /// a file with `kv_heads` decays (the tiny fixture) shares each key head's decay across its query group.
+    fn decay(&self, values: &[f32], out: &mut [f32], heads: usize, kv_heads: usize) {
         let width = values.len();
-        for (g, o) in out.iter_mut().enumerate() {
+        let group = heads / kv_heads.max(1);
+        let per_head = self.a.len() >= heads;
+        for (h, o) in out.iter_mut().enumerate() {
+            let g = if per_head { h } else { h / group.max(1) };
             let logit = compute::dot(&self.dt[g * width..(g + 1) * width], values);
             *o = (self.a[g] * softplus(logit)).exp();
         }
@@ -2634,6 +2639,10 @@ fn tensor_rows(mapping: &MappedGguf, name: &str) -> Option<usize> {
         .map(|t| t.dimensions.iter().skip(1).product::<u64>() as usize)
 }
 
+fn vec_len(mapping: &MappedGguf, name: &str) -> Result<usize, String> {
+    Ok(Tensor::load(mapping, name)?.data.len())
+}
+
 fn vector(mapping: &MappedGguf, name: &str, size: usize) -> Result<Vec<f32>, String> {
     let t = Tensor::load(mapping, name)?;
     if t.data.len() != size {
@@ -3467,9 +3476,13 @@ impl RustDecoder {
             let doge = if let Some(dc) = cfg.doge.as_ref() {
                 let moe = dc.experts > 0;
                 let keys = (dc.experts as f64).sqrt().floor() as usize;
+                // Released Doge: one decay per query head (`heads` rows of the dt projection).
+                // The tiny fixture has one per key head; accept both widths (see DogeLayer::decay).
+                let a_w = vec_len(mapping, &format!("{p}.doge_a.weight"))?;
+                let decays = if a_w >= heads { heads } else { kv_heads };
                 Some(Box::new(DogeLayer {
-                    a: vector(mapping, &format!("{p}.doge_a.weight"), kv_heads)?,
-                    dt: vector(mapping, &format!("{p}.doge_dt.weight"), kv_heads * kv_heads * dv)?,
+                    a: vector(mapping, &format!("{p}.doge_a.weight"), decays)?,
+                    dt: vector(mapping, &format!("{p}.doge_dt.weight"), decays * kv_heads * dv)?,
                     input_res: vector(mapping, &format!("{p}.doge_input_residual.weight"), hidden)?,
                     post_res: vector(mapping, &format!("{p}.doge_post_residual.weight"), hidden)?,
                     router: if moe { vector(mapping, &format!("{p}.doge_router.weight"), 2 * keys * hidden)? } else { Vec::new() },
@@ -8002,8 +8015,28 @@ impl RustDecoder {
                 },
                 doge: match (&layer.doge, self.cfg.doge.as_ref()) {
                     (Some(d), Some(_)) if self.doge_device => {
-                        let mut dt = d.a.clone();
-                        dt.extend_from_slice(&d.dt);
+                        // Pack one decay per query head (the kernel's layout): a file with kv_heads decays
+                        // repeats each key head's rows across its query group.
+                        let heads = self.cfg.heads;
+                        let kv_heads = self.cfg.kv_heads;
+                        let width = d.dt.len() / d.a.len().max(1);
+                        let mut dt = Vec::with_capacity(heads + heads * width);
+                        if d.a.len() >= heads {
+                            dt.extend_from_slice(&d.a[..heads]);
+                            dt.extend_from_slice(&d.dt[..heads * width]);
+                        } else {
+                            let group = (heads / kv_heads.max(1)).max(1);
+                            for g in 0..kv_heads {
+                                for _ in 0..group {
+                                    dt.push(d.a[g]);
+                                }
+                            }
+                            for g in 0..kv_heads {
+                                for _ in 0..group {
+                                    dt.extend_from_slice(&d.dt[g * width..(g + 1) * width]);
+                                }
+                            }
+                        }
                         Some(DeviceDoge {
                             input_res: upload_vec(&d.input_res)?,
                             post_res: upload_vec(&d.post_res)?,
@@ -11147,18 +11180,18 @@ impl RustDecoder {
                 let mut scores = vec![0.0f32; count];
                 // Doge: decay bias per key and key head, and the keys each key head keeps (the `keep` largest decays)
                 let doge_bias: Option<Vec<f32>> = self.layers[layer].doge.as_ref().map(|d| {
-                    let mut bias = vec![0.0f32; count * kv_heads];
+                    let mut bias = vec![0.0f32; count * heads];
                     for i in 0..count {
-                        d.decay(&v_rows[i * kv_heads * dv..(i + 1) * kv_heads * dv], &mut bias[i * kv_heads..(i + 1) * kv_heads]);
+                        d.decay(&v_rows[i * kv_heads * dv..(i + 1) * kv_heads * dv], &mut bias[i * heads..(i + 1) * heads], heads, kv_heads);
                     }
                     bias
                 });
                 let doge_keep: Option<Vec<Vec<bool>>> = match (&doge_bias, cfg.doge.as_ref()) {
                     (Some(bias), Some(dc)) if count > dc.keep => Some(
-                        (0..kv_heads)
+                        (0..heads)
                             .map(|g| {
                                 let mut order: Vec<usize> = (0..count).collect();
-                                order.sort_by(|&a, &b| bias[b * kv_heads + g].total_cmp(&bias[a * kv_heads + g]).then(a.cmp(&b)));
+                                order.sort_by(|&a, &b| bias[b * heads + g].total_cmp(&bias[a * heads + g]).then(a.cmp(&b)));
                                 let mut keep = vec![false; count];
                                 order.iter().take(dc.keep).for_each(|&i| keep[i] = true);
                                 keep
@@ -11185,8 +11218,8 @@ impl RustDecoder {
                         let k = &k_rows[(i * kv_heads + kh) * dk..(i * kv_heads + kh + 1) * dk];
                         let mut s = compute::dot(query, k) * scale;
                         if let Some(bias) = &doge_bias {
-                            s += bias[i * kv_heads + kh];
-                            if doge_keep.as_ref().is_some_and(|keep| !keep[kh][i]) {
+                            s += bias[i * heads + h];
+                            if doge_keep.as_ref().is_some_and(|keep| !keep[h][i]) {
                                 *score = f32::NEG_INFINITY;
                                 continue;
                             }
