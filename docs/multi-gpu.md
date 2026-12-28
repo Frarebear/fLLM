@@ -86,9 +86,10 @@ this run really took for its own rows (in layers where it had none, at its
 earlier average for the same kind of step). What counts is the excess: the part of
 the helper batch that ends after the processor part, which is exactly the
 time it adds to the step. The first 8 batches are discarded as warm-up. If the
-average over about the last 50 batches (at least 32) crosses the safety
-factor, the policy switches the helper off; a single batch that hangs cannot
-do that. One log line says so (with the ratio, both times, the
+helper added more than 1.1 times the processor time it saved, summed over about
+the last 200 batches (at least 64), the policy switches the helper off; a single
+batch that hangs cannot do that. `/metrics` has both sums
+(`fllm_moe_expert_helper_added_seconds`, `fllm_moe_expert_helper_saved_seconds`). One log line says so (with the ratio, both times, the
 batch count and the rows), and the experts continue on the processor. Nothing
 about the answers changes: the fixed-order sum is the same with the helper
 on, off, or gated off.

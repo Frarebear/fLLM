@@ -99,7 +99,7 @@ def arm_runs(model, label, args, env, rounds):
                 elif x["no_logprobs"]: log(f"NO LOGPROBS {label} r{r} prompt {i} ({PROMPT_NAMES[i]}): text compared instead")
                 runs.append(x)
             out[r] = runs
-            for m in ("fllm_moe_expert_helper_enabled", "fllm_moe_expert_helper_slots", "fllm_moe_expert_helper_primary_slots", "fllm_moe_expert_helper_batches_total", "fllm_moe_expert_helper_rows_helper_total", "fllm_moe_expert_helper_rows_cpu_total", "fllm_moe_expert_helper_bytes_sent_total", "fllm_moe_expert_helper_bytes_returned_total", "fllm_moe_expert_helper_failures_total", "fllm_moe_expert_helper_fallbacks_total", "fllm_moe_expert_helper_switch_offs_total"):
+            for m in ("fllm_moe_expert_helper_enabled", "fllm_moe_expert_helper_slots", "fllm_moe_expert_helper_primary_slots", "fllm_moe_expert_helper_batches_total", "fllm_moe_expert_helper_rows_helper_total", "fllm_moe_expert_helper_rows_cpu_total", "fllm_moe_expert_helper_bytes_sent_total", "fllm_moe_expert_helper_bytes_returned_total", "fllm_moe_expert_helper_failures_total", "fllm_moe_expert_helper_fallbacks_total", "fllm_moe_expert_helper_switch_offs_total", "fllm_moe_expert_helper_added_seconds", "fllm_moe_expert_helper_saved_seconds"):
                 log(f"counter {label} r{r} {m} {metric(m)}")
             if label == "helper" and (not (metric("fllm_moe_expert_helper_rows_helper_total") or 0) > 0 or metric("fllm_moe_expert_helper_switch_offs_total")):
                 log(f"ARM FAIL helper round {r}: the helper computed no rows or was switched off"); BAD.append(f"helper r{r} not used to the end")
@@ -160,27 +160,23 @@ def real_model():
     def med(label, i):
         v = sorted(s[i] for s in speed.get(label, []) if len(s) > i)
         return v[len(v) // 2] if v else None
-    if "helper" in keep and "primary" in keep:
-        # Against the processor arm a parting is reported with both log-probs
-        # (summation-order near-ties are expected there) and fails the run
-        # only when the log-prob gap before the parting is large.
-        for i, (a, b) in enumerate(zip(keep["primary"], keep["helper"])):
-            at = compare(a, b)
+    # Experts move between the devices while the text is written, and the devices round
+    # differently, so near-ties can fall either way in every arm, also without a helper: a
+    # parting is reported with both log-probs and fails the run only when it was no near-tie.
+    for one, other in (("primary", "all"), ("helper", "all"), ("gated", "all"), ("helper", "primary")):
+        if one not in keep or other not in keep: continue
+        for i, (a, b) in enumerate(zip(keep[one], keep[other])):
+            at = compare(b, a)
+            name = f"{one} against {other}, prompt {i} ({PROMPT_NAMES[i]})"
             if at is None:
-                log(f"helper against primary-25, prompt {i} ({PROMPT_NAMES[i]}): {far(a, b)}")
-            else:
-                log(f"helper against primary-25, prompt {i} ({PROMPT_NAMES[i]}): parts at {at}")
-                k = int(at.split()[1])
-                pa = a["lps"][k] if k < len(a["lps"]) else None
-                pb = b["lps"][k] if k < len(b["lps"]) else None
-                if pa is not None and pb is not None and abs(pa - pb) > 0.25:
-                    BAD.append(f"helper prompt {i} parts from primary-25 with log-prob gap {abs(pa - pb):.4f} at token {k} ({pa:.4f} vs {pb:.4f})")
-    if "helper" in keep and "all" in keep:
-        # PASS is judged against the all-on-card arm: the same text, token for token.
-        for i, (a, b) in enumerate(zip(keep["all"], keep["helper"])):
-            at = compare(a, b)
-            log(f"helper against all-resident, prompt {i} ({PROMPT_NAMES[i]}): {far(a, b) if at is None else 'parts at ' + at}")
-            if at is not None: BAD.append(f"helper prompt {i} parts from all-resident at {at}")
+                log(f"{name}: {far(b, a)}")
+                continue
+            k = int(at.split()[1]) if at.split()[1].isdigit() else -1
+            pa = a["lps"][k] if 0 <= k < len(a["lps"]) else None
+            pb = b["lps"][k] if 0 <= k < len(b["lps"]) else None
+            log(f"{name}: parts at {at}, log-probs {pa} and {pb}")
+            if pa is None or pb is None or abs(pa - pb) > 0.25:
+                BAD.append(f"{name}: parts at {at}, log-probs {pa} and {pb}: no near-tie")
     for i in range(3):
         g, h, pr = med("gated", i), med("helper", i), med("primary", i)
         if g is not None and (h is not None or pr is not None):

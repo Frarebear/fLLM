@@ -311,11 +311,12 @@ pub struct Policy {
     /// `HELPER_GATE_WARMUP` batches carry one-time costs (allocations, first
     /// launches) and are not judged.
     helper_step_seen: u64,
-    /// Decayed sum of the step excess ratios (what the helper adds to the step over
-    /// what the same rows cost the processor) and its weight; their quotient is the
-    /// average the verdict uses.
-    helper_step_sum: f64,
-    helper_step_weight: f64,
+    /// Decayed sums over the judged batches: the time the helper added to the step and
+    /// the time its rows would have cost the processor. Their quotient is the verdict.
+    helper_step_added: f64,
+    helper_step_saved: f64,
+    /// Average processor price of a batch, the scale a single batch is limited by.
+    helper_step_price: f64,
     /// Batches in that average (after the warm-up, with a processor price).
     helper_step_judged: u64,
     /// Measured processor seconds per expert row in this run, for prompt pieces and for
@@ -514,8 +515,9 @@ impl Policy {
             helper_switched_off: false,
             helper_failure_streak: 0,
             helper_step_seen: 0,
-            helper_step_sum: 0.0,
-            helper_step_weight: 0.0,
+            helper_step_added: 0.0,
+            helper_step_saved: 0.0,
+            helper_step_price: 0.0,
             helper_step_judged: 0,
             helper_cpu_row_s: [0.0; 2],
             resident,
@@ -1311,13 +1313,16 @@ impl Policy {
     /// and first-launch costs live there).
     pub const HELPER_GATE_WARMUP: u64 = 8;
     /// Judged batches the step gate needs before it may switch off.
-    pub const HELPER_GATE_MIN_JUDGED: u64 = 32;
-    /// What an older batch still counts per newer one: the average covers about the last 50.
-    const HELPER_GATE_DECAY: f64 = 0.98;
-    /// The highest excess ratio one batch can put into the average. A batch that hangs because
-    /// the system was busy says nothing about the helper, and a helper that is always too slow
-    /// reaches the limit of the average with this ratio as well.
+    pub const HELPER_GATE_MIN_JUDGED: u64 = 64;
+    /// What an older batch still counts per newer one: the sums cover about the last 200
+    /// batches (a dozen tokens of a 16-layer model).
+    const HELPER_GATE_DECAY: f64 = 0.995;
+    /// The time one batch can add to the sums, in average processor prices: a batch that hangs
+    /// because the system was busy says nothing about the helper.
     const HELPER_GATE_MAX_RATIO: f64 = 4.0;
+    /// The helper goes off when it adds this much more time than it saves. Below 1 it still pays,
+    /// and the switch-off is final, so it needs a clear loss and not a value near the balance.
+    const HELPER_GATE_OFF_RATIO: f64 = 1.1;
 
     /// What `helper_rows` expert rows would cost the processor: `secs` over `work_rows` rows
     /// is its own part of this layer. Without a part the average of the earlier ones of the
@@ -1340,9 +1345,10 @@ impl Policy {
     /// seconds for its own part today, scaled by rows - never a byte model).
     /// What counts is the excess: the time the helper ends after the
     /// processor part, which is exactly the time it adds to the step (the
-    /// step ends at the slowest part). The ratio of that excess to the price of the
-    /// rows, limited to `HELPER_GATE_MAX_RATIO` per batch, is averaged over about the
-    /// last 50 batches; above the safety factor over at least `HELPER_GATE_MIN_JUDGED`
+    /// step ends at the slowest part). The gate compares the sums of both times over
+    /// about the last 200 batches, so a batch counts by the time it takes: many rows
+    /// can pay for the start-up cost of small batches. Above `HELPER_GATE_OFF_RATIO`
+    /// over at least `HELPER_GATE_MIN_JUDGED`
     /// judged batches the helper is switched off for the rest of the run (returns
     /// `true` on that batch). The first `HELPER_GATE_WARMUP` batches and batches
     /// before the first measured processor price of the run are not judged. The verdict never reopens inside a run: a seeded
@@ -1360,11 +1366,12 @@ impl Policy {
         }
         self.helper_step_judged += 1;
         let excess = (helper_done_s - processor_done_s).max(0.0);
-        let ratio = (excess / cpu_row_s).min(Self::HELPER_GATE_MAX_RATIO);
-        self.helper_step_sum = Self::HELPER_GATE_DECAY * self.helper_step_sum + ratio;
-        self.helper_step_weight = Self::HELPER_GATE_DECAY * self.helper_step_weight + 1.0;
+        self.helper_step_price = if self.helper_step_judged == 1 { cpu_row_s } else { 0.98 * self.helper_step_price + 0.02 * cpu_row_s };
+        let added = excess.min(Self::HELPER_GATE_MAX_RATIO * cpu_row_s.max(self.helper_step_price));
+        self.helper_step_added = Self::HELPER_GATE_DECAY * self.helper_step_added + added;
+        self.helper_step_saved = Self::HELPER_GATE_DECAY * self.helper_step_saved + cpu_row_s;
         if self.helper_step_judged >= Self::HELPER_GATE_MIN_JUDGED
-            && self.helper_step_verdict().0 > 1.0 / 1.25
+            && self.helper_step_verdict().0 > Self::HELPER_GATE_OFF_RATIO
             && crate::parallel::helper::gate_enabled()
         {
             self.switch_helper_off();
@@ -1373,10 +1380,11 @@ impl Policy {
         false
     }
 
-    /// The step gate's current verdict numbers for the switch-off line: the
-    /// excess-ratio average and the judged batches behind it.
+    /// The step gate's current verdict numbers for the switch-off line: added over
+    /// saved time, and the judged batches behind it.
     pub fn helper_step_verdict(&self) -> (f64, u64) {
-        (self.helper_step_sum / self.helper_step_weight.max(1.0), self.helper_step_judged)
+        let ratio = if self.helper_step_saved > 0.0 { self.helper_step_added / self.helper_step_saved } else { 0.0 };
+        (ratio, self.helper_step_judged)
     }
 
     /// Consecutive helper batches that may fail before the helper is treated

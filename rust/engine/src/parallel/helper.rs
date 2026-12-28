@@ -234,7 +234,8 @@ struct Counters {
     bytes_helper_in: AtomicU64,
     bytes_helper_out: AtomicU64,
     helper_nanos: AtomicU64,
-    cpu_nanos: AtomicU64,
+    added_nanos: AtomicU64,
+    saved_nanos: AtomicU64,
     failures: AtomicU64,
     fallbacks: AtomicU64,
     switch_offs: AtomicU64,
@@ -283,10 +284,9 @@ pub fn note_rearmed() {
 }
 
 /// One helper batch: rows and expert bytes on each side it touched, the bytes sent
-/// to and returned from the helper, and the measured times (helper side as a whole,
-/// and the processor price of the same work for the gate).
+/// to and returned from the helper, and the measured time of the helper side as a whole.
 #[allow(clippy::too_many_arguments)]
-pub fn note_batch(rows_primary: u64, rows_helper: u64, rows_cpu: u64, bytes_primary: u64, bytes_helper: u64, bytes_in: u64, bytes_out: u64, helper_s: f64, cpu_s: f64) {
+pub fn note_batch(rows_primary: u64, rows_helper: u64, rows_cpu: u64, bytes_primary: u64, bytes_helper: u64, bytes_in: u64, bytes_out: u64, helper_s: f64) {
     let c = counters();
     c.batches.fetch_add(1, Ordering::Relaxed);
     c.rows_primary.fetch_add(rows_primary, Ordering::Relaxed);
@@ -299,9 +299,14 @@ pub fn note_batch(rows_primary: u64, rows_helper: u64, rows_cpu: u64, bytes_prim
     if helper_s.is_finite() && helper_s > 0.0 {
         c.helper_nanos.fetch_add((helper_s * 1e9) as u64, Ordering::Relaxed);
     }
-    if cpu_s.is_finite() && cpu_s > 0.0 {
-        c.cpu_nanos.fetch_add((cpu_s * 1e9) as u64, Ordering::Relaxed);
-    }
+}
+
+/// One layer with a measured processor price: the seconds the helper added to the step (what it
+/// ended after the processor part) and the seconds its rows would have cost the processor.
+pub fn note_step(added_s: f64, saved_s: f64) {
+    let c = counters();
+    c.added_nanos.fetch_add((added_s * 1e9) as u64, Ordering::Relaxed);
+    c.saved_nanos.fetch_add((saved_s * 1e9) as u64, Ordering::Relaxed);
 }
 
 /// Routed rows computed on the primary device and on the processor beside it
@@ -340,7 +345,8 @@ pub struct Snapshot {
     pub bytes_helper_in: u64,
     pub bytes_helper_out: u64,
     pub helper_nanos: u64,
-    pub cpu_nanos: u64,
+    pub added_nanos: u64,
+    pub saved_nanos: u64,
     pub failures: u64,
     pub fallbacks: u64,
     pub switch_offs: u64,
@@ -375,7 +381,8 @@ pub fn snapshot() -> Snapshot {
         bytes_helper_in: c.bytes_helper_in.load(Ordering::Relaxed),
         bytes_helper_out: c.bytes_helper_out.load(Ordering::Relaxed),
         helper_nanos: c.helper_nanos.load(Ordering::Relaxed),
-        cpu_nanos: c.cpu_nanos.load(Ordering::Relaxed),
+        added_nanos: c.added_nanos.load(Ordering::Relaxed),
+        saved_nanos: c.saved_nanos.load(Ordering::Relaxed),
         failures: c.failures.load(Ordering::Relaxed),
         fallbacks: c.fallbacks.load(Ordering::Relaxed),
         switch_offs: c.switch_offs.load(Ordering::Relaxed),
@@ -405,7 +412,8 @@ pub fn render_metrics(out: &mut String) {
     line("fllm_moe_expert_helper_bytes_sent_total", "counter", "Activation bytes sent to the helper device", s.bytes_helper_in.to_string());
     line("fllm_moe_expert_helper_bytes_returned_total", "counter", "Partial-sum bytes returned from the helper device", s.bytes_helper_out.to_string());
     line("fllm_moe_expert_helper_seconds", "counter", "Seconds spent on the helper side of a layer (measured)", format!("{:.6}", s.helper_nanos as f64 / 1e9));
-    line("fllm_moe_expert_helper_cpu_seconds", "counter", "Processor seconds the helper rows would have taken (the gate price)", format!("{:.6}", s.cpu_nanos as f64 / 1e9));
+    line("fllm_moe_expert_helper_added_seconds", "counter", "Seconds the helper ended after the processor part of its layer (what it added to the steps)", format!("{:.6}", s.added_nanos as f64 / 1e9));
+    line("fllm_moe_expert_helper_saved_seconds", "counter", "Processor seconds the helper rows would have taken, at the measured speed of this run", format!("{:.6}", s.saved_nanos as f64 / 1e9));
     line("fllm_moe_expert_helper_failures_total", "counter", "Helper batches or promotions that failed and fell back", s.failures.to_string());
     line("fllm_moe_expert_helper_fallbacks_total", "counter", "Helper batches rerouted to the processor or to streaming", s.fallbacks.to_string());
     line("fllm_moe_expert_helper_switch_offs_total", "counter", "Times the measured gate switched the helper off", s.switch_offs.to_string());
@@ -432,7 +440,8 @@ pub fn status_json() -> serde_json::Value {
         "bytes_sent": s.bytes_helper_in,
         "bytes_returned": s.bytes_helper_out,
         "helper_seconds": s.helper_nanos as f64 / 1e9,
-        "cpu_seconds": s.cpu_nanos as f64 / 1e9,
+        "added_seconds": s.added_nanos as f64 / 1e9,
+        "saved_seconds": s.saved_nanos as f64 / 1e9,
         "helper_row_share": s.helper_row_share(),
         "failures": s.failures,
         "fallbacks": s.fallbacks,
@@ -536,7 +545,7 @@ mod tests {
         let before = snapshot();
         note_loaded("cuda:1", 100, 50);
         assert!(helper_enabled());
-        note_batch(10, 5, 2, 1000, 500, 200, 200, 0.001, 0.010);
+        note_batch(10, 5, 2, 1000, 500, 200, 200, 0.001);
         note_fallback();
         note_switched_off("helper slower than the processor");
         assert!(!helper_enabled());

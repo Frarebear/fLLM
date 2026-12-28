@@ -532,19 +532,6 @@ impl RustDecoder {
         }
     }
 
-    /// The helper cpu-side price of one batch (expert bytes over routed rows) for
-    /// the gate and the counters, from the joint policy's host miss price.
-    fn helper_cpu_price_s(&self, bytes: u64, rows_total: usize) -> f64 {
-        match self.gpu_experts() {
-            Some(shared) => {
-                let policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
-                let (read, row, _bus) = policy.cpu_price();
-                read * bytes as f64 + row * rows_total as f64 * bytes as f64
-            }
-            None => 0.0,
-        }
-    }
-
     /// One helper batch of one layer, on the helper thread: upload the routed
     /// rows to the helper device, compute the helper experts there (per expert,
     /// through the helper pool slots, each device converting for itself), reduce
@@ -574,12 +561,11 @@ impl RustDecoder {
         let started = std::time::Instant::now();
         let bytes: u64 = helper_experts.iter().filter_map(|&e| moe.experts.get(e)).map(crate::rust_decoder::expert_bytes_of).sum();
         let rows_total: usize = helper_experts.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
-        let cpu_price = self.helper_cpu_price_s(bytes, rows_total);
         let res = self.helper_batch_inner(layer_idx, moe, dm, routed, helper_experts, host_in, rows);
         let helper_s = started.elapsed().as_secs_f64();
         match res {
             Ok((host_out, bytes_in, bytes_out)) => {
-                crate::parallel::helper::note_batch(0, rows_total as u64, 0, 0, bytes, bytes_in, bytes_out, helper_s, cpu_price);
+                crate::parallel::helper::note_batch(0, rows_total as u64, 0, 0, bytes, bytes_in, bytes_out, helper_s);
                 if let Some(shared) = self.gpu_experts() {
                     let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
                     policy.note_helper_success();
@@ -609,10 +595,13 @@ impl RustDecoder {
             let cpu_row_s = policy.helper_rows_on_processor_s(cpu_part.0, cpu_part.1, rows_total, single);
             (policy.note_helper_step(helper_done_s, processor_done_s, cpu_row_s), cpu_row_s)
         };
+        if cpu_row_s > 0.0 {
+            crate::parallel::helper::note_step((helper_done_s - processor_done_s).max(0.0), cpu_row_s);
+        }
         if switched {
             crate::parallel::helper::note_switched_off("expert helper makes the step longer than computing its rows on the processor");
             let (ratio, judged) = shared.policy.lock().unwrap_or_else(|e| e.into_inner()).helper_step_verdict();
-            eprintln!("[fllm-rs] expert helper switched off: it keeps making the step longer than the processor (excess ratio {:.2} over {} judged batches; this batch: helper done at {:.3} ms, processor part done at {:.3} ms, {} helper rows priced at {:.3} ms on the processor measured; its experts are missing again and run on the processor beside the primary cache)", ratio, judged, helper_done_s * 1e3, processor_done_s * 1e3, rows_total, cpu_row_s * 1e3);
+            eprintln!("[fllm-rs] expert helper switched off: it keeps making the step longer than the processor (added over saved time {:.2} over {} judged batches; this batch: helper done at {:.3} ms, processor part done at {:.3} ms, {} helper rows priced at {:.3} ms on the processor measured; its experts are missing again and run on the processor beside the primary cache)", ratio, judged, helper_done_s * 1e3, processor_done_s * 1e3, rows_total, cpu_row_s * 1e3);
             self.release_helper_pool();
         }
     }
