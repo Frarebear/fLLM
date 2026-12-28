@@ -88,7 +88,7 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
             if let Some(o) = &fs.offer {
                 if let Some(plan) = &o.plan {
                     body = body.push(text(crate::firststart_strings::needs_download()).size(13).color(t.fg_soft));
-                    body = body.push(text(format!("{}: {}", crate::firststart_strings::recommended_title(), crate::firststart_strings::engine_offer(crate::firststart_strings::engine_name(o.decision.recommended), plan.size as f64 / 1_000_000.0))).size(14).color(t.fg));
+                    body = body.push(text(format!("{}: {}", crate::firststart_strings::recommended_title(), format!("{}: {}", crate::firststart_strings::engine_name(o.decision.recommended), crate::firststart_strings::engine_offer(plan.size as f64 / 1_000_000.0)))).size(14).color(t.fg));
                     body = body.push(small(t, crate::firststart_strings::checked_note()));
                     if fs.fits() == Some(false) {
                         if let Some(free) = o.free_bytes {
@@ -99,7 +99,7 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
                     let btn: Element<'a, Message> = if download_ok {
                         primary(t, crate::firststart_strings::download_engine(), fs_msg(E::Download(o.decision.recommended)))
                     } else {
-                        button(text(crate::firststart_strings::download_engine()).size(13)).padding([6, 14]).style(theme::secondary_button(t)).into()
+                        secondary(t, crate::firststart_strings::check_again(), fs_msg(E::Retry))
                     };
                     actions = actions.push(btn);
                 } else {
@@ -114,10 +114,10 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
                         if offer.variant == o.decision.recommended {
                             continue;
                         }
-                        let plan_line = o.other_plans.iter().find(|(v, _)| *v == offer.variant).map(|(_, p)| crate::firststart_strings::engine_offer(crate::firststart_strings::engine_name(offer.variant), p.size as f64 / 1_000_000.0)).unwrap_or_default();
+                        let plan_line = o.other_plans.iter().find(|(v, _)| *v == offer.variant).map(|(_, p)| crate::firststart_strings::engine_offer(p.size as f64 / 1_000_000.0)).unwrap_or_default();
                         let mut row_line = format!("{}: {}", crate::firststart_strings::engine_name(offer.variant), plan_line);
                         if !offer.can_start {
-                            row_line.push_str(" (this PC cannot start it)");
+                            row_line.push_str(&format!(" ({})", crate::firststart_strings::cannot_start_reason(offer.variant, &offer.reason)));
                         }
                         body = body.push(row![text(row_line).size(12).color(t.muted).width(Length::Fill), if offer.can_start && o.other_plans.iter().any(|(v, _)| *v == offer.variant) { secondary(t, crate::firststart_strings::download(), fs_msg(E::Download(offer.variant))) } else { Space::new().width(60).into() }].spacing(8));
                     }
@@ -153,7 +153,7 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
             let (wmb, tmb, pct) = downloads_line(fs);
             body = body.push(text(crate::firststart_strings::downloading()).size(16).color(t.fg));
             body = body.push(text(crate::firststart_strings::progress_line(wmb, tmb, pct)).size(13).color(t.fg_soft));
-            body = body.push(progress_bar(0.0..=100.0, pct as f32));
+            body = body.push(progress_bar(0.0..=100.0, pct as f32).style(theme::download_bar(t)));
             if *paused {
                 body = body.push(small(t, crate::firststart_strings::paused_line()));
                 actions = actions.push(primary(t, crate::firststart_strings::resume(), fs_msg(E::Resume)));
@@ -216,7 +216,7 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
             .push(secondary(t, crate::firststart_strings::swap_keep(), fs_msg(crate::firststart::FsEvent::SwapKeep)))
             .push(ghost(t, crate::firststart_strings::swap_back(), fs_msg(crate::firststart::FsEvent::SwapBack)));
     }
-    let card = container(column![body.spacing(10), actions.spacing(8).align_y(Alignment::Center)].spacing(14).padding(24).width(560))
+    let card = container(column![body.spacing(10), actions.spacing(8).wrap()].spacing(14).padding(24).width(560))
         .style(move |_| container::Style { background: Some(iced::Background::Color(t.surface)), border: iced::Border { width: 1.0, color: t.separator, radius: 12.0.into() }, ..Default::default() });
     container(card).width(Length::Fill).height(Length::Fill).align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Center).into()
 }

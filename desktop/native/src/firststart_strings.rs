@@ -39,9 +39,33 @@ pub fn needs_download() -> &'static str {
     "To run models on your graphics card, fLLM needs one download:"
 }
 
-/// The offer line: the engine name and its size from the release.
-pub fn engine_offer(name: &str, megabytes: f64) -> String {
-    format!("{name}: {megabytes:.1} MB")
+/// The offer line's size part, from the release (the name stands before it).
+pub fn engine_offer(megabytes: f64) -> String {
+    format!("{megabytes:.1} MB")
+}
+
+/// Re-checks the free space after the user freed some.
+pub fn check_again() -> &'static str {
+    "Check again"
+}
+
+/// Why this PC cannot start an engine build, in the words of the decision.
+pub fn cannot_start_reason(variant: crate::selfupdate::Variant, reason: &crate::gpudetect::Reason) -> String {
+    use crate::gpudetect::Reason as R;
+    match reason {
+        R::AmdNoKernels { .. } => "no AMD card this build fits".into(),
+        R::AmdNoRuntime => "the ROCm runtime is missing".into(),
+        R::NvidiaDriverTooOld { need, .. } => format!("driver too old, needs {}.{}.{}", need.0, need.1, need.2),
+        R::NvidiaArchTooOld { .. } => "the card is too old for this build (needs Turing or newer)".into(),
+        R::StandardOnly => match variant {
+            crate::selfupdate::Variant::Amd => "no AMD card found".into(),
+            crate::selfupdate::Variant::Cuda => "no NVIDIA card found".into(),
+            crate::selfupdate::Variant::Base => "this PC cannot start it".into(),
+        },
+        R::NvidiaArchUnknown | R::UnknownCard | R::NoBundleHere => "no fitting graphics card found".into(),
+        R::AppleSilicon => "this build is not for Apple silicon".into(),
+        _ => "this PC cannot start it".into(),
+    }
 }
 
 /// Where it comes from and what happens with a wrong file.

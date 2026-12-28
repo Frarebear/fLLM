@@ -83,7 +83,7 @@ fn the_offer_shows_the_card_the_engine_and_its_size() {
     drop(ui);
     let _ = app.update(Message::Fs(FsEvent::ToggleMore));
     let mut ui = sim(&app);
-    assert!(ui.find("AMD (HIP): AMD (HIP): 240.0 MB (this PC cannot start it)").is_ok(), "behind More engines the AMD build is listed, marked as not startable here: {:?}", app.fs.offer.as_ref().map(|o| o.decision.offers.iter().map(|x| (x.variant, x.can_start)).collect::<Vec<_>>()));
+    assert!(ui.find("AMD (HIP): 240.0 MB (no AMD card found)").is_ok(), "behind More engines the AMD build is listed, marked as not startable here: {:?}", app.fs.offer.as_ref().map(|o| o.decision.offers.iter().map(|x| (x.variant, x.can_start)).collect::<Vec<_>>()));
     assert!(ui.find(fllm_app::firststart_strings::fewer_engines()).is_ok());
 }
 

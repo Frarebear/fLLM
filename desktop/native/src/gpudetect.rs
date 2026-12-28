@@ -543,7 +543,7 @@ fn card_name_linux(dev: &str, fallback: &str) -> String {
         if let Ok(text) = std::fs::read_to_string(format!("{dev}/{f}")) {
             for line in text.lines() {
                 let line = line.trim();
-                if line.len() > 3 && !line.starts_with("DRIVER=") && !line.to_ascii_uppercase().starts_with("OF:") {
+                if line.len() > 3 && !line.starts_with("DRIVER=") && !line.starts_with("PCI_CLASS=") && !line.to_ascii_uppercase().starts_with("OF:") {
                     return line.trim_start_matches("NAME=").to_string();
                 }
             }

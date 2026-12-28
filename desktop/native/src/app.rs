@@ -861,6 +861,8 @@ pub enum Message {
     FsChooseFile,
     /// The first-start engine page (`firststart::FsEvent`).
     Fs(crate::firststart::FsEvent),
+    /// A click on the dimmed background of the engine page: nothing happens.
+    FsBackdrop,
     /// A download of `firststart::stage_resume` reported a phase (with its run).
     FsPhase(u64, crate::selfupdate::Phase),
     /// A first-start step (download, probe, install, file) finished.
@@ -2273,6 +2275,7 @@ impl App {
             }
             Message::FsMachine(m) => self.fs_machine(m),
             Message::Fs(event) => self.fs_event(event),
+            Message::FsBackdrop => Task::none(),
             Message::FsPhase(run, phase) => {
                 self.fs.on(crate::firststart::FsEvent::Phase(run, phase));
                 Task::none()
@@ -8627,7 +8630,8 @@ impl App {
         // the engine page is above the tour (first start order: language,
         // engine page, tour): while it is open it covers everything else
         if self.fs_open() {
-            layers = layers.push(crate::firststart_view::view(t, &self.fs, self.fs_pending.as_ref()));
+            // always dimmed, and the background does not react while the page is open
+            layers = layers.push(backdrop(Message::FsBackdrop)).push(crate::firststart_view::view(t, &self.fs, self.fs_pending.as_ref()));
         }
         if self.shortcuts_open {
             // the backdrop of `.modal-backdrop`: a click beside the window closes the overview

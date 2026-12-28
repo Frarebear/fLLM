@@ -327,3 +327,10 @@ mod tests {
         assert_eq!(secondary(true), rgb(0x1e2b35));
     }
 }
+
+
+/// The download progress bar: the filled part in the accent colour, the
+/// empty track plainly empty (at 0 % nothing is filled).
+pub fn download_bar(t: Tokens) -> impl Fn(&iced::Theme) -> iced::widget::progress_bar::Style {
+    move |_| iced::widget::progress_bar::Style { background: t.surface.into(), bar: t.primary.into(), border: iced::Border { width: 1.0, color: t.separator, radius: 6.0.into() } }
+}
