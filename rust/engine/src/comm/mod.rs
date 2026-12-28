@@ -146,6 +146,10 @@ pub trait Communicator: Send + Sync {
 
     /// A rank failed: wake every rank of the world that waits for a message, with an error.
     fn abort(&self) {}
+    /// Whether this communicator's fabric was aborted (the group is dead for good).
+    fn aborted(&self) -> bool {
+        false
+    }
 }
 
 /// Which implementation carries the traffic (`--distributed-backend`).

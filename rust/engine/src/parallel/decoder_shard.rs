@@ -625,13 +625,36 @@ impl RustDecoder {
         overrides: &[(usize, Vec<f32>)],
         capture: Option<&mut Vec<f32>>,
     ) -> Result<Vec<f32>, String> {
+        let result = self.par_forward_inner(par, ids, lengths, tables, key, value, logit_rows, embeddings, overrides, capture);
+        if result.is_err() && par.is_leader() {
+            // the step was broadcast (or a state op answered): a leader error of its
+            // own (device OOM, refused shape) must not leave the workers waiting
+            // for activations of a step that failed — abort the group at once
+            par.control.abort();
+        }
+        result
+    }
+
+    fn par_forward_inner(
+        &self,
+        par: &Arc<ParCtx>,
+        ids: &[i64],
+        lengths: &[i64],
+        tables: &[i64],
+        key: &mut [u16],
+        value: &mut [u16],
+        logit_rows: &[usize],
+        embeddings: bool,
+        overrides: &[(usize, Vec<f32>)],
+        capture: Option<&mut Vec<f32>>,
+    ) -> Result<Vec<f32>, String> {
         if embeddings || capture.is_some() {
             return Err("embedding output and MTP hidden-state capture are not available with tensor / pipeline parallelism".into());
         }
+        // From the broadcast on, any error on the leader aborts the group: the
+        // workers have taken the step and would otherwise wait for activations
+        // of a step that will never come (and take the next step's for it).
         if par.is_leader() {
-            // Per-pass choices of the calling thread travel with the step: the
-            // BatchInvariant guard is thread-local, the row settings live on this
-            // decoder only. Workers apply both from the descriptor (A1).
             let settings = self.row_settings();
             let desc = StepDesc {
                 ids: ids.to_vec(),

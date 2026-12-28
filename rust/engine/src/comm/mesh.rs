@@ -285,6 +285,9 @@ impl Communicator for MeshComm {
     fn abort(&self) {
         self.fabric.abort();
     }
+    fn aborted(&self) -> bool {
+        self.fabric.aborted()
+    }
 
     fn split(&self, color: usize, key: usize) -> CommResult<Arc<dyn Communicator>> {
         let index = self.splits.fetch_add(1, Ordering::Relaxed);

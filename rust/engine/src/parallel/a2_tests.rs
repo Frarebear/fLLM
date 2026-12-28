@@ -257,3 +257,44 @@ fn aborted_group_fails_the_step_instead_of_hanging() {
     res.unwrap_or_else(|e| panic!("abort drive failed: {e}"));
     let _ = std::fs::remove_file(&path);
 }
+
+/// A leader step that fails with an error of its own (here: a token id outside
+/// the embedding table, after the step was broadcast) must abort the group:
+/// the leader's forward errors at once and the workers end instead of waiting
+/// for the next step's activations.
+#[test]
+fn leader_step_failure_aborts_the_group() {
+    let (model, path) = load_arch("a2-leaderfail", Arch::Qwen3);
+    let model2 = model.duplicate().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let cfg = Arc::new(ParallelConfig { tp: 1, pp: 2, ..Default::default() });
+        let world = LocalComm::world(2);
+        let result = run_ranks(&world, |rank, comm| {
+            let model = model2.duplicate()?;
+            let ctx = Arc::new(ParCtx::new_host(cfg.clone(), rank, comm)?);
+            let decoder = RustDecoder::load_sharded(&model, "cpu", ctx.clone())?;
+            if rank != 0 {
+                worker_loop(&decoder, &ctx);
+                return Ok(None);
+            }
+            let stride = model.table_stride();
+            let mut key = vec![0u16; model.key_buffer_len()?];
+            let mut value = vec![0u16; model.value_buffer_len()?];
+            let table: Vec<i64> = (0..stride).map(|b| b as i64).collect();
+            // one good step, then a step whose token id is out of range on the leader
+            let good = decoder.forward(&[3], &[1], &table, &mut key, &mut value, &[0], false);
+            assert!(good.is_ok(), "good step failed: {:?}", good.err());
+            let vocab = model.vocab_size() as i64;
+            let bad = decoder.forward(&[vocab + 5], &[2], &table, &mut key, &mut value, &[0], false);
+            let err = bad.expect_err("out-of-range token must fail");
+            assert!(!err.contains("[comm]"), "leader's own error must not look like a comm error: {err}");
+            assert!(ctx.control.aborted(), "leader error after broadcast must abort the group");
+            Ok(Some(()))
+        });
+        let _ = tx.send(result.map(|_| ()));
+    });
+    let res = rx.recv_timeout(Duration::from_secs(60)).expect("leader failure hung (watchdog)");
+    res.unwrap_or_else(|e| panic!("leader-fail drive failed: {e}"));
+    let _ = std::fs::remove_file(&path);
+}

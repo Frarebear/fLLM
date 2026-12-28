@@ -3441,28 +3441,18 @@ impl InferenceRuntime {
     /// `multi_step_batch`). The events of the rounds come back in order, so a sequence's tokens are never reordered; a sequence
     /// that stops (end token, `max_tokens`) leaves the batch, which ends the run of extra rounds before it could decode past
     /// its stop.
-    /// Whether a parallel group error ended the group for good (A2/2f).
+    /// Whether the parallel group is dead for good: asked from the control
+    /// channel itself (its fabric was aborted), never from error wording — so
+    /// errors outside `step()` count too, and a leader's own failed step (which
+    /// aborts the group in `par_forward`) is seen at once.
     pub fn group_dead(&self) -> bool {
-        self.group_dead.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    fn note_step_error(&self, error: &str) {
-        if error.starts_with(crate::parallel::ctx::COMM_ERROR) || error.contains("communication aborted") || error.contains("another rank failed") {
-            self.group_dead.store(true, std::sync::atomic::Ordering::Relaxed);
+        if self.group_dead.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
         }
+        self.decoder.as_ref().and_then(|d| d.par_ctx()).is_some_and(|par| par.control.aborted())
     }
 
     pub fn step(&mut self) -> Result<Vec<TokenEvent>, String> {
-        match self.step_inner() {
-            Ok(events) => Ok(events),
-            Err(error) => {
-                self.note_step_error(&error);
-                Err(error)
-            }
-        }
-    }
-
-    fn step_inner(&mut self) -> Result<Vec<TokenEvent>, String> {
         // Block-diffusion sessions run their own loop (block-shaped KV writes the scheduler step cannot express),
         // but they never starve the scheduler: when scheduler requests are active, one scheduler round and one
         // diffusion round run back to back in every step, so both make progress. With no scheduler work the

@@ -19,6 +19,10 @@ pub trait Fabric: Send + Sync {
     }
     /// Wake every blocked receiver with an error (a worker failed; the others must not wait forever).
     fn abort(&self);
+    /// Whether `abort` was called on this fabric (the group is dead for good).
+    fn aborted(&self) -> bool {
+        false
+    }
 }
 
 /// Receive timeout: `FLLM_COMM_TIMEOUT_SECS` (default 600).
@@ -157,6 +161,9 @@ impl Fabric for LocalFabric {
         for inbox in &self.world.inboxes {
             inbox.wake_all();
         }
+    }
+    fn aborted(&self) -> bool {
+        self.world.aborted.load(Ordering::Relaxed)
     }
 }
 
