@@ -114,8 +114,8 @@ Where the weight formats run natively ([docs/gpu-backends.md](docs/gpu-backends.
 ### Architectures
 
 Dense decoders (Llama, Mistral, Qwen2/3, Gemma 1-3, OLMo, Phi, Cohere, StarCoder2, GPT-NeoX, Falcon,
-GLM, InternLM, Nemotron and more), mixture-of-experts (Mixtral, Qwen MoE, DeepSeek V2/V3 and Kimi K2
-with multi-head latent attention, gpt-oss, Llama 4, DBRX, PhiMoE and more), and recurrent or hybrid
+GLM, InternLM, Nemotron), mixture-of-experts (Mixtral, Qwen MoE, DeepSeek V2/V3 and Kimi K2
+with multi-head latent attention, gpt-oss, Llama 4, DBRX, PhiMoE, dots.llm1, ERNIE 4.5 MoE, Hunyuan MoE, EXAONE-MoE, XVERSE-MoE), and recurrent or hybrid
 models (Mamba 1/2, Qwen3-Next, Qwen3.5/3.6 with gated DeltaNet in HF and llama.cpp GGUF layouts,
 Nemotron-H, Granite hybrid, LFM2, Kimi-Linear). Added in the 2026-10-30 audit: Ministral (8B), Helium, BitNet b1.58 (also the
 packed Hugging Face checkpoints), DeepSeek-V4 (hyper-connections, compressed attention and its per-sequence state on CUDA, HIP and Vulkan devices; the routers of its mixture-of-experts layers run on the host) and GLM-5-Next (hyper-connections; CPU), Hy4 (hyper-connections, latent attention and indexer on CUDA, HIP and Vulkan; feed-forward on the host), LongCat-Flash, Inkling and MiniMax-M3 (CUDA, HIP and Vulkan devices; experts of Inkling and, on HIP and Vulkan, of LongCat-Flash routed on the host), Ling-3.0 and Ling-3.2 (Kimi delta layers with direct gates plus rotary latent attention), NemoChonk-Nano-95B-A7B (GDP gated-delta-product and sparse multi-query attention layers with static wide-residual hyper-connections, on the CPU for now), Qwen3.8-Flash-Next (residual streams, n-gram embeddings and a token indexer; fLLM's own GGUF and llama.cpp's `qwen4exp` layout, split files included; CPU, and on Vulkan devices completely, including the released model's sigmoid delta gate; the CUDA, HIP and Metal kernels have the sigmoid gate too but it is untested there; on the CPU the experts of a pass of several rows are read once for all rows and `FLLM_CPU_OPS=1` / `scripts/bench_cpu_moe.py` show where a step goes, see [docs/cpu-kernels.md](docs/cpu-kernels.md)), DeepSeek-V3.2 and GLM-5 (with the sparse lightning indexer, exact at any context length; on CUDA, HIP and Vulkan devices the
@@ -251,10 +251,6 @@ not a repeated benchmark or an AMD/multi-GPU result.
   Studio footer show hit ratio and bytes read per token. Run with OLMoE-1B-7B (4.2 GB) under 1 to 6 GiB limits on Linux and with a 1 GiB
   budget on Windows; `--gpu-expert-cache auto|SIZE|off` keeps the hottest experts in GPU slots across all layers when the model does not fit
   as whole layers and computes the others on the processor beside them ([docs/moe-streaming.md](docs/moe-streaming.md)).
-  With `--vram-elastic` the same pool can give its segments back to other programs and take
-  them again (`POST /v1/vram`, [docs/vram-elastic.md](docs/vram-elastic.md)), and
-  `fllm-rs calibrate` measures the fastest settings for this machine and model
-  ([docs/calibration.md](docs/calibration.md)).
   For prompts of such models the processor can also take the experts few tokens route to while the card streams the rest (`--moe-cpu-share auto|off|0..1`), prompt pieces grow to 8192 rows when the free memory pays for them, and TQ1_0/TQ2_0 experts can run grouped (`FLLM_MOE_GROUPED_TERNARY=1`); see [docs/moe-prompt.md](docs/moe-prompt.md).
   Promotions are price-gated (measured staging and host-miss prices, at most a quarter of the token time). Measured on a Tesla T4: Qwen3-30B-A3B in Q8_0 (32.5 GB) 14.0 tok/s with the cache and 9.0 without. OLMoE-1B-7B with a quarter of its experts in slots, compared with a fixed set (medians of three alternating pairs): BF16 20.9 and 20.0, Q8_0 24.0 and 21.5, Q4_K_M 34.9 and 31.5. The cache is for models that do not fit into graphics memory: OLMoE fits and runs 2 to 6 times faster whole on the card. Queued SSD reads for cold experts and lookup-table rows (`--table-io`, `--expert-io`, `--warm-start`; docs/direct-reads.md) are opt-in.
 - **KV cache in host memory (`--kv-resident off|auto|N`, default `off`).** The card holds a window of the KV cache and the memory it saves goes to weights.

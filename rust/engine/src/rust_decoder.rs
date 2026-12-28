@@ -3765,8 +3765,13 @@ impl RustDecoder {
                 post_ffn_norm,
                 attn_res_gate,
                 ffn_res_gate,
-                q_norm: qk("attn_q_norm", q_width)?,
-                k_norm: qk("attn_k_norm", k_width)?,
+                q_norm: qk("attn_q_norm", q_width)?.or_else(|| {
+                    // llama.cpp's llama4 graph applies a weightless RMS norm after rotary (rotating layers only) and writes no norm tensors
+                    (cfg.qk_norm_after_rope && cfg.arch == "llama4" && cfg.layer_rotates(i)).then(|| vec![1.0; q_width])
+                }),
+                k_norm: qk("attn_k_norm", k_width)?.or_else(|| {
+                    (cfg.qk_norm_after_rope && cfg.arch == "llama4" && cfg.layer_rotates(i)).then(|| vec![1.0; k_width])
+                }),
                 q_norm_bias: qk_bias("attn_q_norm", q_width)?,
                 k_norm_bias: qk_bias("attn_k_norm", k_width)?,
                 window: cfg.layer_window(i),

@@ -18,7 +18,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if ids.is_empty() {
         return Err("empty reference token sequence".into());
     }
-    let mut model = GgufModel::load(args.first().ok_or("model required")?, 128, 1, 2)?;
+    let ctx: usize = std::env::var("FLLM_VERIFY_CTX").ok().and_then(|v| v.parse().ok()).unwrap_or(128);
+    let mut model = GgufModel::load(args.first().ok_or("model required")?, ctx, 1, 2)?;
     // FLLM_VERIFY_KV=f32 keeps the cache in single precision (the default f16 cache alone costs about 1e-3 of relative logit error)
     if std::env::var("FLLM_VERIFY_KV").is_ok_and(|v| v.eq_ignore_ascii_case("f32")) {
         model.set_kv_formats(fllm_engine::kv_format::KvFormat::F32, fllm_engine::kv_format::KvFormat::F32);

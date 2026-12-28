@@ -15,9 +15,21 @@ use tokenizers::pre_tokenizers::split::{Split, SplitPattern};
 use tokenizers::SplitDelimiterBehavior;
 use tokenizers::Tokenizer;
 
+/// One special (added) token and the whitespace/word flags its tokenizer declares for it
+/// (`tokenizer.json` `added_tokens` entries; for llama.cpp GGUF files the flags llama.cpp derives by model name).
+#[derive(Clone, Debug)]
+pub struct SpecialTok {
+    pub lit: String,
+    pub id: u32,
+    pub lstrip: bool,
+    pub rstrip: bool,
+    pub single_word: bool,
+}
+
 pub struct TokenizerBundle {
     tokenizer: Tokenizer,
-    special: Vec<(String, u32)>,
+    special: Vec<SpecialTok>,
+    plain_tokenizer: Option<Tokenizer>,
     skipped_special_ids: HashSet<u32>,
     vocab_size: usize,
     eos_ids: Vec<u32>,
@@ -109,6 +121,63 @@ const END_OF_GENERATION_TOKENS: [&str; 9] = [
     "<end_of_turn>",
     "<｜end▁of▁sentence｜>",
 ];
+
+/// Whitespace/word flags of the added tokens in a `tokenizer.json` text, keyed by token content.
+fn added_token_flags(json_bytes: &[u8]) -> std::collections::HashMap<String, (bool, bool, bool)> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(v) = serde_json::from_slice::<Value>(json_bytes) else { return out };
+    if let Some(list) = v.get("added_tokens").and_then(Value::as_array) {
+        for e in list {
+            if let Some(content) = e.get("content").and_then(Value::as_str) {
+                out.insert(
+                    content.to_owned(),
+                    (
+                        e.get("lstrip").and_then(Value::as_bool).unwrap_or(false),
+                        e.get("rstrip").and_then(Value::as_bool).unwrap_or(false),
+                        e.get("single_word").and_then(Value::as_bool).unwrap_or(false),
+                    ),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// The flags llama.cpp derives for a GGUF file by model name (`llama-vocab.cpp` token attributes):
+/// phi-3 covers its special tokens with RSTRIP (except <unk>, <s>, <|endoftext|>) and </s>;
+/// aion lists its chat markers; jina/modern-bert mask tokens get LSTRIP.
+fn llama_derived_flags(metadata: &serde_json::Map<String, Value>, lit: &str) -> (bool, bool) {
+    let name = metadata.get("general.name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+    let arch = metadata.get("general.architecture").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+    let pre = metadata.get("tokenizer.ggml.pre").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+    let any = |h: &str, needles: &[&str]| needles.iter().any(|n| h.contains(n));
+    if arch == "aion" {
+        let marked = ["<|assistant|>", "<|end|>", "<|user|>", "<|system|>", "<|tool|>", "<|/tool|>", "<|tool_call|>", "<|/tool_call|>", "<|tool_response|>", "<|tag|>"];
+        return (false, marked.contains(&lit));
+    }
+    if any(&name, &["phi-3", "phi3"]) || any(&arch, &["phi3", "phimoe"]) {
+        if matches!(lit, "<unk>" | "<s>" | "<|endoftext|>") {
+            return (false, false);
+        }
+        return (false, true);
+    }
+    if any(&pre, &["jina-v2-de", "jina-v2-es", "jina-v2-code", "mmbert"]) || any(&arch, &["nomic-bert-moe", "jina-bert-v3"]) {
+        return (lit == "<mask>", false);
+    }
+    if any(&name, &["modern-bert"]) {
+        return (lit == "[MASK]", false);
+    }
+    (false, false)
+}
+
+/// A copy of the tokenizer without its added tokens, for encoding plain segments
+/// (the crate would otherwise match special literals the splitter deliberately rejected).
+fn plain_clone(tk: &Tokenizer) -> Option<Tokenizer> {
+    let text = tk.to_string(true).ok()?;
+    let mut v: Value = serde_json::from_str(&text).ok()?;
+    v.as_object_mut()?.remove("added_tokens");
+    Tokenizer::from_bytes(v.to_string().as_bytes()).ok()
+}
 
 impl TokenizerBundle {
     pub fn from_gguf(mapping: &MappedGguf) -> Result<Self, String> {
@@ -206,11 +275,27 @@ impl TokenizerBundle {
             }
         };
         let special_ids = special_ids(metadata, &tokens)?;
+        // Flags: from the stored tokenizer.json when the file carries one, else the rule llama.cpp derives by model name.
+        let hf_flags = metadata
+            .get("tokenizer.huggingface.json")
+            .and_then(Value::as_str)
+            .map(|s| added_token_flags(s.as_bytes()))
+            .unwrap_or_default();
         let mut special = special_ids
             .iter()
-            .map(|id| (tokens[*id as usize].clone(), *id))
+            .map(|id| {
+                let lit = tokens[*id as usize].clone();
+                let (lstrip, rstrip, single_word) = if !hf_flags.is_empty() || metadata.contains_key("tokenizer.huggingface.json") {
+                    let f = hf_flags.get(&lit).copied().unwrap_or((false, false, false));
+                    (f.0, f.1, f.2)
+                } else {
+                    let f = llama_derived_flags(metadata, &lit);
+                    (f.0, f.1, false)
+                };
+                SpecialTok { lit, id: *id, lstrip, rstrip, single_word }
+            })
             .collect::<Vec<_>>();
-        special.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        special.sort_by(|a, b| b.lit.len().cmp(&a.lit.len()).then_with(|| a.lit.cmp(&b.lit)));
         let preserved = ["<tool_call>", "</tool_call>"]
             .into_iter()
             .collect::<HashSet<_>>();
@@ -226,12 +311,15 @@ impl TokenizerBundle {
                 && !eos_ids.contains(&id)
                 && !bos_ids.contains(&id)
         };
+        // User-defined tokens that are plain whitespace (Gemma has newline, double newline, tab and space runs) are
+        // ordinary text:
+        // llama.cpp renders every user-defined token and hides only control and unused ones.
         let skipped_special_ids: HashSet<u32> = special
             .iter()
-            .filter(|(token, _)| !preserved.contains(token.as_str()))
-            .filter(|(token, _)| !token.chars().all(char::is_whitespace))
-            .filter(|(token, id)| !is_text(token, *id))
-            .map(|(_, id)| *id)
+            .filter(|s| !preserved.contains(s.lit.as_str()))
+            .filter(|s| !s.lit.chars().all(char::is_whitespace))
+            .filter(|s| !is_text(&s.lit, s.id))
+            .map(|s| s.id)
             .collect();
         let add_bos = metadata
             .get("tokenizer.ggml.add_bos_token")
@@ -256,7 +344,7 @@ impl TokenizerBundle {
                     vocab.token_bytes(id as u32).to_vec()
                 } else if special_ids.contains(&(id as u32)) {
                     // a user-defined token is the text the decoder writes for it, never spelled in the byte alphabet
-                    if byte_level { token.as_bytes().to_vec() } else { token.replace('\u{2581}', " ").into_bytes() }
+                    if byte_level { token.as_bytes().to_vec() } else { token.replace('▁', " ").into_bytes() }
                 } else if grammar_byte_fallback {
                     byte_fallback_token(token)
                         .map(|byte| vec![byte])
@@ -278,8 +366,10 @@ impl TokenizerBundle {
             })
             .collect();
         let fim = fim_tokens(metadata, &special).map(Box::new);
+        let plain_tokenizer = plain_clone(&tokenizer);
         Ok(Self {
             tokenizer,
+            plain_tokenizer,
             special,
             skipped_special_ids,
             vocab_size: tokens.len(),
@@ -390,7 +480,7 @@ impl TokenizerBundle {
         let starts_with_bos = self.bos_ids.iter().any(|&bos_id| {
             self.special
                 .iter()
-                .any(|(lit, id)| *id == bos_id && text.starts_with(lit))
+                .any(|s| s.id == bos_id && text.starts_with(s.lit.as_str()))
         });
         if add_bos && !starts_with_bos {
             if let Some(&bos) = self.bos_ids.first() {
@@ -405,8 +495,8 @@ impl TokenizerBundle {
         // searching the whole tail once per special per segment: the searches below only
         // run at positions where a special can start.
         let mut first_bytes: Vec<u8> = Vec::new();
-        for (literal, _) in &self.special {
-            if let Some(b) = literal.as_bytes().first() {
+        for s in &self.special {
+            if let Some(b) = s.lit.as_bytes().first() {
                 if !first_bytes.contains(b) {
                     first_bytes.push(*b);
                 }
@@ -417,15 +507,15 @@ impl TokenizerBundle {
         while cursor < text.len() {
             // Earliest position at/after cursor starting with any special literal
             // (longest literal wins at one position, as before).
-            let mut found: Option<(usize, &str, u32)> = None;
+            let mut found: Option<(usize, &SpecialTok)> = None;
             let mut scan = cursor;
             while scan < text.len() {
                 if first_bytes.contains(&bytes[scan]) {
-                    for (literal, id) in &self.special {
-                        if text[scan..].starts_with(literal.as_str())
-                            && found.as_ref().is_none_or(|(p, lit, _)| scan < *p || (scan == *p && literal.len() > lit.len()))
+                    for s in &self.special {
+                        if text[scan..].starts_with(s.lit.as_str())
+                            && found.as_ref().is_none_or(|(p, prev)| scan < *p || (scan == *p && s.lit.len() > prev.lit.len()))
                         {
-                            found = Some((scan, literal, *id));
+                            found = Some((scan, s));
                         }
                     }
                     if found.is_some() {
@@ -434,15 +524,41 @@ impl TokenizerBundle {
                 }
                 scan += 1;
             }
-            let Some((start, literal, id)) = found else {
+            let Some((start, tok)) = found else {
                 ids.extend(self.encode_plain(&text[cursor..])?);
                 break;
             };
-            if start > cursor {
-                ids.extend(self.encode_plain(&text[cursor..start])?);
+            if tok.single_word {
+                let before_word = text[..start].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_');
+                let after_word = text[start + tok.lit.len()..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_');
+                if before_word || after_word {
+                    // not a whole word: treat as plain text and keep scanning past this byte
+                    let next = start + text[start..].chars().next().map(char::len_utf8).unwrap_or(1);
+                    // encode the plain run up to the end of this occurrence in one go below via cursor advance:
+                    // fall through by encoding [cursor..next] as plain text now
+                    ids.extend(self.encode_plain(&text[cursor..next])?);
+                    cursor = next;
+                    continue;
+                }
             }
-            ids.push(id);
-            cursor = start + literal.len();
+            if start > cursor {
+                let mut seg_end = start;
+                if tok.lstrip {
+                    while seg_end > cursor && text[..seg_end].chars().next_back().is_some_and(char::is_whitespace) {
+                        seg_end -= text[..seg_end].chars().next_back().unwrap().len_utf8();
+                    }
+                }
+                if seg_end > cursor {
+                    ids.extend(self.encode_plain(&text[cursor..seg_end])?);
+                }
+            }
+            ids.push(tok.id);
+            cursor = start + tok.lit.len();
+            if tok.rstrip {
+                while cursor < text.len() && text[cursor..].chars().next().is_some_and(char::is_whitespace) {
+                    cursor += text[cursor..].chars().next().unwrap().len_utf8();
+                }
+            }
         }
         Ok(ids)
     }
@@ -471,7 +587,9 @@ impl TokenizerBundle {
         let text = sentencepiece_text.as_deref().unwrap_or(text);
         // GGUF flags control BOS insertion in TokenizerBundle; disabling the HF
         // post-processor here prevents serialized templates from inserting it twice.
-        self.tokenizer
+        // The plain clone has no added tokens, so a special literal the splitter rejected
+        // (single_word) stays ordinary text here instead of matching again.
+        self.plain_tokenizer.as_ref().unwrap_or(&self.tokenizer)
             .encode(text, false)
             .map(|encoding| encoding.get_ids().to_vec())
             .map_err(|error| format!("GGUF tokenization failed: {error}"))
@@ -479,22 +597,22 @@ impl TokenizerBundle {
 
     /// The texts of all special tokens.
     pub fn special_texts(&self) -> Vec<String> {
-        self.special.iter().map(|(text, _)| text.clone()).collect()
+        self.special.iter().map(|s| s.lit.clone()).collect()
     }
 
     /// Id of a special token with exactly this literal text (for example `</think>`).
     pub fn special_token_id(&self, literal: &str) -> Option<u32> {
-        self.special.iter().find(|(text, _)| text == literal).map(|(_, id)| *id)
+        self.special.iter().find(|s| s.lit == literal).map(|s| s.id)
     }
 
     /// Whether `id` is a special token (membership in the special table, no decode).
     pub fn is_special_id(&self, id: u32) -> bool {
-        self.special.iter().any(|(_, s)| *s == id)
+        self.special.iter().any(|s| s.id == id)
     }
 
     /// The literal text of the special token with this id, if any.
     pub fn special_token_id_by_id(&self, id: u32) -> Option<String> {
-        self.special.iter().find(|(_, s)| *s == id).map(|(t, _)| t.clone())
+        self.special.iter().find(|s| s.id == id).map(|s| s.lit.clone())
     }
 
     /// Decodes like `decode(ids, true)` but writes the given marker tokens as their literal text,
@@ -845,12 +963,59 @@ fn warn_unknown_pre(pre_type: &str) {
     }
 }
 
+/// Translates the pre-`prepend_scheme` Metaspace form when reading a `tokenizer.json`:
+/// the old `add_prefix_space` bool decided the scheme (`false` = never prepend, `true` =
+/// always; XVERSE-MoE ships the bare bool, which the current `tokenizers` crate rejects
+/// because its default scheme is `always`). Files already carrying `prepend_scheme` keep it,
+/// except a `false` prefix flag, which only matches `never`.
+fn translate_legacy_metaspace(bytes: &[u8]) -> Vec<u8> {
+    fn walk(v: &mut Value) -> bool {
+        let mut changed = false;
+        match v {
+            Value::Object(map) => {
+                if map.get("type").and_then(Value::as_str) == Some("Metaspace") {
+                    match map.get("add_prefix_space").and_then(Value::as_bool) {
+                        Some(false) => {
+                            map.insert("prepend_scheme".into(), Value::String("never".into()));
+                            changed = true;
+                        }
+                        Some(true) if !map.contains_key("prepend_scheme") => {
+                            map.insert("prepend_scheme".into(), Value::String("always".into()));
+                            changed = true;
+                        }
+                        _ => {}
+                    }
+                }
+                for child in map.values_mut() {
+                    changed |= walk(child);
+                }
+            }
+            Value::Array(list) => {
+                for child in list.iter_mut() {
+                    changed |= walk(child);
+                }
+            }
+            _ => {}
+        }
+        changed
+    }
+    let Ok(mut v) = serde_json::from_slice::<Value>(bytes) else {
+        return bytes.to_vec();
+    };
+    if walk(&mut v) {
+        v.to_string().into_bytes()
+    } else {
+        bytes.to_vec()
+    }
+}
+
 fn tokenizer_from_hf_json(
     bytes: &[u8],
     gguf_tokens: &[String],
     token_types: Option<&[Value]>,
 ) -> Result<Tokenizer, String> {
-    let tokenizer = Tokenizer::from_bytes(bytes)
+    let translated = translate_legacy_metaspace(bytes);
+    let tokenizer = Tokenizer::from_bytes(translated.as_slice())
         .map_err(|error| format!("cannot parse tokenizer.huggingface.json: {error}"))?;
     let vocab = tokenizer.get_vocab(true);
     if vocab.len() > gguf_tokens.len()
@@ -1243,13 +1408,13 @@ fn has_complete_byte_fallback_vocab(tokens: &[String]) -> bool {
 /// does), then the literals of the known code-model families.
 fn fim_tokens(
     metadata: &serde_json::Map<String, Value>,
-    special: &[(String, u32)],
+    special: &[SpecialTok],
 ) -> Option<Fim> {
     let literal = |text: &str| -> Option<u32> {
         special
             .iter()
-            .find(|(token, _)| token == text)
-            .map(|(_, id)| *id)
+            .find(|s| s.lit == text)
+            .map(|s| s.id)
     };
     let id = |key: &str| -> Option<u32> {
         metadata
@@ -1466,7 +1631,8 @@ fn resolve_eos_bos(
 impl TokenizerBundle {
     /// Builds from raw `tokenizer.json` bytes.
     pub fn from_hf_json_bytes(bytes: &[u8]) -> Option<TokenizerBundle> {
-        let tk = Tokenizer::from_bytes(bytes).ok()?;
+        let translated = translate_legacy_metaspace(bytes);
+        let tk = Tokenizer::from_bytes(translated.as_slice()).ok()?;
         let vocab = tk.get_vocab(true);
         if vocab.is_empty() {
             return None;
@@ -1477,16 +1643,22 @@ impl TokenizerBundle {
                 tokens[id as usize] = tok.clone();
             }
         }
-        let mut special: Vec<(String, u32)> = tk
+        let flags = added_token_flags(bytes);
+        let mut special: Vec<SpecialTok> = tk
             .get_added_vocabulary()
             .get_vocab()
             .iter()
-            .map(|(s, id)| (s.clone(), *id))
+            .map(|(s, id)| {
+                let f = flags.get(s.as_str()).copied().unwrap_or((false, false, false));
+                SpecialTok { lit: s.clone(), id: *id, lstrip: f.0, rstrip: f.1, single_word: f.2 }
+            })
             .collect();
-        special.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
-        let skipped: HashSet<u32> = special.iter().map(|(_, id)| *id).collect();
+        special.sort_by(|a, b| b.lit.len().cmp(&a.lit.len()).then_with(|| a.lit.cmp(&b.lit)));
+        let skipped: HashSet<u32> = special.iter().map(|s| s.id).collect();
+        let plain_tokenizer = plain_clone(&tk);
         Some(TokenizerBundle {
             tokenizer: tk,
+            plain_tokenizer,
             special,
             skipped_special_ids: skipped,
             vocab_size: vocab.len(),
@@ -1513,8 +1685,12 @@ impl TokenizerBundle {
         let mut tokenizer = build_legacy_bpe(&metadata, tokens, true, "qwen2")?;
         tokenizer.with_normalizer(Some(tokenizers::normalizers::NFC)).map_err(|error| error.to_string())?;
         let mut grammar_bytes: Vec<Vec<u8>> = tokens.iter().map(|t| t.as_bytes().to_vec()).collect();
-        let mut special = added;
-        for (text, id) in &special {
+        let mut special: Vec<SpecialTok> = added
+            .into_iter()
+            .map(|(lit, id)| SpecialTok { lit, id, lstrip: false, rstrip: false, single_word: false })
+            .collect();
+        for s in &special {
+            let (text, id) = (&s.lit, &s.id);
             let id = *id as usize;
             if id >= tokens.len() + 100_000 {
                 return Err(format!("added token {text:?} has the id {id}, far outside the vocabulary"));
@@ -1524,10 +1700,12 @@ impl TokenizerBundle {
             }
             grammar_bytes[id] = text.as_bytes().to_vec();
         }
-        special.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        special.sort_by(|a, b| b.lit.len().cmp(&a.lit.len()).then_with(|| a.lit.cmp(&b.lit)));
+        let plain_tokenizer = plain_clone(&tokenizer);
         Ok(TokenizerBundle {
             tokenizer,
-            skipped_special_ids: special.iter().map(|(_, id)| *id).collect(),
+            plain_tokenizer,
+            skipped_special_ids: special.iter().map(|s| s.id).collect(),
             special,
             vocab_size: grammar_bytes.len(),
             eos_ids: vec![151645],
@@ -1847,6 +2025,61 @@ mod tests {
         // a space-less prefix and unknown characters
         assert_eq!(spm.encode("hi", false), vec![8, 9]);
         assert_eq!(spm.encode("z", false), vec![0]);
+    }
+
+    #[test]
+    fn legacy_metaspace_add_prefix_space_is_translated_on_read() {
+        // XVERSE-MoE ships the bare pre-prepend_scheme form; the current crate rejects it
+        let json = r#"{"version":"1.0","added_tokens":[],"normalizer":null,"pre_tokenizer":{"type":"Sequence","pretokenizers":[{"type":"Metaspace","replacement":"▁","add_prefix_space":false}]},"post_processor":null,"decoder":{"type":"Metaspace","replacement":"▁","add_prefix_space":false,"prepend_scheme":"always"},"model":{"type":"WordLevel","unk_token":"<unk>","vocab":{"<unk>":0,"▁hello":1,"▁world":2,"hello":3,"world":4}}}"#;
+        assert!(Tokenizer::from_bytes(json.as_bytes()).is_err(), "the bare old form is rejected by the crate");
+        let bundle = TokenizerBundle::from_hf_json_bytes(json.as_bytes()).expect("the old form loads through translation");
+        assert_eq!(bundle.encode_without_bos("hello world").unwrap(), vec![3, 2]);
+        assert_eq!(bundle.encode_without_bos("world hello").unwrap(), vec![4, 1]);
+    }
+
+    #[test]
+    fn added_token_strip_and_single_word_flags_match_the_tokenizers_crate() {
+        // byte-level BPE over the 256 byte tokens, plus four added tokens carrying the flags
+        let mut vocab = String::new();
+        for b in 0u16..=255 {
+            let token = match b as u8 {
+                0x21..=0x7e | 0xa1..=0xac | 0xae..=0xff => (b as u32) as u8 as char,
+                b => char::from_u32(256 + b as u32).unwrap_or('?'),
+            }
+            .to_string();
+            if b > 0 {
+                vocab.push(',');
+            }
+            vocab.push_str(&format!("{}:{}", serde_json::to_string(&token).unwrap(), b));
+        }
+        let json = format!(
+            "{{\"version\":\"1.0\",\"truncation\":null,\"padding\":null,\"added_tokens\":[\
+             {{\"id\":1000,\"content\":\"<|user|>\",\"single_word\":false,\"lstrip\":false,\"rstrip\":true,\"normalized\":false,\"special\":true}},\
+             {{\"id\":1001,\"content\":\"<|sys|>\",\"single_word\":false,\"lstrip\":true,\"rstrip\":false,\"normalized\":false,\"special\":true}},\
+             {{\"id\":1002,\"content\":\"WORD\",\"single_word\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false,\"special\":true}},\
+             {{\"id\":1003,\"content\":\"<|end|>\",\"single_word\":false,\"lstrip\":false,\"rstrip\":false,\"normalized\":false,\"special\":true}}],\
+             \"normalizer\":null,\"pre_tokenizer\":{{\"type\":\"ByteLevel\",\"add_prefix_space\":false,\"trim_offsets\":true,\"use_regex\":true}},\
+             \"post_processor\":null,\"decoder\":null,\"model\":{{\"type\":\"BPE\",\"dropout\":null,\"unk_token\":null,\"continuing_subword_prefix\":\"\",\"end_of_word_suffix\":\"\",\"fuse_unk\":false,\"vocab\":{{{vocab}}},\"merges\":[]}}}}"
+        );
+        let reference = Tokenizer::from_bytes(json.as_bytes()).unwrap();
+        let bundle = TokenizerBundle::from_hf_json_bytes(json.as_bytes()).unwrap();
+        for text in [
+            "hi <|user|> hello",
+            "hi  <|user|>\n\nhello",
+            "hello <|sys|>x",
+            "aWORDb",
+            "a WORD b",
+            "WORD at start",
+            "at end WORD",
+            "<|user|>leading",
+            "trailing<|sys|>",
+            "plain words here",
+            "x<|end|>y",
+        ] {
+            let want = reference.encode(text, false).unwrap().get_ids().to_vec();
+            let got = bundle.encode_without_bos(text).unwrap();
+            assert_eq!(got, want, "{text:?}");
+        }
     }
 
     #[test]

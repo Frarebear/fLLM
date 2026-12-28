@@ -7,41 +7,6 @@ behaviour between versions).
 ## [Unreleased]
 
 ### Added
-- **Elastic VRAM (`--vram-elastic`, `POST /v1/vram`):** the running server gives device memory
-  back to other programs and takes it again, without a restart and without a changed answer.
-  The hot-expert pool lives in 512 MiB segments; a shrink releases the coldest segments above
-  a floor of 128 slots (their experts run on the processor between steps), a grow-back maps
-  them again and adaptation refills them. `{"reserve_mib": N}` keeps N MiB free; 0 takes
-  everything back; `GET /v1/vram` reports the state. Admin rights as the other `/admin/*`
-  routes; 409 while a resize runs; a model without a slot pool answers 400 with the reason.
-  A resize sizes itself from the model's own backend free-memory figure, asked on the
-  worker thread at the moment of the call (a backend that cannot report it, 0, refuses a
-  grow-back by name; a shrink needs no figure). The `device` field of the call is the
-  ordinal inside the model's backend (the number in `cuda:N`).
-  `--vision-idle-unload SECONDS` drops the vision tower after that idle time and reloads it
-  at the next picture. Off by default. See [docs/vram-elastic.md](docs/vram-elastic.md).
-- **Calibration (`fllm-rs calibrate`):** measures the machine-dependent settings of one model
-  (threads for decoding and for prompts, the prompt piece size, expert slots against KV,
-  speculation depth, KV residency) with real requests on a fixed natural-end prompt corpus
-  (every candidate answers the same prompts each round, always as new text: both caches are off and
-  no request may draft from an earlier answer; a reply without timings is an error), in truly
-  interleaved rounds (one round of one candidate at a time, `A B B A …`, both confirmation
-  servers alive when memory allows), from the server's own timings. A setting is kept only
-  when it beats the default again in fresh confirmation rounds by more than the default's own
-  measured spread (identical candidates store nothing, also under a drifting machine); the
-  machine's own default is always a candidate and a confirmed winner is walked further until
-  a step stops winning. The whole set is confirmed in both kinds (decode and prompt), so a
-  prompt-only gain is kept and a gain bought with a loss in the other kind is dropped.
-  `calibrate --aa N` reports the false-store rate on identical arguments. The result
-  is stored per model file and hardware fingerprint (CPU model, counts, memory size) and
-  applied at the next start (one log
-  line); `--no-calibration` ignores it, `calibrate --undo` removes it, typed options always
-  win, serve flags after `--` are the user's setup every candidate starts with, and a stored
-  `gpu-expert-cache` yields to a `--vram-elastic` start. `--prefill-threads`
-  is a serve flag of its own. `--quick` (3 sweep rounds, 7 confirmation rounds) takes about
-  eleven minutes for a small model; `launch` offers a quick
-  one before a first
-  start. See [docs/calibration.md](docs/calibration.md).
 - **CPU share, large pieces and grouped ternary experts for MoE prompts that do not fit:** while the card computes the resident experts of a prompt piece, the processor computes the missing experts few tokens route to from the mapped file (`--moe-cpu-share auto|off|0..1`), decided per layer from measured prices (a two-term processor price fitted per model, and a split that stops at the balance of the CPU and streamed parts); prompt pieces grow to 8192 rows when the free memory after weights and KV pays for the wider scratch (never at the cost of expert slots, and capped while another user streams by a prompt-rate average that only prompt steps move, never below the piece before the raise); TQ1_0/TQ2_0 experts can run through the grouped prompt kernels (`FLLM_MOE_GROUPED_TERNARY=1`, off until it is measured on a card). Counters on /metrics prove each part ran. See [docs/moe-prompt.md](docs/moe-prompt.md) (Strata, MIT, reimplemented).
 - **Speech recogniser beside a chat model (`--asr-model`) and realtime speech input:** `fllm-rs serve
   --model CHAT --asr-model ASR [--asr-mmproj FILE] [--asr-ctx N]` runs a Qwen3-ASR engine in the same
@@ -53,6 +18,7 @@ behaviour between versions).
   transcription `language`/`prompt` honoured, unknown languages refused by name, empty speech
   ending the turn without an answer). Together with `--tts-model` the session also speaks. Without the
   flag nothing changes.
+- **Seven mixture-of-experts families repaired so their checkpoints load and run as their authors wrote them:** dots1, ERNIE 4.5 MoE, EXAONE-MoE, Hunyuan MoE, Llama 4, PhiMoE and XVERSE-MoE. Before this change, several released files were refused outright or run with the wrong router: EXAONE-MoE GGUF files were rejected for their architecture name, the K-EXAONE 2.0 per-layer attention windows were ignored (every layer attended to the whole context), Llama 4 files from llama.cpp were routed with softmax instead of sigmoid and without the input scaling, ERNIE/Hunyuan/PhiMoE files missed the renormalisation of the chosen experts' weights, Phi chat prompts kept a newline after `<|user|>` that the model never saw in training, XVERSE-MoE's released tokenizer was refused by the current tokenizers library, and an ERNIE checkpoint whose config leaves out `tie_word_embeddings` (which its class defaults to true) was refused for a missing `lm_head`. All of these now load and match transformers and llama.cpp by token id on tiny fixtures at released shapes, with permanent tests plus committed llama.cpp files for dots1, ERNIE, EXAONE-MoE, Llama 4 (Scout and the 128-expert Maverick) and PhiMoE. EXAONE now also reads `sliding_windows` (one window per layer; used by the K-EXAONE 2.0 dummy file). See `docs/model-coverage.md`.
 - **Speech output (`POST /v1/audio/speech`, and spoken answers in `/v1/realtime`)** with Qwen3-TTS 12 Hz (0.6B and 1.7B), built into the
   engine: `--model Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` serves speech only, `--tts-model` adds the voice to any chat model. OpenAI
   request shape, `wav`, `pcm` or `flac`, whole or streamed (first sound after about 0.3 s), `speed`, preset voices, `instruct` on the
@@ -60,7 +26,6 @@ behaviour between versions).
   On 23 German and English sentences the engine produces the same sound codes as the reference implementation. It runs on the CPU;
   `--tts-quant q8_0` is the fast setting. Cloning a voice (Base checkpoints) needs `FLLM_TTS_ALLOW_CLONE=1` and `consent: true` in the
   request. See [docs/tts.md](docs/tts.md).
-
 - **Ling text files (`bailingmoe3` without dimension sections) now read with the right rotary pairs.** llama.cpp reads them with adjacent pairs (NORM) and VL files with section lanes (MROPE); the engine now decides the same way from the sections in the file (`gguf_layout::split_rotary_pairs`, merged from the rope-pairs fix), so text Ling-3.x files no longer diverge from the first token. The converter refuses `rope_interleave=false` without sections (split pairs cannot be expressed in a `bailingmoe3` file) and validates `mrope_section` against `qk_rope_head_dim`. On the F32 tiny fixture both engines now agree to 2e-4 at every prompt length, where they differed by 0.02–0.04 before.
 - **NemoChonk-Nano-95B-A7B and Ling-3.2:** conversion from the Mistral-native checkpoint (and llama.cpp-layout GGUFs), host decoder for the GDP/MQA mixers with static hyper-connections and the shortcut latent MoE, tekken-num3 tokenization. Against llama.cpp on the same files: our Ling converter writes files whose tensors match llama.cpp's converter byte for byte (124/124 on the tiny fixture, decay-rate sign included), and both engines run our file with the same greedy continuation and top-5 log-probabilities. On real weights, NemoChonk agrees token for token on an 8-block slice of the real MXFP4 file, and Ling-3.2 agrees on 12 of 12 greedy steps on a 12-block IQ2_XXS slice (worst top-5 log-probability difference 0.5). A renumbered slice with the late clamped layers (blocks 34–41) still diverges from llama.cpp on some prompts; measured with the late blocks isolated one at a time and dequantized to F16, both engines differ from llama.cpp by 0.001–0.006 on 23 of 24 prompts, and on the IQ2 file each engine is off from the F16 result of the same weights by the same amount (means 0.06–0.13), so both round equally much. The one remaining F16 case is a router tie: for the last slot the two candidate experts' scores differ by about 3e-4, less than the engines' logit rounding difference (2e-3), and with an F32 slice of the same weights the engines agree to 0.002. Both engines are deterministic per thread count. On the CPU both are at or above the speed of a natively built llama.cpp at 1, 4 and 8 threads (prompt 512, decode 64, AVX2 in both engines): NemoChonk 11 to 21 % faster on prompts and 7 to 17 % in decode, Ling-3.2 2 to 7 % and 1 to 5 %. See `docs/model-coverage.md`.
 - **Speech recognition with Qwen3-ASR** (`Qwen/Qwen3-ASR-0.6B` and the 1.7B size, 30 languages): `POST /v1/audio/transcriptions`
@@ -142,18 +107,6 @@ behaviour between versions).
   `docs/speculative-decoding.md`.
 - **Recurrent-state checkpoints at better places, kept across a restart, and slot files.** A chat whose last message is edited now resumes at the last block boundary before it (the server passes it as a hint that never changes a result, computed only for models with recurrent layers), a long prompt also keeps spread checkpoints and one a chunk before its end, and eviction bounds each prompt's share of the budget (a quarter) before touching other chats' newest checkpoints. Checkpoints of unsalted requests join the KV disk tier through the spill thread (versioned file with a payload checksum, model identity inside, own budget `FLLM_STATE_DISK_BYTES`, headers only at startup); a gone, broken or foreign file falls back to a full read. `POST /slots/{id}?action=save|restore|erase` (llama.cpp shape, `--slot-save-path`, off without it) saves a slot prompt cache with its state; completion answers name their `id_slot` and an `id_slot` in the request pins the slot; salted prompts are refused by name. A slot is assigned at admission (the hinted `id_slot` when free, otherwise a free slot; a busy hinted slot waits behind the running request, as in llama.cpp), `id_slot` outside `0..max_seqs` is refused, and beam/cache answers name no slot; a lost or broken state file no longer loses a KV block, the spill queue is bounded in bytes with drops counted, a failed state write corrects the disk index at once, and a normal stop flushes the queued state writes (30 s limit, logged). Measured on LFM2-350M Q8_0 (release, CPU, three alternating rounds against origin/main): a short edited last message 0.14-0.23 s against 3.7-3.9 s, a long one (220 words) 0.79-1.02 s against 4.2-4.7 s (5248 against 2864 tokens skipped); a cold 6000-word prompt takes 22.7 s on both, so the extra checkpoint targets do not slow a prompt down; after a restart with a disk tier the same edited prompt skips 2384 tokens in 0.90 s.
 ### Fixed
-- **Gemma 3 1B and 270M load directly, and Gemma 3 and 3n checkpoints of the older config spelling answer correctly.** Three faults stood
-  in a row. The tokenizer of the text sizes names one token more (`<image_soft_token>`) than the model has rows, and the load was refused;
-  such a token is now left out of a text-only model, with a line in the log. A config without `tie_word_embeddings` was read as "untied" and
-  missed a head that the file rightly does not have. And `rope_local_base_freq` was ignored: every layer used the global rotary base
-  (1,000,000 instead of 10,000 on the sliding layers), which also affects models converted with earlier versions. Convert such a Gemma 3 or 3n file
-  again if it was made from a checkpoint without `rope_parameters`; ready GGUF files from the Hub are not affected. MiMo-V2 (`swa_rope_theta`) had the same fault. On
-  gemma-3-270m-it with F32 weights and cache the first-token log-probabilities now equal transformers to four digits.
-- **Text the model writes with user-defined tokens is no longer dropped.** Gemma indents code with single tokens for 2 to 31 spaces, and has
-  `<table>`, `<code>` and other HTML tags as tokens of their own. In directly loaded checkpoints they vanished from the answer, so Python code lost its indentation. They
-  are text now, as in transformers and llama.cpp, and a JSON grammar may use them; control tokens stay hidden.
-- **`logprobs` of a completion are no longer empty when a hidden token sits inside the answer,** for example `<|endoftext|>` with
-  `ignore_eos`. All tokens of such an answer lost their values.
 - **GGUF files written by llama.cpp's converter give llama.cpp's logits.** 44 text architectures were measured on tiny checkpoints
   against llama.cpp (its file) and transformers (the file of `fllm-rs convert`), by token id over the full row, prompt pass and token
   by token. 39 stay within 1e-4; Gemma, Gemma 2, Falcon, GPT-2 and Phi differ by up to 4.3e-4 through the F16 GELU table of llama.cpp's

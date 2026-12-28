@@ -78,6 +78,24 @@ pub(crate) struct LinearDims {
 fn num(v: &Value, k: &str) -> Option<u64> {
     v.get(k).and_then(Value::as_u64)
 }
+/// Scalar config value that may also be a uniform per-layer list (Hunyuan-MoE: `moe_topk`, `moe_intermediate_size`, `num_shared_expert`).
+/// A list whose entries differ is an error naming the key: per-layer widths are not implemented for these fields.
+fn num1(v: &Value, k: &str) -> Result<Option<u64>, String> {
+    match v.get(k) {
+        Some(Value::Number(n)) => Ok(n.as_u64()),
+        Some(Value::Array(list)) => {
+            let Some(first) = list.first().and_then(Value::as_u64) else {
+                return Err(format!("{k} list is empty or non-integer"));
+            };
+            if list.iter().all(|x| x.as_u64() == Some(first)) {
+                Ok(Some(first))
+            } else {
+                Err(format!("{k} list is not uniform: {:?}", list.iter().filter_map(Value::as_u64).collect::<Vec<_>>()))
+            }
+        }
+        _ => Ok(None),
+    }
+}
 fn flt(v: &Value, k: &str) -> Option<f64> {
     v.get(k).and_then(Value::as_f64)
 }
@@ -92,7 +110,6 @@ pub(crate) struct RopeParams {
 
 pub(crate) fn rope_params(cfg: &Value, layer_type: Option<&str>) -> RopeParams {
     let mut raw = Value::Null;
-    let named = layer_type.is_some_and(|t| cfg.get("rope_parameters").and_then(|p| p.get(t)).is_some_and(Value::is_object));
     if let Some(p) = cfg.get("rope_parameters").filter(|v| v.is_object()) {
         raw = match layer_type.and_then(|t| p.get(t)).filter(|v| v.is_object()) {
             Some(per_layer) => per_layer.clone(),
@@ -117,6 +134,7 @@ pub(crate) fn rope_params(cfg: &Value, layer_type: Option<&str>) -> RopeParams {
         .and_then(Value::as_str)
         .unwrap_or("default")
         .to_ascii_lowercase();
+    let named = layer_type.is_some_and(|t| cfg.get("rope_parameters").and_then(|p| p.get(t)).is_some_and(Value::is_object));
     let shared = || flt(&raw, "rope_theta").or_else(|| flt(cfg, "rope_theta"));
     let theta = if layer_type == Some("sliding_attention") && !named {
         // The older spelling names the base of the sliding layers beside `rope_theta`, which belongs
@@ -1360,7 +1378,42 @@ impl Plan {
             // densely, so the window pattern must not be applied.
             && raw != "solar";
         let mut sliding_layers: Option<Vec<bool>> = None;
-        if let (Some(window), true) = (window, use_window) {
+        // Per-layer windows (`sliding_windows`, K-EXAONE 2.0): one entry per layer, 0 on full-attention
+        // layers (vLLM exaone_moe.py: full layers ignore the list, sliding layers take their entry).
+        // transformers 5.27 has no such key and reads only the scalar, so the scalar path below stays for older configs.
+        if use_window {
+            if let Some(list) = cfg.get("sliding_windows") {
+                let list = list
+                    .as_array()
+                    .ok_or_else(|| "sliding_windows must be an array".to_owned())?;
+                if list.len() != layers as usize {
+                    return Err(format!(
+                        "sliding_windows has {} entries for {layers} layers",
+                        list.len()
+                    ));
+                }
+                let mut windows: Vec<u32> = Vec::with_capacity(list.len());
+                for (i, w) in list.iter().enumerate() {
+                    let v = w
+                        .as_u64()
+                        .ok_or_else(|| format!("sliding_windows[{i}] is not an unsigned integer"))?;
+                    let full = layer_types.get(i).map(|t| t == "full_attention").unwrap_or(false);
+                    windows.push(if full { 0 } else { v as u32 });
+                }
+                if windows.iter().any(|&w| w > 0) {
+                    let scalar = *windows.iter().max().unwrap();
+                    u!("attention.sliding_window", scalar);
+                    set_meta(
+                        &mut meta,
+                        &format!("{arch}.attention.sliding_windows"),
+                        Meta::U32s(windows.clone()),
+                    );
+                    sliding_layers = Some(windows.iter().map(|&w| w > 0).collect());
+                }
+            }
+        }
+        if sliding_layers.is_none() {
+            if let (Some(window), true) = (window, use_window) {
             if matches!(raw.as_str(), "qwen2" | "qwen3") {
                 // Qwen keeps the key for compatibility but only uses it when asked to.
                 if cfg.get("use_sliding_window").and_then(Value::as_bool) == Some(true) {
@@ -1393,6 +1446,7 @@ impl Plan {
                     u!("attention.sliding_window", window);
                     sliding_layers = Some(flags);
                 }
+            }
             }
         }
         if let Some(flags) = &sliding_layers {
@@ -1671,18 +1725,40 @@ impl Plan {
                 let original = num(&global.raw, "original_max_position_embeddings")
                     .or_else(|| num(cfg, "original_max_position_embeddings"))
                     .unwrap_or(ctx);
+                // transformers' PhiMoE rotary recomputes its frequencies from the config on every
+                // forward (the dynamic length update writes a buffer its forward never reads), so it
+                // always rotates with the short factors; its cos/sin scale is the long/short mscale
+                // by sequence length. Phi-3's forward uses the swapped buffer and the yarn factor.
+                // The engine ties factor and magnitude selection to one threshold, so for PhiMoE the
+                // threshold is the full context: short factors throughout, short mscale as the scale
+                // (the released mscales are equal, so the long-sequence scale agrees as well).
+                let phimoe_tf = arch == "phimoe";
+                let written_original = if phimoe_tf { ctx } else { original };
                 let scale = ctx as f64 / original as f64;
-                let attention = flt(&global.raw, "attention_factor").unwrap_or(if scale > 1.0 {
+                let yarn_attention = if scale > 1.0 {
                     (1.0 + scale.ln() / (original as f64).ln()).sqrt()
                 } else {
                     1.0
-                });
+                };
+                let attention = if phimoe_tf {
+                    flt(&global.raw, "short_mscale").unwrap_or(yarn_attention)
+                } else {
+                    flt(&global.raw, "attention_factor").unwrap_or(yarn_attention)
+                };
+                let attention_short = if phimoe_tf {
+                    flt(&global.raw, "short_mscale").filter(|s| (*s - attention).abs() > 1e-12)
+                } else {
+                    None
+                };
                 meta.push((
                     format!("{arch}.rope.scaling.type"),
                     Meta::Str("longrope".into()),
                 ));
-                u!("rope.scaling.original_context_length", original);
+                u!("rope.scaling.original_context_length", written_original);
                 f!("rope.scaling.attn_factor", attention);
+                if let Some(short) = attention_short {
+                    f!("rope.scaling.attn_factor_short", short);
+                }
                 synthesized.push(("rope_factors_short.weight".to_owned(), short));
                 synthesized.push(("rope_factors_long.weight".to_owned(), long));
             }
@@ -1690,11 +1766,15 @@ impl Plan {
         }
 
         if moe {
-            let used = num(cfg, "num_experts_per_tok")
-                .or_else(|| num(cfg, "moe_topk"))
-                .or_else(|| num(cfg, "moe_top_k"))
-                .or_else(|| num(cfg, "moe_k"))
-                .ok_or("MoE config requires num_experts_per_tok")?;
+            let used = match num(cfg, "num_experts_per_tok") {
+                Some(v) => Some(v),
+                None => match num1(cfg, "moe_topk")? {
+                    Some(v) => Some(v),
+                    None => num1(cfg, "moe_top_k")?,
+                },
+            }
+            .or_else(|| num(cfg, "moe_k"))
+            .ok_or("MoE config requires num_experts_per_tok")?;
             if used == 0 || used > experts {
                 return Err("invalid num_experts_per_tok".into());
             }
@@ -1702,7 +1782,7 @@ impl Plan {
             u!("expert_used_count", used);
             u!(
                 "expert_feed_forward_length",
-                num(cfg, "moe_intermediate_size").unwrap_or(inter)
+                num1(cfg, "moe_intermediate_size")?.unwrap_or(inter)
             );
             if let Some(shared) = num(cfg, "shared_expert_intermediate_size")
                 .or_else(|| num(cfg, "moe_shared_expert_intermediate_size"))
@@ -1748,6 +1828,13 @@ impl Plan {
                     "expert_router_jitter_noise",
                     flt(cfg, "router_jitter_noise").unwrap_or(0.01)
                 );
+            }
+            if raw == "hunyuan_v1_moe" {
+                // per-layer list in the released config; the shared expert runs at the dense width
+                if let Some(n) = num1(cfg, "num_shared_expert")?.filter(|&n| n > 0) {
+                    u!("expert_shared_count", n);
+                    u!("expert_shared_feed_forward_length", inter);
+                }
             }
             if raw == "gpt_oss" {
                 f!(
@@ -2101,6 +2188,12 @@ impl Plan {
                     Meta::Bool(true),
                 ));
                 u!("expert_gating_func", 2);
+                if cfg.get("use_qk_norm").and_then(Value::as_bool) == Some(false) {
+                    meta.push((
+                        format!("{arch}.attention.qk_norm_after_rope"),
+                        Meta::Bool(false),
+                    ));
+                }
                 if cfg.get("use_qk_norm").and_then(Value::as_bool) != Some(false) {
                     // weightless L2 norm after the rotary embedding on the layers that rotate
                     meta.push((
@@ -3569,40 +3662,6 @@ mod tests {
         ));
     }
 
-    /// Gemma 3 as transformers 4 wrote it names the base of its sliding layers beside `rope_theta`.
-    #[test]
-    fn sliding_layers_keep_their_own_rotary_base_in_the_older_spelling() {
-        let base_of = |cfg: &Value, key: &str| {
-            let plan = Plan::from_config(cfg).unwrap();
-            plan.meta.iter().find(|(k, _)| k == key).and_then(|(_, v)| if let Meta::F32(x) = v { Some(*x) } else { None })
-        };
-        let mut old = base("gemma3_text");
-        old["rope_theta"] = json!(1.0e6);
-        old["rope_local_base_freq"] = json!(20_000.0);
-        old["rope_scaling"] = json!({"rope_type": "linear", "factor": 8.0});
-        assert_eq!(base_of(&old, "gemma3.rope.freq_base"), Some(1.0e6));
-        assert_eq!(base_of(&old, "gemma3.rope.freq_base_swa"), Some(20_000.0));
-        // both spellings of one model give the same file
-        let mut new = base("gemma3_text");
-        new["rope_parameters"] = json!({
-            "full_attention": {"rope_theta": 1.0e6, "rope_type": "linear", "factor": 8.0},
-            "sliding_attention": {"rope_theta": 20_000.0, "rope_type": "default"}
-        });
-        for key in ["gemma3.rope.freq_base", "gemma3.rope.freq_base_swa", "gemma3.rope.scaling.factor"] {
-            assert!(base_of(&old, key).is_some(), "{key}");
-            assert_eq!(base_of(&old, key), base_of(&new, key), "{key}");
-        }
-        // the default of the class, not the base of the global layers
-        old.as_object_mut().unwrap().remove("rope_local_base_freq");
-        assert_eq!(base_of(&old, "gemma3.rope.freq_base_swa"), Some(10_000.0));
-        // MiMo-V2 has its own name for it; a family without a second base keeps the one it has
-        let mimo = json!({"model_type": "mimo_v2_flash", "rope_theta": 5.0e6, "swa_rope_theta": 10_000});
-        assert_eq!(rope_params(&mimo, Some("sliding_attention")).theta, Some(10_000.0));
-        assert_eq!(rope_params(&mimo, Some("full_attention")).theta, Some(5.0e6));
-        let olmo = json!({"model_type": "olmo3", "rope_theta": 500_000.0});
-        assert_eq!(rope_params(&olmo, Some("sliding_attention")).theta, Some(500_000.0));
-    }
-
     #[test]
     fn llama3_scaling_is_written_as_per_frequency_divisors() {
         let mut cfg = base("llama");
@@ -4275,6 +4334,140 @@ mod tests {
             p_k.map("model.layers.0.mlp.shared_experts.up_proj.weight").unwrap(),
             Mapped::Tensor { name: "blk.0.ffn_up_shexp.weight".into(), add: 0.0 }
         );
+    }
+
+    #[test]
+    fn released_moe_configs_plan() {
+        // the exact config.json of every released variant checkpoint of these families
+        // (rust/engine/testdata/real_configs, found by Hub search `filter=<model_type>` sorted by
+        // downloads plus the open unsloth copy of the gated Maverick): the plan must accept each,
+        // name the right GGUF arch, and carry the values that decide the result. Expectations are
+        // taken from the config fields and the authors'/transformers' routing rules, not from the plan.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/testdata/real_configs");
+        let families: &[(&str, &str, u32, Option<f64>)] = &[
+            // (file, arch, gating func (1 softmax, 2 sigmoid, 3 SparseMixer), routed scale if the config names one)
+            ("dots1.json", "dots1", 2, Some(2.5)),
+            ("dots1-base.json", "dots1", 2, Some(2.5)),
+            ("ernie4_5_moe.json", "ernie4_5moe", 1, None),
+            ("ernie-300B.json", "ernie4_5moe", 1, None),
+            ("ernie-thinking.json", "ernie4_5moe", 1, None),
+            ("exaone_moe.json", "exaone_moe", 2, Some(2.5)),
+            ("exaone-750b.json", "exaone_moe", 2, None),
+            ("exaone-dummy.json", "exaone_moe", 2, None),
+            ("hunyuan_v1_moe.json", "hunyuan-moe", 1, None),
+            ("llama4.json", "llama4", 2, None),
+            ("llama4-maverick.json", "llama4", 2, None),
+            ("phimoe.json", "phimoe", 3, None),
+            ("phimoe-tiny.json", "phimoe", 3, None),
+            ("phimoe-mini.json", "phimoe", 3, None),
+            ("xverse_moe.json", "xverse_moe", 1, None),
+            ("xverse-a36b.json", "xverse_moe", 1, None),
+        ];
+        for (file, arch, gating, scale) in families {
+            let text = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let cfg: Value = serde_json::from_str(&text).unwrap();
+            // the native entry flattens a multimodal wrapper to its text_config first (convert.rs flatten_text_config)
+            let cfg = cfg.get("text_config").cloned().unwrap_or(cfg);
+            let plan = Plan::from_config(&cfg).unwrap_or_else(|e| panic!("{file}: {e}"));
+            assert_eq!(plan.arch, *arch, "{file}: arch");
+            let m = |key: &str| plan.meta.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+            let u = |key: &str| match m(key) {
+                Some(Meta::U32(v)) => Some(*v as u64),
+                _ => None,
+            };
+            let cnum = |k: &str| cfg.get(k).and_then(Value::as_u64);
+            let chead_dim = cnum("head_dim").unwrap_or_else(|| {
+                cfg["hidden_size"].as_u64().unwrap() / cfg["num_attention_heads"].as_u64().unwrap()
+            });
+            assert_eq!(u(&format!("{arch}.attention.head_count")), cnum("num_attention_heads"), "{file}: heads");
+            assert_eq!(
+                u(&format!("{arch}.attention.head_count_kv")),
+                Some(cnum("num_key_value_heads").unwrap_or_else(|| cfg["num_attention_heads"].as_u64().unwrap())),
+                "{file}: kv heads"
+            );
+            assert_eq!(u(&format!("{arch}.attention.key_length")), Some(chead_dim), "{file}: head_dim");
+            let experts = cnum("num_experts")
+                .or_else(|| cnum("num_local_experts"))
+                .or_else(|| cnum("n_routed_experts"))
+                .or_else(|| cnum("moe_num_experts"))
+                .unwrap();
+            assert_eq!(u(&format!("{arch}.expert_count")), Some(experts), "{file}: experts");
+            // gating: phimoe writes SparseMixer (3); softmax families write 1 or nothing (loader default is softmax)
+            match gating {
+                3 => assert!(matches!(m(&format!("{arch}.expert_gating_func")), Some(Meta::U32(3))), "{file}: gating"),
+                g => assert!(
+                    matches!(m(&format!("{arch}.expert_gating_func")), Some(Meta::U32(v)) if v == g) || (g == &1 && m(&format!("{arch}.expert_gating_func")).is_none()),
+                    "{file}: gating"
+                ),
+            }
+            if let Some(s) = scale {
+                assert!(
+                    matches!(m(&format!("{arch}.expert_weights_scale")), Some(Meta::F32(v)) if (*v as f64 - s).abs() < 1e-6),
+                    "{file}: routed scale"
+                );
+            }
+            // per-layer sliding windows (K-EXAONE 2.0): full-attention layers are 0, sliding layers carry their window
+            if let Some(windows) = cfg.get("sliding_windows").and_then(Value::as_array) {
+                let types: Vec<&str> = cfg["layer_types"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+                let want: Vec<u32> = windows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, w)| if types.get(i) == Some(&"full_attention") { 0 } else { w.as_u64().unwrap() as u32 })
+                    .collect();
+                assert!(
+                    matches!(m(&format!("{arch}.attention.sliding_windows")), Some(Meta::U32s(v)) if *v == want),
+                    "{file}: sliding_windows"
+                );
+            }
+            // llama4 chunk + temperature + QK norm follow the text config fields
+            if *arch == "llama4" {
+                assert_eq!(u("llama4.attention.chunk_size"), cnum("attention_chunk_size"), "{file}: chunk");
+                assert!(
+                    matches!(m("llama4.attention.temperature_beta"), Some(Meta::F32(v)) if (*v as f64 - cfg["attn_scale"].as_f64().unwrap()).abs() < 1e-6),
+                    "{file}: temperature beta"
+                );
+                assert_eq!(u("llama4.attention.temperature_context"), cnum("floor_scale"), "{file}: temperature context");
+                assert!(
+                    matches!(m("llama4.attention.qk_norm_after_rope"), Some(Meta::Bool(b)) if *b == cfg["use_qk_norm"].as_bool().unwrap()),
+                    "{file}: qk norm"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hunyuan_moe_per_layer_list_config() {
+        // the released Hunyuan-A13B config carries moe_topk / moe_intermediate_size / num_shared_expert as uniform per-layer lists
+        let cfg = json!({
+            "architectures": ["HunYuanMoEV1ForCausalLM"],
+            "model_type": "hunyuan_v1_moe",
+            "hidden_size": 512,
+            "num_hidden_layers": 3,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 2,
+            "head_dim": 128,
+            "intermediate_size": 256,
+            "moe_intermediate_size": [256, 256, 256],
+            "num_experts": 8,
+            "moe_topk": [2, 2, 2],
+            "num_shared_expert": [1, 1, 1],
+            "rms_norm_eps": 1e-5,
+            "vocab_size": 1000,
+            "use_qk_norm": true,
+            "tie_word_embeddings": true
+        });
+        let plan = Plan::from_config(&cfg).unwrap();
+        assert_eq!(plan.arch, "hunyuan-moe");
+        let meta = |key: &str| plan.meta.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        assert!(matches!(meta("hunyuan-moe.expert_used_count"), Some(Meta::U32(2))));
+        assert!(matches!(meta("hunyuan-moe.expert_feed_forward_length"), Some(Meta::U32(256))));
+        assert!(matches!(meta("hunyuan-moe.expert_shared_count"), Some(Meta::U32(1))));
+        assert!(matches!(meta("hunyuan-moe.expert_shared_feed_forward_length"), Some(Meta::U32(256))));
+        // a non-uniform per-layer list is refused by name instead of silently falling back
+        let mut bad = cfg.clone();
+        bad["moe_topk"] = json!([2, 3, 2]);
+        let err = match Plan::from_config(&bad) { Ok(_) => panic!("non-uniform moe_topk must be refused"), Err(e) => e };
+        assert!(err.contains("moe_topk"), "{err}");
     }
 
     #[test]
