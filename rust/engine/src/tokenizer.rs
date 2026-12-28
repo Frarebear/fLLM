@@ -45,6 +45,15 @@ pub struct TokenizerBundle {
     spm: Option<Box<SpmEncoder>>,
     /// The RWKV world vocabulary (`tokenizer.ggml.model == "rwkv"`): greedy longest match over byte strings.
     rwkv: Option<Box<crate::tokenizer_rwkv::RwkvVocab>>,
+    /// Every special this bundle splits on is an added token of the library tokenizer
+    /// (decided once at load; the library splits only at added tokens, so a vocab-only
+    /// control token must keep the manual split).
+    whole_text: bool,
+    /// For whole-text bundles: the same tokenizer with `encode_special_tokens=false`, built
+    /// once at load, so the crate itself splits specials (with their flags) over the whole
+    /// text. The main tokenizer carries the switch set (typed markers stay text in
+    /// `encode_plain`); the crate has no per-call override, hence the second object here.
+    whole_tokenizer: Option<Tokenizer>,
     fim: Option<Box<Fim>>,
 }
 
@@ -179,6 +188,14 @@ fn llama_derived_flags(metadata: &serde_json::Map<String, Value>, lit: &str) -> 
 fn plain_ready(mut tk: Tokenizer) -> Tokenizer {
     tk.set_encode_special_tokens(true);
     tk
+}
+
+/// The second tokenizer of a whole-text bundle: identical, but specials stay split by the
+/// crate. Built once at load (a clone; the model inside is owned, so this copies it).
+fn whole_ready(tk: &Tokenizer) -> Tokenizer {
+    let mut whole = tk.clone();
+    whole.set_encode_special_tokens(false);
+    whole
 }
 
 impl TokenizerBundle {
@@ -373,6 +390,11 @@ impl TokenizerBundle {
             })
             .collect();
         let fim = fim_tokens(metadata, &special).map(Box::new);
+        let whole_text = serialized_hf.is_some()
+            && spm.is_none()
+            && rwkv.is_none()
+            && special.iter().all(|s| tokenizer.get_added_vocabulary().get_vocab().get(&s.lit) == Some(&s.id));
+        let whole_tokenizer = whole_text.then(|| whole_ready(&tokenizer));
         Ok(Self {
             tokenizer: plain_ready(tokenizer),
             special,
@@ -398,6 +420,8 @@ impl TokenizerBundle {
             sentencepiece,
             spm,
             rwkv,
+            whole_text,
+            whole_tokenizer,
             fim,
         })
     }
@@ -499,6 +523,19 @@ impl TokenizerBundle {
         }
         if self.special.is_empty() {
             ids.extend(self.encode_plain(text)?);
+            return Ok(ids);
+        }
+        // A tokenizer built from the checkpoint's own serialized tokenizer.json splits
+        // its added tokens itself, with their normalized/single-word/strip flags and
+        // the normalizer running over the whole text. Segmenting here and encoding
+        // each piece separately would re-apply that normalizer per piece (a prepended
+        // space would glue ▁ onto the word after an added token, and a piece ending
+        // at a special would lose its own). Encode the whole text when every special
+        // is an added token of the library tokenizer (decided once at load); a
+        // vocab-only control token keeps the manual split below.
+        if self.whole_text {
+            let tk = self.whole_tokenizer.as_ref().expect("whole_text implies a whole tokenizer");
+            ids.extend(tk.encode(text, false).map(|e| e.get_ids().to_vec()).map_err(|e| format!("tokenization failed: {e}"))?);
             return Ok(ids);
         }
         // Next special by scanning for the first byte of any special once, instead of
@@ -1700,6 +1737,7 @@ impl TokenizerBundle {
             .collect();
         special.sort_by(|a, b| b.lit.len().cmp(&a.lit.len()).then_with(|| a.lit.cmp(&b.lit)));
         let skipped: HashSet<u32> = special.iter().map(|s| s.id).collect();
+        let whole_tokenizer = Some(whole_ready(&tk));
         Some(TokenizerBundle {
             tokenizer: plain_ready(tk),
             special,
@@ -1715,6 +1753,8 @@ impl TokenizerBundle {
             sentencepiece: None,
             spm: None,
             rwkv: None,
+            whole_text: true,
+            whole_tokenizer,
             fim: None,
             mask: None,
             sep: None,
@@ -1760,6 +1800,8 @@ impl TokenizerBundle {
             sentencepiece: None,
             spm: None,
             rwkv: None,
+            whole_text: false,
+            whole_tokenizer: None,
             fim: None,
             mask: None,
             sep: None,
@@ -1948,6 +1990,105 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 0);
+    }
+
+    /// A serialized Unigram tokenizer (normalizer prepends a space, added tokens with
+    /// `normalized: false`): the word right after an added token keeps its bare piece.
+    /// Splitting the text at specials and encoding each piece on its own re-prepends the
+    /// space to the following piece (`▁user` instead of `user`); the file's own encode
+    /// (the tokenizers library) gives the bare piece, and so must the bundle.
+    #[test]
+    fn serialized_unigram_keeps_the_bare_piece_after_an_added_token() {
+        // ids: 0 <unk>, 1 <s>, 2 </s>, 3 <|im_start|>, 4 ▁, 5 ▁user, 6 user, 7 ␊
+        let tokens = ["<unk>", "<s>", "</s>", "<|im_start|>", "▁", "▁user", "user", "\n"];
+        let scores: Vec<f64> = vec![0.0, 0.0, 0.0, 0.0, -3.0, -2.0, -2.5, -4.0];
+        let vocab: Vec<Value> = tokens
+            .iter()
+            .zip(&scores)
+            .map(|(t, s)| json!([*t, *s]))
+            .collect();
+        let text = json!({
+            "version": "1.0", "truncation": null, "padding": null,
+            "added_tokens": [
+                {"id": 1, "content": "<s>", "single_word": true, "lstrip": false, "rstrip": false, "normalized": false, "special": true},
+                {"id": 2, "content": "</s>", "single_word": true, "lstrip": false, "rstrip": false, "normalized": false, "special": true},
+                {"id": 3, "content": "<|im_start|>", "single_word": true, "lstrip": false, "rstrip": false, "normalized": false, "special": false}
+            ],
+            "normalizer": {"type": "Sequence", "normalizers": [
+                {"type": "Prepend", "prepend": " "},
+                {"type": "Replace", "pattern": {"String": " "}, "content": "▁"}
+            ]},
+            "pre_tokenizer": {"type": "Split", "pattern": {"String": "\n"}, "behavior": "Contiguous", "invert": false},
+            "post_processor": null,
+            "decoder": {"type": "Metaspace", "replacement": "▁", "prepend_scheme": "always", "split": true},
+            "model": {"type": "Unigram", "unk_id": 0, "vocab": vocab}
+        })
+        .to_string();
+        let types = [2, 3, 3, 4, 1, 1, 1, 1];
+        let metadata = serde_json::from_value(json!({
+            "tokenizer.huggingface.json": text,
+            "tokenizer.ggml.model": "llama",
+            "tokenizer.ggml.tokens": tokens,
+            "tokenizer.ggml.token_type": types,
+            "tokenizer.ggml.bos_token_id": 1,
+            "tokenizer.ggml.eos_token_id": 2,
+            "tokenizer.ggml.add_eos_token": false,
+            "tokenizer.ggml.add_bos_token": false,
+        }))
+        .unwrap();
+        let tokenizer = TokenizerBundle::from_metadata(&metadata).unwrap();
+        // the library on the same bytes: the prepended space is its own piece, then the
+        // added token, then the bare `user` (6)
+        let reference = tokenizers::Tokenizer::from_bytes(text.as_bytes()).unwrap().encode("<|im_start|>user\n", false).unwrap().get_ids().to_vec();
+        assert_eq!(reference, vec![4, 3, 6, 7], "fixture must match the helium shape, got {reference:?}");
+        assert_eq!(tokenizer.encode_without_bos("<|im_start|>user\n").unwrap(), vec![4, 3, 6, 7]);
+        assert_eq!(tokenizer.encode_without_bos("x <|im_start|>user").unwrap().last().copied(), Some(6));
+    }
+
+    /// A control token that is only in the base vocabulary (type 3, never an added
+    /// token) is NOT split by the library: the whole-text path must not claim it.
+    /// The manual split still finds it (the old behaviour). Here `<ctrl>` is a vocab
+    /// piece with a hopeless score, so the library pieces it (`<ct` + `rl>`), while
+    /// the manual split emits the control id itself.
+    #[test]
+    fn control_token_without_added_status_keeps_the_manual_split() {
+        // ids: 0 <unk>, 1 <s>, 2 </s>, 3 <ctrl>, 4 ▁, 5 ▁user, 6 user, 7 ␊, 8 <ct, 9 rl>
+        let tokens = ["<unk>", "<s>", "</s>", "<ctrl>", "▁", "▁user", "user", "\n", "<ct", "rl>"];
+        let scores: Vec<f64> = vec![0.0, 0.0, 0.0, -100.0, -3.0, -2.0, -2.5, -4.0, -1.0, -1.0];
+        let vocab: Vec<Value> = tokens.iter().zip(&scores).map(|(t, s)| json!([*t, *s])).collect();
+        let text = json!({
+            "version": "1.0", "truncation": null, "padding": null,
+            "added_tokens": [
+                {"id": 1, "content": "<s>", "single_word": true, "lstrip": false, "rstrip": false, "normalized": false, "special": true},
+                {"id": 2, "content": "</s>", "single_word": true, "lstrip": false, "rstrip": false, "normalized": false, "special": true}
+            ],
+            "normalizer": {"type": "Sequence", "normalizers": [
+                {"type": "Prepend", "prepend": " "},
+                {"type": "Replace", "pattern": {"String": " "}, "content": "▁"}
+            ]},
+            "pre_tokenizer": {"type": "Split", "pattern": {"String": "\n"}, "behavior": "Contiguous", "invert": false},
+            "post_processor": null,
+            "decoder": {"type": "Metaspace", "replacement": "▁", "prepend_scheme": "always", "split": true},
+            "model": {"type": "Unigram", "unk_id": 0, "vocab": vocab}
+        })
+        .to_string();
+        // <ctrl> is type 3 (control) in GGUF metadata but has no added-token entry:
+        // special_ids picks it up, the library would only piece it.
+        let types = [2, 3, 3, 3, 1, 1, 1, 1, 1, 1];
+        let metadata = serde_json::from_value(json!({
+            "tokenizer.huggingface.json": text,
+            "tokenizer.ggml.model": "llama",
+            "tokenizer.ggml.tokens": tokens,
+            "tokenizer.ggml.token_type": types,
+            "tokenizer.ggml.bos_token_id": 1,
+            "tokenizer.ggml.eos_token_id": 2,
+            "tokenizer.ggml.add_bos_token": false,
+            "tokenizer.ggml.add_eos_token": false,
+        }))
+        .unwrap();
+        let tokenizer = TokenizerBundle::from_metadata(&metadata).unwrap();
+        let ids = tokenizer.encode_without_bos("user<ctrl>user").unwrap();
+        assert!(ids.contains(&3), "the control token must survive as one id, got {ids:?}");
     }
 
     /// Gemma has space runs (`▁▁▁▁`) and HTML tags as user-defined tokens: they are text of the answer, as in

@@ -605,6 +605,14 @@ pub fn prepare_checkpoint(
         let split = row_permutation(arch, "blk.0.attn_q.weight", 1, 1, 4)?.is_none();
         meta.push((format!("{arch}.rope.neox"), Meta::Bool(split)));
     }
+    if (arch == "baichuan" && crate::plan::baichuan_norm_head(&cfg)) || arch == "baichuan_m1" {
+        // Baichuan2's NormHead rows are normalized by the engine at load (see ModelConfig); this
+        // file carries the raw rows like the checkpoint does, and the marker says so. llama.cpp
+        // files carry no marker and read with the raw rows, like its own graph runs them.
+        let key = format!("{arch}.output.norm_rows");
+        meta.retain(|(k, _)| *k != key);
+        meta.push((key, Meta::Bool(true)));
+    }
     if let Some(vision) = &vision {
         meta.extend(vision.meta.iter().cloned());
     }
@@ -617,9 +625,10 @@ pub fn prepare_checkpoint(
     let tie = cfg
         .get("tie_word_embeddings")
         .and_then(Value::as_bool)
-        // A config that says nothing follows its class default: tied for OPT (and ERNIE
-        // 4.5 MoE, whose class default is likewise true); a named `false` stays untied.
-        .unwrap_or(arch == "opt" || arch == "ernie4_5moe")
+        // A config that says nothing follows its class default: tied for OPT, the gemma
+        // classes (released vaultgemma configs omit the key) and ERNIE 4.5 MoE (its class
+        // default is likewise true); a named `false` stays untied.
+        .unwrap_or(arch == "opt" || arch == "ernie4_5moe" || matches!(arch, "gemma" | "gemma2" | "gemma3" | "gemma3_text" | "vaultgemma"))
         // Projected OPT: the folded head (through project_out) is not the
         // folded embedding table (through project_in), so the explicit
         // output must be kept even for tied checkpoints.
@@ -1616,7 +1625,15 @@ pub fn prepare_checkpoint(
             return Err("missing lm_head.weight while tie_word_embeddings is false".into());
         }
     }
+    // a synthesized tensor the checkpoint already provided (the implementation's `model.norm.weight`
+    // beside nanochat's parameter-free norms) keeps the checkpoint's own values: appending the
+    // synthesized copy as well would leave two index entries under one name, and the reader,
+    // which finds the first, would slice the synthesized bytes out of the checkpoint mapping
+    let provided: std::collections::HashSet<String> = outs.iter().map(|t| t.name.clone()).collect();
     for (name, values) in &plan.synthesized {
+        if provided.contains(name.as_str()) {
+            continue;
+        }
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
         outs.push(OutTensor {
             name: name.clone(),
@@ -2020,7 +2037,7 @@ pub fn prepare_checkpoint(
                 "ssm_out.weight",
             ]);
         } else if matches!(plan.family, Family::Phi3 | Family::Neox)
-            || matches!(arch, "dbrx" | "internlm2" | "persimmon" | "chatglm" | "qwen" | "baichuan")
+            || matches!(arch, "dbrx" | "internlm2" | "persimmon" | "chatglm" | "qwen" | "baichuan" | "baichuan_m1")
             || (arch == "bailing_moe" && byname.contains_key(format!("blk.{i}.attn_qkv.weight").as_str()))
         {
             required.push("attn_qkv.weight");
@@ -3469,6 +3486,10 @@ fn expected_shape(
         "output.bias" => vec![vocab],
         "output.weight" => vec![vocab, h],
         "hc_head_read.weight" => vec![3],
+        "resid_lambdas.weight" | "x0_lambdas.weight" => return Ok(None),
+        "smear_gate.weight" => return Ok(None),
+        "smear_lambda.weight" | "backout_lambda.weight" => vec![1],
+        _ if n.starts_with("value_embeds.") => return Ok(None),
         "zaya_input_scale.weight" | "zaya_input_bias.weight" => vec![h],
         _ => {
             let tail = n.strip_prefix("blk.").ok_or("bad mapped tensor")?;
@@ -3486,6 +3507,7 @@ fn expected_shape(
                 // per-head or full-width depending on the architecture
                 "attn_q_norm.weight" | "attn_k_norm.weight" => return Ok(None),
                 "attn_q.weight" => vec![heads * hd, h],
+                "attn_conv_k.weight" | "attn_conv_v.weight" => return Ok(None),
                 "attn_k.weight" | "attn_v.weight" => vec![kv * hd, h],
                 "attn_output.weight" => vec![h, heads * hd],
                 "ffn_gate.weight" | "ffn_up.weight" => vec![inter, h],

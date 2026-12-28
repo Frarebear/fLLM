@@ -33,6 +33,14 @@ target/
 !rust/engine/testdata/llama4_small_tiny/*.safetensors
 !rust/engine/testdata/phimoe_tiny/*.safetensors
 !rust/engine/testdata/xverse_moe_tiny/*.safetensors
+# tiny recorded-logit fixtures of the dense-family direct-load test (dense_fixtures.rs)
+!rust/engine/testdata/baichuan_tiny/*.safetensors
+!rust/engine/testdata/cwm_tiny/*.safetensors
+!rust/engine/testdata/ministral_tiny/*.safetensors
+!rust/engine/testdata/helium_tiny/*.safetensors
+!rust/engine/testdata/hyperclovax_tiny/*.safetensors
+!rust/engine/testdata/nanochat_tiny/*.safetensors
+!rust/engine/testdata/vaultgemma_tiny/*.safetensors
 # tiny direct-load fixtures of the seven mixture/hybrid families (hybrid_tests.rs)
 !rust/engine/testdata/hybrid7/*/model.safetensors
 *.bin

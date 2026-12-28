@@ -727,6 +727,21 @@ impl Stream for VulkanStream {
         true
     }
 
+    fn logit_row_scale_inplace(&mut self, x: &mut DeviceBuffer, scales: &DeviceBuffer, rows: usize, cols: usize) -> Result<(), BackendError> {
+        if !x.size.is_multiple_of(4) || scales.size != cols * 4 || x.size != rows * cols * 4 {
+            return Err(invalid("logit row scale shape mismatch"));
+        }
+        if x.size == 0 {
+            return Ok(());
+        }
+        let plan = crate::backend::vulkan::ops::recurrent::plan_logit_row_scale(rows, cols)?;
+        self.run_plans(&[plan], &[Arg::w("x", x), Arg::r("scales", scales)], &[], false)
+    }
+
+    fn supports_logit_row_scale(&self) -> bool {
+        true
+    }
+
     fn logit_cap_inplace(&mut self, x: &mut DeviceBuffer, scale: f32, cap: Option<f32>) -> Result<(), BackendError> {
         if !x.size.is_multiple_of(4) {
             return Err(invalid("logit target is not a whole number of floats"));

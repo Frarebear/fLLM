@@ -290,11 +290,13 @@ def _g9_config(vocab):
     )
 
 
-def _baichuan_config(vocab: int):
+def _baichuan_config(vocab: int, hidden: int = 64):
+    # Baichuan2-7B-Chat: its reference code is the one with the NormHead, and its saved
+    # rotary caches stay finite on reload (the first-generation Baichuan-7B caches do not).
     from transformers import AutoConfig
-    cfg = AutoConfig.from_pretrained("baichuan-inc/baichuan-7B", trust_remote_code=True)
+    cfg = AutoConfig.from_pretrained("baichuan-inc/Baichuan2-7B-Chat", trust_remote_code=True)
     cfg.vocab_size = vocab
-    cfg.hidden_size = 64
+    cfg.hidden_size = hidden
     cfg.num_hidden_layers = 2
     cfg.num_attention_heads = 4
     cfg.intermediate_size = 128
@@ -349,13 +351,13 @@ def _hunyuan_moe_config(common):
     )
 
 
-def config_for(arch: str, vocab: int):
+def config_for(arch: str, vocab: int, hidden: int = 64):
     """Smallest configuration that still exercises every code path of the architecture."""
     import transformers as T
 
     common = dict(
         vocab_size=vocab,
-        hidden_size=64,
+        hidden_size=hidden,
         num_hidden_layers=3,
         initializer_range=0.08,
         bos_token_id=1,
@@ -1005,7 +1007,7 @@ def config_for(arch: str, vocab: int):
             attention_multiplier=0.1,
         ),
         "vaultgemma": lambda: T.VaultGemmaConfig(
-            vocab_size=vocab, hidden_size=64, intermediate_size=96, num_hidden_layers=4,
+            vocab_size=vocab, hidden_size=hidden, intermediate_size=96, num_hidden_layers=4,
             num_attention_heads=4, num_key_value_heads=2, head_dim=16,
             sliding_window=4, query_pre_attn_scalar=16,
             attn_logit_softcapping=50.0, final_logit_softcapping=30.0,
@@ -1287,7 +1289,7 @@ def config_for(arch: str, vocab: int):
             },
         ),
         "helium": lambda: T.HeliumConfig(
-            **common, **dense, head_dim=16, rms_norm_eps=1e-8, rope_theta=20000.0,
+            **common, **dense, head_dim=hidden // 4, rms_norm_eps=1e-8, rope_theta=20000.0,
         ),
         "bitnet": lambda: T.BitNetConfig(
             **common, **dense, hidden_act="relu2", rms_norm_eps=1e-5, rope_theta=500000.0,
@@ -1319,7 +1321,7 @@ def config_for(arch: str, vocab: int):
         ),
         "olmo2": lambda: T.Olmo2Config(**common, **dense, rms_norm_eps=1e-6, rope_theta=500000.0),
         "qwen": lambda: _qwen_config(vocab),
-        "baichuan": lambda: _baichuan_config(vocab),
+        "baichuan": lambda: _baichuan_config(vocab, hidden),
         "granite": lambda: T.GraniteConfig(
             **common, **dense, rms_norm_eps=1e-5, rope_theta=10000.0, embedding_multiplier=3.0,
             attention_multiplier=0.07, residual_multiplier=0.4, logits_scaling=4.0,
@@ -1594,7 +1596,7 @@ def _longcat_ngram_config():
     return importlib.import_module("lc_ngram.configuration_longcat_ngram").LongcatFlashNgramConfig
 
 
-def build(arch: str, out: Path, vocab: int = 320, seed: int = 1234) -> dict:
+def build(arch: str, out: Path, vocab: int = 320, seed: int = 1234, hidden: int = 64) -> dict:
     import transformers as T
 
     if arch in ("rwkv6", "rwkv7"):
@@ -1615,7 +1617,7 @@ def build(arch: str, out: Path, vocab: int = 320, seed: int = 1234) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     tok = make_tokenizer(out, vocab)
     vocab = tok.get_vocab_size()
-    cfg = config_for(arch, vocab)
+    cfg = config_for(arch, vocab, hidden)
     torch.manual_seed(seed)
     if arch == "step3":
         modeling = _step3_modules()[1]
@@ -2003,13 +2005,14 @@ def main() -> int:
     parser.add_argument("arch", help="architecture, or `classic`/`classic-all` for the classic family fixtures")
     parser.add_argument("output")
     parser.add_argument("--vocab", type=int, default=320)
+    parser.add_argument("--hidden", type=int, default=64)
     parser.add_argument("--authors", type=Path, default=None)
     args = parser.parse_args()
     if args.arch in ("classic", "classic-all"):
         build_classic(args.arch, Path(args.output), args.authors)
         print(f"classic fixtures written to {args.output}")
         return 0
-    golden = build(args.arch, Path(args.output), args.vocab)
+    golden = build(args.arch, Path(args.output), args.vocab, hidden=args.hidden)
     print(f"{args.arch}: {golden['shape']} logits written to {args.output}")
     return 0
 

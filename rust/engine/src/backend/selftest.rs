@@ -6829,6 +6829,14 @@ impl Tester<'_> {
         } else {
             self.record_skip("logit_cap", "final-logit scale and soft cap", "supports_logit_cap is false");
         }
+        if self.device.create_stream().map(|s| s.supports_logit_row_scale()).unwrap_or(false) {
+            for (rows, cols) in [(1usize, 4097usize), (3, 1000), (5, 64)] {
+                let r = self.logit_row_scale_check(rows, cols);
+                self.record("logit_row_scale", &format!("{rows} rows of {cols}"), r);
+            }
+        } else {
+            self.record_skip("logit_row_scale", "one factor per vocabulary entry", "supports_logit_row_scale is false");
+        }
         if self.device.create_stream().map(|s| s.supports_xielu()).unwrap_or(false) {
             for params in [[0.8f32, 0.8, 0.5, -1e-6], [1.3, 0.4, -0.2, 0.01]] {
                 let r = self.xielu_check(params);
@@ -7091,6 +7099,20 @@ impl Tester<'_> {
         let have = get(stream.as_mut(), &out, x.len())?;
         let rel: Vec<f64> = want.iter().map(|v| v.abs().max(1.0)).collect();
         Ok(Outcome { device: worst(&have, &want, &rel), cpu: 0.0, tol: 4e-6, cpu_tol: 1.0, ms })
+    }
+
+    /// `logit_row_scale_inplace`: every row of the logits times the same factors, one per vocabulary entry (Baichuan 2).
+    fn logit_row_scale_check(&mut self, rows: usize, cols: usize) -> Result<Outcome, BackendError> {
+        let x = self.rng.vector(rows * cols, 20.0);
+        let scales: Vec<f32> = self.rng.vector(cols, 1.0).iter().map(|v| 0.25 + v.abs()).collect();
+        let want: Vec<f64> = x.iter().enumerate().map(|(i, v)| f64::from(v * scales[i % cols])).collect();
+        let mut stream = self.device.create_stream()?;
+        let mut buf = put(self.device, stream.as_mut(), &x)?;
+        let factors = put(self.device, stream.as_mut(), &scales)?;
+        let mut ms = 0.0;
+        timed(&mut ms, stream.as_mut(), |s| s.logit_row_scale_inplace(&mut buf, &factors, rows, cols))?;
+        let have = get(stream.as_mut(), &buf, x.len())?;
+        Ok(Outcome { device: worst(&have, &want, &vec![1.0; want.len()]), cpu: 0.0, tol: 1e-5, cpu_tol: 1.0, ms })
     }
 
     fn logit_cap_check(&mut self, scale: f32, cap: Option<f32>) -> Result<Outcome, BackendError> {
@@ -8075,7 +8097,9 @@ impl<'a> Tester<'a> {
         if weight.is_some() {
             err = err.max(max_relative(&get(s, &y_b, rows * out_rows)?, &get(s, &y_a, rows * out_rows)?));
         }
-        // f64 reference of the norm output
+        // f64 reference of the norm output. A device without a fused multiply-add rounds `scale * branch` before the sum; where the sum cancels, that one
+        // rounding is large against the result, so the error scale carries exactly it (and nothing more: every other error is held against the result)
+        let cpu_tol = gamma(cols) / 2.0 + 128.0 * U;
         let mut want = vec![0.0; rows * cols];
         let mut scale_of = vec![0.0; rows * cols];
         for r in 0..rows {
@@ -8085,14 +8109,15 @@ impl<'a> Tester<'a> {
             for c in 0..cols {
                 let v = row[c] * inv * f64::from(w[c]);
                 want[r * cols + c] = v;
-                scale_of[r * cols + c] = v.abs();
+                let product = f64::from(branch[r * cols + c]) * f64::from(scale) * inv * f64::from(w[c]);
+                scale_of[r * cols + c] = v.abs() + product.abs() * U / cpu_tol;
             }
         }
         Ok(Outcome {
             device: err,
             cpu: worst(&nb, &want, &scale_of),
             tol: Self::FUSE_GEMM_TOL,
-            cpu_tol: gamma(cols) / 2.0 + 128.0 * U,
+            cpu_tol,
             ms,
         })
     }

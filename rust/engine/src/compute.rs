@@ -503,6 +503,11 @@ impl Linear {
         self.packed.as_ref().map(|(kind, bytes)| (*kind, bytes))
     }
 
+    /// Drop the packed copy (used after unpacking the rows to float data).
+    pub fn clear_packed(&mut self) {
+        self.packed = None;
+    }
+
     /// A projection over packed bytes of GGUF type `kind` (`rows x cols`, the layout `Linear::load` expects, extras included).
     /// Used for the shards of a tensor-parallel layer.
     pub fn from_packed(

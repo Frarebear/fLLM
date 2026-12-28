@@ -179,6 +179,50 @@ pub(crate) fn convert_to(dir: &Path, name: &str, dtype: OutputDType) -> PathBuf 
 }
 
 #[test]
+fn vaultgemma_without_tie_key_or_lm_head_loads_tied() {
+    // The released vaultgemma configs omit `tie_word_embeddings` and ship no `lm_head.weight`:
+    // the gemma configuration classes tie by default, so the load must not demand a head tensor.
+    let dir = scratch("vault-tie");
+    let cfg = json!({
+        "model_type": "vaultgemma", "architectures": ["VaultGemmaForCausalLM"], "hidden_size": HIDDEN, "num_attention_heads": HEADS,
+        "num_key_value_heads": KV_HEADS, "num_hidden_layers": LAYERS, "intermediate_size": INTER, "vocab_size": VOCAB,
+        "rms_norm_eps": 1e-6, "rope_theta": 10000.0, "max_position_embeddings": 128, "hidden_act": "gelu_pytorch_tanh",
+        "head_dim": HEAD_DIM, "bos_token_id": 1, "eos_token_id": 2
+    });
+    fs::write(dir.join("config.json"), cfg.to_string()).unwrap();
+    let vocab: serde_json::Map<String, serde_json::Value> = (0..VOCAB).map(|i| (format!("t{i}"), json!(i))).collect();
+    fs::write(dir.join("tokenizer.json"), json!({"version": "1.0", "added_tokens": [], "model": {"type": "BPE", "vocab": vocab, "merges": []}}).to_string()).unwrap();
+    fs::write(dir.join("tokenizer_config.json"), json!({"bos_token": "t1", "eos_token": "t2"}).to_string()).unwrap();
+    let mut rng = Rng(7);
+    let mut entries = Vec::new();
+    let names: Vec<(String, Vec<usize>)> = tensor_names()
+        .into_iter()
+        .filter(|(n, _)| n != "lm_head.weight")
+        .collect();
+    for (name, shape) in names {
+        let n: usize = shape.iter().product();
+        let norm = name.contains("norm");
+        let values: Vec<f32> = (0..n).map(|_| if norm { 1.0 + 0.1 * rng.unit() } else { 0.5 * rng.unit() }).collect();
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        entries.push((name, "F32", shape, bytes));
+    }
+    write_file(&dir.join("model.safetensors"), &entries);
+    let options = ConvertOptions { output_dtype: OutputDType::Preserve, overwrite: false, spec_head: None };
+    let direct = load_checkpoint_as_gguf(&dir, options).unwrap();
+    let file = MappedGguf::open(convert_to(&dir, "ref.gguf", OutputDType::Preserve)).unwrap();
+    assert_same(&direct, &file, "vaultgemma tied");
+    assert!(
+        !file.index().tensors.iter().any(|t| t.name == "output.weight"),
+        "a tied file writes no output.weight; the head reuses token_embd.weight"
+    );
+    assert!(
+        file.index().tensors.iter().any(|t| t.name == "token_embd.weight"),
+        "the tied embedding is written"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn unquantized_checkpoints_load_identically_to_the_converted_file() {
     for (store, shards, outtype) in [
         (Store::Bf16, 1, OutputDType::Preserve),
