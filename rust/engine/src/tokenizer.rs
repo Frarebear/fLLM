@@ -147,9 +147,9 @@ fn added_token_flags(json_bytes: &[u8]) -> std::collections::HashMap<String, (bo
 /// `_set_tokenid_attr` block, llama.cpp 525dba5): phi-3 covers its special tokens with RSTRIP
 /// (except <unk>, <s>, <|endoftext|>) and </s>; aion lists its chat markers; jina/modern-bert mask
 /// tokens get LSTRIP. Our extension: phimoe joins the phi-3 branch by architecture — llama.cpp does
-/// not list it, but its `phimoe` graph reuses `llama-arch.cpp`'s phi3 tokenizer path, and the released
-/// Phi-3.5-MoE tokenizer.json carries rstrip=true on the same tokens, so files without that trusted
-/// JSON need the same rule to tokenise alike.
+/// not list it there, but the released Phi-3.5-MoE tokenizer.json carries rstrip=true on the same
+/// tokens (</s>, <|user|>, <|assistant|>, <|system|>, <|end|>, placeholders), so files without that
+/// trusted JSON need the same rule to tokenise alike.
 fn llama_derived_flags(metadata: &serde_json::Map<String, Value>, lit: &str) -> (bool, bool) {
     let name = metadata.get("general.name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
     let arch = metadata.get("general.architecture").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();

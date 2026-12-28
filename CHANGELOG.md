@@ -188,7 +188,8 @@ behaviour between versions).
   are text now, as in transformers and llama.cpp, and a JSON grammar may use them; control tokens stay hidden.
 - **`logprobs` of a completion are no longer empty when a hidden token sits inside the answer,** for example `<|endoftext|>` with
   `ignore_eos`. All tokens of such an answer lost their values.
-- **Seven mixture-of-experts families give the same tokens as transformers and llama.cpp.** GGUF files of dots1, ERNIE 4.5 MoE, EXAONE MoE, Hunyuan MoE, Llama 4, PhiMoE and XVERSE-MoE previously differed because missing keys were read with this converter's own defaults instead of the file writer's graph. They now match by token id, at 1e-6 on tiny checkpoints, with the K-EXAONE per-layer windows, Llama 4 chunk and temperature, ERNIE tied embeddings and the Phi/XVERSE tokenizers repaired.
+- **Mixture-of-experts models from other converters answer correctly now.** GGUF files of dots1, ERNIE 4.5 MoE, EXAONE MoE, Hunyuan MoE, Llama 4, PhiMoE and XVERSE-MoE previously gave wrong tokens (or were refused) because settings the file leaves out were read with this program's own defaults instead of the writer's.
+  They now give the same tokens as transformers and llama.cpp, measured by token id on tiny and real checkpoints.
 - **GGUF files written by llama.cpp's converter give llama.cpp's logits.** 44 text architectures were measured on tiny checkpoints
   against llama.cpp (its file) and transformers (the file of `fllm-rs convert`), by token id over the full row, prompt pass and token
   by token. 39 stay within 1e-4; Gemma, Gemma 2, Falcon, GPT-2 and Phi differ by up to 4.3e-4 through the F16 GELU table of llama.cpp's
