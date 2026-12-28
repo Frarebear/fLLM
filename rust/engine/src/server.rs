@@ -5881,7 +5881,7 @@ async fn ollama_generate_inner(
         repetition_penalty,
         ..Default::default()
     };
-    let sampling = match request_sampling(
+    let mut sampling = match request_sampling(
         &state,
         &Value::Object(options.cloned().unwrap_or_default()),
         sampling,
@@ -5889,6 +5889,15 @@ async fn ollama_generate_inner(
         Ok(params) => params,
         Err(error) => return api::ollama_extra::error(StatusCode::BAD_REQUEST, &error),
     };
+    // Chat-shaped Ollama requests stop at the chat-only end-of-turn token too (see openai_generate_pp).
+    if is_chat {
+        for &id in state.tokenizer.eot_ids() {
+            let id = i64::from(id);
+            if !sampling.stop_token_ids.contains(&id) {
+                sampling.stop_token_ids.push(id);
+            }
+        }
+    }
     // Ollama: num_predict -1 (the default) generates until the model stops or the context is full, -2 fills the context
     let remaining = state.max_context.saturating_sub(prompt.len());
     let max_tokens = match options.and_then(|o| o.get("num_predict")).and_then(Value::as_i64) {
