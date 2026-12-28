@@ -8,9 +8,8 @@
 //! in the system is named that, so a text laid out with that family first must go through
 //! the broken face: infinity before the pass, finite after it.
 
-use iced_graphics::core::text::{Alignment, LineHeight, Paragraph as _, Shaping, Text, Wrapping};
-use iced_graphics::core::{alignment::Vertical, Font, Pixels, Size};
-use iced_graphics::text::{font_system, Paragraph};
+use fllm_app::i18n::remove_unusable_faces;
+use iced_graphics::text::cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 
 const BROKEN_FAMILY: &str = "fllm zero units test face";
 
@@ -99,42 +98,49 @@ fn broken_copy(mut bytes: Vec<u8>, family: &str) -> Vec<u8> {
     bytes
 }
 
-fn width_with_family(text: &str, family: &'static str) -> f32 {
-    // iced's Font names a static family; the test builds the broken face under a const name
-    let font = Font::with_name(family);
-    let p = Paragraph::with_text(Text {
-        content: text,
-        bounds: Size::INFINITE,
-        size: Pixels(13.0),
-        line_height: LineHeight::default(),
-        font,
-        align_x: Alignment::Default,
-        align_y: Vertical::Top,
-        shaping: Shaping::Auto,
-        wrapping: Wrapping::default(),
-    });
-    p.min_bounds().width
+/// The width of `text` in the broken family, drawn with the fonts of `db` (a database of its own: other tests use the shared one).
+fn width(db: &fontdb::Database, text: &str) -> f32 {
+    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db.clone());
+    let mut buffer = Buffer::new(&mut fonts, Metrics::new(13.0, 17.0));
+    buffer.set_size(&mut fonts, None, None);
+    buffer.set_text(&mut fonts, text, &Attrs::new().family(Family::Name(BROKEN_FAMILY)), Shaping::Advanced, None);
+    buffer.shape_until_scroll(&mut fonts, false);
+    let width = buffer.layout_runs().map(|run| run.line_w).fold(0.0, f32::max);
+    width
 }
 
 #[test]
 fn a_face_with_zero_units_per_em_is_removed_before_it_poisons_the_line() {
-    let broken = broken_copy(fllm_app::app::FONT_REGULAR.to_vec(), BROKEN_FAMILY);
-    {
-        let mut system = font_system().write().unwrap_or_else(|e| e.into_inner());
-        system.load_font(broken.into());
-    }
-    // Inter has no CJK: with the broken family first, the CJK glyph goes through it and
-    // the line width is infinity (the Mac probe's monospace-fallback case, made direct).
-    let cjk = "\u{9DBF}ab";
-    let before = width_with_family(cjk, BROKEN_FAMILY);
-    assert!(!before.is_finite(), "before the pass the line must sit at infinity, widths: {before}");
+    let mut db = fontdb::Database::new();
+    db.load_font_data(fllm_app::app::FONT_REGULAR.to_vec());
+    db.load_font_data(broken_copy(fllm_app::app::FONT_REGULAR.to_vec(), BROKEN_FAMILY));
+    let text = "\u{9DBF}ab";
+    let before = width(&db, text);
+    assert!(!before.is_finite(), "the broken face puts the line at infinity: {before}");
+    assert_eq!(remove_unusable_faces(&mut db), [BROKEN_FAMILY]);
+    assert_eq!(db.len(), 1, "the sound face stays");
+    let after = width(&db, text);
+    assert!(after.is_finite() && after > 0.0, "the line has a width again: {after}");
+}
 
-    let started = std::time::Instant::now();
-    let removed = fllm_app::i18n::clean_font_database();
-    let elapsed = started.elapsed();
-    assert!(removed.iter().any(|n| n == BROKEN_FAMILY), "the broken face must be removed and named: {removed:?}");
-
-    let after = width_with_family(cjk, BROKEN_FAMILY);
-    assert!(after.is_finite() && after > 0.0, "after the pass the line is finite, width: {after}");
-    eprintln!("[fontpass] one pass over the database took {elapsed:?} and removed {} face(s)", removed.len());
+/// Font collections are over 100 MB and hold many faces: the check at the start must look up two bytes, not read the files.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_font_check_does_not_read_whole_files() {
+    let read_bytes = || -> u64 {
+        let io = std::fs::read_to_string("/proc/self/io").unwrap();
+        io.lines().find_map(|l| l.strip_prefix("rchar: ")).unwrap().trim().parse().unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("large.ttf");
+    std::fs::write(&path, fllm_app::app::FONT_REGULAR).unwrap();
+    // a sparse file: it takes no room on the disk
+    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(512 * 1024 * 1024).unwrap();
+    let mut db = fontdb::Database::new();
+    db.load_font_source(fontdb::Source::File(path));
+    assert_eq!(db.len(), 1, "the large font is in the database");
+    let before = read_bytes();
+    assert!(remove_unusable_faces(&mut db).is_empty(), "a sound font stays");
+    let read = read_bytes() - before;
+    assert!(read < 256 * 1024 * 1024, "the check read {} MB", read / (1024 * 1024));
 }

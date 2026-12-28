@@ -1,5 +1,5 @@
 'use strict';
-// Point 2 test: a translated label must never reach the server or a condition.
+// A translated label must never reach the server or a condition.
 // The schedule presets in shell.html are labels over value="<english rule>": choosing
 // the German label leaves the English rule in the field that goes to the server.
 // The widget reads option.textContent for its menu row but the select keeps .value,

@@ -15,7 +15,7 @@ autotests = false
 
 [dependencies]
 iced = { version = "0.14", features = ["tokio", "markdown", "highlighter", "svg", "image"] }
-# taken through iced_graphics for the font-database pass (src/i18n.rs) and the glyph test; already in the lock through iced
+# the check of the system's fonts before the first text (src/i18n.rs); all three are in the lock file through iced
 fontdb = "0.23"
 iced_graphics = "0.14"
 ttf-parser = "0.25"
@@ -60,8 +60,6 @@ winresource = "0.1"
 
 [dev-dependencies]
 iced_test = "0.14"
-# the laid out glyphs of a paragraph (tests/textplace.rs); in the lock file through iced
-iced_graphics = "0.14"
 tempfile = "3"
 png = "0.18"
 

@@ -511,48 +511,38 @@ pub fn bundled_fonts() -> Vec<&'static [u8]> {
     vec![crate::app::FONT_REGULAR, crate::app::FONT_SEMIBOLD, FONT_HEBREW]
 }
 
-/// Removes every face of the font database whose head table is missing, unreadable or says
-/// unitsPerEm = 0 (cosmic-text divides by it when shaping, so one such face turns every
-/// later glyph's width into infinity and its x_offset into NaN - measured on macOS, where
-/// the monospace fallback for Japanese/Chinese is such a face; 970 ja and 1175 zh texts
-/// landed at infinity). One pass over the faces, one table lookup per face, no full parse.
-/// Returns the names of the removed faces (also logged, one line). Call it right after the
-/// bundled fonts are loaded and before the first text is laid out; the picture tests and
-/// the text-place test call it too, so they measure the same database the app draws with.
+/// Removes every face of the font database that says `unitsPerEm = 0` or has no readable `head` table, and returns their names.
+/// The text shaper divides by that number: one such face puts every later glyph of the line at infinity (macOS has one, and uses it
+/// as the monospace fallback for Japanese and Chinese). Call it before the first text is laid out.
+///
+/// Only the table directory and two bytes of `head` are read, through the memory map of the database: a system has hundreds of faces, and a
+/// collection of East Asian fonts is over 100 MB with many faces in one file.
 pub fn clean_font_database() -> Vec<String> {
-    use iced_graphics::text::font_system;
-    let mut system = font_system().write().unwrap_or_else(|e| e.into_inner());
-    let raw = system.raw();
-    let db = raw.db_mut();
-    let ids: Vec<(fontdb::ID, String, Vec<u8>, u32)> = db
+    let mut system = iced_graphics::text::font_system().write().unwrap_or_else(|e| e.into_inner());
+    let names = remove_unusable_faces(system.raw().db_mut());
+    if !names.is_empty() {
+        eprintln!("[fllm] fonts without a usable size (unitsPerEm) are not used: {}", names.join(", "));
+    }
+    names
+}
+
+/// [`clean_font_database`] for one database.
+pub fn remove_unusable_faces(db: &mut fontdb::Database) -> Vec<String> {
+    let broken: Vec<(fontdb::ID, String)> = db
         .faces()
-        .map(|f| {
-            let bytes: Vec<u8> = match &f.source {
-                fontdb::Source::Binary(data) => {
-                    let slice: &[u8] = data.as_ref().as_ref();
-                    slice.to_vec()
-                }
-                fontdb::Source::File(path) => std::fs::read(path).unwrap_or_default(),
-                fontdb::Source::SharedFile(path, _) => std::fs::read(path).unwrap_or_default(),
-            };
-            (f.id, f.families.first().map(|(n, _)| n.clone()).unwrap_or_default(), bytes, f.index)
-        })
+        .filter(|face| db.with_face_data(face.id, units_per_em).flatten().unwrap_or(0) == 0)
+        .map(|face| (face.id, face.families.first().map_or_else(|| face.post_script_name.clone(), |(name, _)| name.clone())))
         .collect();
-    let mut removed: Vec<String> = Vec::new();
-    for (id, name, bytes, index) in ids {
-        let broken = match ttf_parser::Face::parse(&bytes, index) {
-            Ok(face) => face.units_per_em() == 0,
-            Err(_) => true,
-        };
-        if broken {
-            db.remove_face(id);
-            removed.push(if name.is_empty() { format!("face {id:?}") } else { name });
-        }
+    for (id, _) in &broken {
+        db.remove_face(*id);
     }
-    if !removed.is_empty() {
-        eprintln!("[fllm] fonts with unitsPerEm = 0 removed before the first text: {}", removed.join(", "));
-    }
-    removed
+    broken.into_iter().map(|(_, name)| name).collect()
+}
+
+/// `head.unitsPerEm` of face `index` in the font file `data`.
+fn units_per_em(data: &[u8], index: u32) -> Option<u16> {
+    let head = ttf_parser::RawFace::parse(data, index).ok()?.table(ttf_parser::Tag::from_bytes(b"head"))?;
+    Some(u16::from_be_bytes([*head.get(18)?, *head.get(19)?]))
 }
 
 /// The picker of the first start and of Settings: every language in its own name, so a person who reads

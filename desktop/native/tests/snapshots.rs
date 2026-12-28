@@ -61,25 +61,24 @@ fn app_with() -> (App, tempfile::TempDir) {
     (app, dir)
 }
 
-/// Which pictures this run renders: all five languages on request, one (en) inside CI.
-/// The full set costs 100+ s in a debug build (font loading and rasterising per picture);
-/// CI only needs the proof that every page renders without panicking, the language set is
-/// for the review on demand. Set FLLM_SNAPSHOT_ALL=1 for the full set.
-/// (The test name keeps its history: it entered as the picture proof of the page work.)
+/// Every page in English and one page in each of the other languages (their fonts and directions); `FLLM_SNAPSHOT_ALL=1` draws every page in
+/// every language, which takes minutes in a debug build.
 #[test]
 fn native_snapshots() {
     let out = std::env::var("FLLM_SNAPSHOT_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ui-snapshots"));
     std::fs::create_dir_all(&out).unwrap();
-    let langs: [&str; 5] = ["en", "de", "ru", "ja", "he"];
-    let langs = if std::env::var_os("FLLM_SNAPSHOT_ALL").is_some() { &langs[..] } else { &langs[..1] };
-    for lang in langs {
+    let all = std::env::var_os("FLLM_SNAPSHOT_ALL").is_some();
+    for lang in ["en", "de", "ru", "ja", "he"] {
         fllm_app::i18n::set_language_here(lang);
         let (mut app, _dir) = app_with();
         // App::with reads the saved/system language; set ours again so the draw is in it.
         fllm_app::i18n::set_language_here(lang);
         for (view_name, view) in [("chat", View::Chat), ("models", View::Models), ("create", View::Create), ("settings", View::Settings)] {
+            if !all && lang != "en" && view_name != "models" {
+                continue;
+            }
             let _ = app.update(Message::Go(view));
             fllm_app::i18n::set_language_here(lang);
             let mut ui = Simulator::with_size(settings(), iced::Size::new(1280.0, 1800.0), app.view());
