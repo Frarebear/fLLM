@@ -688,6 +688,11 @@ impl GgufModel {
             || self.config.zaya.is_some()
             || self.config.xlstm.is_some()
             || self.config.longcat_ngram.is_some()
+            // the nanochat variant's smear predecessor and Baichuan-M1's K/V convolution
+            // history are per-sequence state outside the KV cache, exactly like a
+            // ShortConv history: prefix blocks must not be shared between sequences
+            || self.config.nanochat.is_some()
+            || self.config.kv_conv_window > 0
             || self.config.hybrid.stateful()
             || self
                 .config

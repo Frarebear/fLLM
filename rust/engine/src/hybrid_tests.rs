@@ -625,6 +625,51 @@ fn exercise_two_sequences(config: Value, specs: &[Spec], seed: u64) {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// Dense LFM2 with ShortConv: layer 0 a convolution block, layer 1 attention. The
+/// control for the per-sequence state work (ShortConv history is the same kind of state).
+pub(crate) fn lfm2_specs() -> (Value, Vec<Spec>) {
+    let (hidden, heads, kv, hd, inter) = (64usize, 4usize, 2usize, 16usize, 128usize);
+    let config = json!({
+        "model_type": "lfm2", "architectures": ["Lfm2ForCausalLM"],
+        "hidden_size": hidden, "num_hidden_layers": 2, "num_attention_heads": heads,
+        "num_key_value_heads": kv, "intermediate_size": inter, "vocab_size": VOCAB,
+        "max_position_embeddings": 256, "norm_eps": 1e-5, "tie_embedding": false,
+        "conv_L_cache": 4, "block_auto_adjust_ff_dim": false,
+        "layer_types": ["conv", "full_attention"]
+    });
+    let mut s = vec![
+        spec("model.embed_tokens.weight", &[VOCAB, hidden], Init::Small),
+        spec("lm_head.weight", &[VOCAB, hidden], Init::Small),
+        spec("model.norm.weight", &[hidden], Init::Norm),
+    ];
+    // layer 0: ShortConv block (in_proj -> depthwise conv -> out_proj) + gated FFN
+    s.extend([
+        spec("model.layers.0.operator_norm.weight", &[hidden], Init::Norm),
+        spec("model.layers.0.conv.in_proj.weight", &[3 * hidden, hidden], Init::Small),
+        spec("model.layers.0.conv.conv.weight", &[hidden, 4], Init::Small),
+        spec("model.layers.0.conv.out_proj.weight", &[hidden, hidden], Init::Small),
+        spec("model.layers.0.ffn_norm.weight", &[hidden], Init::Norm),
+        spec("model.layers.0.feed_forward.w1.weight", &[inter, hidden], Init::Small),
+        spec("model.layers.0.feed_forward.w2.weight", &[hidden, inter], Init::Small),
+        spec("model.layers.0.feed_forward.w3.weight", &[inter, hidden], Init::Small),
+    ]);
+    // layer 1: attention block + gated FFN
+    s.extend([
+        spec("model.layers.1.operator_norm.weight", &[hidden], Init::Norm),
+        spec("model.layers.1.self_attn.q_proj.weight", &[heads * hd, hidden], Init::Small),
+        spec("model.layers.1.self_attn.k_proj.weight", &[kv * hd, hidden], Init::Small),
+        spec("model.layers.1.self_attn.v_proj.weight", &[kv * hd, hidden], Init::Small),
+        spec("model.layers.1.self_attn.out_proj.weight", &[hidden, heads * hd], Init::Small),
+        spec("model.layers.1.self_attn.q_layernorm.weight", &[hd], Init::Norm),
+        spec("model.layers.1.self_attn.k_layernorm.weight", &[hd], Init::Norm),
+        spec("model.layers.1.ffn_norm.weight", &[hidden], Init::Norm),
+        spec("model.layers.1.feed_forward.w1.weight", &[inter, hidden], Init::Small),
+        spec("model.layers.1.feed_forward.w2.weight", &[hidden, inter], Init::Small),
+        spec("model.layers.1.feed_forward.w3.weight", &[inter, hidden], Init::Small),
+    ]);
+    (config, s)
+}
+
 #[test]
 fn nanochat_variant_decodes_incrementally_and_rolls_back() {
     let (config, specs) = nanochat_variant_specs();

@@ -6648,7 +6648,7 @@ async fn greedy_text(h: &Harness, prompt: &str) -> String {
 async fn recurrent_variant_models_keep_per_sequence_state_through_the_server() {
     for kind in ["nanochat", "baichuan_m1"] {
         let gguf = recurrent_variant_gguf(kind).clone();
-        let settings = Settings { prefix_cache: true, max_seqs: 4, ctx: 512, ..Settings::default() };
+        let settings = Settings { prefix_cache: true, output_cache: false, max_seqs: 4, ctx: 512, ..Settings::default() };
         let h = start_with(gguf, settings);
         let prompts = ["Die Hauptstadt von Frankreich ist Paris", "def add(a, b) bitte", "Emoji test mit Ümläuten und Café", "The quick brown fox jumps over"];
         let mut solo = Vec::new();
@@ -6670,9 +6670,78 @@ async fn recurrent_variant_models_keep_per_sequence_state_through_the_server() {
             mixed.push(handle.await.unwrap());
         }
         assert_eq!(mixed, solo, "{kind}: concurrent completions differ from solo ones");
+        assert_eq!(h.state.cache.stats()["hits"], 0, "{kind}: a concurrent answer came from the response cache, not the model");
         // same prompt again (prefix cache hit path), then a cancelled one and a fresh one
         assert_eq!(greedy_text(&h, prompts[0]).await, solo[0], "{kind}: repeated prompt differs");
         let _ = h.post("/v1/chat/completions", json!({"model": "tiny", "messages": [{"role": "user", "content": "cancel me please now"}], "max_tokens": 64, "temperature": 0})).await;
         assert_eq!(greedy_text(&h, prompts[1]).await, solo[1], "{kind}: after cancel differs");
+    }
+}
+
+/// Control for the test above on models that carried per-sequence state before this
+/// branch: LFM3 (ShortConv history) and RWKV-7 (recurrent state). Same shape: solo vs
+/// concurrent greedy texts identical, response-cache hits stay 0 with the cache off.
+/// A failure here is a defect in main's state handling, not in these two families.
+/// Overwrite a generated checkpoint dir's toy tokenizer with a char-piece BPE whose
+/// pieces fit the tiny vocabularies (the generated `t{n}` vocab encodes no text).
+fn char_tokenizer(dir: &std::path::Path) {
+    let mut pieces: Vec<String> = vec!["<unk>".into(), "<s>".into(), "</s>".into(), " ".into()];
+    for c in "abcdefghijklmnopqrstuvwxyz0123456789.,\n".chars() {
+        pieces.push(c.to_string());
+    }
+    pieces.dedup();
+    let vocab: serde_json::Map<String, Value> = pieces.iter().enumerate().map(|(i, p)| (p.clone(), json!(i))).collect();
+    let tok = json!({"version": "1.0", "added_tokens": [], "model": {"type": "BPE", "vocab": vocab, "merges": []}});
+    std::fs::write(dir.join("tokenizer.json"), tok.to_string()).unwrap();
+    std::fs::write(dir.join("tokenizer_config.json"), json!({"bos_token": "<s>", "eos_token": "</s>", "unk_token": "<unk>"}).to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn recurrent_controls_keep_per_sequence_state_through_the_server() {
+    let rwkv_gguf: PathBuf = {
+        let dir = crate::hybrid_tests::scratch("server-rwkv7");
+        crate::tiny_models::write_checkpoint(&dir, crate::tiny_models::Arch::Rwkv7, 0x5eed_0008);
+        char_tokenizer(&dir);
+        let gguf = dir.join("model.gguf");
+        fllm_checkpoint::convert_checkpoint(&dir, &gguf, fllm_checkpoint::ConvertOptions { output_dtype: fllm_checkpoint::OutputDType::F32, overwrite: true, spec_head: None }).unwrap();
+        gguf
+    };
+    let lfm2_gguf: PathBuf = {
+        let (config, specs) = crate::hybrid_tests::lfm2_specs();
+        let dir = crate::hybrid_tests::scratch("server-lfm2");
+        crate::hybrid_tests::write_checkpoint(&dir, config, &specs, 0x5eed_0009);
+        char_tokenizer(&dir);
+        let gguf = dir.join("model.gguf");
+        fllm_checkpoint::convert_checkpoint(&dir, &gguf, fllm_checkpoint::ConvertOptions { output_dtype: fllm_checkpoint::OutputDType::F32, overwrite: true, spec_head: None }).unwrap();
+        gguf
+    };
+    let cases: Vec<(&str, PathBuf)> = vec![
+        ("lfm2", lfm2_gguf),
+        ("rwkv7", rwkv_gguf),
+    ];
+    for (kind, gguf) in cases {
+        let settings = Settings { prefix_cache: true, output_cache: false, max_seqs: 4, ctx: 512, ..Settings::default() };
+        let h = start_with(gguf, settings);
+        let prompts = ["the quick brown fox jumps", "hello world this is a test", "one two three four five six", "pack my box with five dozen"];
+        let mut solo = Vec::new();
+        for p in prompts {
+            solo.push(greedy_text(&h, p).await);
+        }
+        let mut handles = Vec::new();
+        for p in prompts {
+            let state = h.state.clone();
+            let router = h.router.clone();
+            handles.push(tokio::spawn(async move {
+                let hh = Harness { router, state: state.clone() };
+                greedy_text(&hh, p).await
+            }));
+        }
+        let mut mixed = Vec::new();
+        for handle in handles {
+            mixed.push(handle.await.unwrap());
+        }
+        assert_eq!(mixed, solo, "{kind}: concurrent completions differ from solo ones");
+        assert_eq!(h.state.cache.stats()["hits"], 0, "{kind}: a concurrent answer came from the response cache, not the model");
+        assert_eq!(greedy_text(&h, prompts[0]).await, solo[0], "{kind}: repeated prompt differs");
     }
 }
