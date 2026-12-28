@@ -3794,13 +3794,14 @@ mod tests {
         crate::rust_decoder::clear_gpu_expert_helper();
         crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
         let offs_before = crate::parallel::helper::snapshot().switch_offs;
+        let batches_before0 = crate::parallel::helper::snapshot().batches;
         sleep_ms.store(300, std::sync::atomic::Ordering::Relaxed);
         // 16 steps x 2 layers of judged slow batches: the gate must fire and
         // the decode must finish (the regression hung here).
         let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
         sleep_ms.store(0, std::sync::atomic::Ordering::Relaxed);
         let offs_after = crate::parallel::helper::snapshot().switch_offs;
-        eprintln!("expert-helper gate-off: switch-offs {offs_before} -> {offs_after}");
+        eprintln!("expert-helper gate-off: switch-offs {offs_before} -> {offs_after}, batches {} -> {}, helper_s {:.3}s cpu_s {:.3}s", batches_before0, crate::parallel::helper::snapshot().batches, crate::parallel::helper::snapshot().helper_nanos as f64 / 1e9, crate::parallel::helper::snapshot().cpu_nanos as f64 / 1e9);
         assert!(offs_after > offs_before, "the gate never switched the slow helper off");
         let mut worst = 0f32;
         for (g, w) in got.logits.iter().zip(&reference.logits) {
