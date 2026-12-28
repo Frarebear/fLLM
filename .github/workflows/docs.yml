@@ -5,9 +5,9 @@ name: docs
 on:
   push:
     branches: [main]
-    paths: ["**/*.md", "scripts/check_docs.py", ".github/**", "docs/**"]
+    paths: ["**/*.md", "scripts/check_docs.py", "scripts/check-shell.py", "packaging/**", "scripts/**", ".github/**", "docs/**"]
   pull_request:
-    paths: ["**/*.md", "scripts/check_docs.py", ".github/**", "docs/**"]
+    paths: ["**/*.md", "scripts/check_docs.py", "scripts/check-shell.py", "packaging/**", "scripts/**", ".github/**", "docs/**"]
   workflow_dispatch:
 
 permissions:
@@ -30,3 +30,6 @@ jobs:
 
       - name: Check links, paths, language and wording
         run: python3 scripts/check_docs.py
+
+      - name: Check every shell script parses
+        run: python3 scripts/check-shell.py
