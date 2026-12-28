@@ -577,11 +577,23 @@ impl Plan {
             u("ssm.time_step_rank", m_heads),
             u("ssm.group_count", num(cfg, "n_groups").unwrap_or(1)),
             u("ssm.norm_groups", num(cfg, "n_groups").unwrap_or(1)),
-            (
-                format!("{arch}.ssm.time_step_min"),
-                Meta::F32(flt(cfg, "time_step_min").unwrap_or(0.0) as f32),
-            ),
         ];
+        // The dt clamp follows transformers: only `time_step_limit` (default (0, inf)) bounds
+        // dt; `time_step_min`/`time_step_max` in the config only seed the dt bias init.
+        let dt_limit: [f64; 2] = cfg
+            .get("time_step_limit")
+            .and_then(Value::as_array)
+            .map(|a| {
+                [
+                    a.first().and_then(Value::as_f64).unwrap_or(0.0),
+                    a.get(1).and_then(Value::as_f64).unwrap_or(f64::INFINITY),
+                ]
+            })
+            .unwrap_or([0.0, f64::INFINITY]);
+        meta.push((format!("{arch}.ssm.time_step_min"), Meta::F32(dt_limit[0] as f32)));
+        if dt_limit[1].is_finite() {
+            meta.push((format!("{arch}.ssm.time_step_max"), Meta::F32(dt_limit[1] as f32)));
+        }
         if let Some(nextn) = num(cfg, "num_nextn_predict_layers").or_else(|| num(cfg, "num_mtp_layers")).filter(|&n| n > 0) {
             meta.push(u("nextn_predict_layers", nextn));
         }
@@ -3585,6 +3597,35 @@ mod tests {
             !matches!(flags(&cfg), Some(Meta::Bools(f)) if f.iter().all(|v| !*v)),
             "a named theta must keep rotation on"
         );
+    }
+
+    /// transformers' Nemotron-H clamps dt only to `time_step_limit` (default (0, inf));
+    /// `time_step_min`/`time_step_max` in the config only seed the dt bias init.
+    #[test]
+    fn nemotron_h_dt_clamp_comes_from_time_step_limit_not_min_max() {
+        let mut cfg = base("nemotron_h");
+        cfg["mamba_num_heads"] = json!(4);
+        cfg["mamba_head_dim"] = json!(8);
+        cfg["ssm_state_size"] = json!(16);
+        cfg["n_groups"] = json!(2);
+        cfg["hybrid_override_pattern"] = json!("M");
+        cfg["time_step_min"] = json!(0.001);
+        cfg["time_step_max"] = json!(0.1);
+        let find = |cfg: &Value, key: &str| {
+            let plan = Plan::from_config(cfg).unwrap();
+            plan.meta.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+        };
+        assert!(
+            !matches!(find(&cfg, "nemotron_h.ssm.time_step_min"), Some(Meta::F32(v)) if v > 0.0),
+            "time_step_min is init-only and must not become the dt floor"
+        );
+        assert!(
+            find(&cfg, "nemotron_h.ssm.time_step_max").is_none(),
+            "time_step_max is init-only and must not become the dt ceiling"
+        );
+        cfg["time_step_limit"] = json!([0.001, 0.1]);
+        assert!(matches!(find(&cfg, "nemotron_h.ssm.time_step_min"), Some(Meta::F32(v)) if v == 0.001_f32));
+        assert!(matches!(find(&cfg, "nemotron_h.ssm.time_step_max"), Some(Meta::F32(v)) if v == 0.1_f32));
     }
 
     #[test]
