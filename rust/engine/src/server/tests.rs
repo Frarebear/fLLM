@@ -3287,6 +3287,97 @@ async fn a_stream_is_answered_from_the_cache_with_the_same_text_and_usage() {
 }
 
 #[tokio::test]
+async fn a_changed_sampling_field_never_hits_the_warm_answer() {
+    // Every field that changes the resolved sampling (or the answer's shape) must miss a warm
+    // entry; fields that cannot change the text must still hit. The key is built from the
+    // resolved SamplingParams, so a field added to the struct later lands here by construction
+    // (the destructure in cache_gate::resolved_fingerprint names every field).
+    let h = start(Settings::default());
+    let base = json!({"messages": [{"role": "user", "content": "hello"}], "temperature": 0, "max_tokens": 6, "ignore_eos": true});
+    let first = h.post("/v1/chat/completions", base.clone()).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    assert_eq!(h.state.cache.stats()["stored"], 1);
+    let hits = |h: &Harness| h.state.cache.stats()["hits"].as_u64().unwrap();
+    let stored = |h: &Harness| h.state.cache.stats()["stored"].as_u64().unwrap();
+    assert_eq!(hits(&h), 0);
+    // (label, body patch, expect a hit on the warm entry)
+    let cases: Vec<(&str, Value, bool)> = vec![
+        ("identical", json!({}), true),
+        ("min_tokens", json!({"min_tokens": 3}), false),
+        ("stop_token_ids", json!({"stop_token_ids": [13]}), false),
+        ("ignore_eos off", json!({"ignore_eos": false}), false),
+        ("dry_multiplier", json!({"dry_multiplier": 2.0}), false),
+        ("logit_bias", json!({"logit_bias": {"13": -100}}), false),
+        ("presence_penalty", json!({"presence_penalty": 1.5}), false),
+        ("frequency_penalty", json!({"frequency_penalty": 1.5}), false),
+        ("repetition_penalty", json!({"repetition_penalty": 1.5}), false),
+        ("repeat_last_n", json!({"repeat_last_n": 10}), false),
+        ("mirostat", json!({"mirostat": 2}), false),
+        ("top_p", json!({"top_p": 0.5}), false),
+        ("top_k", json!({"top_k": 5}), false),
+        ("stop strings", json!({"stop": ["."]}), false),
+        ("max_tokens", json!({"max_tokens": 7}), false),
+        ("logprobs", json!({"logprobs": true}), false),
+        ("cache_salt", json!({"cache_salt": "other"}), false),
+        ("response_format", json!({"response_format": {"type": "json_object"}}), false),
+        ("grammar", json!({"grammar": "root ::= \"x\""}), false),
+        ("seed at temperature 0", json!({"seed": 42}), true),
+        ("service_tier", json!({"service_tier": "auto"}), true),
+    ];
+    for (label, patch, expect_hit) in cases {
+        let before = hits(&h);
+        let reply = h.post("/v1/chat/completions", merge_into(base.clone(), patch)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{label}: {}", reply.text());
+        if expect_hit {
+            assert_eq!(hits(&h), before + 1, "{label}: must hit the warm entry (no answer change)");
+        } else {
+            assert_eq!(hits(&h), before, "{label}: must not hit the warm entry");
+        }
+    }
+    // ineligible requests neither hit nor store
+    let hits_before = hits(&h);
+    let stored_before = stored(&h);
+    for (label, patch) in [("temperature 0.5", json!({"temperature": 0.5})), ("n=2", json!({"n": 2}))] {
+        let reply = h.post("/v1/chat/completions", merge_into(base.clone(), patch)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{label}: {}", reply.text());
+        assert_eq!(hits(&h), hits_before, "{label}: must not hit");
+        assert_eq!(stored(&h), stored_before, "{label}: must not store");
+    }
+}
+
+/// Mode, passes and threshold of a block-diffusion model are no sampling parameters, and they change the text.
+#[tokio::test]
+async fn a_changed_diffusion_setting_never_hits_the_warm_answer() {
+    let h = diffusion_harness();
+    let base = json!({"model": "tiny", "prompt": "hello", "max_tokens": 8, "temperature": 0});
+    let ask = |patch: Value| h.post("/v1/completions", merge_into(base.clone(), patch));
+    let hits = || h.state.cache.stats()["hits"].as_u64().unwrap();
+    let first = ask(json!({})).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    for (patch, expected) in [(json!({"diffusion_max_passes": 1}), 0), (json!({"diffusion_threshold": 0.123}), 0), (json!({}), 1)] {
+        let reply = ask(patch.clone()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{patch}: {}", reply.text());
+        assert_eq!(hits(), expected, "{patch}");
+    }
+}
+
+#[tokio::test]
+async fn a_studio_sampling_change_never_hits_the_warm_answer() {
+    // The body does not name the Studio's repetition penalty, so a key built from the body alone
+    // replays the old answer after the Studio value changes; the resolved params see it.
+    let h = start(Settings::default());
+    let body = json!({"messages": [{"role": "user", "content": "hello"}], "temperature": 0, "max_tokens": 6, "ignore_eos": true});
+    let first = h.post("/v1/chat/completions", body.clone()).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    assert_eq!(h.state.cache.stats()["stored"], 1);
+    h.state.studio_config.write().unwrap().sampling.repetition_penalty = 2.0;
+    let second = h.post("/v1/chat/completions", body).await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.text());
+    assert_eq!(h.state.cache.stats()["hits"], 0, "a changed Studio penalty must miss the warm entry");
+    assert_eq!(h.state.cache.stats()["stored"], 2, "the new answer is stored under its own key");
+}
+
+#[tokio::test]
 async fn a_stream_that_the_client_abandons_is_not_remembered() {
     let h = start(Settings::default());
     let body = json!({"messages": [{"role": "user", "content": "hello"}], "temperature": 0, "max_tokens": 30, "ignore_eos": true, "stream": true});

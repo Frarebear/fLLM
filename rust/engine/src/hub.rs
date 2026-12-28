@@ -2808,18 +2808,31 @@ mod tests {
         assert!(!is_commit("../../"));
         assert!(is_commit("0123456789012345678901234567890123456789"));
     }
+    /// A directory per call. The clock is no name: Windows counts in steps of 100 ns, so two tests that start together got one directory
+    /// and wrote over each other's index file.
     fn checkpoint_fixture() -> PathBuf {
-        let path = env::temp_dir().join(format!(
-            "fllm-hub-cache-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = env::temp_dir().join(format!("fllm-hub-cache-test-{}-{count}", std::process::id()));
+        // a directory left by an earlier process with the same id
+        let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         fs::write(path.join("config.json"), "{}").unwrap();
         path
+    }
+
+    /// Tests that start at the same instant each get a directory of their own.
+    #[test]
+    fn checkpoint_fixtures_never_share_a_directory() {
+        let dirs = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..16).map(|_| s.spawn(|| (0..8).map(|_| checkpoint_fixture()).collect::<Vec<_>>())).collect();
+            threads.into_iter().flat_map(|t| t.join().unwrap()).collect::<Vec<_>>()
+        });
+        let distinct: std::collections::HashSet<_> = dirs.iter().collect();
+        assert_eq!(distinct.len(), dirs.len());
+        for dir in &dirs {
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]
