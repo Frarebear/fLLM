@@ -6648,10 +6648,7 @@ async fn greedy_text(h: &Harness, prompt: &str) -> String {
 async fn recurrent_variant_models_keep_per_sequence_state_through_the_server() {
     for kind in ["nanochat", "baichuan_m1"] {
         let gguf = recurrent_variant_gguf(kind).clone();
-        let mut settings = Settings::default();
-        settings.prefix_cache = true;
-        settings.max_seqs = 4;
-        settings.ctx = 512;
+        let settings = Settings { prefix_cache: true, max_seqs: 4, ctx: 512, ..Settings::default() };
         let h = start_with(gguf, settings);
         let prompts = ["Die Hauptstadt von Frankreich ist Paris", "def add(a, b) bitte", "Emoji test mit Ümläuten und Café", "The quick brown fox jumps over"];
         let mut solo = Vec::new();
