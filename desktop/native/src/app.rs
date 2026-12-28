@@ -11712,6 +11712,9 @@ impl App {
             return self.release_waiting_tour();
         }
         let _ = self.fs.on(crate::firststart::FsEvent::Build);
+        // the offer decision of this start is made; the tour waits only while
+        // the page itself is open (fs_open), not for the pending flag any more
+        self.fs_offer_pending = false;
         Task::none()
     }
 
@@ -11750,6 +11753,9 @@ impl App {
         let step = self.fs.on(event);
         if self.fs.dismissed || self.fs.done {
             return self.release_waiting_tour();
+        }
+        if matches!(self.fs.state, crate::firststart::FsState::Offer | crate::firststart::FsState::Ready | crate::firststart::FsState::NothingNeeded | crate::firststart::FsState::Offline { .. } | crate::firststart::FsState::Error { .. } | crate::firststart::FsState::NoRelease) {
+            self.fs_offer_pending = false;
         }
         match step {
             Some("release") => {
