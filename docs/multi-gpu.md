@@ -181,7 +181,8 @@ decoder methods alone would see the first stage only, so each row is either grou
 | Verify snapshot / restore / step checkpoints / release | yes | `StateOp` on every rank (above) |
 | Shared-prefix snapshot + restore (several prompts with one start) | yes | `SnapshotState`/`RestoreState` group ops; each rank keeps its copy |
 | State checkpoints to the disk tier (take + restore) | refused | the checkpoint bytes live on one stage; sequences read their prompt in full instead |
-| Prefix cache hits (import/export of whole KV blocks) | refused | blocks live per stage; prompts are read in full (`prefix_cache` off at attach) |
+| Prefix cache hits (block numbers only) | yes | a hit claims block numbers; every rank computed its own KV under the same numbers and keeps it. Recurrent models read in full (no state checkpoints on a group, so no reuse) |
+| Disk/memory tier: spill, reload, prefetch, warm-up, pin restore | refused | these move block *bytes* through the leader's buffers only; gated off on a split model (the tier stays configured but idle) |
 | Fork / `n > 1` copies (incl. beams, which fork) | refused | the copied tail block would come from the first stage only |
 | Swap preemption (export/import blocks) | refused | same reason; preempted sequences are recomputed |
 | Disaggregated KV export/import (`kv_export_prompt`, `kv_import_chain`) | refused | same reason, with a clear error |

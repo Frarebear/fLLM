@@ -776,9 +776,7 @@ impl InferenceRuntime {
     /// instead of the process-wide `FLLM_PREFIX_CACHE` env): no shared KV blocks
     /// between requests and no state checkpoints from shared prompt starts.
     pub fn set_prefix_cache(&mut self, on: bool) {
-        // a split model's KV blocks live per stage; the cache would import the
-        // first stage's blocks only (see the attach-time note)
-        self.scheduler.cfg.prefix_cache = on && !self.decoder.as_ref().is_some_and(|d| d.is_parallel());
+        self.scheduler.cfg.prefix_cache = on;
         self.scheduler.cfg.state_checkpoints = on && self.scheduler.cfg.state_checkpoints;
     }
 
@@ -2653,11 +2651,14 @@ impl InferenceRuntime {
             self.scheduler.cfg.preemption = "recompute".into();
             eprintln!("[fllm-rs] swap preemption stays off for a model split over several devices (KV blocks live per stage); preempted sequences are recomputed");
         }
-        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) && self.scheduler.cfg.prefix_cache {
-            // prefix reuse imports/exports whole blocks from the leader's buffers
-            // only; on a split model every prompt is read in full instead
-            self.scheduler.cfg.prefix_cache = false;
-            eprintln!("[fllm-rs] the prefix cache stays off for a model split over several devices (KV blocks live per stage); prompts are read in full");
+        if self.decoder.as_ref().is_some_and(|d| d.is_parallel()) && self.kv_tier.enabled() {
+            // The prefix cache itself only claims block numbers — every rank
+            // computed its own KV under the same numbers — so reuse stays on.
+            // What must stay off is everything that moves block *bytes* through
+            // the leader's buffers (disk/memory tier spill, reload, prefetch,
+            // warm-up, state checkpoints): those are gated on `is_parallel` in
+            // their own functions.
+            eprintln!("[fllm-rs] the KV disk/memory tier stays off for a model split over several devices (blocks live per stage); the in-memory prefix cache still applies");
         }
         if let Some(draft) = &mut self.draft {
             draft.attach_compute(device)?;
@@ -2838,8 +2839,16 @@ impl InferenceRuntime {
 
     /// Reads cached blocks back from the disk tier and registers them in the prefix cache, parents before children, so a
     /// prompt can hit the cache right after a restart. Returns how many blocks were taken.
+    /// Whether this decoder is one stage of a split model: byte-moving KV paths
+    /// (tier spill/reload/prefetch/warm, checkpoint restore, transfer, swap) see
+    /// the leader's buffers only and stay off then; block *numbers* (the prefix
+    /// cache, the scheduler) are rank-local and safe.
+    fn split_decoder(&self) -> bool {
+        self.decoder.as_ref().is_some_and(|d| d.is_parallel())
+    }
+
     pub fn warm_prefix_cache(&mut self, limit: usize) -> Result<usize, String> {
-        if !self.kv_tier.enabled() {
+        if !self.kv_tier.enabled() || self.split_decoder() {
             return Ok(0);
         }
         // recurrent-state checkpoints of this identity are usable once their KV blocks are back (admission checks the blocks);
@@ -3269,7 +3278,7 @@ impl InferenceRuntime {
     /// the prefetch thread, which moves them into memory while the worker computes. When the request is admitted, the reload then finds
     /// them in memory instead of reading the disk. Returns how many blocks were queued.
     fn prefetch_for_waiting(&mut self) -> usize {
-        if self.prefetch_tx.is_none() || !self.scheduler.cfg.prefix_cache || self.scheduler.waiting.is_empty() {
+        if self.split_decoder() || self.prefetch_tx.is_none() || !self.scheduler.cfg.prefix_cache || self.scheduler.waiting.is_empty() {
             return 0;
         }
         let waiting: Vec<i64> = self.scheduler.waiting.iter().copied().collect();
@@ -3303,7 +3312,7 @@ impl InferenceRuntime {
         // While sequences run, a long read would hold up their next token; with nobody running there is nobody to hold up, and a
         // long prefix (a whole codebase) should come back in one go.
         let per_round = if self.scheduler.running.is_empty() { RELOAD_IDLE_BLOCKS } else { RELOAD_BUSY_BLOCKS };
-        if !self.kv_tier.enabled() || !self.scheduler.cfg.prefix_cache || self.scheduler.waiting.is_empty() {
+        if self.split_decoder() || !self.kv_tier.enabled() || !self.scheduler.cfg.prefix_cache || self.scheduler.waiting.is_empty() {
             return;
         }
         let waiting: Vec<i64> = self.scheduler.waiting.iter().copied().collect();
@@ -3454,6 +3463,9 @@ impl InferenceRuntime {
     /// Pins again what was pinned before the restart. The blocks were read back by `warm_prefix_cache`; a chain that is not in the cache
     /// (it did not fit, or its files are gone) is skipped. Returns how many blocks were pinned.
     fn restore_pins(&mut self) -> usize {
+        if self.split_decoder() {
+            return 0;
+        }
         let limit = self.scheduler.pin_limit_blocks();
         self.kv_tier.load_pins().into_iter().map(|head| self.scheduler.pin_chain_of(head, limit)).sum()
     }
@@ -3466,6 +3478,11 @@ impl InferenceRuntime {
     /// Writes the blocks the scheduler just registered in the prefix cache to the disk tier, when one is configured.
     /// They are alive (the cache holds a reference), so their KV is still exactly what belongs to their hash.
     fn spill_pending(&mut self) {
+        if self.split_decoder() {
+            // exporting blocks would write the first stage's bytes to the tier
+            self.scheduler.take_pending_spills();
+            return;
+        }
         // export on this thread (it owns the decoder), write on another (it owns the file I/O)
         let Some(tx) = self.spill_tx.clone() else {
             self.scheduler.take_pending_spills();
