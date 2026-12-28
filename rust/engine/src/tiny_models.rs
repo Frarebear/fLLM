@@ -3874,6 +3874,7 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
         // Nonzero processor prices (the test config zeroes them): with the
         // default read price the sleeping helper loses every judged batch.
         crate::gpu_expert_cache::set_prices_for_test(Some((1.0 / 4.0e9, 0.0)));
+        eprintln!("[price-diag] test thread {:?}", std::thread::current().id());
         let mut dec = RustDecoder::load(&model, "cpu").unwrap();
         crate::gpu_expert_cache::set_prices_for_test(None);
         let (stand_in, _batches, _fail, _uploads, _fu, sleep_ms, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
