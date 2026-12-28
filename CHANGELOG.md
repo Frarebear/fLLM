@@ -27,6 +27,10 @@ behaviour between versions).
   untouched.
 
 ### Added
+- **Seven mixture and hybrid families start directly, with no conversion:** FlexOlmo, JetMoE, LFM2-MoE, Doge, Nemotron-H, OLMo Hybrid and Jamba load from their safetensors folders (`fllm-rs serve --model <folder or owner/repo>`).
+  Before this change Nemotron-H answered wrongly from the released files, released Doge checkpoints were refused, and Jamba Reasoning was refused; all three now match transformers (first layers measured; see [docs/model-coverage.md](docs/model-coverage.md)).
+  Nemotron-H files converted with fLLM before this change carry a wrong dt clamp; the loader now ignores that key for this family, so they answer correctly without reconverting.
+  Measured numbers per family stand in [docs/model-coverage.md](docs/model-coverage.md).
 - **Elastic VRAM (`--vram-elastic`, `POST /v1/vram`):** the running server gives device memory
   back to other programs and takes it again, without a restart and without a changed answer.
   The hot-expert pool lives in 512 MiB segments; a shrink releases the coldest segments above
@@ -62,6 +66,11 @@ behaviour between versions).
   eleven minutes for a small model; `launch` offers a quick
   one before a first
   start. See [docs/calibration.md](docs/calibration.md).
+- **Classic families start directly by token id (GPT-Neo, GPT-J, OPT including Galactica, MPT including MosaicGPT/Replit, Persimmon, BitNet, DiffLlama):**
+  `fllm-rs serve --model owner/repo` now loads them without conversion and matches transformers token for token
+  (permanent fixtures in `rust/engine/testdata/classic/`). Before, GPT-Neo was refused (released causal-mask
+  buffers), opt-350m was refused and Galactica answered with ReLU instead of its gelu, ALiBi files rotated
+  twice, post-norm OPT got an invented final norm, and the original 1bitLLM BitNet checkpoints did not run. See `docs/model-coverage.md`.
 - **CPU share, large pieces and grouped ternary experts for MoE prompts that do not fit:** while the card computes the resident experts of a prompt piece, the processor computes the missing experts few tokens route to from the mapped file (`--moe-cpu-share auto|off|0..1`), decided per layer from measured prices (a two-term processor price fitted per model, and a split that stops at the balance of the CPU and streamed parts); prompt pieces grow to 8192 rows when the free memory after weights and KV pays for the wider scratch (never at the cost of expert slots, and capped while another user streams by a prompt-rate average that only prompt steps move, never below the piece before the raise); TQ1_0/TQ2_0 experts can run through the grouped prompt kernels (`FLLM_MOE_GROUPED_TERNARY=1`, off until it is measured on a card). Counters on /metrics prove each part ran. See [docs/moe-prompt.md](docs/moe-prompt.md) (Strata, MIT, reimplemented).
 - **Speech recogniser beside a chat model (`--asr-model`) and realtime speech input:** `fllm-rs serve
   --model CHAT --asr-model ASR [--asr-mmproj FILE] [--asr-ctx N]` runs a Qwen3-ASR engine in the same
@@ -167,6 +176,19 @@ behaviour between versions).
   `docs/speculative-decoding.md`.
 - **Recurrent-state checkpoints at better places, kept across a restart, and slot files.** A chat whose last message is edited now resumes at the last block boundary before it (the server passes it as a hint that never changes a result, computed only for models with recurrent layers), a long prompt also keeps spread checkpoints and one a chunk before its end, and eviction bounds each prompt's share of the budget (a quarter) before touching other chats' newest checkpoints. Checkpoints of unsalted requests join the KV disk tier through the spill thread (versioned file with a payload checksum, model identity inside, own budget `FLLM_STATE_DISK_BYTES`, headers only at startup); a gone, broken or foreign file falls back to a full read. `POST /slots/{id}?action=save|restore|erase` (llama.cpp shape, `--slot-save-path`, off without it) saves a slot prompt cache with its state; completion answers name their `id_slot` and an `id_slot` in the request pins the slot; salted prompts are refused by name. A slot is assigned at admission (the hinted `id_slot` when free, otherwise a free slot; a busy hinted slot waits behind the running request, as in llama.cpp), `id_slot` outside `0..max_seqs` is refused, and beam/cache answers name no slot; a lost or broken state file no longer loses a KV block, the spill queue is bounded in bytes with drops counted, a failed state write corrects the disk index at once, and a normal stop flushes the queued state writes (30 s limit, logged). Measured on LFM2-350M Q8_0 (release, CPU, three alternating rounds against origin/main): a short edited last message 0.14-0.23 s against 3.7-3.9 s, a long one (220 words) 0.79-1.02 s against 4.2-4.7 s (5248 against 2864 tokens skipped); a cold 6000-word prompt takes 22.7 s on both, so the extra checkpoint targets do not slow a prompt down; after a restart with a disk tier the same edited prompt skips 2384 tokens in 0.90 s.
 ### Fixed
+- **A model split over several cards (or stages) by layers answered differently with
+  prompt lookup speculation on than off.** It now gives the same text either way, and
+  cards running different builds refuse each other at start with one clear sentence
+  instead of going out of step mid-run.
+- **A recurrent model on two stages could hang forever under prompt lookup
+  speculation** (no answer, and stopping the server did not end it), and a hybrid
+  whose recurrent layers sit on a later card could answer wrongly after a rejected
+  draft. Both are fixed; if a card fails mid-run the requests fail with an error,
+  `/health` and `/ready` turn red and the process ends so a supervisor restarts it.
+- **A model split over several cards stopped answering after ten minutes without
+  a request** (the waiting cards gave up, the server stayed "ok" and every later
+  request failed). It now waits as long as it takes; stopping it while idle still
+  ends it at once.
 - **A repeated request with another setting no longer gets the old answer.** At temperature 0 the answer cache ignored
   `min_tokens`, `stop_token_ids`, `ignore_eos`, `logit_bias`, the DRY settings and changes made in the Studio, and it mixed
   up chat and plain completions. The key now covers everything the engine receives. See

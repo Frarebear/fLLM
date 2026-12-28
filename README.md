@@ -113,7 +113,7 @@ Where the weight formats run natively ([docs/gpu-backends.md](docs/gpu-backends.
 
 ### Architectures
 
-Dense decoders (Llama, Mistral, Qwen2/3, Gemma 1-3, OLMo, Phi, Cohere, StarCoder2, GPT-NeoX, Falcon,
+Dense decoders (Llama, Mistral, Qwen2/3, Gemma 1-3, OLMo, Phi, Cohere, StarCoder2, GPT-NeoX, GPT-Neo, GPT-J, OPT, Falcon, MPT, Persimmon, BitNet, DiffLlama,
 GLM, InternLM, Nemotron and more), mixture-of-experts (Mixtral, Qwen MoE, DeepSeek V2/V3 and Kimi K2
 with multi-head latent attention, gpt-oss, Llama 4, DBRX, PhiMoE, dots.llm1, ERNIE 4.5 MoE, Hunyuan MoE, EXAONE-MoE, XVERSE-MoE and more), and recurrent or hybrid
 models (Mamba 1/2, Qwen3-Next, Qwen3.5/3.6 with gated DeltaNet in HF and llama.cpp GGUF layouts,

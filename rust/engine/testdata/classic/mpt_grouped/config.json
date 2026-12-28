@@ -1,0 +1,52 @@
+{
+  "architectures": [
+    "MPTForCausalLM"
+  ],
+  "attn_config": {
+    "alibi": true,
+    "alibi_bias_max": 6,
+    "attn_impl": "torch",
+    "attn_pdrop": 0.0,
+    "attn_type": "grouped_query_attention",
+    "attn_uses_sequence_id": false,
+    "clip_qkv": 2.5,
+    "kv_n_heads": 3,
+    "prefix_lm": false,
+    "qk_ln": false,
+    "softmax_scale": null
+  },
+  "d_model": 48,
+  "dtype": "float32",
+  "emb_pdrop": 0.0,
+  "embedding_fraction": 1.0,
+  "expansion_ratio": 2,
+  "fc_type": "torch",
+  "ffn_config": {
+    "fc_type": "torch",
+    "ffn_type": "mptmlp"
+  },
+  "init_config": {
+    "emb_init_std": null,
+    "emb_init_uniform_lim": null,
+    "fan_mode": "fan_in",
+    "init_div_is_residual": true,
+    "init_gain": 0.0,
+    "init_nonlinearity": "relu",
+    "init_std": null,
+    "name": "kaiming_normal_"
+  },
+  "init_device": "cpu",
+  "learned_pos_emb": false,
+  "logit_scale": null,
+  "max_seq_len": 256,
+  "model_type": "mpt",
+  "n_heads": 6,
+  "n_layers": 2,
+  "no_bias": false,
+  "norm_type": "layernorm",
+  "resid_pdrop": 0.0,
+  "tie_word_embeddings": true,
+  "transformers_version": "5.27.1",
+  "use_cache": false,
+  "vocab_size": 320
+}

@@ -5,6 +5,8 @@ target/
 *.safetensors
 # tiny synthetic fixtures of the checkpoint importer tests
 !rust/checkpoint/testdata/**/*.safetensors
+# tiny synthetic fixtures of the classic family tests (recorded-logit fixtures)
+!rust/engine/testdata/classic/**/*.safetensors
 # tiny synthetic fixtures of the Z-Image-Turbo diffusers tests
 !rust/engine/testdata/z_image_tiny/**/*.safetensors
 !rust/engine/testdata/flux_tiny_dev/**/*.safetensors
@@ -31,6 +33,8 @@ target/
 !rust/engine/testdata/llama4_small_tiny/*.safetensors
 !rust/engine/testdata/phimoe_tiny/*.safetensors
 !rust/engine/testdata/xverse_moe_tiny/*.safetensors
+# tiny direct-load fixtures of the seven mixture/hybrid families (hybrid_tests.rs)
+!rust/engine/testdata/hybrid7/*/model.safetensors
 *.bin
 !rust/engine/tests/fixtures/asr-parity/*.bin
 *.pt

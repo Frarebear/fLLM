@@ -225,8 +225,12 @@ pub(crate) fn jamba_meta(cfg: &Value, hidden: u64, layers: u64, meta: &mut Vec<(
     Ok(())
 }
 
-/// Whether Jamba layer `i` uses experts (`layers_num_experts[i] > 1`).
+/// Whether Jamba layer `i` uses experts (`layers_num_experts[i] > 1`). With `num_experts` of 1
+/// (AI21-Jamba-Reasoning-3B) every layer is dense, as in transformers' `layers_num_experts`.
 pub(crate) fn jamba_expert_layer(cfg: &Value, i: u64) -> bool {
+    if num(cfg, "num_experts").unwrap_or(2) <= 1 {
+        return false;
+    }
     i % num(cfg, "expert_layer_period").unwrap_or(2).max(1) == num(cfg, "expert_layer_offset").unwrap_or(1)
 }
 
@@ -408,6 +412,13 @@ mod tests {
         let need = layer_requirements("jamba", 2, &cfg).unwrap();
         assert!(need.contains(&"blk.2.attn_q.weight".to_owned()) && need.contains(&"blk.2.ffn_gate.weight".to_owned()));
         assert!(layer_requirements("llama", 0, &cfg).is_none());
+        // AI21-Jamba-Reasoning-3B: num_experts=1, so every layer is dense even on the expert
+        // positions (transformers layers_num_experts is all 1 there).
+        let dense = json!({"expert_layer_period": 2, "expert_layer_offset": 1, "num_experts": 1});
+        let moe: Vec<bool> = (0..4).map(|i| jamba_expert_layer(&dense, i)).collect();
+        assert_eq!(moe, [false, false, false, false]);
+        let need = layer_requirements("jamba", 1, &dense).unwrap();
+        assert!(need.contains(&"blk.1.ffn_gate.weight".to_owned()) && !need.contains(&"blk.1.ffn_down_exps.weight".to_owned()));
     }
 
     #[test]

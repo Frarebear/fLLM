@@ -620,6 +620,9 @@ pub struct ModelConfig {
     pub value_dim: usize,
     pub ff: usize,
     pub eps: f32,
+    /// Epsilon of the final output norm (the main epsilon unless the file names its own:
+    /// JetMoE layer norms take the class default 1e-6, its final norm the config value).
+    pub output_eps: f32,
     /// Epsilon of the norms behind the attention / feed-forward branches (Muse Glimmer: 1e-8).
     pub post_eps: f32,
     pub norm: NormKind,
@@ -724,6 +727,9 @@ pub struct ModelConfig {
     pub value_norm: bool,
     /// Values are multiplied by this constant after the projection (MiMo-V2: 0.707).
     pub value_scale: f32,
+    /// BitLinear activation quantization (original 1bitLLM checkpoints):
+    /// round every linear input to 8 bits per token before projection.
+    pub bitnet_activation_quant: bool,
     /// Gemma 4 / Gemma 3n extensions (per-layer embeddings, layer scalars, AltUp ...).
     pub gemma: Option<GemmaConfig>,
     /// `false` for the non-causal decision graphs (`<arch>.attention.causal = false`): llama.cpp reads
@@ -1021,7 +1027,7 @@ impl ModelConfig {
             || has(mapping, "output_norm.bias")
             || matches!(
                 a,
-                "command-r" | "cohere" | "cohere2" | "cohere2_moe" | "jais2" | "nemotron" | "mpt" | "olmo" | "stablelm" | "dbrx"
+                "command-r" | "cohere" | "cohere2" | "cohere2_moe" | "jais2" | "nemotron" | "mpt" | "olmo" | "opt" | "stablelm" | "dbrx"
             ) {
             NormKind::Layer
         } else {
@@ -1115,7 +1121,8 @@ impl ModelConfig {
             QkNorm::None
         };
         let post_norms = has(mapping, "blk.0.post_attention_norm.weight")
-            && has(mapping, "blk.0.post_ffw_norm.weight");
+            && has(mapping, "blk.0.post_ffw_norm.weight")
+            || mkey(mapping, a, "post_norms").and_then(Value::as_bool).unwrap_or(false);
         let sliding_window = muint(mapping, a, "attention.sliding_window").filter(|&w| w > 0);
         let window_sizes = per_layer(meta, a, "attention.sliding_windows", phys_layers).map(|sizes| {
             let mapped: Vec<Option<usize>> = sizes.into_iter().map(|w| (w > 0).then_some(w)).collect();
@@ -1437,6 +1444,7 @@ impl ModelConfig {
             // llama.cpp's converter writes no slopes: its BLOOM graph sets the maximum bias to 8, its
             // MPT files name the maximum bias, and both derive the slopes from the head count
             _ if a == "bloom" => Some(fllm_checkpoint::alibi_slopes(heads, 8.0)),
+            _ if a == "mpt" => mfloat(mapping, a, "attention.max_alibi_bias").filter(|&b| b > 0.0).map(|b| fllm_checkpoint::alibi_slopes(heads, f64::from(b))),
             _ => mfloat(mapping, a, "attention.max_alibi_bias").filter(|&b| b > 0.0).map(|b| fllm_checkpoint::alibi_slopes(heads, f64::from(b))),
         };
         let mut attention_scale = mfloat(mapping, a, "attention.scale");
@@ -1469,6 +1477,7 @@ impl ModelConfig {
             }
             attention_scale = Some(mscale * mscale / (head_dim as f32).sqrt());
         }
+        let has_alibi = alibi_slopes.is_some();
         let cfg = Self {
             arch,
             hidden,
@@ -1480,12 +1489,16 @@ impl ModelConfig {
             value_dim,
             ff,
             eps,
+            output_eps: mfloat(mapping, a, "attention.output_norm_epsilon").unwrap_or(eps),
             post_eps: mfloat(mapping, a, "attention.layer_norm_post_epsilon")
                 .unwrap_or(if a == "muse-glimmer" { 1e-8 } else { eps }),
             norm,
             rope,
             qk_norm,
             activation: match a {
+                _ if mkey(mapping, a, "hidden_act").and_then(Value::as_str) == Some("relu2") => {
+                    Activation::ReluSquared
+                }
                 _ if a == "recurrent_gemma" => {
                     match mkey(mapping, a, "activation").and_then(Value::as_str) {
                         Some("silu") => Activation::Silu,
@@ -1528,7 +1541,14 @@ impl ModelConfig {
                         Activation::GeluErf
                     }
                 }
-                "opt" => Activation::Relu,
+                "opt" => match mkey(mapping, a, "hidden_act").and_then(Value::as_str) {
+                    // transformers' "gelu" is the exact erf form; the tanh
+                    // spellings are the approximation. Anything else was
+                    // refused by name at conversion.
+                    Some("gelu") => Activation::GeluErf,
+                    Some("gelu_new" | "gelu_pytorch_tanh" | "gelu_fast") => Activation::GeluTanh,
+                    _ => Activation::Relu,
+                },
                 // llama.cpp's `bitnet` is the SiLU model of 1bitLLM; the squared ReLU of BitNet b1.58 2B-4T comes from the fork's
                 // `bitnet-b1.58` files (the view names it) and from this program's converter
                 "bitnet" if fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta) && mkey(mapping, a, "hidden_act").and_then(Value::as_str) != Some("relu2") => {
@@ -1643,18 +1663,29 @@ impl ModelConfig {
                         inner: muint(mapping, a, "ssm.inner_size")?,
                         state: muint(mapping, a, "ssm.state_size")?,
                         rank: muint(mapping, a, "ssm.time_step_rank")?,
-                        bc_rms_eps: mfloat(mapping, a, "ssm.dt_b_c_rms_eps"),
+                        bc_rms_eps: mfloat(mapping, a, "ssm.dt_b_c_rms_eps").or_else(|| {
+                            // llama.cpp Jamba files name no dt_b_c_rms_eps: its graph applies the norms with the
+                            // model's RMS eps (build_norm in models/mamba-base.cpp), which transformers also uses
+                            // (config.rms_norm_eps for dt/B/C layernorms). Own files write the key explicitly.
+                            fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta).then_some(eps)
+                        }),
                     })
                 })
                 .flatten(),
             rope_layers: match mkey(mapping, a, "rope.layer_flags").or_else(|| mkey(mapping, a, "attention.rope_pattern")) {
-                Some(Value::Array(values)) if values.len() == layers => {
-                    values.iter().map(Value::as_bool).collect()
-                }
+                Some(Value::Array(values)) if values.len() == layers => values
+                    .iter()
+                    .map(|v| v.as_bool().or_else(|| v.as_u64().map(|n| n != 0)))
+                    .collect(),
                 // llama.cpp's Granite files switch the rotary embedding off with this key (Granite 4 hybrids have no position encoding)
                 _ if matches!(a, "granite" | "granitemoe" | "granitehybrid") && mkey(mapping, a, "rope.scaling.finetuned").and_then(Value::as_bool) == Some(false) => {
                     Some(vec![false; layers])
                 }
+                // A file that carries ALiBi slopes (or names only the maximum bias)
+                // positions its attention with the bias; rotating it as well would
+                // move every key twice. Files of this converter write the flags
+                // above, llama.cpp's MPT files do not.
+                _ if has_alibi => Some(vec![false; layers]),
                 _ => None,
             },
             layer_rope_bases: match mkey(mapping, a, "rope.layer_bases") {
@@ -1714,6 +1745,8 @@ impl ModelConfig {
             layer_geoms,
             value_norm: matches!(a, "gemma4" | "gemma3n"),
             value_scale: mfloat(mapping, a, "attention.value_scale").unwrap_or(1.0),
+            bitnet_activation_quant: mkey(mapping, a, "bitnet_activation_quant").and_then(Value::as_bool) == Some(true)
+                || mkey(mapping, a, "bitnet_activation_quant").and_then(Value::as_u64) == Some(1),
             gemma: gemma_cfg,
             causal: key(meta, a, "attention.causal").and_then(Value::as_bool).unwrap_or(true),
         };
@@ -1808,7 +1841,7 @@ impl ModelConfig {
                 // architectures whose attention carries no rotary embedding in llama.cpp's graph
                 // (learned positions or ALiBi instead; files of this converter mark it with
                 // rope.layer_flags, llama.cpp files rely on the architecture)
-                "nemotron_h" | "nemotron_h_moe" | "bloom" | "gpt2" | "mpt" | "jamba" | "starcoder" => false,
+                "nemotron_h" | "nemotron_h_moe" | "bloom" | "gpt2" | "mpt" | "jamba" | "starcoder" | "opt" => false,
                 // Muse Glimmer: the global-attention layers have no position encoding
                 "muse-glimmer" if self.sliding_window.is_some() => self.layer_window(layer).is_some(),
                 "exaone4" | "exaone_moe" | "cohere2" | "cohere2_moe" if self.sliding_window.is_some() => {
@@ -2037,8 +2070,12 @@ fn parse_mamba(meta: &Map<String, Value>, arch: &str) -> Option<MambaConfig> {
         // the gated norm of these models always runs over the groups of the mixer; earlier files of
         // this converter name one group by mistake
         norm_groups: if matches!(arch, "mamba2" | "granitehybrid" | "bamba") { groups } else { uint(meta, arch, "ssm.norm_groups").unwrap_or(groups) },
-        step_min: float(meta, arch, "ssm.time_step_min").unwrap_or(0.0),
-        step_max: float(meta, arch, "ssm.time_step_max").unwrap_or(f32::INFINITY),
+        // Nemotron-H clamps dt only to time_step_limit (default (0, inf)) in transformers;
+        // earlier fLLM conversions wrote the config's init-only time_step_min (0.001) into
+        // this slot, so files of this arch carry the key without meaning it: ignore both
+        // keys here (every released config has the (0, inf) limit, old files included).
+        step_min: if matches!(arch, "nemotron_h" | "nemotron_h_moe") { 0.0 } else { float(meta, arch, "ssm.time_step_min").unwrap_or(0.0) },
+        step_max: if matches!(arch, "nemotron_h" | "nemotron_h_moe") { f32::INFINITY } else { float(meta, arch, "ssm.time_step_max").unwrap_or(f32::INFINITY) },
         norm_eps: float(meta, arch, "ssm.norm_eps"),
         norm: match uint(meta, arch, "ssm.norm_mode") {
             Some(1) => MambaNorm::NoNorm,
@@ -2143,6 +2180,9 @@ fn parse_moe(mapping: &MappedGguf, arch: &str, ff: usize, layers: usize) -> Resu
         None if arch == "exaone_moe" => Gating::Sigmoid,
         // llama.cpp's llama4 graph hardcodes sigmoid scoring and its converter writes no gating key
         None if arch == "llama4" => Gating::Sigmoid,
+        // Nemotron-H routes with sigmoid scores (its converter writes no gating key, the graph
+        // passes LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID); files of this converter write the key.
+        None if matches!(arch, "nemotron_h" | "nemotron_h_moe") => Gating::Sigmoid,
         // llama.cpp's OLMoE graph scores with softmax and never renormalises, and its
         // converter writes no gating key for it either
         None if arch == "olmoe" => Gating::Softmax,
@@ -2157,7 +2197,7 @@ fn parse_moe(mapping: &MappedGguf, arch: &str, ff: usize, layers: usize) -> Resu
         .and_then(Value::as_bool)
         // llama.cpp hardcodes norm_w=true for the qwen3vlmoe graph (also used by clef-omni, aliased to qwen3moe),
         // for ernie4_5moe (`ernie4-5-moe.cpp` passes true with softmax) and for hunyuan-moe (`hunyuan-moe.cpp` passes true)
-        .unwrap_or(matches!(arch, "llama" | "mistral" | "granitemoe" | "gpt-oss" | "inkling2" | "inkling2_loop" | "qwen3moe" | "qwen35moe" | "qwen35" | "minimax-m2" | "ernie4_5moe" | "hunyuan-moe" | "phimoe")); // gpt-oss: softmax over the selected logits; phimoe: the phi3 graph phimoe reuses passes norm_w=true
+        .unwrap_or(matches!(arch, "llama" | "mistral" | "granitemoe" | "gpt-oss" | "inkling2" | "inkling2_loop" | "qwen3moe" | "qwen35moe" | "qwen35" | "minimax-m2" | "ernie4_5moe" | "hunyuan-moe" | "phimoe" | "lfm2moe")); // gpt-oss: softmax over the selected logits; phimoe: the phi3 graph phimoe reuses passes norm_w=true; lfm2moe: llama.cpp's LFM graph passes norm_w=true (build_lfm_moe_ffn) and its converter writes no key; transformers renormalises when norm_topk_prob is set (released checkpoints set it with scale 1.0)
     let weight_norm_p = if arch == "dbrx" {
         // The choice follows the file: this converter writes the reference model's p
         // (its config's `moe_normalize_expert_weights`, 2.0 for the released DBRX);
@@ -2338,6 +2378,7 @@ pub(crate) mod tests_support {
             value_dim: 16,
             ff: 64,
             eps: 1e-6,
+            output_eps: 1e-6,
             post_eps: 1e-6,
             norm: NormKind::Rms,
             rope: RopeConfig {
@@ -2412,6 +2453,7 @@ pub(crate) mod tests_support {
             layer_geoms: None,
             value_norm: false,
             value_scale: 1.0,
+            bitnet_activation_quant: false,
             gemma: None,
             causal: true,
             hybrid: Default::default(),
@@ -2499,6 +2541,112 @@ mod tests {
         let mut named = marks();
         named.push(("smollm3.rope.freq_base", Meta::F32(5e6)));
         assert_eq!(config_of("smollm3", named).rope.base, 5e6);
+    }
+
+    /// The output-norm epsilon defaults to the layer epsilon for every family; only a file
+    /// that names `attention.output_norm_epsilon` (JetMoE's split) separates them.
+    #[test]
+    fn output_epsilon_defaults_to_the_layer_epsilon() {
+        for arch in ["llama", "flex_olmo", "jetmoe", "nemotron_h", "nemotron_h_moe", "olmo_hybrid", "jamba"] {
+            let cfg = config_of(arch, vec![]);
+            assert_eq!(cfg.output_eps, cfg.eps, "{arch}: unnamed output epsilon must equal the layer epsilon");
+        }
+        let doge_extra: Vec<(&str, Meta)> = vec![("doge.attention.keep_window_size", Meta::U32(8))];
+        let cfg = config_of("doge", doge_extra);
+        assert_eq!(cfg.output_eps, cfg.eps, "doge: unnamed output epsilon must equal the layer epsilon");
+        for arch in ["lfm2_moe", "lfm2moe"] {
+            let extra: Vec<(&str, Meta)> = vec![
+                (Box::leak(format!("{arch}.shortconv.kernel").into_boxed_str()) as &str, Meta::U32(4)),
+                (Box::leak(format!("{arch}.shortconv.layer_flags").into_boxed_str()) as &str, Meta::Bools(vec![true, false])),
+            ];
+            let cfg = config_of(arch, extra);
+            assert_eq!(cfg.output_eps, cfg.eps, "{arch}: unnamed output epsilon must equal the layer epsilon");
+        }
+        let extra = vec![
+            ("jetmoe.attention.layer_norm_rms_epsilon", Meta::F32(1e-6)),
+            ("jetmoe.attention.output_norm_epsilon", Meta::F32(1e-5)),
+        ];
+        let cfg = config_of("jetmoe", extra);
+        assert_eq!(cfg.eps, 1e-6);
+        assert_eq!(cfg.output_eps, 1e-5);
+    }
+
+    /// Earlier fLLM conversions of Nemotron-H wrote the config's init-only
+    /// `ssm.time_step_min` (0.001) into the clamp slot; those files must load with no
+    /// clamp, exactly like a fresh conversion (transformers clamps only to
+    /// `time_step_limit`, default (0, inf)).
+    #[test]
+    fn nemotron_h_ignores_a_stale_time_step_min_in_the_file() {
+        let extra = vec![
+            ("nemotron_h.ssm.conv_kernel", Meta::U32(4)),
+            ("nemotron_h.ssm.inner_size", Meta::U32(32)),
+            ("nemotron_h.ssm.state_size", Meta::U32(16)),
+            ("nemotron_h.ssm.time_step_rank", Meta::U32(4)),
+            ("nemotron_h.ssm.group_count", Meta::U32(2)),
+            ("nemotron_h.ssm.norm_groups", Meta::U32(2)),
+            ("nemotron_h.ssm.time_step_min", Meta::F32(0.001)),
+            ("nemotron_h.ssm.time_step_max", Meta::F32(0.1)),
+            ("nemotron_h.ssm.norm_eps", Meta::F32(1e-5)),
+        ];
+        let cfg = config_of("nemotron_h", extra);
+        let m = cfg.mamba.as_ref().expect("nemotron_h carries a mamba config");
+        assert_eq!(m.step_min, 0.0, "stale time_step_min is ignored");
+        assert_eq!(m.step_max, f32::INFINITY, "stale time_step_max is ignored");
+    }
+
+    /// Nemotron-H files of llama.cpp carry no expert_gating_func key; the graph routes with sigmoid.
+    #[test]
+    fn nemotron_h_without_a_gating_key_routes_with_sigmoid() {
+        for arch in ["nemotron_h", "nemotron_h_moe"] {
+            let extra = [
+                (format!("{arch}.expert_count"), Meta::U32(4)),
+                (format!("{arch}.expert_used_count"), Meta::U32(2)),
+                (format!("{arch}.expert_weights_norm"), Meta::Bool(true)),
+                (format!("{arch}.expert_weights_scale"), Meta::F32(1.5)),
+            ];
+            let extra: Vec<(&str, Meta)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            let cfg = config_of(arch, extra);
+            assert_eq!(cfg.moe.as_ref().unwrap().gating, Gating::Sigmoid, "{arch}");
+            assert!(cfg.moe.as_ref().unwrap().normalize, "{arch}: weights_norm=true is honoured");
+        }
+    }
+
+    /// LFM2-MoE files of llama.cpp carry no expert_weights_norm key; the LFM graph renormalises.
+    #[test]
+    fn lfm2moe_without_a_norm_key_renormalises_the_expert_weights() {
+        let arch = "lfm2moe";
+        let extra = [
+            (format!("{arch}.expert_count"), Meta::U32(4)),
+            (format!("{arch}.expert_used_count"), Meta::U32(2)),
+            (format!("{arch}.expert_gating_func"), Meta::U32(2)),
+            (format!("{arch}.shortconv.kernel"), Meta::U32(4)),
+            (format!("{arch}.shortconv.layer_flags"), Meta::Bools(vec![true, false])),
+        ];
+        let extra: Vec<(&str, Meta)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let cfg = config_of(arch, extra);
+        assert!(cfg.moe.as_ref().unwrap().normalize, "lfm2moe: missing weights_norm defaults to renormalise");
+    }
+
+    /// Jamba files of llama.cpp carry no ssm.dt_b_c_rms_eps; the graph uses the model RMS eps.
+    #[test]
+    fn jamba_without_dt_bc_rms_eps_uses_the_model_eps_on_llama_cpp_files() {
+        let arch = "jamba";
+        let base = || {
+            vec![
+                ("jamba.ssm.conv_kernel", Meta::U32(4)),
+                ("jamba.ssm.inner_size", Meta::U32(64)),
+                ("jamba.ssm.state_size", Meta::U32(16)),
+                ("jamba.ssm.time_step_rank", Meta::U32(8)),
+                ("general.quantization_version", Meta::U32(2)),
+            ]
+        };
+        let foreign = config_of(arch, base());
+        assert_eq!(foreign.mamba1.as_ref().unwrap().bc_rms_eps, Some(foreign.eps), "llama.cpp file: dt/B/C norms use the model eps");
+        let mut named = base();
+        named.retain(|(k, _)| *k != "general.quantization_version");
+        named.push(("jamba.ssm.dt_b_c_rms_eps", Meta::F32(1e-3)));
+        let own = config_of(arch, named);
+        assert_eq!(own.mamba1.as_ref().unwrap().bc_rms_eps, Some(1e-3), "an explicit key is kept");
     }
 
     #[test]
@@ -2700,6 +2848,19 @@ mod tests {
         for a in [Activation::Silu, Activation::GeluTanh, Activation::GeluErf, Activation::Relu, Activation::ReluSquared] {
             assert_eq!(a.on_device(), a);
         }
+    }
+
+    #[test]
+    fn opt_activation_follows_the_file() {
+        // transformers' "gelu" is the exact erf form; "gelu_new" and
+        // "gelu_pytorch_tanh" are the tanh approximation; anything else in
+        // an OPT file is refused by name at conversion (plan side).
+        let gelu = config_of("opt", vec![("opt.hidden_act", Meta::Str("gelu".into()))]).activation;
+        assert_eq!(gelu, Activation::GeluErf);
+        let tanh = config_of("opt", vec![("opt.hidden_act", Meta::Str("gelu_new".into()))]).activation;
+        assert_eq!(tanh, Activation::GeluTanh);
+        let relu = config_of("opt", vec![]).activation;
+        assert_eq!(relu, Activation::Relu);
     }
 
     #[test]

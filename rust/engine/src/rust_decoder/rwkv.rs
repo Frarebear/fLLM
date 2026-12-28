@@ -121,6 +121,12 @@ pub(super) struct Rwkv {
 }
 
 impl Rwkv {
+    /// Whether this is an RWKV-7 layer (its layer-0 values feed the value residual
+    /// of every later layer — across pipeline stages they travel with the hand-off).
+    pub(super) fn is_v7(&self) -> bool {
+        matches!(self.version, Version::V7(_))
+    }
+
     /// `None` when the model is not an RWKV model. `linear(name, rows, cols)` loads a projection.
     pub(super) fn load(
         cfg: &ModelConfig,
