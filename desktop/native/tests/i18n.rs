@@ -383,6 +383,13 @@ fn every_key_is_used_and_every_used_key_exists() {
                         match chars.next() {
                             Some('n') => key.push('\n'),
                             Some('"') => key.push('"'),
+                            Some('u') => {
+                                // Rust \u{XXXX} escapes spell the catalogue key's literal char
+                                let hex: String = chars.by_ref().skip_while(|c| *c == '{').take_while(|c| *c != '}').collect();
+                                if let Ok(n) = u32::from_str_radix(&hex, 16) {
+                                    if let Some(c) = char::from_u32(n) { key.push(c); }
+                                }
+                            }
                             Some(other) => { key.push(other); }
                             None => {}
                         }
