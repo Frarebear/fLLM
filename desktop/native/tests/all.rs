@@ -137,7 +137,7 @@ mod window_research;
 mod window_state;
 
 /// The files with a program of their own, see above.
-const OWN_PROGRAM: [&str; 3] = ["chatlist", "rich_blocks", "sessions_window"];
+const OWN_PROGRAM: [&str; 4] = ["chatlist", "rich_blocks", "sessions_window", "fake_engine"];
 
 #[test]
 fn every_test_file_is_part_of_a_test_program() {
