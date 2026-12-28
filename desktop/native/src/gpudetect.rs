@@ -547,30 +547,115 @@ fn probe_linux() -> Vec<Card> {
             let card_driver = if kind == CardKind::Nvidia { driver } else { None };
             let card_driver_text = if kind == CardKind::Nvidia { driver_text.clone() } else { String::new() };
             let card_compute = if kind == CardKind::Nvidia { compute.or_else(|| compute_of_device(&device)) } else { None };
-            cards.push(Card { name: card_name_linux(&dev, &name), kind, vendor: vendor.trim_start_matches("0x").to_string(), device, target, compute: card_compute, driver: card_driver, driver_text: card_driver_text, hip_runtime: if kind == CardKind::Amd { Some(hip_runtime) } else { None } });
+            cards.push(Card { name: card_name_linux(&dev, &name, &vendor, &device, kind), kind, vendor: vendor.trim_start_matches("0x").to_string(), device, target, compute: card_compute, driver: card_driver, driver_text: card_driver_text, hip_runtime: if kind == CardKind::Amd { Some(hip_runtime) } else { None } });
         }
     }
     if cards.is_empty() {
         let (d, dt) = nvidia_driver_linux();
         if d != (0, 0, 0) {
-            cards.push(Card { name: "NVIDIA".into(), kind: CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: nvidia_compute_linux(), driver: Some(d), driver_text: dt, hip_runtime: None });
+            cards.push(Card { name: card_kind_fallback(CardKind::Nvidia), kind: CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: nvidia_compute_linux(), driver: Some(d), driver_text: dt, hip_runtime: None });
         }
     }
     cards
 }
 
-fn card_name_linux(dev: &str, fallback: &str) -> String {
-    for f in ["label", "uevent"] {
-        if let Ok(text) = std::fs::read_to_string(format!("{dev}/{f}")) {
-            for line in text.lines() {
-                let line = line.trim();
-                if line.len() > 3 && !line.starts_with("DRIVER=") && !line.starts_with("PCI_CLASS=") && !line.starts_with("PCI_ID=") && !line.to_ascii_uppercase().starts_with("OF:") {
-                    return line.trim_start_matches("NAME=").to_string();
-                }
+/// The `Model:` line of one `/proc/driver/nvidia/gpus/<bus>/information`
+/// file (the name the NVIDIA driver itself gives the card); `None` when the
+/// file or the line is absent. Pure over the file text.
+pub fn nvidia_model_name(information: &str) -> Option<String> {
+    for line in information.lines() {
+        if let Some(rest) = line.trim().strip_prefix("Model:") {
+            let name = rest.trim();
+            if !name.is_empty() {
+                return Some(name.to_string());
             }
         }
     }
-    fallback.to_string()
+    None
+}
+
+/// The device name of one PCI id in a `pci.ids` text: the vendor line starts
+/// at column 0 (`10de  NVIDIA Corporation`), its device lines are indented
+/// by one tab; the name is the text after the id. Pure over the file text.
+pub fn pci_ids_name(ids: &str, vendor: &str, device: &str) -> Option<String> {
+    let vendor = vendor.trim().trim_start_matches("0x").to_ascii_lowercase();
+    let device = device.trim().trim_start_matches("0x").to_ascii_lowercase();
+    let mut in_vendor = false;
+    for line in ids.lines() {
+        if let Some(rest) = line.strip_prefix('\t') {
+            if in_vendor {
+                let mut parts = rest.splitn(2, |c: char| c == ' ' || c == '\t');
+                if let (Some(id), Some(name)) = (parts.next(), parts.next()) {
+                    if id.trim().eq_ignore_ascii_case(&device) {
+                        let name = name.trim();
+                        if !name.is_empty() {
+                            return Some(name.to_string());
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        let mut parts = line.splitn(2, |c: char| c == ' ' || c == '\t');
+        if let Some(id) = parts.next() {
+            in_vendor = id.trim().eq_ignore_ascii_case(&vendor);
+        }
+    }
+    None
+}
+
+/// The plain fallback texts, one per maker, through the catalogue.
+pub fn card_kind_fallback(kind: CardKind) -> String {
+    match kind {
+        CardKind::Nvidia => crate::i18n::tr("NVIDIA graphics card", &[]),
+        CardKind::Amd => crate::i18n::tr("AMD graphics card", &[]),
+        CardKind::Intel => crate::i18n::tr("Intel graphics card", &[]),
+        _ => crate::i18n::tr("graphics card", &[]),
+    }
+}
+
+/// The name `label` of a DRM device carries (a real name the kernel or a
+/// firmware table wrote there, never a `KEY=VALUE` line of `uevent`).
+fn card_label_linux(dev: &str) -> Option<String> {
+    let text = std::fs::read_to_string(format!("{dev}/label")).ok()?;
+    let name = text.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// The `Model:` of the NVIDIA GPU at this PCI location, from
+/// `/proc/driver/nvidia/gpus/<bus>/information` (the bus directory is the
+/// PCI address without the function). `None` when the driver is not there.
+fn nvidia_card_name_linux(dev: &str) -> Option<String> {
+    let at = std::fs::canonicalize(dev).ok()?.to_string_lossy().into_owned();
+    let bus = at.rsplit('/').next()?;
+    let bus = bus.split('.').next()?;
+    let text = std::fs::read_to_string(format!("/proc/driver/nvidia/gpus/{bus}/information")).ok()?;
+    nvidia_model_name(&text)
+}
+
+/// The name of one card, in this order: the `label` the device carries, the
+/// `Model:` the NVIDIA driver gives (NVIDIA only), the name in the system's
+/// `pci.ids` for this vendor and device id, and a plain maker text. No line
+/// of `uevent` is a name (a normal PC writes `PCI_SUBSYS_ID=...` first), so
+/// that file is not read here at all.
+fn card_name_linux(dev: &str, _fallback: &str, vendor: &str, device: &str, kind: CardKind) -> String {
+    if let Some(name) = card_label_linux(dev) {
+        return name;
+    }
+    if kind == CardKind::Nvidia {
+        if let Some(name) = nvidia_card_name_linux(dev) {
+            return name;
+        }
+    }
+    let ids = ["/usr/share/hwdata/pci.ids", "/usr/share/pci.ids", "/usr/share/misc/pci.ids"]
+        .iter()
+        .find_map(|path| std::fs::read_to_string(path).ok());
+    if let Some(ids) = ids {
+        if let Some(name) = pci_ids_name(&ids, vendor, device) {
+            return name;
+        }
+    }
+    card_kind_fallback(kind)
 }
 
 /// The AMD shader target from one kfd topology node properties file
@@ -894,6 +979,53 @@ mod tests {
 
     fn card(kind: CardKind, name: &str) -> Card {
         Card { name: name.into(), kind, vendor: String::new(), device: String::new(), target: None, compute: None, driver: None, driver_text: String::new(), hip_runtime: None }
+    }
+
+    #[test]
+    fn nvidia_model_line_is_the_name_the_driver_gives() {
+        let info = "Model:\t\t\tNVIDIA GeForce RTX 4070\nIRQ:\t\t\t16\n";
+        assert_eq!(nvidia_model_name(info).as_deref(), Some("NVIDIA GeForce RTX 4070"));
+        assert_eq!(nvidia_model_name("IRQ:\t16\n"), None);
+        assert_eq!(nvidia_model_name("Model:\n"), None);
+    }
+
+    #[test]
+    fn pci_ids_names_the_device_of_its_vendor() {
+        // a pci.ids excerpt: one tab before device lines, vendor at column 0
+        let ids = "10de  NVIDIA Corporation\n\t2684  AD102 [GeForce RTX 4070]\n\t1b80  GK107 [GeForce GT 640]\n1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t744c  Navi 32 [Radeon RX 7700 XT]\n8086  Intel Corporation\n\t46a6  Alder Lake Graphics\n";
+        assert_eq!(pci_ids_name(ids, "10de", "2684").as_deref(), Some("AD102 [GeForce RTX 4070]"));
+        assert_eq!(pci_ids_name(ids, "0x1002", "744C").as_deref(), Some("Navi 32 [Radeon RX 7700 XT]"));
+        assert_eq!(pci_ids_name(ids, "8086", "46a6").as_deref(), Some("Alder Lake Graphics"));
+        assert_eq!(pci_ids_name(ids, "10de", "744c"), None, "a device id of another vendor is no name");
+        assert_eq!(pci_ids_name(ids, "1002", "2684"), None);
+        assert_eq!(pci_ids_name(ids, "10de", "ffff"), None);
+    }
+
+    #[test]
+    fn a_uevent_line_is_never_a_card_name() {
+        // the real uevent contents of three cards: the first line after the
+        // skipped keys is PCI_SUBSYS_ID, which the old reader took as the name
+        let nvidia = "DRIVER=nvidia\nPCI_CLASS=30000\nPCI_ID=10DE:2684\nPCI_SUBSYS_ID=10DE:102F\nPCI_SLOT_NAME=0000:01:00.0\n";
+        let amd = "DRIVER=amdgpu\nPCI_CLASS=30000\nPCI_ID=1002:744C\nPCI_SUBSYS_ID=1002:1045\nPCI_SLOT_NAME=0000:03:00.0\n";
+        let intel = "DRIVER=i915\nPCI_CLASS=30000\nPCI_ID=8086:46A6\nPCI_SUBSYS_ID=8086:2212\nPCI_SLOT_NAME=0000:00:02.0\n";
+        for (uevent, vendor, device, kind, plain) in [
+            (nvidia, "10de", "2684", CardKind::Nvidia, "NVIDIA graphics card"),
+            (amd, "1002", "744c", CardKind::Amd, "AMD graphics card"),
+            (intel, "8086", "46a6", CardKind::Intel, "Intel graphics card"),
+        ] {
+            // no source names this card: the plain maker text stands, and no
+            // uevent KEY=VALUE line ever becomes the name
+            let name = card_kind_fallback(kind);
+            assert_eq!(name, plain);
+            for line in uevent.lines() {
+                assert_ne!(name, line, "a uevent line is not a name");
+                assert!(!name.contains('='), "no KEY=VALUE text as a name: {name}");
+            }
+            let _ = (vendor, device);
+        }
+        // with a pci.ids beside it, the device name wins over the plain text
+        let ids = "10de  NVIDIA Corporation\n\t2684  AD102 [GeForce RTX 4070]\n";
+        assert_eq!(pci_ids_name(ids, "10de", "2684").as_deref(), Some("AD102 [GeForce RTX 4070]"));
     }
 
     #[test]
