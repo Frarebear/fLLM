@@ -231,7 +231,7 @@ fn an_unchecked_file_goes_back_to_the_file_page_with_the_reason_above_the_field(
     let _ = app.update(Message::Fs(FsEvent::HaveFile));
     let _ = app.update(Message::Fs(FsEvent::FilePath("/tmp/x.tar.gz".into())));
     let r = app.fs.run;
-    let _ = app.update(Message::Fs(FsEvent::Done(r, Err(fllm_app::firststart_strings::origin_unchecked().into()))));
+    let _ = app.update(Message::Fs(FsEvent::Done(r, Err(fllm_app::firststart_strings::origin_unchecked()))));
     assert!(matches!(app.fs.state, FsState::FileChoice), "back on the file page: {:?}", app.fs.state);
     let mut ui = sim(&app);
     assert!(ui.find(fllm_app::firststart_strings::origin_unchecked()).is_ok(), "the reason stands above the field");
@@ -289,7 +289,7 @@ fn a_failed_download_can_be_resumed_and_a_finished_one_ends_ready() {
     let (mut app, _dir) = fresh_app();
     to_offer(&mut app);
     let _ = app.update(Message::Fs(FsEvent::Download(Variant::Cuda)));
-    let _ = app.update(Message::FsDone(app.fs.run, Err(fllm_app::firststart_strings::broken_download().into())));
+    let _ = app.update(Message::FsDone(app.fs.run, Err(fllm_app::firststart_strings::broken_download())));
     assert!(matches!(&app.fs.state, FsState::Failed { can_resume: true, .. }), "{:?}", app.fs.state);
     let _ = app.update(Message::Fs(FsEvent::Resume));
     assert!(matches!(app.fs.state, FsState::Downloading { .. }));
@@ -675,7 +675,7 @@ fn an_answer_confirms_the_swap_of_the_started_variant_not_only_the_last_one() {
     let (cuda, cuda_dir, _e, cuda_old) = &dirs[0];
     let _ = cuda;
     let _ = app.update(Message::Connected(Ok(ModelInfo::new("qwen", 8192))));
-    assert!(cuda_dir.join(fllm_app::firststart::ENGINE_PENDING).exists() == false, "the CUDA swap is committed by its answer");
+    assert!(!cuda_dir.join(fllm_app::firststart::ENGINE_PENDING).exists(), "the CUDA swap is committed by its answer");
     assert!(!cuda_old.exists(), "the CUDA previous copy is deleted");
     let (_amd, amd_dir, _e2, amd_old) = &dirs[1];
     assert!(amd_dir.join(fllm_app::firststart::ENGINE_PENDING).exists(), "the AMD swap still waits");

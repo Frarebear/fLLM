@@ -424,7 +424,8 @@ fn every_visible_text_reaches_the_lookup() {
             ("swap page", FsState::SwapPending { from_version: "0.2.5".into(), to_version: "0.2.6".into(), variant: fllm_app::selfupdate::Variant::Cuda }),
         ] {
             app.fs.state = state;
-            assert!(states.iter().any(|s| label.contains(s) || s.contains(&label.split(' ').nth(1).unwrap_or("")) || label == "swap page"), "state {label} not in parsed set");
+            let state_word = label.split(' ').nth(1).unwrap_or("");
+            assert!(states.iter().any(|s| label.contains(s.as_str()) || s.contains(state_word) || label == "swap page"), "state {label} not in parsed set");
             check(label, &app, &mut leaks);
         }
         app.fs.state = FsState::Offer;

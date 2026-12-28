@@ -227,7 +227,7 @@ fn remove_engine_pending(dir: &Path) {
 pub fn commit_engine(dir: &Path) -> Result<(), String> {
     if let Some(mut p) = engine_pending(dir).filter(|p| p.state != KEEPING) {
         p.state = KEEPING.into();
-        write_engine_pending(dir, &p).map_err(|e| crate::i18n::tr("The previous engine was not deleted: the journal could not be written ({0}).", &[e.to_string()]))?;
+        write_engine_pending(dir, &p).map_err(|e| crate::i18n::tr("The previous engine was not deleted: the journal could not be written ({0}).", &[e]))?;
     }
     delete_old(dir);
     remove_engine_pending(dir);
@@ -242,7 +242,7 @@ pub fn rollback_engine(dir: &Path, pending: &EnginePending) -> Result<(), String
     if pending.state == "installed" {
         let mut stamped = pending.clone();
         stamped.state = "rolling-back".into();
-        write_engine_pending(dir, &stamped).map_err(|e| crate::i18n::tr("Nothing was changed: the journal could not be written ({0}).", &[e.to_string()]))?;
+        write_engine_pending(dir, &stamped).map_err(|e| crate::i18n::tr("Nothing was changed: the journal could not be written ({0}).", &[e]))?;
     }
     for rel in &pending.added {
         let target = dir.join(rel);
@@ -385,7 +385,7 @@ pub fn apply_engine(stage: &Path, dir: &Path, variant: selfupdate::Variant, from
         replaced: replaced.clone(),
         state: "installing".into(),
     };
-    write_engine_pending(dir, &pending).map_err(|e| crate::i18n::tr("The engine was not installed, nothing was changed: the journal could not be written ({0}).", &[e.to_string()]))?;
+    write_engine_pending(dir, &pending).map_err(|e| crate::i18n::tr("The engine was not installed, nothing was changed: the journal could not be written ({0}).", &[e]))?;
     let put_back = |dir: &Path, made: &[PathBuf], moved: &[(PathBuf, PathBuf)]| {
         for t in made {
             let _ = std::fs::remove_file(t);
@@ -427,13 +427,13 @@ pub fn apply_engine(stage: &Path, dir: &Path, variant: selfupdate::Variant, from
     if let Err(e) = result {
         put_back(dir, &made, &moved);
         remove_engine_pending(dir);
-        return Err(crate::i18n::tr("The engine was not installed, nothing was changed: {0}", &[e.to_string()]));
+        return Err(crate::i18n::tr("The engine was not installed, nothing was changed: {0}", &[e]));
     }
     pending.state = "installed".into();
     if let Err(e) = write_engine_pending(dir, &pending) {
         put_back(dir, &made, &moved);
         remove_engine_pending(dir);
-        return Err(crate::i18n::tr("The engine was not kept, nothing was changed back in place: the journal could not be finished ({0}). The previous engine was put back.", &[e.to_string()]));
+        return Err(crate::i18n::tr("The engine was not kept, nothing was changed back in place: the journal could not be finished ({0}). The previous engine was put back.", &[e]));
     }
     let _ = std::fs::remove_dir_all(stage);
     Ok(files.len())
@@ -776,7 +776,7 @@ async fn unpack_part(part: PathBuf, dest: PathBuf, plan_name: &str) -> Result<Pa
     let _ = tokio::fs::remove_file(&part).await;
     unpacked.map_err(|e| {
         let _ = std::fs::remove_dir_all(&out);
-        crate::i18n::tr("The download could not be unpacked: {0}", &[e.to_string()])
+        crate::i18n::tr("The download could not be unpacked: {0}", &[e])
     })?;
     Ok(out)
 }
@@ -1354,7 +1354,7 @@ impl FirstStart {
             FsEvent::UseUncheckedFile => Some("file-unchecked"),
             FsEvent::UseFile => {
                 if self.file_path.trim().is_empty() {
-                    self.state = FsState::Failed { message: crate::firststart_strings::file_empty().into(), can_resume: false };
+                    self.state = FsState::Failed { message: crate::firststart_strings::file_empty(), can_resume: false };
                     return None;
                 }
                 Some("file")
@@ -1449,17 +1449,17 @@ pub fn reason_line(decision: &Decision) -> Option<String> {
     match &decision.reason {
         R::NvidiaFits { driver } => Some(crate::firststart_strings::driver_fits(&format!("{}.{}.{}", driver.0, driver.1, driver.2))),
         R::NvidiaDriverTooOld { have: Some(d), need } => Some(crate::firststart_strings::driver_too_old(&format!("{}.{}.{}", d.0, d.1, d.2), &format!("{}.{}.{}", need.0, need.1, need.2))),
-        R::NvidiaDriverTooOld { have: None, .. } => Some(crate::firststart_strings::driver_unknown().into()),
+        R::NvidiaDriverTooOld { have: None, .. } => Some(crate::firststart_strings::driver_unknown()),
         R::NvidiaDriverBetween { have, recommended } => Some(crate::firststart_strings::driver_between(&format!("{}.{}.{}", have.0, have.1, have.2), &format!("{}.{}.{}", recommended.0, recommended.1, recommended.2))),
         R::NvidiaArchTooOld { have } => Some(crate::firststart_strings::arch_too_old(&format!("{}.{}", have.0, have.1))),
-        R::NvidiaArchUnknown => Some(crate::firststart_strings::arch_unknown().into()),
-        R::AmdNoRuntime => Some(crate::firststart_strings::amd_no_runtime().into()),
+        R::NvidiaArchUnknown => Some(crate::firststart_strings::arch_unknown()),
+        R::AmdNoRuntime => Some(crate::firststart_strings::amd_no_runtime()),
         R::AmdFits { target } => Some(crate::firststart_strings::amd_fits(target)),
         R::AmdNoKernels { target: Some(t) } => Some(crate::firststart_strings::amd_not_built(t)),
         R::AmdNoKernels { target: None } => Some(crate::firststart_strings::amd_not_built("this card")),
-        R::IntelVulkan => Some(crate::firststart_strings::intel_vulkan().into()),
-        R::UnknownCard => Some(crate::firststart_strings::no_card().into()),
-        R::AppleSilicon => Some(crate::firststart_strings::apple_only().into()),
+        R::IntelVulkan => Some(crate::firststart_strings::intel_vulkan()),
+        R::UnknownCard => Some(crate::firststart_strings::no_card()),
+        R::AppleSilicon => Some(crate::firststart_strings::apple_only()),
         R::Forced(v) => Some(crate::firststart_strings::forced(v.label())),
         R::StandardOnly | R::NoBundleHere => None,
     }

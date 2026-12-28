@@ -384,7 +384,7 @@ fn engine_card_row<'a>(t: Tokens, pane: &'a DesktopPane) -> Element<'a, Message>
     let mut actions = row![button(text(crate::firststart_strings::change_engine()).size(12)).on_press(Message::Dk(DkMsg::EngineChange)).padding([4, 10]).style(theme::secondary_button(t))].spacing(6);
     let mut desc = crate::firststart_strings::engine_in_use(variant.label(), &version);
     if pane.engine_pending.is_some() {
-        desc.push_str(" ");
+        desc.push(' ');
         desc.push_str(&crate::i18n::tr("A swap waits: back to the previous engine, or keep this one.", &[]));
         actions = actions
             .push(button(text(crate::firststart_strings::engine_rollback()).size(12)).on_press(Message::Dk(DkMsg::EngineRollback)).padding([4, 10]).style(theme::secondary_button(t)))

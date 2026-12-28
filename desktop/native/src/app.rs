@@ -10378,7 +10378,7 @@ impl App {
             "failed" => {
                 self.fs.on(E::Download(crate::selfupdate::Variant::Cuda));
                 let r = self.fs.run;
-                self.fs.on(E::Done(r, Err(crate::firststart_strings::broken_download().into())));
+                self.fs.on(E::Done(r, Err(crate::firststart_strings::broken_download())));
             }
             "ready" => {
                 self.fs.state = crate::firststart::FsState::Ready;
@@ -10409,7 +10409,7 @@ impl App {
                 self.fs.on(E::HaveFile);
                 self.fs.file_path = "/home/user/Downloads/fllm-desktop-linux-x86_64-cuda.tar.gz".into();
                 let r = self.fs.run;
-                self.fs.on(E::Done(r, Err(crate::firststart_strings::origin_unchecked().into())));
+                self.fs.on(E::Done(r, Err(crate::firststart_strings::origin_unchecked())));
             }
             "swap" => {
                 self.fs.state = crate::firststart::FsState::SwapPending { from_version: "0.2.5".into(), to_version: "0.2.6".into(), variant: crate::selfupdate::Variant::Cuda };

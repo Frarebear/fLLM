@@ -42,7 +42,7 @@ fn card_lines<'a>(t: Tokens, fs: &'a FirstStart) -> Element<'a, Message> {
         });
         if !card.driver_text.is_empty() {
             line.push_str(", ");
-            line.push_str(&crate::i18n::tr("Driver: {0}", &[card.driver_text.clone()]));
+            line.push_str(&crate::i18n::tr("Driver: {0}", &[card.driver_text.as_str().to_owned()]));
         } else if let Some(d) = card.driver {
             line.push_str(", ");
             line.push_str(&crate::i18n::tr("Driver: {0}.{1}.{2}", &[d.0.to_string(), d.1.to_string(), d.2.to_string()]));
