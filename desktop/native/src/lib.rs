@@ -34,7 +34,6 @@ pub mod sessions;
 pub mod desktop;
 pub mod desktopcards;
 pub mod shell;
-pub mod jsvalues;
 pub mod settingssearch;
 pub mod skills;
 pub mod search;

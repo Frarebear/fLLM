@@ -85,10 +85,10 @@ html.dark {
 /* ---- type ------------------------------------------------------------------------------------------ */
 /* size-specific tracking: display text tightens, small text opens a little */
 body { font-size: var(--text-md); letter-spacing: 0; font-feature-settings: "kern" 1, "calt" 1; font-synthesis: none; }
-h1, .hero-title, #welcomeHeading { font-size: 30px; font-weight: 650; letter-spacing: -0.022em; line-height: 1.12; }
+h1, #welcomeHeading { font-size: 30px; font-weight: 650; letter-spacing: -0.022em; line-height: 1.12; }
 h2 { font-size: 22px; font-weight: 650; letter-spacing: -0.018em; }
 h3 { font-size: 17px; font-weight: 600; letter-spacing: -0.012em; }
-small, .app-item-desc, .text-xs, .kbd-group { letter-spacing: 0.005em; }
+small, .app-item-desc, .kbd-group { letter-spacing: 0.005em; }
 .mono, code, pre, kbd { font-variant-ligatures: none; }
 .app-item-desc { color: var(--muted-fg); line-height: 1.45; }
 p, .app-item-desc { max-width: 72ch; text-wrap: pretty; }
@@ -154,7 +154,7 @@ html.dark .nav-tab.active { background: var(--surface-3); box-shadow: 0 0 0 0.5p
   -webkit-backdrop-filter: blur(24px) saturate(170%);
   backdrop-filter: blur(24px) saturate(170%);
 }
-.header-page h1, .header-page .page-title, .header-page .header-title { font-size: 15px; font-weight: 650; letter-spacing: -0.012em; line-height: 1.2; }
+.header-page h1 { font-size: 15px; font-weight: 650; letter-spacing: -0.012em; line-height: 1.2; }
 
 /* ---- surfaces: grouped, not outlined ---------------------------------------------------------------- */
 .app-card, .settings-pane > section {
@@ -232,7 +232,7 @@ a { text-underline-offset: 3px; }
 /* a chip that is on: a neutral fill and normal text; only its icon carries the accent, so the row does not shout */
 .composer-chip.active { background: var(--fill-hover); color: var(--fg); }
 .composer-chip.active .icon, .composer-chip.active svg { color: var(--primary); }
-.send-circle-btn, .send-btn, #btnSend { border-radius: 50%; width: 32px; height: 32px; min-height: 32px; padding: 0; }
+.send-circle-btn, #btnSend { border-radius: 50%; width: 32px; height: 32px; min-height: 32px; padding: 0; }
 .send-circle-btn:disabled, #btnSend:disabled { background: var(--fill); color: var(--muted-fg); opacity: 1; }
 .chat-starter-pills { gap: 8px; }
 .starter-pill {
@@ -249,11 +249,11 @@ a { text-underline-offset: 3px; }
 .starter-pill:hover { background: var(--surface); box-shadow: 0 0 0 0.5px var(--border-strong), var(--shadow-2); color: var(--fg); }
 
 /* messages */
-.msg-user .msg-body, .message.user .bubble { border-radius: 18px 18px 6px 18px; }
+.message.user .bubble { border-radius: 18px 18px 6px 18px; }
 .message.assistant .bubble { background: transparent; }
 
 /* ---- popovers, menus, sheets: materials that arrive with a little spring --------------------------- */
-.popover-panel, .menu, .context-menu, .dropdown-menu {
+.popover-panel, .menu{
   background: var(--material-thick);
   -webkit-backdrop-filter: blur(30px) saturate(180%);
   backdrop-filter: blur(30px) saturate(180%);
@@ -263,7 +263,7 @@ a { text-underline-offset: 3px; }
   padding: 6px;
 }
 .popover-panel button, .menu button, .menu-item { border-radius: var(--r-sm); }
-.menu button:hover, .menu-item:hover, .context-menu button:hover { background: var(--primary); color: var(--on-primary); }
+.menu button:hover, .menu-item:hover{ background: var(--primary); color: var(--on-primary); }
 .popover-panel button:not(.btn-primary):not(.btn-destructive):hover:not(:disabled) { background: var(--fill); }
 .popover-panel[hidden], .popover-panel:not(.open) { transition: none; }
 @keyframes ui-pop { from { opacity: 0; transform: scale(0.96) translateY(-4px); } to { opacity: 1; transform: none; } }
@@ -271,7 +271,7 @@ a { text-underline-offset: 3px; }
 @keyframes ui-fade { from { opacity: 0; } to { opacity: 1; } }
 .popover-panel.open, .popover-panel:not([hidden]) { animation: ui-pop 200ms var(--spring) both; transform-origin: top left; }
 
-dialog, .modal, .modal-card, .dialog-card, .sheet {
+dialog, .modal{
   border: 0;
   border-radius: var(--r-xl);
   background: var(--material-thick);
@@ -279,14 +279,10 @@ dialog, .modal, .modal-card, .dialog-card, .sheet {
   backdrop-filter: blur(40px) saturate(180%);
   box-shadow: var(--shadow-3);
 }
-dialog[open], .modal.open .modal-card, .modal-card { animation: ui-sheet 320ms var(--spring) both; }
-dialog::backdrop, .modal-scrim, .scrim { background: rgba(0, 0, 0, 0.32); animation: ui-fade 220ms var(--ease) both; }
+dialog[open]{ animation: ui-sheet 320ms var(--spring) both; }
+dialog::backdrop, .scrim { background: rgba(0, 0, 0, 0.32); animation: ui-fade 220ms var(--ease) both; }
 
-/* ---- welcome dialog: trailing actions, a progress bar people can see and hear ---------------------- */
-.dialog-footer, .modal-footer, .sheet-footer { display: flex; justify-content: flex-end; gap: 8px; align-items: center; }
-.dialog-footer .btn-ghost:first-child, .modal-footer .btn-ghost:first-child { margin-right: auto; color: var(--muted-fg); }
-.step-dots > *, .onboard-dots > *, .welcome-progress > * { background: var(--fill-active); }
-.step-dots > .active, .onboard-dots > .active, .welcome-progress > .active { background: var(--primary); }
+/* ---- welcome dialog: trailing actions{ display: flex; justify-content: flex-end; gap: 8px; align-items: center; }
 
 /* ---- scroll edge, not a divider ---------------------------------------------------------------------- */
 .chat-messages-scroll { scroll-padding-top: 12px; }
@@ -298,7 +294,7 @@ dialog::backdrop, .modal-scrim, .scrim { background: rgba(0, 0, 0, 0.32); animat
 @media (prefers-reduced-transparency: reduce) {
   :root { --material: var(--surface-2); --material-side: var(--surface-3); --material-thick: var(--surface); }
   html.dark { --material: var(--surface-2); --material-side: var(--surface-2); --material-thick: var(--surface-3); }
-  .sidebar-floating, .header-page, .popover-panel, .menu, .context-menu, dialog, .modal-card, .toast { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .sidebar-floating, .header-page, .popover-panel, .menu, dialog, .toast { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 @media (prefers-contrast: more) {
   :root { --muted-fg: #424245; --border: rgba(0, 0, 0, 0.35); --border-strong: rgba(0, 0, 0, 0.6); --separator: rgba(0, 0, 0, 0.4); --fill: rgba(120, 120, 128, 0.22); }
@@ -324,7 +320,7 @@ html.dark { --material-side: color-mix(in oklab, #232326 72%, transparent); }
 .sidebar-brand-row { padding: 0 4px 0 8px; }
 .nav-item { padding-inline: 8px; gap: 10px; }
 .sidebar-group-header { padding: 16px 8px 6px; }
-.sidebar-content .side-empty, .sidebar-content .thread-empty, .sidebar-content .empty { padding: 6px 8px; color: var(--muted-fg); font-size: 13px; }
+.sidebar-content .thread-empty, .sidebar-content .empty { padding: 6px 8px; color: var(--muted-fg); font-size: 13px; }
 .sidebar-footer { padding: 10px calc(var(--inset) + 8px) 14px; }
 .nav-item .kbd-group { margin-left: auto; }
 
@@ -332,8 +328,7 @@ html.dark { --material-side: color-mix(in oklab, #232326 72%, transparent); }
 .model-pill { height: 30px; min-height: 30px; padding: 0 12px; border: 0; border-radius: var(--r-pill); background: var(--fill); color: var(--fg); font-size: 13px; font-weight: 500; gap: 6px; }
 .model-pill:hover { background: var(--fill-hover); }
 .model-pill[aria-expanded="true"] { background: var(--fill-active); }
-#btnPresets { background: var(--fill); color: var(--fg); } /* the second pill is not "more important" than the first */
-#btnPresets .icon-tile, #btnPresets > span:first-child:not(:last-child) { background: transparent; }
+#btnPresets { background: var(--fill); color: var(--fg); }
 .ctx-bar { background: var(--fill-active); border-radius: var(--r-pill); }
 .ctx-meter, .ctx-meter * { font-size: 12px; white-space: nowrap; }
 
@@ -448,7 +443,7 @@ input[type="search"]:focus { background: var(--surface); box-shadow: 0 0 0 2px c
 ::-webkit-scrollbar-corner { background: transparent; }
 
 /* ---- pages that scroll (Models, Settings, Logs): air above the first card and below the last ---------------------- */
-.hub-scroll, .settings-scroll, .page-scroll { padding-block: 20px 40px; }
+.hub-scroll{ padding-block: 20px 40px; }
 .hub-container { gap: 16px; }
 /* a catalog: the first row is the recommendation, the others are quiet */
 .catalog-row { padding-block: 12px; border-bottom: 0.5px solid var(--separator); border-radius: 0; }
@@ -487,9 +482,6 @@ html.dark .seg button.active { background: var(--surface-3); box-shadow: 0 0 0 0
 .header-page [aria-expanded="true"], #btnModelDropdown[aria-expanded="true"] { background: var(--fill-active); }
 #btnModelDropdown .chev, #btnModelDropdown svg:last-child { transition: transform var(--normal) var(--spring); }
 #btnModelDropdown[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
-
-/* ---- code mode ------------------------------------------------------------------------------------------ */
-.code-empty input[type="text"], .code-empty input:not([type]), .code-empty .btn { height: var(--control-h); min-height: var(--control-h); box-sizing: border-box; }
 /* the tokens-per-second trace only means something while the model is generating */
 .header-trace:not(.is-busy) { display: none; }
 

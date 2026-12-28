@@ -37,8 +37,6 @@
     }
     .menu-item:hover { background: color-mix(in srgb, var(--foreground) 8%, transparent); }
     .menu-item.danger { color: var(--destructive); }
-    .preset-del { margin-left: auto; padding: 0 4px; color: var(--muted-foreground); }
-    .preset-del:hover { color: var(--destructive); }
 
     /* messages */
     .msg-user-wrap, .msg-assistant-wrap { position: relative; }

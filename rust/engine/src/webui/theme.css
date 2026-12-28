@@ -241,7 +241,7 @@ h3 { font-size: var(--text-xl); }
 .btn-icon:hover, .btn-icon-xs:hover { background: var(--surface-2); color: var(--fg); }
 
 /* ---- inputs ------------------------------------------------------------------------------------- */
-.ui-input, .ui-select, .ui-textarea, .chat-textarea, .code-input-box textarea {
+.ui-input, .ui-select, .ui-textarea, .chat-textarea{
   font-family: var(--font-sans);
   font-size: var(--text-sm);
   color: var(--fg);
@@ -321,15 +321,15 @@ h3 { font-size: var(--text-xl); }
   color: var(--muted-fg);
   padding: 14px 12px 4px;
 }
-.menu-item, .thread-row, .sidebar-nav-item {
+.menu-item, .thread-row{
   border-radius: var(--r-sm);
   padding: 7px 10px;
   font-size: var(--text-sm);
   color: var(--fg-soft);
   transition: background-color var(--fast), color var(--fast);
 }
-.menu-item:hover, .thread-row:hover, .sidebar-nav-item:hover { background: var(--surface-2); color: var(--fg); }
-.thread-row.is-active, .sidebar-nav-item.is-active, .menu-item.is-active {
+.menu-item:hover, .thread-row:hover{ background: var(--surface-2); color: var(--fg); }
+.thread-row.is-active, .menu-item.is-active {
   background: var(--primary-soft);
   color: var(--fg);
   font-weight: 550;
@@ -469,7 +469,7 @@ h3 { font-size: var(--text-xl); }
 
 /* ---- dialogs, popovers, menus -------------------------------------------------------------------- */
 .modal-backdrop { background: rgba(3, 7, 15, 0.55); backdrop-filter: blur(6px); }
-.dialog, .as-dialog, .menu-panel, .popover-panel, .slash-menu, .mention-pop, .pick-list {
+.dialog, .as-dialog, .menu-panel, .popover-panel, .slash-menu, .pick-list {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
@@ -485,52 +485,13 @@ h3 { font-size: var(--text-xl); }
   border-radius: var(--r-md);
   box-shadow: var(--shadow-1);
 }
-.tool-card.is-pending { border-color: color-mix(in oklab, var(--warn) 45%, var(--border)); }
 .tool-card.is-error { border-color: color-mix(in oklab, var(--danger) 45%, var(--border)); }
-.tool-verb { font-weight: 600; color: var(--fg); font-size: var(--text-sm); }
-.tool-target { color: var(--muted-fg); font-size: var(--text-xs); }
-.tool-out, .job-out, .tool-check pre, .sub-report pre {
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  font-size: var(--text-xs);
-  line-height: 1.55;
-}
-.tool-status { color: var(--muted-fg); }
-.tool-card.is-ok .tool-status { color: var(--ok); }
-.tool-card.is-error .tool-status { color: var(--danger); }
-.code-notice {
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--primary);
-  border-radius: var(--r-sm);
-  font-size: var(--text-xs);
-  color: var(--fg-soft);
-}
-.code-user { justify-content: flex-end; }
-.code-user .msg-user-bubble { max-width: min(70ch, 82%); }
-.code-hint { color: var(--muted-fg); font-size: var(--text-2xs); }
-.code-composer, .code-input-bar { background: transparent; }
-.code-input-box {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  box-shadow: var(--shadow-2);
-}
-.code-input-box:focus-within { border-color: color-mix(in oklab, var(--primary) 55%, var(--border)); box-shadow: 0 0 0 4px color-mix(in oklab, var(--primary) 20%, transparent), 0 0 28px color-mix(in oklab, var(--primary) 24%, transparent); }
 .diff { font-size: var(--text-xs); border-radius: var(--r-sm); border: 1px solid var(--border); overflow: auto; }
-.diff-add { background: color-mix(in oklab, var(--ok) 14%, transparent); }
-.diff-del { background: color-mix(in oklab, var(--danger) 14%, transparent); }
 .fit-ok { color: var(--ok); }
 .fit-no { color: var(--warn); }
-.perm-ask {
-  background: color-mix(in oklab, var(--primary) 8%, var(--surface));
-  border: 1px solid color-mix(in oklab, var(--primary) 30%, var(--border));
-  border-radius: var(--r-md);
-}
 
 /* ---- small things that make it feel finished ----------------------------------------------------- */
-.badge, .quant-chip, .rag-chip, .doc-chip, .file-chip, .queue-chip, .backend-chip {
+.badge, .quant-chip, .rag-chip, .doc-chip, .file-chip, .backend-chip {
   border-radius: var(--r-pill);
   border: 1px solid var(--border);
   background: var(--surface-2);
@@ -565,15 +526,11 @@ h3 { font-size: var(--text-xl); }
 .chat-empty-hero { padding-top: 6vh; }
 .chat-input-shell { padding-bottom: var(--space-4); }
 
-header, .app-header {
+header{
   border-bottom: 1px solid var(--border);
   background: color-mix(in oklab, var(--bg) 78%, transparent);
   backdrop-filter: blur(10px);
 }
-
-/* code view keeps its own two columns; only the surfaces change */
-.code-side { border-right: 1px solid var(--border); }
-.code-column { padding: 0 var(--space-5); }
 
 /* an empty chat should not show an empty sparkline and a lonely counter */
 .chat-container.is-empty .hero-trace { display: none; }
@@ -647,7 +604,7 @@ select.cs-native { position: absolute !important; opacity: 0; pointer-events: no
 .app-tip.show { opacity: 1; }
 input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-button, summary, label, .menu-item, .thread-row, .sidebar-nav-item, .settings-nav-btn { -webkit-user-select: none; user-select: none; }
+button, summary, label, .menu-item, .thread-row, .settings-nav-btn { -webkit-user-select: none; user-select: none; }
 img, a { -webkit-user-drag: none; }
 .cm { min-width: 190px; }
 .cm .cs-item { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
@@ -915,7 +872,6 @@ html.dark {
 .role-chip { background: transparent; }
 .msg-user-bubble { background: var(--surface-3); border-color: var(--border); }
 .chat-input-box:focus-within { border-color: var(--border-strong); box-shadow: none; }
-.code-input-box:focus-within { border-color: var(--border-strong); box-shadow: none; }
 
 body.colored-user-bubble .msg-user-bubble { background: color-mix(in srgb, var(--primary) 7%, var(--surface-3)); border-color: var(--border-strong); }
 
@@ -924,11 +880,11 @@ body.colored-user-bubble .msg-user-bubble { background: color-mix(in srgb, var(-
                  secondary    neutral filled with a border: the default for every other button (a bare .btn is one)
                  outline      same look as secondary
                  ghost        no fill, muted text: quiet actions in rows and toolbars
-                 destructive  danger fill; .btn-danger-text is the quiet form (danger text, no fill)
+                 destructive  danger fill
    Sizes         .btn 34px, .btn-sm 30px, .btn-xs 26px; one radius for all; icon buttons are square at 34 / 26
    States        hover = a step on the neutral ramp or the darker accent (no filter, no glow, no shadow);
                  focus-visible = a 2px ring outside the control (the only outline that is ever drawn);
-                 disabled = 50% and no hover; loading = .is-loading or aria-busy (spinner, no clicks)
+                 disabled = 50% and no hover; loading = aria-busy (spinner, no clicks)
    Nothing here may glow: no accent box-shadow, no brightness filter, no blur. */
 :root {
   --btn-h: 34px;
@@ -965,15 +921,13 @@ body.colored-user-bubble .msg-user-bubble { background: color-mix(in srgb, var(-
 .btn.btn-destructive { background: var(--danger); color: #fff; border-color: transparent; }
 html.dark .btn.btn-destructive { color: #1c0806; }
 .btn.btn-destructive:hover:not(:disabled) { background: var(--danger); filter: none; box-shadow: inset 0 0 0 999px rgba(0, 0, 0, 0.12); }
-.btn.btn-danger-text { color: var(--danger); }
-.btn.btn-danger-text:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
 
 .btn:disabled, .btn-icon:disabled, .btn-icon-xs:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn:active:not(:disabled) { transform: none; }
 
 /* loading: the label stays, a small ring turns in front of it */
-.btn.is-loading, .btn[aria-busy="true"] { position: relative; pointer-events: none; opacity: 0.8; }
-.btn.is-loading::before, .btn[aria-busy="true"]::before {
+.btn[aria-busy="true"] { position: relative; pointer-events: none; opacity: 0.8; }
+.btn[aria-busy="true"]::before {
   content: ""; width: 12px; height: 12px; border-radius: 50%;
   border: 2px solid currentColor; border-right-color: transparent; animation: btn-spin 0.8s linear infinite;
 }

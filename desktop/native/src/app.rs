@@ -355,8 +355,7 @@ pub struct App {
     /// The dialog before the OpenVINO runtime goes away (the `confirmDialog` the Studio puts in
     /// front of *Remove the runtime*).
     pub npu_remove: bool,
-    /// Settings > Runtime: what the server says about the sandbox and turbo
-    /// (`GET /api/studio/runtime`).
+    /// Settings > Runtime: the turbo switch the server holds (`GET /api/studio/runtime`).
     runtime: crate::runtime::Status,
     runtime_loaded: bool,
     /// The line of `rtStatus`: `Saved.` or what went wrong.
@@ -364,7 +363,6 @@ pub struct App {
     /// The two limit boxes, as typed.
     /// The question before turbo goes on.
     pub runtime_confirm: Option<crate::runtime::Confirm>,
-    /// That the runtime was asked by a command of the Code page, which wants the answer as a
     /// Settings > Providers: the list of the server, the templates and the form of the second
     /// card (`provState` of `providers.js`).
     pub providers: crate::providers::ProviderList,
@@ -1013,7 +1011,6 @@ pub enum Message {
     RuntimeLoad,
     /// The answer of that read.
     RuntimeLoaded(Result<crate::runtime::Status, String>),
-    /// One of the three sandbox modes was chosen (`rtSandbox`).
     /// Turbo goes on (the Studio asks first) or off (`rtTurbo`).
     RuntimeTurbo(bool),
     /// The question before a switch goes on (`confirmDialog` of `runtime.js`).
@@ -6089,8 +6086,8 @@ impl App {
                     let amd = Task::perform(models::fetch_amd_npu(self.base.clone()), Message::AmdNpuState);
                     // and the table of the slots comes with the report (`refreshHardware`)
                     let slots = Task::perform(models::fetch_slots(self.base.clone()), Message::SlotsLoaded);
-                    // the Runtime card reads what the server says about the sandbox (`load()` of
-                    // `runtime.js` runs when the pane is built): once, and again when that read failed
+                    // the Runtime card reads what the server says (`load()` of `runtime.js`
+                    // runs when the pane is built): once, and again when that read failed
                     let runtime = if self.runtime_loaded {
                         Task::none()
                     } else {
@@ -7028,8 +7025,7 @@ impl App {
     }
 
     /// What happens when a run ends: the answer may be read alone, and a long run says something
-    /// when the window is behind (`watchRun` of `voice.js` — twenty seconds for an answer, five
-    /// for an agent run).
+    /// when the window is behind (`watchRun` of `voice.js` — twenty seconds for an answer).
     pub fn after_run(&mut self, ms: u64) {
         let finished = self
             .messages

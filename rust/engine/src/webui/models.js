@@ -20,17 +20,6 @@
       return `${names.join(' · ') || 'Unknown processor'} · ${usable ? `${formatBytes(usable)} usable for a model` : 'memory unknown'}`;
     }
 
-    /** Plain text about this computer and this app, for a bug report. */
-    function diagnostics(hw, hub) {
-      const s = state.status || {};
-      const lines = [`app: ${s.build_info || s.version || 'unknown'}`, `system: ${hw?.os || '?'} ${hw?.arch || '?'}, ${hw?.threads || '?'} threads`];
-      lines.push(`backends: ${(hw?.compiled_backends || []).join(', ')}`);
-      lines.push(`cpu: ${(hw?.cpu_capabilities || []).join(' ')} (tiers: ${(hw?.supported_cpu_tiers || []).join(', ')})`);
-      lines.push(`memory: ${formatBytes(hw?.host_free_memory_bytes)} free, usable for a model ${formatBytes(hub?.available_memory_bytes)}`);
-      for (const d of hw?.devices || []) lines.push(`device: ${d.id} ${d.name} [${d.dev_type}, ${d.api}] ${formatBytes(d.free_memory_bytes)} free of ${formatBytes(d.total_memory_bytes)}`);
-      if (state.hardwareError) lines.push(`error: ${state.hardwareError}`);
-      return lines.join('\n');
-    }
 
     async function refreshHub() {
       try {

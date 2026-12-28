@@ -1,4 +1,4 @@
-//! The network tools of the coding agent and the chat page: `web_fetch` (a page as readable text) and
+//! The network tools of the chat page: `web_fetch` (a page as readable text) and
 //! `web_search` (best effort through an HTML search endpoint that needs no key).
 //!
 //! Safety: only http and https, no credentials in the URL, the host name is resolved here and every answer
@@ -13,16 +13,16 @@ use std::{net::{IpAddr, SocketAddr}, sync::OnceLock, time::Duration};
 
 type ToolResult = Result<String, String>;
 
-/// Whether the tools are switched off on this server (`FLLM_NO_AGENT`, kept as the name an old
-/// installation's service file may carry). The helpers below moved here from the agent routes
-/// with `webnet`: the chat's web tools are gated by the same switch.
+/// Whether the web tools are switched off on this server. `FLLM_NO_WEB_TOOLS` is the name;
+/// `FLLM_NO_AGENT` (the name from when these tools belonged to the removed coding agent)
+/// keeps working, so an old service file still switches them off.
 pub(super) fn tools_disabled() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OFF.get_or_init(|| std::env::var_os("FLLM_NO_AGENT").is_some_and(|v| !v.is_empty() && v != "0"))
+    *OFF.get_or_init(|| ["FLLM_NO_WEB_TOOLS", "FLLM_NO_AGENT"].iter().any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0")))
 }
 
 pub(super) fn tools_disabled_reply() -> Response {
-    api_error(StatusCode::FORBIDDEN, "the coding agent is switched off on this server (FLLM_NO_AGENT)")
+    api_error(StatusCode::FORBIDDEN, "the web tools are switched off on this server (FLLM_NO_WEB_TOOLS)")
 }
 
 pub(super) fn result_json(result: ToolResult) -> Value {
