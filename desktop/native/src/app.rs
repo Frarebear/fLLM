@@ -697,6 +697,9 @@ pub struct App {
     fs_offer_done: bool,
     /// Whether the engine page tasks of this start are on their way.
     fs_offer_pending: bool,
+    /// Debug flow driver (`FLLM_TEST_ENGINE_FLOW`) already sent its Download.
+    #[cfg(debug_assertions)]
+    fs_flow_started: bool,
 }
 
 /// What the Code page asked of the runtime, so its answer can be noted there.
@@ -1877,6 +1880,8 @@ impl App {
             fs_pending: None,
             fs_offer_done: false,
             fs_offer_pending: false,
+            #[cfg(debug_assertions)]
+            fs_flow_started: false,
         };
         app.system_editor = Content::with_text(&app.store.prefs.system_prompt);
         app.spec_editor = Content::with_text(&app.store.prefs.sampling.constraint_spec);
@@ -11675,7 +11680,7 @@ impl App {
             self.fs_offer_pending = true;
             let mut tasks = vec![
                 Task::perform(async { crate::gpudetect::probe() }, Message::FsMachine),
-                Task::perform(async { crate::updates::check(crate::updates::RELEASES_URL).await }, |r| Message::Fs(crate::firststart::FsEvent::ReleaseRead(r))),
+                Task::perform(async { crate::updates::check(&crate::updates::releases_url()).await }, |r| Message::Fs(crate::firststart::FsEvent::ReleaseRead(r))),
             ];
             if was_first_start && !self.store.prefs.tour_seen && self.store.chats.is_empty() {
                 let _ = std::mem::take(&mut self.first_start);
@@ -11719,8 +11724,27 @@ impl App {
         // the offer decision of this start is made; the tour waits only while
         // the page itself is open (fs_open), not for the pending flag any more
         self.fs_offer_pending = false;
+        self.fs_flow_kick()
+    }
+
+    /// Debug flow driver: sends the real Download button message once the
+    /// offer stands (synthetic X clicks do not reach this window under bare
+    /// Xvfb without a window manager). Debug builds only.
+    #[cfg(debug_assertions)]
+    pub fn fs_flow_kick(&mut self) -> Task<Message> {
+        if std::env::var_os("FLLM_TEST_ENGINE_FLOW").is_some() && !self.fs_flow_started && matches!(self.fs.state, crate::firststart::FsState::Offer) {
+            self.fs_flow_started = true;
+            let recommended = self.fs.offer.as_ref().map(|o| o.decision.recommended).unwrap_or(crate::selfupdate::Variant::Cuda);
+            return Task::perform(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                Message::Fs(crate::firststart::FsEvent::Download(recommended))
+            }, |m| m);
+        }
         Task::none()
     }
+
+    #[cfg(not(debug_assertions))]
+    pub fn fs_flow_kick(&mut self) -> Task<Message> { Task::none() }
 
     /// Opens the tour that waited behind the engine page (or behind its
     /// decision), if this start armed it.
@@ -11766,7 +11790,7 @@ impl App {
                 self.fs.state = crate::firststart::FsState::Looking;
                 Task::batch([
                     Task::perform(async { crate::gpudetect::probe() }, |m| Message::Fs(E::Looked(Ok(m)))),
-                    Task::perform(async { crate::updates::check(crate::updates::RELEASES_URL).await }, |r| Message::Fs(E::ReleaseRead(r))),
+                    Task::perform(async { crate::updates::check(&crate::updates::releases_url()).await }, |r| Message::Fs(E::ReleaseRead(r))),
                 ])
             }
             Some("build") => {
@@ -11779,7 +11803,7 @@ impl App {
                 if matches!(self.fs.state, crate::firststart::FsState::Offer | crate::firststart::FsState::NothingNeeded) {
                     self.fs_offer_pending = false;
                 }
-                Task::none()
+                self.fs_flow_kick()
             }
             Some("download") => self.fs_download(),
             Some("pause") => {

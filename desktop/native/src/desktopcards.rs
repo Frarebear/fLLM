@@ -268,7 +268,7 @@ impl DesktopPane {
                     return Task::none();
                 }
                 self.update = crate::updates::State::Checking;
-                Task::perform(async { crate::updates::check(crate::updates::RELEASES_URL).await }, move |result| Message::Dk(DkMsg::Updated { auto, result }))
+                Task::perform(async { crate::updates::check(&crate::updates::releases_url()).await }, move |result| Message::Dk(DkMsg::Updated { auto, result }))
             }
             DkMsg::Updated { auto, result } => {
                 self.update = crate::updates::State::of(&result, env!("CARGO_PKG_VERSION"));

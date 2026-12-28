@@ -10,6 +10,19 @@ use serde_json::Value;
 /// Where the releases are.
 pub const RELEASES_URL: &str = "https://api.github.com/repos/Marco-Lu2508/fLLM/releases?per_page=30";
 
+/// The release question URL of this start: `FLLM_TEST_RELEASES_URL` in a
+/// debug build (the local release server of the complete-run proof), else
+/// the GitHub API. Release builds never read the variable.
+pub fn releases_url() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(url) = std::env::var("FLLM_TEST_RELEASES_URL") {
+        if !url.is_empty() {
+            return url;
+        }
+    }
+    RELEASES_URL.to_string()
+}
+
 /// The three numbers of a version in a tag (`v0.2.2`, `fllm-0.3.0-rc1`): the first group `a.b.c`.
 pub fn parse_version(tag: &str) -> Option<(u64, u64, u64)> {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
