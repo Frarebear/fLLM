@@ -28,21 +28,28 @@ experts - attention, router, norms, KV cache, the output head - and a hot-expert
 cache of its own. The helper holds a **second, disjoint** expert cache: an expert
 lives on exactly one device (primary, helper, or the host pool). Admission,
 promotion and eviction know both caches (`gpu_expert_cache::Policy` with the two
-slot tables), and which experts fill the helper first follows the same even,
-hottest-first order as the primary fill, minus what the primary already holds -
-so the two pools are disjoint from the first token.
+slot tables), and which experts fill the helper first follows the saved
+ranking (hottest first), minus what the primary already holds - so the two pools
+are disjoint from the first token. A hot expert that routing later brings to the
+helper side of the heat order moves to the primary (see Admission below).
 
 ```
 [serve] GPU expert cache: 216 of 512 experts resident (streamed parts 90.4 MiB, slots 0.7 MiB each, pin 154.6 MiB), adaptation on
 [serve] expert helper cuda:1: 216 helper slots, disjoint from the primary cache
 ```
 
-The split between the two caches is **not a fixed ratio**: the memory planner
-(`backend/memory.rs`) sizes each pool from the free memory of its device (the
-helper keeps a reserve for its own workspace, and never less than
-`--gpu-memory-utilization` allows), weighted by the measured read speed of the
-device; a helper whose known speed sits at or below the processor's expert-read
-rate gets no slots and the primary runs alone. `auto` as the switch value stays
+The split is **primary-first**: an expert on the primary costs no transfer, one
+on the helper costs a round trip, so the primary is always filled to its own cap
+and the helper gets only what is left of the expert total (up to its own budget,
+its free memory less a reserve for its workspace, and `--gpu-memory-utilization`).
+Speed decides only whether the helper is used at all: a helper whose known speed
+sits at or below the processor's expert-read rate gets no slots and the primary
+runs alone; when everything fits on the primary the helper is not created (the
+start log says so). On the primary's own device (`--device cuda:0
+--moe-expert-helper cuda:0`) only explicit slot counts size the pools - name
+them (`--gpu-expert-cache` percent for the primary, `--moe-expert-helper
+cuda:0:256` for the helper) - and a combined figure that does not fit the one
+card's budget is refused at start. `auto` as the switch value stays
 **off** until a card run has shown a gain (the measured gate below is the judge
 the card run will use). A numeric value sizes the helper in slots directly
 (`--moe-expert-helper 128`); `on` picks the next free device of the primary's

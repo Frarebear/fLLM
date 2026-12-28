@@ -2352,11 +2352,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 );
                             }
                             {
-                                // The expert helper (docs/multi-gpu.md): re-split the resident
-                                // set between the primary and the named helper device by their
-                                // free memory and measured speeds. An explicit helper that
+                                // The expert helper (docs/multi-gpu.md): the primary keeps
+                                // the plan's slot count (primary-first); the helper takes
+                                // the remainder up to its budget. An explicit helper that
                                 // cannot be planned is an error (never a silent fall-back);
-                                // a planned helper with zero slots is logged and stays off.
+                                // a helper with zero slots is not created, and the log
+                                // says so.
                                 let helper_switch = fllm_engine::parallel::helper::switch();
                                 let mut helper_slots = 0usize;
                                 let mut helper_device = String::new();
@@ -2369,21 +2370,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             let (hs, hi) = fllm_engine::devices::parse_spec(&hp.device).map(|s| (s.kind, s.index.unwrap_or(0))).unwrap_or_default();
                                             let helper_speed = fllm_engine::devices::planning_device(&hs, hi, gpu_memory_utilization).map(|d| d.speed_gbs).unwrap_or(0.0);
                                             let (prim, help) = fllm_engine::backend::memory::helper_resplit(&plan, &hp, primary_speed, helper_speed);
+                                            if let Some(refusal) = fllm_engine::backend::memory::helper_combined_refusal(&plan, &hp, prim, help) {
+                                                return Err(refusal.into());
+                                            }
                                             helper_slots = help;
                                             helper_device = hp.device.clone();
-                                            tracing::info!(
-                                                "expert helper: {} slots on {primary_spec}, {} slots ({:.2} GiB) on {} (the split follows free memory and speed; one expert lives on one device)",
-                                                prim,
-                                                help,
-                                                hp.bytes as f64 / (1u64 << 30) as f64,
-                                                hp.device
-                                            );
-                                            fllm_engine::rust_decoder::set_gpu_expert_slots(plan.total_layers, prim);
-                                            fllm_engine::rust_decoder::set_gpu_expert_helper(plan.total_layers, helper_slots, &helper_device);
+                                            if help == 0 {
+                                                tracing::info!(
+                                                    "expert helper not created: the primary cache already holds {} of {} experts (or the helper does not pay at its measured speed); the primary runs alone",
+                                                    prim, plan.expert_total
+                                                );
+                                            } else {
+                                                tracing::info!(
+                                                    "expert helper: {} slots on {primary_spec}, {} slots ({:.2} GiB) on {} (the primary is filled first; the helper takes the remainder; one expert lives on one device)",
+                                                    prim,
+                                                    help,
+                                                    hp.bytes as f64 / (1u64 << 30) as f64,
+                                                    hp.device
+                                                );
+                                                fllm_engine::rust_decoder::set_gpu_expert_slots(plan.total_layers, prim);
+                                                fllm_engine::rust_decoder::set_gpu_expert_helper(plan.total_layers, helper_slots, &helper_device);
+                                            }
                                         }
                                         Ok(None) => {
                                             tracing::info!(
-                                                "expert helper off: the helper device does not pay at its measured speed ({} GB/s known or below the processor read rate); the primary cache runs alone",
+                                                "expert helper not created: the helper device does not pay at its measured speed ({} GB/s known or below the processor read rate); the primary cache runs alone",
                                                 fllm_engine::parallel::helper::CPU_EXPERT_READ_GBS
                                             );
                                             fllm_engine::rust_decoder::set_gpu_expert_slots(plan.total_layers, plan.expert_slots);

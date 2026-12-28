@@ -1224,7 +1224,7 @@ impl PlanReport {
         out.push('\n');
         if !self.helper_device.is_empty() || self.helper_slots > 0 {
             out.push_str(&format!(
-                "  expert helper: {} slots on {} beside {} primary slots (one expert lives on one device; the split follows free memory and speed)\n",
+                "  expert helper: {} slots on {} beside {} primary slots (the primary is filled first; the helper takes the remainder)\n",
                 self.helper_slots, self.helper_device, self.primary_slots
             ));
         }
@@ -1441,11 +1441,58 @@ fn apply_helper_split(report: &mut PlanReport, machine: &Machine, helper: &str) 
     let primary_spec = format!("{}:{}", machine.backend, machine.device_index);
     match crate::backend::memory::helper_plan(&primary_spec, &switch, report.expert_avg_bytes, report.expert_total, DEFAULT_UTILIZATION) {
         Ok(Some(hp)) => {
+            // The same split serve computes (`helper_resplit`): the primary keeps
+            // its plan count, the helper takes the remainder. The speeds come
+            // from the inventory for both devices, as in serve.
+            let (hs, hi) = crate::devices::parse_spec(&hp.device).map(|s| (s.kind, s.index.unwrap_or(0))).unwrap_or_default();
+            let primary_speed = crate::devices::planning_device(&machine.backend, machine.device_index, DEFAULT_UTILIZATION).map(|d| d.speed_gbs).unwrap_or(0.0);
+            let helper_speed = crate::devices::planning_device(&hs, hi, DEFAULT_UTILIZATION).map(|d| d.speed_gbs).unwrap_or(0.0);
+            let primary_budget = report.primary_slots as u64 * report.expert_avg_bytes;
+            let (prim, help) = {
+                // `helper_resplit` reads the plan's fields; the report carries
+                // the same figures, so build the view it needs from them.
+                let slots_plan = crate::backend::memory::MemoryPlan {
+                    expert_slots: report.primary_slots,
+                    expert_slot_bytes: primary_budget,
+                    helper_expert_slots: 0,
+                    helper_expert_slot_bytes: 0,
+                    expert_total: report.expert_total,
+                    expert_bytes_total: report.expert_total as u64 * report.expert_avg_bytes,
+                    estimated_model_bytes: report.size_bytes,
+                    kv_cache_bytes: report.kv_bytes,
+                    planned_scratch_bytes: 0,
+                    overhead_bytes: 0,
+                    budget_bytes: report.device_total.saturating_mul(9) / 10,
+                    total_vram_bytes: report.device_total,
+                    free_vram_bytes: report.device_free,
+                    utilization: DEFAULT_UTILIZATION,
+                    bytes_per_layer: 0,
+                    non_layer_bytes: 0,
+                    scratchpad_bytes: 0,
+                    kv_block_count: 0,
+                    kv_logical_blocks: 0,
+                    all_on_device_kv_blocks: 0,
+                    offload_layers: 0,
+                    total_layers: 0,
+                    marlin_q4k_dual: false,
+                    marlin_q4k_extra_bytes: 0,
+                    helper_device: String::new(),
+                    expert_share: 0.0,
+                    uses_slots: false,
+                    host_expert_bytes: 0,
+                    kv_resident_window_bytes: 0,
+                    kv_resident_host_bytes: 0,
+                    kv_resident_freed_bytes: 0,
+                    kv_resident_complete_fits: true,
+                };
+                crate::backend::memory::helper_resplit(&slots_plan, &hp, primary_speed, helper_speed)
+            };
+            report.primary_slots = prim;
             report.helper_device = hp.device.clone();
-            report.helper_slots = hp.slots;
+            report.helper_slots = help;
             report.notes.push(format!(
-                "expert helper {}: {} slots planned beside {} primary slots (the split follows free memory and speed; one expert lives on one device)",
-                hp.device, hp.slots, report.primary_slots
+                "expert helper {}: {} slots planned beside {} primary slots (the primary is filled first; the helper takes the remainder; one expert lives on one device)",
+                hp.device, help, prim
             ));
         }
         Ok(None) => {

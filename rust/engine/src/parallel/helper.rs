@@ -67,6 +67,24 @@ pub fn parse_switch(text: &str) -> Result<HelperSwitch, String> {
         }
         return Ok(HelperSwitch::On { device: None, slots: Some(n) });
     }
+    // `DEVICE:SLOTS` (three colon-separated parts, e.g. `cuda:0:256`): the
+    // same-device shape with both pools sized explicitly (the primary by
+    // `--gpu-expert-cache`, this helper by the slot count here).
+    {
+        let parts: Vec<&str> = t.split(':').collect();
+        if parts.len() == 3 {
+            if let (Ok(idx), Ok(slots)) = (parts[1].parse::<usize>(), parts[2].parse::<usize>()) {
+                if slots == 0 {
+                    return Err(format!("invalid --moe-expert-helper value '{text}' (the slot count must be above 0)"));
+                }
+                let kind_ok = matches!(parts[0], "cpu" | "cuda" | "vulkan" | "vulkan-native" | "metal" | "metal-native" | "hip" | "rocm" | "sycl" | "xpu" | "npu" | "openvino" | "tpu" | "dx12" | "opengl" | "gl" | "gpu" | "wgpu") || parts[0].starts_with("wgpu-");
+                if !kind_ok {
+                    return Err(format!("invalid --moe-expert-helper value '{text}' (unknown device kind '{}')", parts[0]));
+                }
+                return Ok(HelperSwitch::On { device: Some(format!("{}:{idx}", parts[0])), slots: Some(slots) });
+            }
+        }
+    }
     // A device spec must parse as one (`backend` or `backend:N`) with a known
     // kind (the set `devices::create_backend` accepts); anything else is a typo
     // the start would only find after the primary device is already opening.
@@ -116,22 +134,21 @@ pub(crate) fn set_for_test(value: HelperSwitch) {
 
 /// The split of the routed experts between the primary cache and the helper cache.
 ///
-/// Both budgets are byte budgets for expert slots (what is left of each device after
-/// everything else is placed); `avg_expert_bytes` is the device size of one expert.
-/// The split follows the free memory of each card and its measured speed, never a
-/// fixed ratio:
+/// An expert on the primary costs no transfer; one on the helper costs a round
+/// trip per token that routes to it. So the primary is always filled to its own
+/// cap first and the helper gets only what is left of the expert total:
 ///
-/// * the total number of resident experts is capped by both budgets together and by
-///   the expert total;
-/// * the share of the slots each device gets is weighted by budget x speed, so a
-///   bigger or faster card holds more of the set, and a card whose speed is unknown
-///   (`<= 0`) or not above the processor's expert-read rate ([`CPU_EXPERT_READ_GBS`],
-///   the FLOOR.md single-thread read rate the host miss price is built on) gets
-///   nothing: a helper that cannot beat reading the expert on the processor (plus its
-///   compute) carries no slot, because its rows would still wait for the processor
-///   part of the layer or pay a slower transfer than the expert costs on the host.
-///   The execution gate (below) switches a running helper off on the same judgement
-///   with measured times.
+/// * `primary = min(primary_budget / avg, total)`;
+/// * `helper = min(helper_budget / avg, total - primary)`, and only when the
+///   helper's measured speed is known and above the processor's expert-read
+///   rate ([`CPU_EXPERT_READ_GBS`], the FLOOR.md single-thread read rate the
+///   host miss price is built on) - a slower helper cannot beat reading the
+///   expert on the processor, so it carries no slot. Speed decides only whether
+///   the helper is used at all, never how many slots it gets; the execution
+///   gate switches a running helper off on the same judgement with measured
+///   times.
+/// * when everything fits on the primary the helper gets 0 slots (and is not
+///   created at all; the start log says so).
 ///
 /// Returns `(primary_slots, helper_slots)`. Deterministic for given inputs.
 pub fn plan_split(
@@ -145,30 +162,13 @@ pub fn plan_split(
     if avg_expert_bytes == 0 || total_experts == 0 {
         return (0, 0);
     }
-    let cap_primary = ((primary_budget_bytes / avg_expert_bytes) as usize).min(total_experts);
-    let cap_helper = if helper_pays_by_speed(helper_speed_gbs) {
-        ((helper_budget_bytes / avg_expert_bytes) as usize).min(total_experts)
-    } else {
-        0
-    };
-    let cap_total = (cap_primary + cap_helper).min(total_experts);
-    if cap_helper == 0 || cap_total == 0 {
-        return (cap_primary.min(cap_total), 0);
+    let _ = primary_speed_gbs;
+    let primary = ((primary_budget_bytes / avg_expert_bytes) as usize).min(total_experts);
+    if !helper_pays_by_speed(helper_speed_gbs) {
+        return (primary, 0);
     }
-    // Speed-weighted share of the combined cap, bounded by each card's byte cap.
-    let wp = (primary_budget_bytes as f64) * primary_speed_gbs.max(0.0).max(1.0);
-    let wh = (helper_budget_bytes as f64) * helper_speed_gbs.max(0.0);
-    let share_h = if wp + wh > 0.0 { wh / (wp + wh) } else { 0.0 };
-    let mut helper = ((cap_total as f64) * share_h).round() as usize;
-    helper = helper.min(cap_helper);
-    let mut primary = (cap_total - helper).min(cap_primary);
-    // Whatever the primary byte cap could not take is offered to the helper (its cap
-    // still bounds it); then whatever the helper could not take goes back to the
-    // primary. The combined resident count stays cap_total throughout.
-    helper = helper.min(cap_total - primary).min(cap_helper);
-    primary = (cap_total - helper).min(cap_primary);
-    helper = (cap_total - primary).min(cap_helper);
-    (primary, helper)
+    let cap_helper = ((helper_budget_bytes / avg_expert_bytes) as usize).min(total_experts.saturating_sub(primary));
+    (primary, cap_helper)
 }
 
 /// Processor expert-read rate in GB/s (the single-thread read rate of FLOOR.md, the
@@ -187,18 +187,21 @@ pub fn helper_pays_by_speed(speed_gbs: f64) -> bool {
 /// overhead reserve).
 pub const HELPER_RESERVE_BYTES: u64 = 512 << 20;
 
-/// The slot counts of a same-card helper (two backends, separate budgets on one
-/// device): the one budget of the card caps both pools together, and the split
-/// follows the speed weight (equal speeds split the cap by budget share, which for
-/// one card is half and half), never beyond the cap.
+/// The slot counts of a same-device helper (the primary's own device as its
+/// helper: two pools on one card, the measured one-card shape). The one budget
+/// caps both pools together, and the primary-first rule of [`plan_split`]
+/// applies with the helper's byte cap bounded by what the primary leaves of the
+/// budget: an explicit slot count split (25 % primary + 25 % helper) sizes both
+/// pools directly in serve and never reaches this function.
 pub fn plan_split_same_device(budget_bytes: u64, avg_expert_bytes: u64, total_experts: usize, primary_speed_gbs: f64, helper_speed_gbs: f64) -> (usize, usize) {
     if !helper_pays_by_speed(helper_speed_gbs) {
         let cap = budget_bytes.checked_div(avg_expert_bytes).map_or(0, |n| (n as usize).min(total_experts));
         return (cap, 0);
     }
-    // The one budget caps both pools together: each side may take at most half
-    // of it in bytes, and their slots together at most the whole budget's worth.
-    plan_split(budget_bytes / 2, budget_bytes / 2, avg_expert_bytes, total_experts, primary_speed_gbs, helper_speed_gbs)
+    // The helper's byte cap is what the primary leaves of the one budget.
+    let primary = budget_bytes.checked_div(avg_expert_bytes).map_or(0, |n| (n as usize).min(total_experts));
+    let left = budget_bytes.saturating_sub(primary as u64 * avg_expert_bytes);
+    plan_split(budget_bytes, left, avg_expert_bytes, total_experts, primary_speed_gbs, helper_speed_gbs)
 }
 
 /// The measured gate: a helper whose rows do not shorten the layer is switched off
@@ -502,30 +505,57 @@ mod tests {
         assert_eq!(parse_switch("vulkan:1").unwrap(), HelperSwitch::On { device: Some("vulkan:1".into()), slots: None });
         assert!(parse_switch("banana").is_err());
         assert!(parse_switch("cuda:x").is_err());
+        assert_eq!(parse_switch("cuda:0:256").unwrap(), HelperSwitch::On { device: Some("cuda:0".into()), slots: Some(256) });
+        assert!(parse_switch("cuda:0:0").is_err());
+        assert!(parse_switch("banana:0:5").is_err());
     }
 
     #[test]
-    fn a_slow_helper_gets_no_slots_and_a_fast_one_shares_by_budget_and_speed() {
-        // 10 GB/s per expert, 1000 experts: budgets 4 GB / 2 GB, speeds 300 / 150.
+    fn the_primary_is_filled_to_its_own_limit_before_the_helper_takes_anything() {
+        // 512 experts of 80 MB; 24 GB on each device at equal speed: the primary
+        // cap is 300, so the primary keeps all 300 of its own cap and the helper
+        // takes the rest of the expert total (212), never a shared half (256+256
+        // would move 44 experts off the primary for a round trip each).
+        let (p, h) = plan_split(24_000_000_000, 24_000_000_000, 80_000_000, 512, 300.0, 300.0);
+        assert_eq!(p, 300, "primary filled to its own cap");
+        assert_eq!(h, 212, "helper takes only what the primary could not hold");
+        // Everything fits on the primary: the helper gets nothing (and is not
+        // created; speed 1000 vs 600 does not change that).
+        let (p2, h2) = plan_split(24_000_000_000, 16_000_000_000, 40_000_000, 512, 1000.0, 600.0);
+        assert_eq!(p2, 512);
+        assert_eq!(h2, 0);
+        // A helper at or below the processor rate still gets nothing.
+        let (p3, h3) = plan_split(24_000_000_000, 16_000_000_000, 80_000_000, 512, 300.0, CPU_EXPERT_READ_GBS);
+        assert_eq!(p3, 300);
+        assert_eq!(h3, 0);
+    }
+
+    #[test]
+    fn a_slow_helper_gets_no_slots_and_the_primary_is_filled_first() {
+        // 10 MB per expert, 1000 experts: budgets 4 GB / 2 GB (inventoried as
+        // 4<<30 / 2<<30), speeds 300 / 150. Primary cap = 4 GiB / 10 MB = 429;
+        // the helper takes the next experts up to its 2 GiB cap (214).
         let (p, h) = plan_split(4 << 30, 2 << 30, 10_000_000, 1000, 300.0, 150.0);
-        assert!(h > 0 && p > 0, "both sides take slots: {p}/{h}");
+        assert_eq!(p, 429, "primary filled to its own cap");
+        assert_eq!(h, 214, "helper takes the remainder up to its cap");
         assert!(p + h <= 1000);
-        // The combined resident count is capped by the budgets together (about 644).
-        assert!(p + h >= 600 && p + h <= 650, "combined {}/{}", p, h);
-        // A helper at or below the processor read rate takes nothing.
+        // A helper at or below the processor read rate takes nothing; the
+        // primary is unchanged.
         let (p2, h2) = plan_split(4 << 30, 2 << 30, 10_000_000, 1000, 300.0, CPU_EXPERT_READ_GBS);
         assert_eq!(h2, 0);
-        assert!(p2 > 0);
+        assert_eq!(p2, 429);
         // An unknown speed (0) takes nothing.
         let (_, h3) = plan_split(4 << 30, 2 << 30, 10_000_000, 1000, 300.0, 0.0);
         assert_eq!(h3, 0);
-        // A bigger helper budget holds more slots at equal speed.
-        let (_, h_small) = plan_split(4 << 30, 1 << 30, 10_000_000, 1000, 300.0, 300.0);
-        let (_, h_big) = plan_split(4 << 30, 8 << 30, 10_000_000, 1000, 300.0, 300.0);
+        // A bigger helper budget holds more slots; the primary never shrinks.
+        let (p_small, h_small) = plan_split(4 << 30, 1 << 30, 10_000_000, 1000, 300.0, 300.0);
+        let (p_big, h_big) = plan_split(4 << 30, 8 << 30, 10_000_000, 1000, 300.0, 300.0);
+        assert_eq!(p_small, p_big, "the primary cap does not depend on the helper");
         assert!(h_big > h_small, "helper slots must grow with its budget: {h_small} -> {h_big}");
-        // Equal everything splits the cap evenly.
-        let (p4, h4) = plan_split(4 << 30, 4 << 30, 10_000_000, 1000, 300.0, 300.0);
-        assert_eq!(p4, h4, "equal budgets and speeds split evenly");
+        // Speed is not a share: a faster helper (same budget) gets no more slots.
+        let (_, h_fast) = plan_split(4 << 30, 2 << 30, 10_000_000, 1000, 300.0, 900.0);
+        let (_, h_slow) = plan_split(4 << 30, 2 << 30, 10_000_000, 1000, 900.0, 100.0);
+        assert_eq!(h_fast, h_slow, "speed decides only whether the helper is used");
         // Zero sizes never panic and take nothing.
         assert_eq!(plan_split(4 << 30, 2 << 30, 0, 1000, 300.0, 300.0), (0, 0));
         assert_eq!(plan_split(0, 0, 10_000_000, 1000, 300.0, 300.0), (0, 0));
@@ -533,12 +563,22 @@ mod tests {
 
     #[test]
     fn same_device_split_never_exceeds_the_one_budget() {
+        // One budget caps both pools together. Primary-first: the primary takes
+        // the whole budget's worth (429) and the helper the remainder (0) here;
+        // with a smaller total the helper takes what the primary left.
         let (p, h) = plan_split_same_device(4 << 30, 10_000_000, 1000, 300.0, 300.0);
         assert!(p + h <= 430, "one budget caps both pools: {p}+{h}");
-        assert!(h > 0);
-        let (p2, h2) = plan_split_same_device(4 << 30, 10_000_000, 1000, 300.0, 1.0);
-        assert_eq!(h2, 0);
-        assert!(p2 > 0);
+        assert_eq!(p, 429);
+        assert_eq!(h, 0, "nothing is left of the one budget for the helper");
+        // Fewer experts than the cap: the primary holds them all, the helper
+        // still gets nothing (primary-first leaves it nothing). A same-card
+        // helper with slots comes from explicit slot counts, not from a budget
+        // split (point 11's shape: 25 % + 25 %).
+        let (p2, h2) = plan_split_same_device(4 << 30, 10_000_000, 400, 300.0, 300.0);
+        assert_eq!((p2, h2), (400, 0));
+        let (p3, h3) = plan_split_same_device(4 << 30, 10_000_000, 1000, 300.0, 1.0);
+        assert_eq!(h3, 0);
+        assert!(p3 > 0);
     }
 
     #[test]
