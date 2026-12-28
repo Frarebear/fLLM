@@ -660,3 +660,46 @@ fn an_answer_confirms_the_swap_of_the_started_variant_not_only_the_last_one() {
     assert!(amd_old.exists(), "the AMD previous copy stays");
     assert_eq!(app.fs_pending_count(), 1, "exactly the answered swap was confirmed");
 }
+
+#[cfg(unix)]
+#[test]
+fn go_back_with_a_foreign_server_changes_only_the_files() {
+    // The app did not start the server it uses (a foreign one answers on
+    // 8080): Go back puts the previous engine back and stays connected to
+    // that server -- no second engine is started beside it.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chats.json");
+    fllm_app::store::Store { theme: "light".into(), ..Default::default() }.save(&path).unwrap();
+    let root = fllm_app::firststart::engine_root(&path);
+    let vdir = fllm_app::firststart::variant_dir(&root, Variant::Cuda);
+    std::fs::create_dir_all(&vdir).unwrap();
+    let exe = fllm_app::firststart::engine_binary(&vdir);
+    let exe_name = exe.file_name().unwrap().to_str().unwrap().to_string();
+    let old_exe = std::path::PathBuf::from(format!("{}{}", exe.display(), fllm_app::selfupdate::OLD));
+    std::fs::write(&exe, b"new-engine").unwrap();
+    std::fs::write(&old_exe, b"old-engine").unwrap();
+    std::fs::write(vdir.join("version.txt"), env!("CARGO_PKG_VERSION")).unwrap();
+    let journal = format!(r#"{{"from_version":"0.2.5","to_version":"0.2.6","variant":"CUDA","exe_existed":true,"added":[],"replaced":["{exe_name}"],"state":"installed"}}"#);
+    std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), journal).unwrap();
+    // the foreign server the app uses (started by the test, not held by the app)
+    let foreign_bin = fake_engine(&vdir, "foreign-engine", true);
+    let log = dir.path().join("server.log");
+    let (foreign, _pipe) = fllm_app::sidecar::Sidecar::start_managed(&foreign_bin, fllm_app::sidecar::probe_port(), &log).unwrap();
+    let foreign_url = foreign.url.clone();
+    let (mut app, _t) = App::with(foreign_url.clone(), path);
+    assert!(matches!(app.fs.state, FsState::SwapPending { .. }));
+    assert!(app.owned_binary().is_none(), "the app owns no server here");
+    let _task = app.update(Message::Fs(FsEvent::SwapBack));
+    assert_eq!(std::fs::read(&exe).unwrap(), b"old-engine", "the files were exchanged");
+    assert_eq!(app.base_url(), foreign_url.as_str(), "still connected to the server the app was using");
+    assert!(app.owned_binary().is_none(), "no second engine was started beside it");
+    // the foreign server still answers (it may need a moment after its own start)
+    let mut alive = false;
+    for _ in 0..20 {
+        if fllm_app::sidecar::answers(&foreign_url) { alive = true; break; }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert!(alive, "the foreign server still runs");
+    drop(foreign);
+}
+

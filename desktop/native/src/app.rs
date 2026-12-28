@@ -10404,9 +10404,15 @@ impl App {
     /// now -- the shared restart after a swap decision. Returns the
     /// connecting task when a server was started (or already answers).
     pub(crate) fn restart_engine_after_swap(&mut self, preferred: Option<std::path::PathBuf>) -> Task<Message> {
+        let owned = self.owned_binary.is_some() || self.sidecar.is_some();
         self.sidecar = None;
         self.sidecar_stdin = None;
         self.owned_binary = None;
+        if !owned {
+            // the app did not start the server it uses: the files change,
+            // the connection stays -- no engine beside the foreign one
+            return Task::none();
+        }
         // the engine of the folder the swap exchanged first, else the
         // app's store, else the usual locate order
         let root = crate::firststart::engine_root(&self.data_file);
@@ -10414,7 +10420,7 @@ impl App {
             .or_else(|| crate::firststart::stored_engine(&root, std::env::consts::OS, std::env::consts::ARCH).map(|(_, p)| p).filter(|p| p.is_file()))
             .or_else(crate::sidecar::locate);
         let log = self.data_file.with_file_name("server.log");
-        let chosen = crate::sidecar::choose_from(std::env::var("FLLM_URL").ok().filter(|u| !u.trim().is_empty()).map(|u| u.trim_end_matches('/').to_string()), false, binary, &log);
+        let chosen = crate::sidecar::choose_from(std::env::var("FLLM_URL").ok().filter(|u| !u.trim().is_empty()).map(|u| u.trim_end_matches('/').to_string()), crate::sidecar::answers(crate::sidecar::DEFAULT_URL), binary, &log);
         self.base = chosen.url.clone();
         self.take_chosen(chosen);
         if self.sidecar.is_some() || self.sidecar_note.is_none() {
