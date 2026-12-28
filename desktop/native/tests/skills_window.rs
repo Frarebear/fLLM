@@ -233,7 +233,6 @@ fn the_tasks_and_their_answers_are_drawn_the_way_the_page_draws_them() {
     // a task that is edited puts itself into the form and changes its title
     let _ = app.update(Message::ScAction("edit".into(), "t1".into()));
     assert_eq!(app.sc_name, "morning");
-    assert_eq!(app.sc_mode, "agent");
     let mut ui = sim(&app);
     ui.find("Edit the task").expect("the title of the form while a task is edited");
     drop(ui);

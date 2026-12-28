@@ -284,19 +284,6 @@ pub fn when(epoch: i64) -> String {
     )
 }
 
-/// The kinds of task the form offers (`#scMode`): the name in the request and the label.
-pub const MODES: [(&str, &str); 1] = [("chat", "Chat answer")];
-
-/// The label of a kind of task.
-pub fn mode_label(mode: &str) -> Option<&'static str> {
-    MODES.iter().find(|(id, _)| *id == mode).map(|(_, label)| *label)
-}
-
-/// The name in the request for a label of the kind select.
-pub fn mode_id(label: &str) -> &'static str {
-    MODES.iter().find(|(_, name)| *name == label).map(|(id, _)| *id).unwrap_or("chat")
-}
-
 /// The examples the schedule select offers (`#scWhenPresets`): the value of the first entry is the
 /// placeholder of that select, which the page reads as *Examples* and never sends.
 pub const WHEN_PRESETS: [&str; 6] = [
@@ -574,7 +561,6 @@ pub struct SkillsView<'a> {
     pub task_prompt: &'a text_editor::Content,
     pub task_when: &'a str,
     pub task_preview: &'a str,
-    pub task_mode: &'a str,
     pub task_deliver: &'a str,
     pub task_notify: bool,
     pub task_enabled: bool,
@@ -951,17 +937,6 @@ fn task_form_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
             .size(12)
             .color(t.fg_soft),
     );
-    body = body.push(field(
-        t,
-        "Kind",
-        pick_list(
-            MODES.iter().map(|(_, label)| *label).collect::<Vec<_>>(),
-            mode_label(v.task_mode),
-            |label: &'static str| Message::ScMode(mode_id(label).to_string()),
-        )
-        .padding([6, 10])
-        .into(),
-    ));
     body = body.push(field(
         t,
         "Also send the result to",

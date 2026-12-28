@@ -128,7 +128,7 @@
       { id: 'search', keys: 'Mod+K', desc: 'Search chats and settings' },
       { id: 'focusComposer', keys: 'Shift+Escape', desc: 'Put the cursor in the message field' },
       { id: 'toggleSidebar', keys: 'Mod+B', desc: 'Show or hide the sidebar' },
-      { id: 'stop', keys: 'Escape', desc: 'Stop the answer or the agent, close a window' },
+      { id: 'stop', keys: 'Escape', desc: 'Stop the answer, close a window' },
       { id: 'surfaceChat', keys: 'Alt+1', desc: 'Go to Chat' },
       { id: 'openModels', keys: 'Alt+3', desc: 'Open Models' },
       { id: 'openSettings', keys: 'Mod+,', desc: 'Open Settings' },

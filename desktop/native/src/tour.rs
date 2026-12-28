@@ -567,12 +567,6 @@ pub fn body(
                 ),
             },
             Tip {
-                lead: "Programming with an agent.",
-                rest: String::from(
-                    "fLLM is a server with this app to talk to models. For programming with an agent use PrimeCortex or another agent (Claude Code, OpenCode) with this server (http://127.0.0.1:8000/v1).",
-                ),
-            },
-            Tip {
                 lead: "Documents.",
                 rest: String::from(
                     "Attach a PDF, Word, Excel or text file with the plus button, or drop it into the chat, and ask about it.",

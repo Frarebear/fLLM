@@ -465,7 +465,6 @@ pub struct App {
     pub sc_when: String,
     pub sc_preview: String,
     pub sc_preview_err: bool,
-    pub sc_mode: String,
     pub sc_deliver: String,
     pub sc_notify: bool,
     pub sc_enabled: bool,
@@ -1145,7 +1144,6 @@ pub enum Message {
     ScPrompt(iced::widget::text_editor::Action),
     ScWhen(String),
     ScPreset(&'static str),
-    ScMode(String),
     ScDeliver(String),
     ScNotify(bool),
     ScEnabled(bool),
@@ -1553,7 +1551,6 @@ impl App {
             sc_when: String::new(),
             sc_preview: String::new(),
             sc_preview_err: false,
-            sc_mode: "chat".into(),
             sc_deliver: String::new(),
             sc_notify: false,
             sc_enabled: true,
@@ -4699,10 +4696,6 @@ impl App {
                 self.sc_preview_err = true;
                 Task::none()
             }
-            Message::ScMode(mode) => {
-                self.sc_mode = mode;
-                Task::none()
-            }
             Message::ScDeliver(deliver) => {
                 self.sc_deliver = deliver;
                 Task::none()
@@ -4724,7 +4717,7 @@ impl App {
                     "name": self.sc_name,
                     "prompt": self.sc_prompt.text(),
                     "when": self.sc_when,
-                    "mode": self.sc_mode,
+                    "mode": "chat",
                     "notify": self.sc_notify,
                     "enabled": self.sc_enabled,
                     "deliver": self.sc_deliver.trim(),
@@ -7656,7 +7649,6 @@ impl App {
                     task_prompt: &self.sc_prompt,
                     task_when: &self.sc_when,
                     task_preview: &self.sc_preview,
-                    task_mode: &self.sc_mode,
                     task_deliver: &self.sc_deliver,
                     task_notify: self.sc_notify,
                     task_enabled: self.sc_enabled,
@@ -10179,7 +10171,10 @@ impl App {
 
     /// The line under the search box (`fllmSessionIndexInfo`).
     fn refresh_past_info(&mut self) {
-        self.past_info = crate::pastsearch::info_line(self.past_docs().len(), self.store.prefs.session_sent.len(), self.store.prefs.session_index);
+        let chats = self.store.chats.iter().filter(|c| !c.temporary).count();
+        let sessions = sessions::Sessions::load(&self.data_file.with_file_name("code-sessions.json"));
+        let code_sessions: usize = sessions.0.values().map(Vec::len).sum();
+        self.past_info = crate::pastsearch::info_line(chats, code_sessions, self.store.prefs.session_sent.len(), self.store.prefs.session_index);
     }
 
     /// The facts of the model that runs, for the command of Settings > General.
@@ -10587,7 +10582,6 @@ impl App {
         self.sc_when.clear();
         self.sc_preview.clear();
         self.sc_preview_err = false;
-        self.sc_mode = "chat".into();
         self.sc_notify = false;
         self.sc_deliver.clear();
         self.sc_enabled = true;
@@ -10602,7 +10596,6 @@ impl App {
                 self.sc_prompt =
                     iced::widget::text_editor::Content::with_text(&task.prompt);
                 self.sc_when = task.when.clone();
-                self.sc_mode = task.mode.clone();
                 self.sc_notify = task.notify;
                 self.sc_deliver = task.deliver.clone();
                 self.sc_enabled = task.enabled;

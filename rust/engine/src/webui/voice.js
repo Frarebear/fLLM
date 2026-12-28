@@ -250,7 +250,7 @@
           row('Try it', 'Code and Markdown marks are left out when reading.', '<button class="btn btn-sm btn-secondary" id="btnVoiceTest">Read a sample</button>') +
           '</div>' +
           '<div class="app-card"><div class="app-card-title">Alerts</div>' +
-          row('System notification', 'When a long answer (over 20 seconds) or an agent run finishes while this window is not in front.', sw('chkNotify')) +
+          row('System notification', 'When a long answer (over 20 seconds) finishes while this window is not in front.', sw('chkNotify')) +
           row('Sound', 'A short tone at the same moment.', sw('chkNotifySound') + ' <button class="btn btn-sm btn-ghost" id="btnChimeTest">Play</button>') +
           '<div class="app-card-item"><div class="app-item-desc" id="notifyStatus"></div></div></div>';
         content.appendChild(pane);

@@ -1125,7 +1125,7 @@
                     <div class="app-item-title">Models folder</div>
                     <div class="app-item-desc">Where downloaded models are stored. Models you already have stay where they are; only new downloads go to the new folder. Leave it empty for the default.</div>
                     <div class="app-item-desc mono" id="modelsDirActive"></div>
-                    <div class="app-item-desc mono" id="dataDirActive" title="Settings, plugins, sub-agents, hooks, skills and notes are kept here. FLLM_HOME changes it."></div>
+                    <div class="app-item-desc mono" id="dataDirActive" title="Settings, skills and notes are kept here. FLLM_HOME changes it."></div>
                   </div>
                   <div style="display:flex;gap:8px;flex-wrap:wrap;width:100%;">
                     <input type="text" id="inpModelsDir" class="ui-input mono" style="flex:1;min-width:240px;" placeholder="Default folder" autocomplete="off">
@@ -1602,7 +1602,7 @@
 
               <div class="app-card">
                 <div class="app-card-title">Scheduled tasks</div>
-                <p class="app-item-desc" style="margin-bottom:8px;">A task runs a prompt on a schedule and keeps the last results here. <strong>Tasks run only while the app is running</strong>; a run that was missed while it was closed is not made up. An agent task may read and search one folder and look things up on the web, but cannot change anything.</p>
+                <p class="app-item-desc" style="margin-bottom:8px;">A task runs a prompt on a schedule as a chat answer and keeps the last results here. <strong>Tasks run only while the app is running</strong>; a run that was missed while it was closed is not made up.</p>
                 <div class="app-item-desc" id="scNote" style="margin-bottom:8px;"></div>
                 <div id="scList"></div>
               </div>
@@ -1622,10 +1622,6 @@
                   <div class="app-item-desc" id="scPreview"></div>
                   <div class="app-item-desc">Also accepted: "every 2 hours", "hourly at :15", or a cron line (minute hour day month weekday). Local time.</div>
                 </div>
-                <div class="app-card-item column"><div class="app-item-title">Kind</div>
-                  <select id="scMode" class="ui-input" style="width:auto;"><option value="chat">Chat answer</option><option value="agent">Agent run in a folder (read-only)</option></select>
-                </div>
-                <div class="app-card-item column" id="scFolderRow" style="display:none;"><div class="app-item-title">Folder</div><input type="text" id="scFolder" class="ui-input mono" placeholder="Absolute path" autocomplete="off"></div>
                 <div class="app-card-item column"><div class="app-item-title">Also send the result to</div><input type="text" id="scDeliver" class="ui-input mono" placeholder="webhook:https://... | ntfy:https://ntfy.host/topic | telegram:CHAT_ID" autocomplete="off"><div class="app-item-desc">Empty: only here. Telegram needs the bot token in FLLM_TELEGRAM_TOKEN on the server; the token is never stored in the task. The last result shows whether the delivery worked.</div></div>
                 <div class="app-card-item"><div class="app-item-title">Desktop notification when a result is ready</div><label class="ui-switch"><input type="checkbox" id="scNotify"><span class="ui-switch-track"></span></label></div>
                 <div class="app-card-item"><div class="app-item-title">Enabled</div><label class="ui-switch"><input type="checkbox" id="scEnabled" checked><span class="ui-switch-track"></span></label></div>
@@ -1637,7 +1633,7 @@
 
               <div class="app-card">
                 <div class="app-card-title">Search of past chats</div>
-                <p class="app-item-desc" style="margin-bottom:8px;">Chats and code sessions are searched by their words. A text copy is also kept in the Studio folder on this computer, so they can still be found after the browser storage was cleared. Temporary chats are never copied.</p>
+                <p class="app-item-desc" style="margin-bottom:8px;">Chats are searched by their words (saved sessions of the removed Code page are searched too, as long as their files are there). A text copy is also kept in the Studio folder on this computer, so they can still be found after the browser storage was cleared. Temporary chats are never copied.</p>
                 <div class="app-card-item"><div class="app-item-title">Keep a searchable copy on this computer</div><label class="ui-switch"><input type="checkbox" id="chkSessionIndex" checked><span class="ui-switch-track"></span></label></div>
                 <input type="text" id="ssQuery" class="ui-input" placeholder="Search chats and code sessions" autocomplete="off" style="margin-top:8px;">
                 <div id="ssResults"></div>

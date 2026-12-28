@@ -371,7 +371,7 @@ pub struct VoicePrefs {
     /// Read every finished answer aloud without a click.
     #[serde(default)]
     pub auto: bool,
-    /// Say something when a long answer or an agent run finishes while the window is behind.
+    /// Say something when a long answer finishes while the window is behind.
     #[serde(default = "yes")]
     pub notify: bool,
     /// Play the short tone at that moment.

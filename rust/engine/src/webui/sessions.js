@@ -201,7 +201,11 @@
       const el = $('ssInfo');
       if (!el) return;
       $('chkSessionIndex').checked = ssEnabled();
-      el.textContent = `${ssLocalDocs().length} chats and code sessions in this browser, ${Object.keys(ssSent()).length} copied to the computer. ${ssEnabled() ? '' : 'The copy is switched off.'}`;
+      const chats = (state.threads || []).filter((t) => !t.temporary).length;
+      const all = ssCodeSessions();
+      const codeSessions = Object.keys(all).reduce((n, root) => n + (all[root] || []).length, 0);
+      const indexed = codeSessions > 0 ? `${chats} chats and ${codeSessions} saved sessions of the removed Code page in this browser` : `${chats} chats in this browser`;
+      el.textContent = `${indexed}, ${Object.keys(ssSent()).length} copied to the computer. ${ssEnabled() ? '' : 'The copy is switched off.'}`;
     };
 
     // ---- the pane: a search box and the switch --------------------------------------------------------------

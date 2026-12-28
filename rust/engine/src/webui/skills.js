@@ -437,19 +437,11 @@
       $('scName').value = t ? t.name : '';
       $('scPrompt').value = t ? t.prompt : '';
       $('scWhenInput').value = t ? t.when : '';
-      $('scMode').value = t ? t.mode : 'chat';
-      $('scFolder').value = t ? t.folder : '';
       $('scNotify').checked = t ? t.notify : false;
       $('scDeliver').value = t ? (t.deliver || '') : '';
       $('scEnabled').checked = t ? t.enabled : true;
       $('scFormTitle').textContent = t ? 'Edit the task' : 'New task';
-      scFolderVisibility();
       scPreview();
-    }
-
-    function scFolderVisibility() {
-      const mode = $('scMode').value;
-      $('scFolderRow').style.display = mode === 'agent' ? 'flex' : 'none';
     }
 
     async function scPreview() {
@@ -463,8 +455,8 @@
 
     async function scSave() {
       const body = {
-        id: scEditing || undefined, name: $('scName').value, prompt: $('scPrompt').value, when: $('scWhenInput').value, mode: $('scMode').value,
-        folder: $('scFolder').value, notify: $('scNotify').checked, enabled: $('scEnabled').checked, deliver: $('scDeliver').value.trim(),
+        id: scEditing || undefined, name: $('scName').value, prompt: $('scPrompt').value, when: $('scWhenInput').value, mode: 'chat',
+        folder: '', notify: $('scNotify').checked, enabled: $('scEnabled').checked, deliver: $('scDeliver').value.trim(),
       };
       try {
         await skRequest('POST', '/api/studio/schedule', body);
@@ -554,7 +546,6 @@
           try { await skRequest('DELETE', `/api/studio/schedule?${skQuery({ id })}`); scRefreshPane(); } catch (err) { toast(err.message); }
         }
       });
-      $('scMode').addEventListener('change', scFolderVisibility);
       $('scWhenInput').addEventListener('input', () => { clearTimeout(scPreview.t); scPreview.t = setTimeout(scPreview, 350); });
       $('scWhenPresets').addEventListener('change', (e) => { if (e.target.value) { $('scWhenInput').value = e.target.value; e.target.value = ''; scPreview(); } });
       $('scNotify').addEventListener('change', (e) => {

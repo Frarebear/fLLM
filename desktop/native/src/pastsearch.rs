@@ -328,11 +328,16 @@ pub async fn forget(base: String, id: String) {
 
 // ---- the card ---------------------------------------------------------------------------------------------------
 
-pub const HELP: &str = "Chats and code sessions are searched by their words. A text copy is also kept in the Studio folder on this computer, so they can still be found after the browser storage was cleared. Temporary chats are never copied.";
+pub const HELP: &str = "Chats are searched by their words (saved sessions of the removed Code page are searched too, as long as their files are there). A text copy is also kept in the Studio folder on this computer, so they can still be found after the browser storage was cleared. Temporary chats are never copied.";
 
 /// `fllmSessionIndexInfo`: what is searchable and what was copied.
-pub fn info_line(searchable: usize, copied: usize, enabled: bool) -> String {
-    format!("{searchable} chats and code sessions in this app, {copied} copied to the computer. {}", if enabled { "" } else { "The copy is switched off." })
+pub fn info_line(chats: usize, code_sessions: usize, copied: usize, enabled: bool) -> String {
+    let indexed = if code_sessions > 0 {
+        format!("{chats} chats and {code_sessions} saved sessions of the removed Code page in this app")
+    } else {
+        format!("{chats} chats in this app")
+    };
+    format!("{indexed}, {copied} copied to the computer. {}", if enabled { "" } else { "The copy is switched off." })
 }
 
 pub struct PastView<'a> {
@@ -352,7 +357,7 @@ pub fn card<'a>(t: Tokens, v: PastView<'a>) -> Element<'a, Message> {
             toggler(v.enabled).on_toggle(Message::PastIndexOn).size(22),
         ]
         .align_y(Alignment::Center),
-        text_input("Search chats and code sessions", v.query).on_input(Message::PastQuery).size(13).padding([8, 12]),
+        text_input("Search chats", v.query).on_input(Message::PastQuery).size(13).padding([8, 12]),
     ]
     .spacing(10);
     if v.query.trim().is_empty() {

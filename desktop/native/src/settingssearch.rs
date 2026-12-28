@@ -115,7 +115,7 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "runtime",
         label: "Runtime",
-        text: "sandbox turbo limits restricted commands runtime",
+        text: "turbo limits runtime questions permission",
     },
     Page {
         id: "providers",

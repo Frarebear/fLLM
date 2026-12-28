@@ -1030,7 +1030,7 @@ fn usage_card<'a>(t: Tokens, view: UsageView<'a>) -> Element<'a, Message> {
     // the table: model, answers, input, output, cost, and the row of everything together
     if view.data.by_model.is_empty() {
         body = body.push(
-            text("Nothing counted yet in this browser. Ask something in Chat or run the Code agent.")
+            text("Nothing counted yet in this browser. Ask something in Chat.")
                 .size(13)
                 .color(t.muted),
         );
@@ -1717,7 +1717,7 @@ pub fn page<'a>(
         setting(
             t,
             "System notification",
-            "When a long answer (over 20 seconds) or an agent run finishes while this window is not in front.",
+            "When a long answer (over 20 seconds) finishes while this window is not in front.",
             segmented(
                 t,
                 vec![
