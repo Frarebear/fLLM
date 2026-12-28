@@ -309,6 +309,16 @@ pub struct Policy {
     /// whose batches keep failing is dead, not slow - switch it off instead
     /// of retrying it on every layer of every token.
     helper_failure_streak: u32,
+    /// Batches the step gate has seen (warm-ups included): the first
+    /// `HELPER_GATE_WARMUP` batches carry one-time costs (allocations, first
+    /// launches) and are not judged.
+    helper_step_seen: u64,
+    /// Exponential average of the step excess ratio (what the helper adds to
+    /// the step over what the same rows cost the processor measured): above
+    /// the safety factor the helper is switched off for the rest of the run.
+    helper_step_gate: f64,
+    /// Batches that entered the step-gate average (after the warm-up).
+    helper_step_judged: u64,
     /// Expert in every slot (`None`: empty), as a flat expert index.
     resident: Vec<Option<usize>>,
     /// Round in which the expert entered its slot (victim protection), flat.
@@ -502,6 +512,9 @@ impl Policy {
             helper_switched_off: false,
             helper_batch_count: 0,
             helper_failure_streak: 0,
+            helper_step_seen: 0,
+            helper_step_gate: 0.0,
+            helper_step_judged: 0,
             resident,
             admitted_round: vec![0; total],
             counts: vec![0.0f32; total],
@@ -1323,6 +1336,59 @@ impl Policy {
             return true;
         }
         false
+    }
+
+    /// Warm-up batches the step gate discards unjudged (one-time allocation
+    /// and first-launch costs live there).
+    pub const HELPER_GATE_WARMUP: u64 = 8;
+    /// Judged batches the step gate needs before it may switch off.
+    pub const HELPER_GATE_MIN_JUDGED: u64 = 8;
+
+    /// One helper batch of one layer for the step gate: `helper_done_s` is
+    /// when the helper thread finished, `processor_done_s` when the processor
+    /// part of the same layer finished (both measured from the layer start in
+    /// the same threads that ran the parts), and `cpu_row_s` what the same
+    /// helper rows would have cost the processor in this run (its measured
+    /// seconds for its own part today, scaled by rows - never a byte model).
+    /// What counts is the excess: the time the helper ends after the
+    /// processor part, which is exactly the time it adds to the step (the
+    /// step ends at the slowest part). The excess ratio over the processor
+    /// rows' price is EMA-averaged; above the safety factor over at least
+    /// `HELPER_GATE_MIN_JUDGED` judged batches the helper is switched off
+    /// for the rest of the run (returns `true` on that batch). The first
+    /// `HELPER_GATE_WARMUP` batches are discarded unjudged. Batches with no
+    /// measured processor price (the processor took no missing experts this
+    /// layer) are counted but never switch. The verdict never reopens inside
+    /// a run, exactly like the batch gate.
+    pub fn note_helper_step(&mut self, helper_done_s: f64, processor_done_s: f64, cpu_row_s: f64) -> bool {
+        if !helper_done_s.is_finite() || !processor_done_s.is_finite() || !cpu_row_s.is_finite() || self.helper_switched_off {
+            return false;
+        }
+        self.helper_step_seen += 1;
+        if self.helper_step_seen <= Self::HELPER_GATE_WARMUP {
+            return false;
+        }
+        self.helper_step_judged += 1;
+        if cpu_row_s <= 0.0 {
+            return false;
+        }
+        let excess = (helper_done_s - processor_done_s).max(0.0);
+        let ratio = excess / cpu_row_s;
+        self.helper_step_gate = if self.helper_step_judged == 1 { ratio } else { 0.8 * self.helper_step_gate + 0.2 * ratio };
+        if self.helper_step_judged >= Self::HELPER_GATE_MIN_JUDGED
+            && self.helper_step_gate > 1.0 / 1.25
+            && crate::parallel::helper::gate_enabled()
+        {
+            self.switch_helper_off();
+            return true;
+        }
+        false
+    }
+
+    /// The step gate's current verdict numbers for the switch-off line: the
+    /// excess-ratio average and the judged batches behind it.
+    pub fn helper_step_verdict(&self) -> (f64, u64) {
+        (self.helper_step_gate, self.helper_step_judged)
     }
 
     fn helper_batches_judged(&self) -> bool {

@@ -1101,7 +1101,9 @@ fn a_switched_off_helpers_experts_become_missing() {
     let hits_before = p.stats().hits;
     p.on_route(0, &[4]);
     assert_eq!(p.stats().hits, hits_before + 1, "helper resident counts as a hit while on");
-    let switched = (0..8).any(|_| p.note_helper_batch(0.020, 0.010));
+    // The step gate: the helper ends 10 ms after the processor part on every
+    // batch, against a 10 ms measured processor price for its rows.
+    let switched = (0..24).any(|_| p.note_helper_step(0.020, 0.010, 0.010));
     assert!(switched, "the gate switched the helper off");
     assert!(p.helper_switched_off());
     assert!(p.helper_slot_of(key(0, 4)).is_none(), "helper resident released");
@@ -1278,5 +1280,59 @@ fn the_gate_off_switch_keeps_a_slow_helper_but_counts_its_batches() {
     assert!(p.helper_slot_of(key(0, 4)).is_some(), "residents released while the gate was off");
     // Without the switch the same batches switch it off.
     assert!((0..8).any(|_| p.note_helper_batch(0.020, 0.010)), "the gate stopped judging after the switch was removed");
+
+/// The step gate (the card-run repair): what counts is what the helper adds
+/// to the step - the part of its batch that ends after the processor part of
+/// the same layer ends - against what those rows would have cost the
+/// processor measured in this run. Three controlled cases:
+///
+/// 1. The card-run case: the helper batch (0.60 ms) is slower than the byte
+///    model's processor price (0.44 ms) but finishes inside the shadow of
+///    the measured processor part (1.00 ms): the helper stays on.
+/// 2. A helper that really makes the step longer (ends 0.40 ms after the
+///    processor part, every batch): it goes off.
+/// 3. One slow first batch (cold allocations) does not decide: discarded
+///    with the warm-up batches.
+#[test]
+fn the_step_gate_keeps_a_helper_that_hides_in_the_processor_shadow() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    for _ in 0..24 {
+        assert!(!p.note_helper_step(0.00060, 0.00100, 0.00044), "helper inside the processor shadow switched off");
+    }
+    assert!(!p.helper_switched_off());
+    assert!(p.helper_slot_of(key(0, 4)).is_some(), "residents released though the helper paid");
 }
 
+#[test]
+fn the_step_gate_switches_off_a_helper_that_lengthens_every_step() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    let mut switched_at = None;
+    for i in 0..40 {
+        if p.note_helper_step(0.00140, 0.00100, 0.00100) {
+            switched_at = Some(i);
+            break;
+        }
+    }
+    assert!(switched_at.is_some(), "a helper lengthening every step never went off");
+    assert!(p.helper_switched_off());
+    assert!(p.helper_slot_of(key(0, 4)).is_none(), "residents not released on switch-off");
+}
+
+#[test]
+fn one_slow_first_batch_does_not_decide_the_step_gate() {
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    // Cold first batch: ends a full millisecond after the processor part.
+    assert!(!p.note_helper_step(0.00200, 0.00100, 0.00100));
+    for _ in 0..24 {
+        assert!(!p.note_helper_step(0.00060, 0.00100, 0.00100), "one slow first batch decided");
+    }
+    assert!(!p.helper_switched_off());
+}
+
+}

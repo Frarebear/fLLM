@@ -570,7 +570,7 @@ impl RustDecoder {
         helper_experts: &[usize],
         host_in: &[f32],
         rows: usize,
-    ) -> Result<Vec<f32>, String> {
+    ) -> Result<(Vec<f32>, f64), String> {
         let started = std::time::Instant::now();
         let bytes: u64 = helper_experts.iter().filter_map(|&e| moe.experts.get(e)).map(crate::rust_decoder::expert_bytes_of).sum();
         let rows_total: usize = helper_experts.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
@@ -580,30 +580,36 @@ impl RustDecoder {
         match res {
             Ok((host_out, bytes_in, bytes_out)) => {
                 crate::parallel::helper::note_batch(0, rows_total as u64, 0, 0, bytes, bytes_in, bytes_out, helper_s, cpu_price);
-                // The measured gate (the policy switches the helper off itself
-                // when it stops paying; the log line is printed once here).
-                // The guard is dropped before the release: releasing refreshes
-                // layer views from the policy and would re-lock it.
                 if let Some(shared) = self.gpu_experts() {
-                    let switched = {
-                        let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
-                        policy.note_helper_success();
-                        let switched = policy.note_helper_batch(helper_s, cpu_price);
-                        if !switched && helper_s > 0.0 && bytes > 0 {
-                            policy.note_helper_prices(0.0, helper_s / (rows_total.max(1) as f64 * bytes as f64));
-                        }
-                        switched
-                    };
-                    if switched {
-                        crate::parallel::helper::note_switched_off("expert helper slower than the processor on measured batches");
-                        let ratio = if cpu_price > 0.0 { helper_s / cpu_price } else { f64::NAN };
-                        eprintln!("[fllm-rs] expert helper switched off: measured helper batches are slower than computing the same experts on the processor (ratio {:.2}, helper {:.3} ms vs processor price {:.3} ms over {} batches, {} helper rows in this batch; its experts are missing again and run on the processor beside the primary cache)", ratio, helper_s * 1e3, cpu_price * 1e3, self.gpu_experts().map_or(0, |s| s.policy.lock().unwrap_or_else(|e| e.into_inner()).helper_gate_verdict().1), rows_total);
-                        self.release_helper_pool();
+                    let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
+                    policy.note_helper_success();
+                    if helper_s > 0.0 && bytes > 0 {
+                        policy.note_helper_prices(0.0, helper_s / (rows_total.max(1) as f64 * bytes as f64));
                     }
                 }
-                Ok(host_out)
+                Ok((host_out, helper_s))
             }
             Err(reason) => Err(reason),
+        }
+    }
+
+    /// The step gate of one finished layer (the caller owns both clocks: the
+    /// helper thread's finish and the processor part's finish, from the same
+    /// layer start): the policy switches the helper off itself when the
+    /// helper keeps making the step longer than the processor rows it carries
+    /// would have cost measured in this run; the log line is printed once
+    /// here and the pool released after the policy guard is dropped.
+    pub(super) fn helper_step_judge(&self, helper_done_s: f64, processor_done_s: f64, cpu_row_s: f64, rows_total: usize) {
+        let Some(shared) = self.gpu_experts() else { return };
+        let switched = {
+            let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
+            policy.note_helper_step(helper_done_s, processor_done_s, cpu_row_s)
+        };
+        if switched {
+            crate::parallel::helper::note_switched_off("expert helper makes the step longer than computing its rows on the processor");
+            let (ratio, judged) = shared.policy.lock().unwrap_or_else(|e| e.into_inner()).helper_step_verdict();
+            eprintln!("[fllm-rs] expert helper switched off: it keeps making the step longer than the processor (excess ratio {:.2} over {} judged batches; this batch: helper done at {:.3} ms, processor part done at {:.3} ms, {} helper rows priced at {:.3} ms on the processor measured; its experts are missing again and run on the processor beside the primary cache)", ratio, judged, helper_done_s * 1e3, processor_done_s * 1e3, rows_total, cpu_row_s * 1e3);
+            self.release_helper_pool();
         }
     }
 

@@ -4088,19 +4088,25 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
         let offs_before = crate::parallel::helper::snapshot().switch_offs;
         let batches_before0 = crate::parallel::helper::snapshot().batches;
         sleep_ms.store(300, std::sync::atomic::Ordering::Relaxed);
-        // 16 steps x 2 layers of judged slow batches: the gate must fire and
-        // the decode must finish (the regression hung here).
+        // The step gate discards the first batches as warm-up and needs
+        // judged batches of its own before it may fire (a real run produces
+        // hundreds), so decode twice: the first request warms the gate up,
+        // the second must see it fire; both decodes must finish (the
+        // regression hung here).
         let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
+        let got2 = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
         sleep_ms.store(0, std::sync::atomic::Ordering::Relaxed);
         let offs_after = crate::parallel::helper::snapshot().switch_offs;
         eprintln!("expert-helper gate-off: switch-offs {offs_before} -> {offs_after}, batches {} -> {}", batches_before0, crate::parallel::helper::snapshot().batches);
         assert!(offs_after > offs_before, "the gate never switched the slow helper off");
-        let mut worst = 0f32;
-        for (g, w) in got.logits.iter().zip(&reference.logits) {
-            worst = worst.max(relative_difference(g, w).0);
+        for got in [&got, &got2] {
+            let mut worst = 0f32;
+            for (g, w) in got.logits.iter().zip(&reference.logits) {
+                worst = worst.max(relative_difference(g, w).0);
+            }
+            assert!(worst < 1e-4, "logits after the gate-off differ by {worst:.3e}");
+            assert_eq!(got.tokens, reference.tokens);
         }
-        assert!(worst < 1e-4, "logits after the gate-off differ by {worst:.3e}");
-        assert_eq!(got.tokens, reference.tokens);
         // And it stays off: a second decode runs no helper batches.
         let batches_before = crate::parallel::helper::snapshot().batches;
         let got2 = decode(&dec, &model, &PROMPT, 4, Some(&reference.tokens[..4.min(reference.tokens.len())])).unwrap();
