@@ -669,11 +669,12 @@ impl Plan {
         // RWKV-7 (flash-linear-attention) normalises each head with eps = head_dim * norm_eps; RWKV-6 with 1e-5 * head_size_divisor^2
         let group_eps = if v7 { head as f32 * eps } else { 1e-5 * (flt(cfg, "head_size_divisor").unwrap_or(8.0) as f32).powi(2) };
         let u = |k: &str, v: u64| (format!("{arch}.{k}"), Meta::U32(v as u32));
-        // RWKV-6 checkpoints carry `rescale_every` (class default 6). The reference model divides
-        // the output/value weights by 2^(layer/n) for inference and halves the activations after
-        // every nth layer; llama.cpp files already hold the divided weights and name the halving
-        // `rescale_every_n_layers`. This converter keeps the checkpoint weights unscaled, so its
-        // files write 0 (no halving): the same inference math either way.
+        // RWKV-6 checkpoints carry `rescale_every` (class default 6). On main this converter wrote
+        // no rescale key and the decoder never halved, which matched the checkpoint math exactly.
+        // The reference model divides the output/value weights by 2^(layer/n) for inference and
+        // halves the activations; llama.cpp files hold the divided weights and name the halving
+        // `rescale_every_n_layers`. Our files keep the weights unscaled and write 0 (no halving),
+        // the same inference math either way.
         let rescale = 0u64;
         // QRWKV specifics (released recursal configs): GQA key/value head count, balance_state
         // scaling of the keys, and whether the time-mix output group norm exists at all.
