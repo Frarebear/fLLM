@@ -6640,6 +6640,18 @@ async fn recurrent_variant_models_keep_per_sequence_state_through_the_server() {
         }
         assert_eq!(mixed, solo, "{kind}: concurrent completions differ from solo ones");
         assert_eq!(h.state.cache.stats()["hits"], 0, "{kind}: a concurrent answer came from the response cache, not the model");
+        // a long prompt twice: the second must report cached prompt tokens from the
+        // prefix (state) checkpoint, and still answer identically
+        let long_prompt = "Die Hauptstadt von Frankreich ist Paris und München ist größer als Köln. ".repeat(6);
+        let first = h.post("/v1/chat/completions", json!({"model": "tiny", "messages": [{"role": "user", "content": long_prompt}], "max_tokens": 24, "temperature": 0})).await;
+        assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+        let first_text = first.json()["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_owned();
+        let second = h.post("/v1/chat/completions", json!({"model": "tiny", "messages": [{"role": "user", "content": long_prompt}], "max_tokens": 24, "temperature": 0})).await;
+        assert_eq!(second.status, StatusCode::OK, "{}", second.text());
+        let v = second.json();
+        let cached = v["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
+        assert!(cached > 0, "{kind}: repeated long prompt reported no cached tokens: {v}");
+        assert_eq!(v["choices"][0]["message"]["content"].as_str().unwrap_or_default(), first_text, "{kind}: repeated long prompt answer differs");
         assert_eq!(greedy_text(&h, prompts[0]).await, solo[0], "{kind}: repeated prompt differs");
         // a really aborted request (stream dropped mid-generation), then a new request
         // on the freed slot must still match its solo text
