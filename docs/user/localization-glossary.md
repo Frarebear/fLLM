@@ -38,3 +38,9 @@ Notes:
 - "Prompt" stays "Prompt" in German/French/Spanish/Portuguese/Russian
   fixture language where the model-facing term is meant; user-facing
   sentences use the word above.
+- Memory of the assistant (what it remembers about you) is a different
+  word from memory of the machine (RAM) in de/fr/es/pt/zh/ja/ko/he:
+  de Erinnerungen vs Speicher, fr souvenirs vs mémoire, es recuerdos
+  vs memoria, pt lembranças vs memória, zh 记忆 vs 内存, ja 記憶 vs
+  メモリ, ko 기억 vs 메모리, he זכרונות vs זיכרון. Russian память
+  covers both senses; there is no second everyday word.
