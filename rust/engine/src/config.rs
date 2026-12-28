@@ -1991,8 +1991,12 @@ fn parse_mamba(meta: &Map<String, Value>, arch: &str) -> Option<MambaConfig> {
         // the gated norm of these models always runs over the groups of the mixer; earlier files of
         // this converter name one group by mistake
         norm_groups: if matches!(arch, "mamba2" | "granitehybrid" | "bamba") { groups } else { uint(meta, arch, "ssm.norm_groups").unwrap_or(groups) },
-        step_min: float(meta, arch, "ssm.time_step_min").unwrap_or(0.0),
-        step_max: float(meta, arch, "ssm.time_step_max").unwrap_or(f32::INFINITY),
+        // Nemotron-H clamps dt only to time_step_limit (default (0, inf)) in transformers;
+        // earlier fLLM conversions wrote the config's init-only time_step_min (0.001) into
+        // this slot, so files of this arch carry the key without meaning it: ignore both
+        // keys here (every released config has the (0, inf) limit, old files included).
+        step_min: if matches!(arch, "nemotron_h" | "nemotron_h_moe") { 0.0 } else { float(meta, arch, "ssm.time_step_min").unwrap_or(0.0) },
+        step_max: if matches!(arch, "nemotron_h" | "nemotron_h_moe") { f32::INFINITY } else { float(meta, arch, "ssm.time_step_max").unwrap_or(f32::INFINITY) },
         norm_eps: float(meta, arch, "ssm.norm_eps"),
         norm: match uint(meta, arch, "ssm.norm_mode") {
             Some(1) => MambaNorm::NoNorm,
@@ -2477,6 +2481,29 @@ mod tests {
         let cfg = config_of("jetmoe", extra);
         assert_eq!(cfg.eps, 1e-6);
         assert_eq!(cfg.output_eps, 1e-5);
+    }
+
+    /// Earlier fLLM conversions of Nemotron-H wrote the config's init-only
+    /// `ssm.time_step_min` (0.001) into the clamp slot; those files must load with no
+    /// clamp, exactly like a fresh conversion (transformers clamps only to
+    /// `time_step_limit`, default (0, inf)).
+    #[test]
+    fn nemotron_h_ignores_a_stale_time_step_min_in_the_file() {
+        let extra = vec![
+            ("nemotron_h.ssm.conv_kernel", Meta::U32(4)),
+            ("nemotron_h.ssm.inner_size", Meta::U32(32)),
+            ("nemotron_h.ssm.state_size", Meta::U32(16)),
+            ("nemotron_h.ssm.time_step_rank", Meta::U32(4)),
+            ("nemotron_h.ssm.group_count", Meta::U32(2)),
+            ("nemotron_h.ssm.norm_groups", Meta::U32(2)),
+            ("nemotron_h.ssm.time_step_min", Meta::F32(0.001)),
+            ("nemotron_h.ssm.time_step_max", Meta::F32(0.1)),
+            ("nemotron_h.ssm.norm_eps", Meta::F32(1e-5)),
+        ];
+        let cfg = config_of("nemotron_h", extra);
+        let m = cfg.mamba.as_ref().expect("nemotron_h carries a mamba config");
+        assert_eq!(m.step_min, 0.0, "stale time_step_min is ignored");
+        assert_eq!(m.step_max, f32::INFINITY, "stale time_step_max is ignored");
     }
 
     /// Nemotron-H files of llama.cpp carry no expert_gating_func key; the graph routes with sigmoid.
