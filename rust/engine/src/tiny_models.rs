@@ -1492,6 +1492,9 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
 
     #[test]
     fn ergo_end_to_end_matches_hf_reference() {
+        // The device decode feeds host-expert timings into the process-wide CPU
+        // price fit; it must not run beside a test that pins that fit.
+        let _one = crate::gpu_expert_cache::test_lock();
         // Tiny Ergo fixture matching Amazon-FMR/Ergo (`modular_ergo.py`):
         // layer 0: sliding_attention (SWA=3, RoPE) + 2-matrix ReLU^2 dense MLP (width DENSE_FF=48)
         // layer 1: full_attention (NoPE, global_attention_scale=1.75) + 2-matrix ReLU^2 MoE (3D transposed experts,
