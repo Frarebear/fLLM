@@ -129,6 +129,45 @@ fn offline_and_error_states_offer_the_file_path_and_retry() {
 }
 
 #[test]
+fn a_fresh_installation_without_a_model_opens_the_engine_page_then_the_tour() {
+    // the case the review measured: fresh data folder, the engine answers but
+    // no model is loaded. The old code only looked at Connected(Ok(..)).
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chats.json");
+    fllm_app::store::Store { theme: "light".into(), ..Default::default() }.save(&path).unwrap();
+    // no data file yet: the very first start
+    let fresh = dir.path().join("fresh-chats.json");
+    let (mut app, _task) = App::with("http://127.0.0.1:9".into(), fresh);
+    let _ = app.update(Message::Connected(Err(fllm_app::models::NO_MODEL.into())));
+    // the probe task is not run by the test; the decision message is what
+    // Connected(NO_MODEL) must produce: Looked machine arrives, then ReleaseRead
+    let _ = app.update(Message::Fs(fllm_app::firststart::FsEvent::Looked(Ok(nvidia_machine()))));
+    let _ = app.update(Message::Fs(fllm_app::firststart::FsEvent::ReleaseRead(Ok(Some(release())))));
+    let _ = app.update(Message::Fs(fllm_app::firststart::FsEvent::Build));
+    assert!(matches!(app.fs.state, FsState::Offer), "the page is open for a fresh no-model start: {:?}", app.fs.state);
+    assert!(app.fs_open());
+    let mut ui = sim(&app);
+    assert!(ui.find(fllm_app::firststart_strings::recommended_title()).is_err());
+    assert!(ui.find(fllm_app::firststart_strings::download_engine()).is_ok(), "the offer is drawn");
+    drop(ui);
+    // closing the page (continue without) releases the tour afterwards
+    let _ = app.update(Message::Fs(fllm_app::firststart::FsEvent::ContinueWithout));
+    assert!(app.tour.is_some(), "the tour follows the engine page: {:?}", app.tour);
+}
+
+#[test]
+fn a_fresh_installation_whose_engine_does_not_start_opens_the_page_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = dir.path().join("fresh-chats.json");
+    let (mut app, _task) = App::with("http://127.0.0.1:9".into(), fresh);
+    let _ = app.update(Message::Connected(Err("connection refused".into())));
+    let _ = app.update(Message::Fs(fllm_app::firststart::FsEvent::Looked(Ok(nvidia_machine()))));
+    let _ = app.update(Message::Fs(fllm_app::firststart::FsEvent::ReleaseRead(Ok(Some(release())))));
+    let _ = app.update(Message::Fs(fllm_app::firststart::FsEvent::Build));
+    assert!(matches!(app.fs.state, FsState::Offer), "Down is the most useful case for the offer: {:?}", app.fs.state);
+}
+
+#[test]
 fn the_file_choice_needs_a_path_and_continue_leaves_the_page() {
     let (mut app, _dir) = fresh_app();
     to_offer(&mut app);

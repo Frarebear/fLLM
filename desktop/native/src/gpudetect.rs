@@ -418,15 +418,30 @@ pub fn forced_variant(os: &str, arch: &str) -> Option<Variant> {
     crate::selfupdate::asset_name(os, arch, v).map(|_| v)
 }
 
-impl Machine {
-    /// This machine with the probed cards, for callers that only need the
-    /// decision (`bundled_engine_fits` compares it with the bundle variant).
-    pub fn from_env_cards() -> Option<Machine> {
-        Some(probe())
+/// Runs a probe program with a hard time limit: a hung driver tool must not
+/// freeze the start (the probe itself runs in a task, but each program it
+/// starts still gets its own bound).
+pub fn run_limited(program: &str, args: &[&str], secs: u64) -> Option<std::process::Output> {
+    let child = std::process::Command::new(program).args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let mut child = child;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(_) => return None,
+        }
     }
+    child.wait_with_output().ok()
 }
 
-/// The cards of this PC, gathered from the system (see the `probe_*`
+
 /// functions; each one is tested against canned text, and [`decide`] is
 /// tested against made-up machines).
 pub fn probe() -> Machine {
@@ -580,7 +595,7 @@ pub fn hip_runtime_present_linux() -> bool {
         return true;
     }
     // the loader cache knows it even outside the paths above
-    std::process::Command::new("ldconfig").arg("-p").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("libamdhip64"))
+    run_limited("ldconfig", &["-p"], 4).is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("libamdhip64"))
 }
 
 /// The AMD shader target of a Windows PCI device id, from the table below
@@ -646,7 +661,7 @@ pub fn parse_compute(text: &str) -> Vec<(u64, u64)> {
 }
 
 fn nvidia_compute_linux() -> Option<(u64, u64)> {
-    let out = std::process::Command::new("nvidia-smi").args(["--query-gpu=compute_cap", "--format=csv,noheader"]).output().ok()?;
+    let out = run_limited("nvidia-smi", &["--query-gpu=compute_cap", "--format=csv,noheader"], 4)?;
     parse_compute(&String::from_utf8_lossy(&out.stdout)).into_iter().min()
 }
 
@@ -678,7 +693,7 @@ pub fn compute_of_device(device: &str) -> Option<(u64, u64)> {
 }
 
 fn nvidia_smi_driver() -> Option<(u64, u64, u64)> {
-    let out = std::process::Command::new("nvidia-smi").args(["--query-gpu=driver_version", "--format=csv,noheader"]).output().ok()?;
+    let out = run_limited("nvidia-smi", &["--query-gpu=driver_version", "--format=csv,noheader"], 4)?;
     let text = String::from_utf8_lossy(&out.stdout);
     let readings: Vec<Option<(u64, u64, u64)>> = text.lines().map(parse_driver).collect();
     oldest_driver(&readings)
@@ -702,18 +717,13 @@ fn probe_windows() -> Vec<Card> {
 /// The registry `MatchingDeviceId` values as text (one per line).
 #[cfg(windows)]
 fn reg_query_display() -> String {
-    std::process::Command::new("reg")
-        .args(["query", r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}", "/s", "/v", "MatchingDeviceId"])
-        .output()
-        .map_or_else(|_| String::new(), |o| String::from_utf8_lossy(&o.stdout).into_owned())
+    run_limited("reg", &["query", r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}", "/s", "/v", "MatchingDeviceId"], 6).map_or_else(String::new, |o| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 /// The vendor ids Windows reports as present now (`Win32_VideoController`).
 #[cfg(windows)]
 fn windows_present_vendors() -> Vec<String> {
-    let out = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_VideoController | ForEach-Object { $_.PNPDeviceID }"])
-        .output();
+    let out = run_limited("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_VideoController | ForEach-Object { $_.PNPDeviceID }"], 10);
     let Ok(out) = out else { return Vec::new() };
     vendor_ids_in(&String::from_utf8_lossy(&out.stdout))
 }
@@ -794,7 +804,7 @@ pub fn windows_cards(reg_text: &str, present: &[String], driver: Option<(u64, u6
 /// needs no card facts; the probe names the chip for the page.
 #[cfg(target_os = "macos")]
 fn probe_macos() -> Vec<Card> {
-    let name = std::process::Command::new("sysctl").args(["-n", "machdep.cpu.brand_string"]).output().map_or_else(|_| "Apple silicon".into(), |o| {
+    let name = run_limited("sysctl", &["-n", "machdep.cpu.brand_string"], 4).map_or_else(|| "Apple silicon".into(), |o| {
         let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
         if t.is_empty() { "Apple silicon".into() } else { t }
     });

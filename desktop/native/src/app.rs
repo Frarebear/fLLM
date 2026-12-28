@@ -853,6 +853,8 @@ pub enum Message {
     EngineSaved(Result<(), String>),
     EngineReset,
     RestartServer,
+    /// The card probe of this start arrived (from its task).
+    FsMachine(crate::gpudetect::Machine),
     /// The file dialog of the first-start page answered (path picked).
     FsFilePicked(Result<(String, Option<String>), String>),
     /// *Choose file ...* of the first-start page: the server opens the dialog.
@@ -2269,6 +2271,7 @@ impl App {
                 let base = self.base.clone();
                 Task::perform(api::pick_file_with_text(base), Message::FsFilePicked)
             }
+            Message::FsMachine(m) => self.fs_machine(m),
             Message::Fs(event) => self.fs_event(event),
             Message::FsPhase(run, phase) => {
                 self.fs.on(crate::firststart::FsEvent::Phase(run, phase));
@@ -2280,73 +2283,13 @@ impl App {
                 self.server = Server::Ready(model);
                 self.switching = false;
                 self.models.busy = None;
-                // the first start of the program shows the tour, once, after the hardware is known (the Studio
-                // waits for it too). Only the first answer of the server since the start counts, and only when the program
-                // found no data of its own: a model that is switched, a server that comes back or a data file that was
-                // reset do not bring it again, and an existing user never sees it
-                // The engine offer: it opens when the best build for this PC is
-                // not the one in use (a fresh installation, the one standard
-                // setup over a CUDA installation, a new card), once per app
-                // version unless the user said do not ask again. It never
-                // waits on the network to appear: the probe and the release
-                // question run in the background.
-                // test hook for screenshots: FLLM_TEST_ENGINE_PAGE=<state> opens
-                // the page in that state on a made-up machine (never in a release build path)
-                if let Ok(state) = std::env::var("FLLM_TEST_ENGINE_PAGE") {
-                    return self.fs_test_state(&state);
-                }
-                let was_first_start = self.first_start;
-                if !self.fs_offer_done && !crate::firststart::offer_snoozed(&self.data_file, env!("CARGO_PKG_VERSION")) {
-                    self.fs_offer_done = true;
-                    let machine = crate::gpudetect::probe();
-                    let decision = crate::gpudetect::decide(&machine);
-                    let root = crate::firststart::engine_root(&self.data_file);
-                    let in_use = self.engine_in_use(&root, &decision.recommended);
-                    if !in_use {
-                        let stage = self.fs_stage_root.clone();
-                        self.fs_offer_pending = true;
-                        let mut tasks = vec![
-                            Task::perform(async move { machine }, |m| Message::Fs(crate::firststart::FsEvent::Looked(Ok(m)))),
-                            Task::perform(async { crate::updates::check(crate::updates::RELEASES_URL).await }, |r| Message::Fs(crate::firststart::FsEvent::ReleaseRead(r))),
-                            Task::perform(async move { let _ = stage; }, |_| Message::Fs(crate::firststart::FsEvent::Build)),
-                        ];
-                        // the tour is armed on this same first answer, not lost
-                        // behind the early return (its data load runs beside the offer)
-                        if was_first_start && !self.store.prefs.tour_seen && self.store.chats.is_empty() {
-                            self.tour_pending = true;
-                            let base = self.base.clone();
-                            tasks.push(Task::perform(
-                                async move {
-                                    let overview = models::fetch_overview(base.clone()).await;
-                                    let hardware = models::fetch_hardware(base).await;
-                                    Message::TourLoaded { overview, hardware }
-                                },
-                                |m| m,
-                            ));
-                            let _ = std::mem::take(&mut self.first_start);
-                        }
-                        return Task::batch(tasks);
-                    }
-                }
-                if std::mem::take(&mut self.first_start) && !self.store.prefs.tour_seen && self.store.chats.is_empty() {
-                    self.tour_pending = true;
-                    let base = self.base.clone();
-                    return Task::perform(
-                        async move {
-                            let overview = models::fetch_overview(base.clone()).await;
-                            let hardware = models::fetch_hardware(base).await;
-                            Message::TourLoaded { overview, hardware }
-                        },
-                        |m| m,
-                    );
-                }
-                Task::none()
+                self.server_first_answer()
             }
             Message::Connected(Err(e)) if e == models::NO_MODEL => {
                 self.server = Server::NoModel;
                 self.switching = false;
                 self.models.busy = None;
-                Task::none()
+                self.server_first_answer()
             }
             Message::Create(msg) => create::update(&mut self.create, &self.base, msg),
             Message::Code(msg) => {
@@ -6868,9 +6811,10 @@ impl App {
                 // The order on a first start is: language (the tour's own first
                 // step), then the engine page, then the tour -- so while the
                 // engine page is open the tour waits with its flag set.
-                if self.status_is_waiting_for_engine_page() {
+                if self.fs_open() {
                     return Task::none();
                 }
+                self.fs_offer_pending = false;
                 if std::mem::take(&mut self.tour_pending) && self.tour.is_none() && !self.store.prefs.tour_seen && self.store.chats.is_empty() {
                     self.store.prefs.tour_seen = true;
                     self.tour = Some(0);
@@ -7164,11 +7108,14 @@ impl App {
             Message::Connected(Err(e)) => {
                 if self.switching || self.switch_wait.is_some() {
                     self.server = Server::Connecting;
+                    Task::none()
                 } else {
                     self.switching = false;
                     self.server = Server::Down(e);
+                    // the engine that does not start at all is the most useful
+                    // case for the offer: same first-answer decision
+                    self.server_first_answer()
                 }
-                Task::none()
             }
             Message::Retry => {
                 self.server = Server::Connecting;
@@ -11615,16 +11562,6 @@ impl App {
         crate::selfupdate::Variant::detect(beside.as_deref(), &self.dk.build_info) == *best
     }
 
-    /// Whether the engine beside the app (the standard bundle of the installer)
-    /// already is the build the card needs: a standard installation with no
-    /// fitting GPU card, or a GPU build installed by a variant installer.
-    pub fn bundled_engine_fits(&self) -> bool {
-        let Some(machine) = crate::gpudetect::Machine::from_env_cards() else { return false };
-        let decision = crate::gpudetect::decide(&machine);
-        let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
-        crate::selfupdate::Variant::detect(beside.as_deref(), &self.dk.build_info) == decision.recommended
-    }
-
     /// Test hook (`FLLM_TEST_ENGINE_PAGE`): puts the pane into the named state
     /// on a made-up NVIDIA machine, for window pictures under Xvfb.
     pub fn fs_test_state(&mut self, state: &str) -> Task<Message> {
@@ -11675,6 +11612,79 @@ impl App {
         Task::none()
     }
 
+    /// The first answer of the server decides the start: the engine offer
+    /// (when the best build is not in use) and, on a fresh installation, the
+    /// tour behind it. Called by Ready, NoModel and Down alike, because a
+    /// fresh installation has no model yet -- exactly the user of the page.
+    /// The card probe runs in its task, never on the drawing thread.
+    pub fn server_first_answer(&mut self) -> Task<Message> {
+        #[cfg(debug_assertions)]
+        if let Ok(state) = std::env::var("FLLM_TEST_ENGINE_PAGE") {
+            return self.fs_test_state(&state);
+        }
+        let was_first_start = self.first_start;
+        if !self.fs_offer_done && !crate::firststart::offer_snoozed(&self.data_file, env!("CARGO_PKG_VERSION")) {
+            self.fs_offer_done = true;
+            self.fs_offer_pending = true;
+            let mut tasks = vec![
+                Task::perform(async { crate::gpudetect::probe() }, |m| Message::FsMachine(m)),
+                Task::perform(async { crate::updates::check(crate::updates::RELEASES_URL).await }, |r| Message::Fs(crate::firststart::FsEvent::ReleaseRead(r))),
+            ];
+            if was_first_start && !self.store.prefs.tour_seen && self.store.chats.is_empty() {
+                let _ = std::mem::take(&mut self.first_start);
+                tasks.push(self.arm_tour());
+            }
+            return Task::batch(tasks);
+        }
+        if std::mem::take(&mut self.first_start) && !self.store.prefs.tour_seen && self.store.chats.is_empty() {
+            return self.arm_tour();
+        }
+        Task::none()
+    }
+
+    /// Arms the welcome tour (its data load task); the tour itself opens in
+    /// `TourLoaded` only after the engine page is over.
+    fn arm_tour(&mut self) -> Task<Message> {
+        self.tour_pending = true;
+        let base = self.base.clone();
+        Task::perform(
+            async move {
+                let overview = models::fetch_overview(base.clone()).await;
+                let hardware = models::fetch_hardware(base).await;
+                Message::TourLoaded { overview, hardware }
+            },
+            |m| m,
+        )
+    }
+
+    /// The card probe of this start arrived: decide whether the offer opens.
+    pub fn fs_machine(&mut self, machine: crate::gpudetect::Machine) -> Task<Message> {
+        let decision = crate::gpudetect::decide(&machine);
+        let root = crate::firststart::engine_root(&self.data_file);
+        let in_use = self.engine_in_use(&root, &decision.recommended);
+        self.fs.on(crate::firststart::FsEvent::Looked(Ok(machine)));
+        if in_use {
+            self.fs_offer_pending = false;
+            // nothing to offer: the page stays closed and a waiting tour opens now
+            return self.release_waiting_tour();
+        }
+        let _ = self.fs.on(crate::firststart::FsEvent::Build);
+        Task::none()
+    }
+
+    /// Opens the tour that waited behind the engine page (or behind its
+    /// decision), if this start armed it.
+    pub fn release_waiting_tour(&mut self) -> Task<Message> {
+        self.fs_offer_pending = false;
+        if self.tour_pending && !self.fs_open() && !self.store.prefs.tour_seen && self.store.chats.is_empty() && self.tour.is_none() {
+            self.tour_pending = false;
+            self.store.prefs.tour_seen = true;
+            self.tour = Some(0);
+            self.save();
+        }
+        Task::none()
+    }
+
     /// Whether the tour must wait: the engine page is open, or its offer
     /// tasks of this start are still on their way (the tour data can arrive
     /// before the offer is built).
@@ -11695,13 +11705,8 @@ impl App {
         use crate::firststart::FsEvent as E;
         // the events that need a step run here; the pane only changes state
         let step = self.fs.on(event);
-        if (self.fs.dismissed || self.fs.done) && self.tour_pending && !self.store.prefs.tour_seen && self.store.chats.is_empty() {
-            // the engine page is over: the tour that waited for it opens now
-            self.tour_pending = false;
-            self.store.prefs.tour_seen = true;
-            self.tour = Some(0);
-            self.save();
-            return Task::none();
+        if self.fs.dismissed || self.fs.done {
+            return self.release_waiting_tour();
         }
         match step {
             Some("release") => {

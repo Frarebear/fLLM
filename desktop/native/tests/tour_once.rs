@@ -24,7 +24,7 @@ fn the_first_start_shows_it_once_and_a_switch_of_the_model_does_not_bring_it_bac
     let dir = tempfile::tempdir().unwrap();
     let (mut app, _t) = App::with("http://127.0.0.1:9".into(), dir.path().join("chats.json"));
     let first = app.update(model());
-    assert_eq!(first.units(), 1, "the first answer asks for the hardware");
+    assert_eq!(first.units(), 3, "the first answer asks for the hardware, the card and the release (the tour load runs beside the engine offer)");
     let _ = app.update(loaded());
     assert_eq!(app.tour, Some(0), "the tour opens");
     let _ = app.update(Message::TourSkip);
@@ -60,7 +60,7 @@ fn a_program_that_finds_its_own_data_has_no_first_start() {
     Store::default().save(&path).unwrap();
     let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path);
     let answer = app.update(model());
-    assert_eq!(answer.units(), 0);
+    assert_eq!(answer.units(), 2, "no tour load for a program with its own data; the engine offer probe and release question still run once");
     let _ = app.update(loaded());
     assert_eq!(app.tour, None);
     assert!(!app.prefs().tour_seen, "and nothing is written");
