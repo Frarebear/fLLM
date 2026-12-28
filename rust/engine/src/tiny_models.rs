@@ -2810,6 +2810,14 @@ mod tests {
         convert_checkpoint(&dir, &gguf, ConvertOptions::default()).unwrap();
         let summary = compare_with_host("opt_postnorm", &gguf, Arc::new(CpuBackend::new()), tolerance(1e-4), (0, 0)).unwrap();
         println!("{summary}");
+        // Pipeline split (one layer per stage): the skipped final norm lives
+        // on the last stage only, and the logits must be bit-identical to
+        // the single-device run.
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 2, 1).unwrap();
+        let single = crate::parallel::selftest::run_single(&model, 16).unwrap();
+        let piped = crate::parallel::selftest::run_parallel(&model, &crate::parallel::selftest::RunSpec::new(1, 2)).unwrap();
+        assert_eq!(piped.tokens, single.tokens, "pipeline tokens differ");
+        assert_eq!(piped.logits, single.logits, "pipeline logits must be bit-identical to the single-device run");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2864,6 +2872,19 @@ mod tests {
         // the reason named (never a silent different answer on the device).
         let err = device.init_backend(Arc::new(CpuBackend::new())).unwrap_err();
         assert!(err.contains("BitLinear activation quantization"), "refusal must name the reason: {err}");
+        // Tensor parallelism is refused by name before any rank reads
+        // weights: a rank's slice of the attention output / down
+        // projection would take the activation-quantization maximum over
+        // the slice, not the full width.
+        let par = crate::parallel::ParallelConfig { tp: 2, ..Default::default() };
+        let err = crate::parallel::plan::check_model(model.mapping(), model.config(), &par, false).unwrap_err();
+        assert!(err.contains("BitLinear activation quantization"), "TP refusal must name the reason: {err}");
+        // Pipeline split (one layer per stage) gives the bits of one device.
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 2, 1).unwrap();
+        let single = crate::parallel::selftest::run_single(&model, 16).unwrap();
+        let piped = crate::parallel::selftest::run_parallel(&model, &crate::parallel::selftest::RunSpec::new(1, 2)).unwrap();
+        assert_eq!(piped.tokens, single.tokens, "pipeline tokens differ");
+        assert_eq!(piped.logits, single.logits, "pipeline logits must be bit-identical to the single-device run");
         let _ = fs::remove_dir_all(&dir);
     }
 
