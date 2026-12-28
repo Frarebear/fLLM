@@ -361,3 +361,32 @@ pub fn engine_rollback() -> &'static str {
 pub fn engine_keep() -> &'static str {
     "Keep this engine"
 }
+
+/// The human name of an engine build (never a file name).
+pub fn engine_name(variant: crate::selfupdate::Variant) -> &'static str {
+    match variant {
+        crate::selfupdate::Variant::Base => "Standard engine (CPU and Vulkan)",
+        crate::selfupdate::Variant::Cuda => "NVIDIA (CUDA)",
+        crate::selfupdate::Variant::Amd => "AMD (HIP)",
+    }
+}
+
+/// The button that uses the chosen file.
+pub fn use_file() -> &'static str {
+    "Use this file"
+}
+
+/// A pending engine swap waits on the page.
+pub fn swap_waiting() -> &'static str {
+    "An engine swap is waiting:"
+}
+
+/// Keeps the swapped-in engine.
+pub fn swap_keep() -> &'static str {
+    "Keep the new engine"
+}
+
+/// Puts the previous engine back.
+pub fn swap_back() -> &'static str {
+    "Put the previous engine back"
+}

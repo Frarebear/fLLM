@@ -1073,8 +1073,11 @@ pub enum FsState {
     Installing,
     /// The chosen-downloaded-file path is open.
     FileChoice,
-    /// The new engine answered `/health` and is in place.
+    /// The new engine answered the probe and is in place. Drawn, with the
+    /// engine named, until Continue (unlike `NothingNeeded`).
     Ready,
+    /// Nothing was needed (the best build already runs): never drawn.
+    NothingNeeded,
     /// Anything failed; `can_resume` is true when a part file can go on.
     Failed { message: String, can_resume: bool },
 }
@@ -1121,6 +1124,10 @@ pub enum FsEvent {
     Continue,
     /// The page was reopened from Settings (*Change engine*).
     Reopen,
+    /// *Keep the new engine* (a pending swap is committed).
+    SwapKeep,
+    /// *Put the previous engine back* (a pending swap rolls back, then the page closes).
+    SwapBack,
     /// An async step finished (tagged with its run where a run owns it).
     Done(u64, Result<(), String>),
 }
@@ -1259,7 +1266,7 @@ impl FirstStart {
                 }
                 let needs = offer.plan.as_ref().is_some() && !offer.installed_fits;
                 self.offer = Some(offer);
-                self.state = if needs { FsState::Offer } else { FsState::Ready };
+                self.state = if needs { FsState::Offer } else { FsState::NothingNeeded };
                 None
             }
             FsEvent::ToggleMore => {
@@ -1366,6 +1373,8 @@ impl FirstStart {
                 self.done = true;
                 None
             }
+            FsEvent::SwapKeep => Some("swap-keep"),
+            FsEvent::SwapBack => Some("swap-back"),
             FsEvent::Reopen => {
                 self.dismissed = false;
                 self.done = false;
@@ -1385,8 +1394,8 @@ impl FirstStart {
                     FsState::Downloading { .. } | FsState::Verifying | FsState::Unpacking => self.state = FsState::Testing,
                     FsState::Testing => self.state = FsState::Installing,
                     FsState::Installing => {
+                        // drawn now; `done` is set only by Continue
                         self.state = FsState::Ready;
-                        self.done = true;
                     }
                     FsState::FileChoice => self.state = FsState::Testing,
                     _ => {}
@@ -1462,7 +1471,7 @@ mod tests {
     }
 
     fn machine() -> Machine {
-        let mut n = gpudetect::Card { name: "NVIDIA GeForce RTX 4070".into(), kind: gpudetect::CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: Some((8, 9)), driver: Some((575, 1, 0)), hip_runtime: None };
+        let mut n = gpudetect::Card { name: "NVIDIA GeForce RTX 4070".into(), kind: gpudetect::CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: Some((8, 9)), driver: Some((575, 1, 0)), driver_text: "575.51.02".into(), hip_runtime: None };
         n.vendor = "10de".into();
         Machine { cards: vec![n], os: "linux".into(), arch: "x86_64".into(), gui: true }
     }
@@ -1567,7 +1576,7 @@ mod tests {
         put(selfupdate::Variant::Cuda, "0.2.5");
         // app 0.2.6: the stored 0.2.5 CUDA engine is another version -> not used;
         // the fitting build for this machine is CUDA, so nothing stored wins
-        let mut m = gpudetect::Machine { cards: vec![gpudetect::Card { name: "NVIDIA".into(), kind: gpudetect::CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: Some((8, 9)), driver: Some((580, 0, 0)), hip_runtime: None }], os: "linux".into(), arch: "x86_64".into(), gui: true };
+        let mut m = gpudetect::Machine { cards: vec![gpudetect::Card { name: "NVIDIA".into(), kind: gpudetect::CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: Some((8, 9)), driver: Some((580, 0, 0)), driver_text: "580.1.0".into(), hip_runtime: None }], os: "linux".into(), arch: "x86_64".into(), gui: true };
         let _ = &mut m;
         assert_eq!(stored_engine_for(root.path(), "linux", "x86_64", "0.2.6", &m), None, "another version never wins (the engine beside the app runs instead)");
         put(selfupdate::Variant::Cuda, "0.2.6");

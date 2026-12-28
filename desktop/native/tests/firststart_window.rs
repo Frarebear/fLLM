@@ -24,7 +24,7 @@ fn fresh_app() -> (App, tempfile::TempDir) {
 
 fn nvidia_machine() -> Machine {
     Machine {
-        cards: vec![Card { name: "NVIDIA GeForce RTX 4070".into(), kind: CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: Some((8, 9)), driver: Some((575, 51, 2)), hip_runtime: None }],
+        cards: vec![Card { name: "NVIDIA GeForce RTX 4070".into(), kind: CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: Some((8, 9)), driver: Some((575, 51, 2)), driver_text: "575.51.02".into(), hip_runtime: None }],
         os: "linux".into(),
         arch: "x86_64".into(),
         gui: true,
@@ -68,7 +68,7 @@ fn the_offer_shows_the_card_the_engine_and_its_size() {
     for words in [
         fllm_app::firststart_strings::welcome_title(),
         fllm_app::firststart_strings::found_card_label(),
-        "NVIDIA GeForce RTX 4070 (NVIDIA), driver 575.51.2",
+        "NVIDIA GeForce RTX 4070 (NVIDIA), driver 575.51.02",
         fllm_app::firststart_strings::download_engine(),
         fllm_app::firststart_strings::more_engines(),
         fllm_app::firststart_strings::have_file(),
@@ -77,13 +77,13 @@ fn the_offer_shows_the_card_the_engine_and_its_size() {
         assert!(ui.find(words).is_ok(), "{words}");
     }
     assert!(ui.find(fllm_app::firststart_strings::driver_fits("575.51.2")).is_ok());
-    assert!(ui.find("Recommended engine: fllm-desktop-linux-x86_64-cuda.tar.gz: 240.0 MB").is_ok(), "the offer line carries the size");
+    assert!(ui.find("Recommended engine: NVIDIA (CUDA): 240.0 MB").is_ok(), "the offer line carries the size");
     // the others are behind More engines
     assert!(ui.find("AMD (HIP) -- ").is_err(), "the AMD build is not listed before More");
     drop(ui);
     let _ = app.update(Message::Fs(FsEvent::ToggleMore));
     let mut ui = sim(&app);
-    assert!(ui.find("AMD (HIP) -- fllm-desktop-linux-x86_64-rocm.tar.gz: 240.0 MB (this PC cannot start it)").is_ok(), "behind More engines the AMD build is listed, marked as not startable here: {:?}", app.fs.offer.as_ref().map(|o| o.decision.offers.iter().map(|x| (x.variant, x.can_start)).collect::<Vec<_>>()));
+    assert!(ui.find("AMD (HIP): AMD (HIP): 240.0 MB (this PC cannot start it)").is_ok(), "behind More engines the AMD build is listed, marked as not startable here: {:?}", app.fs.offer.as_ref().map(|o| o.decision.offers.iter().map(|x| (x.variant, x.can_start)).collect::<Vec<_>>()));
     assert!(ui.find(fllm_app::firststart_strings::fewer_engines()).is_ok());
 }
 

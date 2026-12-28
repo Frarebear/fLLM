@@ -11567,7 +11567,7 @@ impl App {
     pub fn fs_test_state(&mut self, state: &str) -> Task<Message> {
         use crate::firststart::FsEvent as E;
         let machine = crate::gpudetect::Machine {
-            cards: vec![crate::gpudetect::Card { name: "NVIDIA GeForce RTX 4070".into(), kind: crate::gpudetect::CardKind::Nvidia, vendor: "10de".into(), device: "2684".into(), target: None, compute: Some((8, 9)), driver: Some((580, 1, 0)), hip_runtime: None }],
+            cards: vec![crate::gpudetect::Card { name: "NVIDIA GeForce RTX 4070".into(), kind: crate::gpudetect::CardKind::Nvidia, vendor: "10de".into(), device: "2684".into(), target: None, compute: Some((8, 9)), driver: Some((580, 1, 0)), driver_text: "580.1.0".into(), hip_runtime: None }],
             os: "linux".into(),
             arch: "x86_64".into(),
             gui: true,
@@ -11697,7 +11697,7 @@ impl App {
         if self.fs.offer.is_none() && matches!(self.fs.state, crate::firststart::FsState::Looking) {
             return false;
         }
-        !self.fs.dismissed && !self.fs.done && matches!(self.fs.state, crate::firststart::FsState::Looking | crate::firststart::FsState::Offer | crate::firststart::FsState::Offline { .. } | crate::firststart::FsState::Error { .. } | crate::firststart::FsState::NoRelease | crate::firststart::FsState::Downloading { .. } | crate::firststart::FsState::Verifying | crate::firststart::FsState::Unpacking | crate::firststart::FsState::Testing | crate::firststart::FsState::Installing | crate::firststart::FsState::FileChoice | crate::firststart::FsState::Failed { .. })
+        !self.fs.dismissed && !self.fs.done && matches!(self.fs.state, crate::firststart::FsState::Looking | crate::firststart::FsState::Offer | crate::firststart::FsState::Offline { .. } | crate::firststart::FsState::Error { .. } | crate::firststart::FsState::NoRelease | crate::firststart::FsState::Downloading { .. } | crate::firststart::FsState::Verifying | crate::firststart::FsState::Unpacking | crate::firststart::FsState::Testing | crate::firststart::FsState::Installing | crate::firststart::FsState::FileChoice | crate::firststart::FsState::Ready | crate::firststart::FsState::Failed { .. })
     }
 
     /// One event of the first-start page: the pane decides, the app runs the named step.
@@ -11738,6 +11738,48 @@ impl App {
                 self.fs_ctl.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.fs_ctl.stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 Task::none()
+            }
+            Some("swap-keep") => {
+                let root = crate::firststart::engine_root(&self.data_file);
+                match &self.fs_pending {
+                    Some(p) => {
+                        let dir = crate::firststart::variant_dir(&root, p.variant);
+                        match crate::firststart::commit_engine(&dir) {
+                            Ok(()) => {
+                                self.fs_pending = None;
+                                self.dk.engine_pending = None;
+                                self.fs.dismissed = true;
+                                self.release_waiting_tour()
+                            }
+                            Err(e) => {
+                                self.fs.on(crate::firststart::FsEvent::Done(self.fs.run, Err(e)));
+                                Task::none()
+                            }
+                        }
+                    }
+                    None => Task::none(),
+                }
+            }
+            Some("swap-back") => {
+                let root = crate::firststart::engine_root(&self.data_file);
+                match self.fs_pending.clone() {
+                    Some(p) => {
+                        let dir = crate::firststart::variant_dir(&root, p.variant);
+                        match crate::firststart::rollback_engine(&dir, &p) {
+                            Ok(()) => {
+                                self.fs_pending = None;
+                                self.dk.engine_pending = None;
+                                self.fs.dismissed = true;
+                                self.release_waiting_tour()
+                            }
+                            Err(e) => {
+                                self.fs.on(crate::firststart::FsEvent::Done(self.fs.run, Err(e)));
+                                Task::none()
+                            }
+                        }
+                    }
+                    None => Task::none(),
+                }
             }
             Some("file") => self.fs_file(false),
             Some("file-unchecked") => self.fs_file(true),

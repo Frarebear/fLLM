@@ -40,7 +40,9 @@ fn card_lines<'a>(t: Tokens, fs: &'a FirstStart) -> Element<'a, Message> {
             crate::gpudetect::CardKind::Intel => "Intel",
             _ => "graphics",
         });
-        if let Some(d) = card.driver {
+        if !card.driver_text.is_empty() {
+            line.push_str(&format!(", driver {}", card.driver_text));
+        } else if let Some(d) = card.driver {
             line.push_str(&format!(", driver {}.{}.{}", d.0, d.1, d.2));
         }
         col = col.push(text(crate::firststart_strings::found_card_label()).size(13).color(t.fg_soft));
@@ -86,7 +88,7 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
             if let Some(o) = &fs.offer {
                 if let Some(plan) = &o.plan {
                     body = body.push(text(crate::firststart_strings::needs_download()).size(13).color(t.fg_soft));
-                    body = body.push(text(format!("{}: {}", crate::firststart_strings::recommended_title(), crate::firststart_strings::engine_offer(&plan.name, plan.size as f64 / 1_000_000.0))).size(14).color(t.fg));
+                    body = body.push(text(format!("{}: {}", crate::firststart_strings::recommended_title(), crate::firststart_strings::engine_offer(crate::firststart_strings::engine_name(o.decision.recommended), plan.size as f64 / 1_000_000.0))).size(14).color(t.fg));
                     body = body.push(small(t, crate::firststart_strings::checked_note()));
                     if fs.fits() == Some(false) {
                         if let Some(free) = o.free_bytes {
@@ -112,8 +114,8 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
                         if offer.variant == o.decision.recommended {
                             continue;
                         }
-                        let plan_line = o.other_plans.iter().find(|(v, _)| *v == offer.variant).map(|(_, p)| crate::firststart_strings::engine_offer(&p.name, p.size as f64 / 1_000_000.0)).unwrap_or_default();
-                        let mut row_line = format!("{} -- {}", offer.variant.label(), plan_line);
+                        let plan_line = o.other_plans.iter().find(|(v, _)| *v == offer.variant).map(|(_, p)| crate::firststart_strings::engine_offer(crate::firststart_strings::engine_name(offer.variant), p.size as f64 / 1_000_000.0)).unwrap_or_default();
+                        let mut row_line = format!("{}: {}", crate::firststart_strings::engine_name(offer.variant), plan_line);
                         if !offer.can_start {
                             row_line.push_str(" (this PC cannot start it)");
                         }
@@ -182,15 +184,16 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
             body = body.push(button(text(crate::firststart_strings::choose_file()).size(12)).on_press(Message::FsChooseFile).padding([5, 12]).style(theme::secondary_button(t)));
             body = body.push(text(crate::firststart_strings::pasted_sum_label()).size(12).color(t.muted));
             body = body.push(text_input("", &fs.file_sum).on_input(|p| fs_msg(E::FileSum(p))).padding([5, 10]).width(Length::Fill));
-            actions = actions.push(primary(t, crate::firststart_strings::continue_app(), fs_msg(E::UseFile)));
+            actions = actions.push(primary(t, crate::firststart_strings::use_file(), fs_msg(E::UseFile)));
             actions = actions.push(ghost(t, crate::firststart_strings::use_unchecked(), fs_msg(E::UseUncheckedFile)));
             actions = actions.push(ghost(t, crate::firststart_strings::continue_without(), fs_msg(E::ContinueWithout)));
         }
+        FsState::NothingNeeded => {}
         FsState::Ready => {
             body = body.push(text(crate::firststart_strings::ready_title()).size(16).color(t.fg));
             body = body.push(small(t, crate::firststart_strings::ready_line()));
             if let Some(o) = &fs.offer {
-                body = body.push(small(t, crate::firststart_strings::current_engine(&o.release_tag)));
+                body = body.push(small(t, crate::firststart_strings::current_engine(&format!("{} {}", crate::firststart_strings::engine_name(o.decision.recommended), o.release_tag.trim_start_matches('v')))));
             }
             actions = actions.push(primary(t, crate::firststart_strings::continue_app(), fs_msg(E::Continue)));
         }
@@ -207,8 +210,11 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
             }
         }
     }
-    if let Some(p) = pending_swap {
-        body = body.push(small(t, format!("An engine swap from {} to {} waits: keep it with Continue, or Continue without a download puts the previous engine back.", p.from_version, p.to_version)));
+    if pending_swap.is_some() {
+        body = body.push(small(t, crate::firststart_strings::swap_waiting()));
+        actions = actions
+            .push(secondary(t, crate::firststart_strings::swap_keep(), fs_msg(crate::firststart::FsEvent::SwapKeep)))
+            .push(ghost(t, crate::firststart_strings::swap_back(), fs_msg(crate::firststart::FsEvent::SwapBack)));
     }
     let card = container(column![body.spacing(10), actions.spacing(8).align_y(Alignment::Center)].spacing(14).padding(24).width(560))
         .style(move |_| container::Style { background: Some(iced::Background::Color(t.surface)), border: iced::Border { width: 1.0, color: t.separator, radius: 12.0.into() }, ..Default::default() });

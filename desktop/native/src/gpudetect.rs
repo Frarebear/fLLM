@@ -76,6 +76,9 @@ pub struct Card {
     pub target: Option<String>,
     pub compute: Option<(u64, u64)>,
     pub driver: Option<(u64, u64, u64)>,
+    /// The driver version as the probe read it (`575.51.02`): the page shows
+    /// it verbatim, the maker writes the trailing zero.
+    pub driver_text: String,
     pub hip_runtime: Option<bool>,
 }
 
@@ -184,6 +187,18 @@ pub fn kind_of_name(name: &str) -> CardKind {
 /// The NVIDIA driver as a number triple (`570.86.16`), from probe text
 /// (`570.86.16`, `570.86`, `12.8` would be a toolkit, not a driver: the
 /// caller decides what it read). A trailing build suffix is dropped.
+/// The version text of a driver reading, verbatim (`575.51.02`).
+pub fn driver_text_in(text: &str) -> String {
+    for word in text.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
+        let w = word.trim_matches('.');
+        let parts: Vec<&str> = w.split('.').filter(|p| !p.is_empty()).collect();
+        if parts.len() >= 2 && parts.iter().all(|p| p.chars().all(|c| c.is_ascii_digit())) {
+            return w.to_string();
+        }
+    }
+    String::new()
+}
+
 pub fn parse_driver(text: &str) -> Option<(u64, u64, u64)> {
     let mut parts: Vec<u64> = Vec::new();
     for word in text.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
@@ -473,7 +488,8 @@ fn probe_linux() -> Vec<Card> {
         let mut names: Vec<String> = entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("card") && n[4..].chars().all(|c| c.is_ascii_digit())).collect();
         names.sort();
         // the driver of the NVIDIA cards: one reading for all (the kernel module reports one version)
-        let driver = nvidia_driver_linux();
+        let (driver_tuple, driver_text) = nvidia_driver_linux();
+        let driver = if driver_tuple == (0, 0, 0) { None } else { Some(driver_tuple) };
         let compute = nvidia_compute_linux();
         let hip_runtime = hip_runtime_present_linux();
         let kfd = kfd_targets();
@@ -492,13 +508,15 @@ fn probe_linux() -> Vec<Card> {
                 None
             };
             let card_driver = if kind == CardKind::Nvidia { driver } else { None };
+            let card_driver_text = if kind == CardKind::Nvidia { driver_text.clone() } else { String::new() };
             let card_compute = if kind == CardKind::Nvidia { compute.or_else(|| compute_of_device(&device)) } else { None };
-            cards.push(Card { name: card_name_linux(&dev, &name), kind, vendor: vendor.trim_start_matches("0x").to_string(), device, target, compute: card_compute, driver: card_driver, hip_runtime: if kind == CardKind::Amd { Some(hip_runtime) } else { None } });
+            cards.push(Card { name: card_name_linux(&dev, &name), kind, vendor: vendor.trim_start_matches("0x").to_string(), device, target, compute: card_compute, driver: card_driver, driver_text: card_driver_text, hip_runtime: if kind == CardKind::Amd { Some(hip_runtime) } else { None } });
         }
     }
     if cards.is_empty() {
-        if let Some(d) = nvidia_driver_linux() {
-            cards.push(Card { name: "NVIDIA".into(), kind: CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: nvidia_compute_linux(), driver: Some(d), hip_runtime: None });
+        let (d, dt) = nvidia_driver_linux();
+        if d != (0, 0, 0) {
+            cards.push(Card { name: "NVIDIA".into(), kind: CardKind::Nvidia, vendor: "10de".into(), device: String::new(), target: None, compute: nvidia_compute_linux(), driver: Some(d), driver_text: dt, hip_runtime: None });
         }
     }
     cards
@@ -642,13 +660,13 @@ pub fn amd_target_windows(vendor: &str, device: &str) -> Option<&'static str> {
 
 /// The NVIDIA driver on Linux: the kernel module's own file first, then
 /// `nvidia-smi`, the way Strata reads it.
-fn nvidia_driver_linux() -> Option<(u64, u64, u64)> {
+fn nvidia_driver_linux() -> ((u64, u64, u64), String) {
     if let Ok(text) = std::fs::read_to_string("/proc/driver/nvidia/version") {
         if let Some(d) = driver_in(&text) {
-            return Some(d);
+            return (d, driver_text_in(&text));
         }
     }
-    nvidia_smi_driver()
+    nvidia_smi_driver_text()
 }
 
 /// The compute capabilities `nvidia-smi` reports, one per GPU (`8.9`).
@@ -693,10 +711,25 @@ pub fn compute_of_device(device: &str) -> Option<(u64, u64)> {
 }
 
 fn nvidia_smi_driver() -> Option<(u64, u64, u64)> {
-    let out = run_limited("nvidia-smi", &["--query-gpu=driver_version", "--format=csv,noheader"], 4)?;
+    Some(nvidia_smi_driver_text().0)
+}
+
+fn nvidia_smi_driver_text() -> ((u64, u64, u64), String) {
+    let Some(out) = run_limited("nvidia-smi", &["--query-gpu=driver_version", "--format=csv,noheader"], 4) else {
+        return ((0, 0, 0), String::new());
+    };
     let text = String::from_utf8_lossy(&out.stdout);
-    let readings: Vec<Option<(u64, u64, u64)>> = text.lines().map(parse_driver).collect();
-    oldest_driver(&readings)
+    let mut best: Option<(u64, u64, u64)> = None;
+    let mut best_text = String::new();
+    for line in text.lines() {
+        if let Some(d) = parse_driver(line) {
+            if best.is_none_or(|b| d < b) {
+                best = Some(d);
+                best_text = driver_text_in(line);
+            }
+        }
+    }
+    (best.unwrap_or((0, 0, 0)), best_text)
 }
 
 /// Windows: the display adapters of the registry class key (vendor id from
@@ -794,6 +827,7 @@ pub fn windows_cards(reg_text: &str, present: &[String], driver: Option<(u64, u6
             target: if kind == CardKind::Amd { amd_target_windows(vendor, device).map(str::to_string) } else { None },
             compute: if kind == CardKind::Nvidia { compute_of_device(device) } else { None },
             driver: if kind == CardKind::Nvidia { driver } else { None },
+            driver_text: String::new(),
             hip_runtime: None,
             device: device.clone(),
         }
@@ -808,7 +842,7 @@ fn probe_macos() -> Vec<Card> {
         let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
         if t.is_empty() { "Apple silicon".into() } else { t }
     });
-    vec![Card { name, kind: CardKind::Other, vendor: String::new(), device: String::new(), target: None, compute: None, driver: None, hip_runtime: None }]
+    vec![Card { name, kind: CardKind::Other, vendor: String::new(), device: String::new(), target: None, compute: None, driver: None, driver_text: String::new(), hip_runtime: None }]
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -825,7 +859,7 @@ mod tests {
     }
 
     fn card(kind: CardKind, name: &str) -> Card {
-        Card { name: name.into(), kind, vendor: String::new(), device: String::new(), target: None, compute: None, driver: None, hip_runtime: None }
+        Card { name: name.into(), kind, vendor: String::new(), device: String::new(), target: None, compute: None, driver: None, driver_text: String::new(), hip_runtime: None }
     }
 
     #[test]
