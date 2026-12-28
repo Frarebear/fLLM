@@ -1301,7 +1301,7 @@ impl Policy {
     /// the clock.
     pub fn note_helper_batch(&mut self, helper_s: f64, cpu_s: f64) -> bool {
         #[cfg(test)]
-        eprintln!("[gate-diag2] helper_s {:.4} cpu_s {:.8} count {} gate {:.3} enabled {}", helper_s, cpu_s, self.helper_batch_count, self.helper_gate, crate::parallel::helper::gate_enabled());
+        eprintln!("[gate-diag2] helper_s {:.4} cpu_s {:.8} count {} gate {:.3} enabled {} read {:.6e} row {:.6e}", helper_s, cpu_s, self.helper_batch_count, self.helper_gate, crate::parallel::helper::gate_enabled(), self.miss_cost_per_byte_s, self.miss_cost_per_row_byte_s);
         if !helper_s.is_finite() || !cpu_s.is_finite() || helper_s <= 0.0 || cpu_s <= 0.0 || self.helper_switched_off {
             return false;
         }
