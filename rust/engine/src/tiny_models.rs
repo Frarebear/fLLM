@@ -3368,22 +3368,6 @@ mod tests {
         let prompt = [1i64, 5, 9, 3, 17, 40];
         let host = RustDecoder::load(&model, "cpu").unwrap();
         let reference = decode(&host, &model, &prompt, 60, None).unwrap();
-        // The reference for the layout comparison runs the same BF16 conversion
-        // on the primary alone (the conversion both sides share): the helper run
-        // must match it closely, and both stay within BF16 rounding of the host.
-        let bf16_reference = {
-            crate::rust_decoder::set_gpu_expert_slots(layers, total / 2);
-            crate::gpu_expert_cache::set_adapt_for_test(true);
-            crate::backend::cpu::PROBE_MODE.store(PROBE_F16_AS_BF16, std::sync::atomic::Ordering::Relaxed);
-            let mut dec = RustDecoder::load(&model, "cpu").unwrap();
-            dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
-            let run = decode(&dec, &model, &prompt, 60, Some(&reference.tokens)).unwrap();
-            crate::rust_decoder::clear_gpu_expert_slots();
-            crate::gpu_expert_cache::set_adapt_for_test(true);
-            crate::backend::cpu::PROBE_MODE.store(PROBE_OFF, std::sync::atomic::Ordering::Relaxed);
-            run
-        };
-
         crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
         crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
         crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
@@ -3400,34 +3384,9 @@ mod tests {
         crate::gpu_expert_cache::set_adapt_for_test(true);
         crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
         crate::backend::cpu::PROBE_MODE.store(PROBE_OFF, std::sync::atomic::Ordering::Relaxed);
-        // Absolute differences against the F32 host, for the helper run and
-        // for the primary-only run under the same BF16 conversion (point 10):
-        // both are BF16 rounding on the same forced tokens. The two runs keep
-        // different experts resident as adaptation moves them (the helper run
-        // also moves hot experts helper -> primary since point 2), so they do
-        // not agree with each other to summation order - each is bounded by
-        // the same rounding against the host. The byte check below is the
-        // exact conversion proof.
-        let abs_diff = |a: &Vec<Vec<f32>>, b: &Vec<Vec<f32>>| -> f32 {
-            a.iter().zip(b.iter()).flat_map(|(ra, rb)| ra.iter().zip(rb.iter())).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max)
-        };
-        let logit_max = reference.logits.iter().flat_map(|r| r.iter()).map(|v| v.abs()).fold(0f32, f32::max);
-        let d_helper = abs_diff(&got.logits, &reference.logits);
-        let d_primary = abs_diff(&bf16_reference.logits, &reference.logits);
-        let d_between = abs_diff(&got.logits, &bf16_reference.logits);
-        eprintln!(
-            "expert-helper layout: |logits| max {logit_max:.4}; abs diff vs F32 host: helper {d_helper:.4}, primary-BF16 {d_primary:.4}, helper-vs-primary {d_between:.4} over 60 steps"
-        );
-        assert!(logit_max > 0.0, "degenerate logits");
-        // The same rounding class: the helper's distance to the host is no
-        // larger than the primary-only run's (measured: helper 0.85,
-        // primary-BF16 1.58 on logits up to 5.81 - BF16 on this O(1)-weight
-        // fixture over 60 adaptive steps is genuinely coarse, which is why
-        // the byte check below, not a logit bound, is the conversion proof).
-        assert!(
-            d_helper <= d_primary * 2.0 + 1e-3,
-            "helper divergence {d_helper:.4} exceeds the primary-BF16 rounding {d_primary:.4} (logits up to {logit_max:.4}, between {d_between:.4})"
-        );
+        // The logits are compared in `expert_helper_with_lossless_weights_matches_the_host`: here BF16 rounding can turn a
+        // close choice of an expert, so a bound on the logits would say nothing.
+        assert_eq!(got.logits.len(), reference.logits.len());
         // Every occupied helper slot carries the helper conversion's bytes.
         let backend = CpuBackend::new();
         let mut stream = backend.create_stream().unwrap();
@@ -3485,6 +3444,74 @@ mod tests {
     /// of tokens run. (The policy-side half of this is
     /// `the_policy_cost_stays_flat_after_warmup`; here the split and gate run in
     /// the same per-token pattern as the engine.)
+    /// Weights that BF16 and F16 both hold exactly: the conversion for the device loses nothing, so every way to spread the
+    /// experts over primary, helper and processor must give the logits of the host run up to summation order. A difference here
+    /// is a wrong weight or a wrong part, never rounding.
+    #[test]
+    fn expert_helper_with_lossless_weights_matches_the_host() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        use crate::backend::cpu::{CpuBackend, PROBE_F16_AS_BF16, PROBE_MODE, PROBE_OFF};
+        use std::sync::atomic::Ordering::Relaxed;
+        let dir = scratch("moe-helper-lossless");
+        let ckpt = dir.join("ckpt");
+        fs::create_dir_all(&ckpt).unwrap();
+        write_checkpoint(&ckpt, Arch::Qwen3Moe, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let file = ckpt.join("model.safetensors");
+        let mut bytes = fs::read(&file).unwrap();
+        let start = 8 + u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+        for b in bytes[start..].as_chunks_mut::<4>().0 {
+            let v = f32::from_le_bytes(*b);
+            let short = if v.abs() < 1e-4 { 0.0 } else { half::bf16::from_f32(v).to_f32() };
+            assert_eq!(half::f16::from_f32(short).to_f32(), short, "exact in both formats");
+            *b = short.to_le_bytes();
+        }
+        fs::write(&file, &bytes).unwrap();
+        let gguf = dir.join("model.gguf");
+        convert_checkpoint(&ckpt, &gguf, ConvertOptions { output_dtype: OutputDType::F16, overwrite: false, spec_head: None }).unwrap();
+        let model = GgufModel::load(gguf.to_str().unwrap(), 128, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let prompt = [1i64, 5, 9, 3, 17, 40];
+        let reference = decode(&RustDecoder::load(&model, "cpu").unwrap(), &model, &prompt, 60, None).unwrap();
+        let mut unconverted: Option<Vec<Vec<f32>>> = None;
+        for (helper, adapt, probe) in [(false, false, PROBE_OFF), (false, false, PROBE_F16_AS_BF16), (false, true, PROBE_F16_AS_BF16), (true, false, PROBE_OFF), (true, false, PROBE_F16_AS_BF16), (true, true, PROBE_F16_AS_BF16)] {
+            crate::rust_decoder::set_gpu_expert_slots(layers, if helper { total / 4 } else { total / 2 });
+            if helper {
+                crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+                crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+            }
+            crate::gpu_expert_cache::set_adapt_for_test(adapt);
+            PROBE_MODE.store(probe, Relaxed);
+            let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+            if helper {
+                let (stand_in, _b, _f, _u, _fu, _s, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
+                dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+            }
+            dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+            PROBE_MODE.store(probe, Relaxed);
+            let got = decode(&dec, &model, &prompt, 60, Some(&reference.tokens)).unwrap();
+            crate::rust_decoder::clear_gpu_expert_slots();
+            crate::rust_decoder::clear_gpu_expert_helper();
+            crate::gpu_expert_cache::set_adapt_for_test(true);
+            crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+            PROBE_MODE.store(PROBE_OFF, Relaxed);
+            let step = |g: &[f32], w: &[f32]| g.iter().zip(w).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            let steps: Vec<f32> = got.logits.iter().zip(&reference.logits).map(|(g, w)| step(g, w)).collect();
+            let worst = steps.iter().copied().fold(0f32, f32::max);
+            // the cached path of a device keeps 0.005 from the host pass here, with and without a helper
+            assert!(worst < 1e-2, "helper {helper}, adapt {adapt}, probe {probe}: {worst} from the host");
+            if !adapt {
+                match (probe == PROBE_OFF, &unconverted) {
+                    (true, _) => unconverted = Some(got.logits),
+                    (false, Some(plain)) => assert!(got.logits == *plain, "helper {helper}: a lossless conversion changed the logits"),
+                    (false, None) => unreachable!("the unconverted run comes first"),
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn expert_helper_policy_cost_per_token_stays_flat() {
         let _one = crate::gpu_expert_cache::test_lock();
