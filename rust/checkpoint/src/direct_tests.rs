@@ -318,6 +318,40 @@ fn autoround_and_symmetric_awq_exports_load_like_their_plain_formats() {
     }
 }
 
+/// Gemma 2 and 3 have no head in the file and do not name `tie_word_embeddings`.
+#[test]
+fn a_missing_head_is_an_error_only_where_the_config_says_untied() {
+    let dir = scratch("tied");
+    llama(&dir, Store::Bf16, 1, 5);
+    let path = dir.join("model.safetensors");
+    let raw = fs::read(&path).unwrap();
+    let start = 8 + u64::from_le_bytes(raw[..8].try_into().unwrap()) as usize;
+    let header: serde_json::Value = serde_json::from_slice(&raw[8..start]).unwrap();
+    let entries: Vec<_> = tensor_names()
+        .into_iter()
+        .filter(|(name, _)| name != "lm_head.weight")
+        .map(|(name, shape)| {
+            let at = |i: usize| start + header[&name]["data_offsets"][i].as_u64().unwrap() as usize;
+            let bytes = raw[at(0)..at(1)].to_vec();
+            (name, "BF16", shape, bytes)
+        })
+        .collect();
+    write_file(&path, &entries);
+    let config = dir.join("config.json");
+    let mut cfg: serde_json::Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    let error = load_checkpoint_as_gguf(&dir, ConvertOptions::default()).err().unwrap().to_string();
+    assert!(error.contains("missing lm_head.weight"), "{error}");
+    cfg.as_object_mut().unwrap().remove("tie_word_embeddings");
+    fs::write(&config, cfg.to_string()).unwrap();
+    let model = load_checkpoint_as_gguf(&dir, ConvertOptions::default()).unwrap();
+    assert!(!model.index().tensors.iter().any(|t| t.name == "output.weight"));
+    // a head in the file is used, whatever the config leaves out
+    fs::write(&path, raw).unwrap();
+    let model = load_checkpoint_as_gguf(&dir, ConvertOptions::default()).unwrap();
+    assert!(model.index().tensors.iter().any(|t| t.name == "output.weight"));
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_memory_budget_stops_the_load_before_anything_is_built() {
     let dir = scratch("budget");

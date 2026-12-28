@@ -902,7 +902,10 @@ pub fn remote_checkpoint_facts(owner: &str, repo: &str, revision: &str, weight_f
     let config = remote_config(owner, repo, revision)?;
     // Architecture/quantization judged from the config alone (a scratch folder holding only the config
     // files; check_config reads headers, never payloads).
-    let scratch = std::env::temp_dir().join(format!("fllm-plan-config-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
+    // The counter keeps two requests of one process apart that read the same clock value.
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let scratch = std::env::temp_dir().join(format!("fllm-plan-config-{}-{}-{count}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
     let _ = std::fs::create_dir_all(&scratch);
     let cleanup = |r: Result<(ModelFacts, fllm_gguf_probe::GgufIndex), String>| {
         let _ = std::fs::remove_dir_all(&scratch);
