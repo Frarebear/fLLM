@@ -912,7 +912,7 @@ pub fn section<'a>(t: Tokens, v: McpView<'a>) -> Element<'a, Message> {
     }
 
     let title = if v.editing {
-        crate::i18n::tr("Edit {0}", &[v.name.clone()])
+        crate::i18n::tr("Edit {0}", &[v.name.to_string()])
     } else {
         "Add a server".into()
     };
