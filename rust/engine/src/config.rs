@@ -1598,7 +1598,12 @@ impl ModelConfig {
                         inner: muint(mapping, a, "ssm.inner_size")?,
                         state: muint(mapping, a, "ssm.state_size")?,
                         rank: muint(mapping, a, "ssm.time_step_rank")?,
-                        bc_rms_eps: mfloat(mapping, a, "ssm.dt_b_c_rms_eps"),
+                        bc_rms_eps: mfloat(mapping, a, "ssm.dt_b_c_rms_eps").or_else(|| {
+                            // llama.cpp Jamba files name no dt_b_c_rms_eps: its graph applies the norms with the
+                            // model's RMS eps (build_norm in models/mamba-base.cpp), which transformers also uses
+                            // (config.rms_norm_eps for dt/B/C layernorms). Own files write the key explicitly.
+                            fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta).then(|| eps)
+                        }),
                     })
                 })
                 .flatten(),
@@ -2084,6 +2089,9 @@ fn parse_moe(mapping: &MappedGguf, arch: &str, ff: usize, layers: usize) -> Resu
         },
         // llama.cpp defaults K2 Horizon and Inkling2 to sigmoid scores with normalization
         None if is_k2(arch) || matches!(arch, "inkling2" | "inkling2_loop") => Gating::Sigmoid,
+        // Nemotron-H routes with sigmoid scores (its converter writes no gating key, the graph
+        // passes LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID); files of this converter write the key.
+        None if matches!(arch, "nemotron_h" | "nemotron_h_moe") => Gating::Sigmoid,
         // llama.cpp's OLMoE graph scores with softmax and never renormalises, and its
         // converter writes no gating key for it either
         None if arch == "olmoe" => Gating::Softmax,
@@ -2097,7 +2105,7 @@ fn parse_moe(mapping: &MappedGguf, arch: &str, ff: usize, layers: usize) -> Resu
     let normalize = key(meta, arch, "expert_weights_norm")
         .and_then(Value::as_bool)
         // llama.cpp hardcodes norm_w=true for the qwen3vlmoe graph (also used by clef-omni, aliased to qwen3moe)
-        .unwrap_or(matches!(arch, "llama" | "mistral" | "granitemoe" | "gpt-oss" | "inkling2" | "inkling2_loop" | "qwen3moe" | "qwen35moe" | "qwen35" | "minimax-m2")); // gpt-oss: softmax over the selected logits
+        .unwrap_or(matches!(arch, "llama" | "mistral" | "granitemoe" | "gpt-oss" | "inkling2" | "inkling2_loop" | "qwen3moe" | "qwen35moe" | "qwen35" | "minimax-m2" | "lfm2moe")); // gpt-oss: softmax over the selected logits. lfm2moe: llama.cpp's LFM graph passes norm_w=true (build_lfm_moe_ffn) and its converter writes no key; transformers renormalises when norm_topk_prob is set (released checkpoints set it with scale 1.0)
     let weight_norm_p = if arch == "dbrx" {
         // The choice follows the file: this converter writes the reference model's p
         // (its config's `moe_normalize_expert_weights`, 2.0 for the released DBRX);
@@ -2436,6 +2444,61 @@ mod tests {
         let mut named = marks();
         named.push(("smollm3.rope.freq_base", Meta::F32(5e6)));
         assert_eq!(config_of("smollm3", named).rope.base, 5e6);
+    }
+
+    /// Nemotron-H files of llama.cpp carry no expert_gating_func key; the graph routes with sigmoid.
+    #[test]
+    fn nemotron_h_without_a_gating_key_routes_with_sigmoid() {
+        for arch in ["nemotron_h", "nemotron_h_moe"] {
+            let extra = vec![
+                (format!("{arch}.expert_count"), Meta::U32(4)),
+                (format!("{arch}.expert_used_count"), Meta::U32(2)),
+                (format!("{arch}.expert_weights_norm"), Meta::Bool(true)),
+                (format!("{arch}.expert_weights_scale"), Meta::F32(1.5)),
+            ];
+            let extra: Vec<(&str, Meta)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            let cfg = config_of(arch, extra);
+            assert_eq!(cfg.moe.as_ref().unwrap().gating, Gating::Sigmoid, "{arch}");
+            assert!(cfg.moe.as_ref().unwrap().normalize, "{arch}: weights_norm=true is honoured");
+        }
+    }
+
+    /// LFM2-MoE files of llama.cpp carry no expert_weights_norm key; the LFM graph renormalises.
+    #[test]
+    fn lfm2moe_without_a_norm_key_renormalises_the_expert_weights() {
+        let arch = "lfm2moe";
+        let extra = vec![
+            (format!("{arch}.expert_count"), Meta::U32(4)),
+            (format!("{arch}.expert_used_count"), Meta::U32(2)),
+            (format!("{arch}.expert_gating_func"), Meta::U32(2)),
+            (format!("{arch}.shortconv.kernel"), Meta::U32(4)),
+            (format!("{arch}.shortconv.layer_flags"), Meta::Bools(vec![true, false])),
+        ];
+        let extra: Vec<(&str, Meta)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let cfg = config_of(arch, extra);
+        assert!(cfg.moe.as_ref().unwrap().normalize, "lfm2moe: missing weights_norm defaults to renormalise");
+    }
+
+    /// Jamba files of llama.cpp carry no ssm.dt_b_c_rms_eps; the graph uses the model RMS eps.
+    #[test]
+    fn jamba_without_dt_bc_rms_eps_uses_the_model_eps_on_llama_cpp_files() {
+        let arch = "jamba";
+        let base = || {
+            vec![
+                ("jamba.ssm.conv_kernel", Meta::U32(4)),
+                ("jamba.ssm.inner_size", Meta::U32(64)),
+                ("jamba.ssm.state_size", Meta::U32(16)),
+                ("jamba.ssm.time_step_rank", Meta::U32(8)),
+                ("general.quantization_version", Meta::U32(2)),
+            ]
+        };
+        let foreign = config_of(arch, base());
+        assert_eq!(foreign.mamba1.as_ref().unwrap().bc_rms_eps, Some(foreign.eps), "llama.cpp file: dt/B/C norms use the model eps");
+        let mut named = base();
+        named.retain(|(k, _)| *k != "general.quantization_version");
+        named.push(("jamba.ssm.dt_b_c_rms_eps", Meta::F32(1e-3)));
+        let own = config_of(arch, named);
+        assert_eq!(own.mamba1.as_ref().unwrap().bc_rms_eps, Some(1e-3), "an explicit key is kept");
     }
 
     #[test]
