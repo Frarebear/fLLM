@@ -8,9 +8,13 @@ use std::collections::BTreeMap;
 
 #[test]
 fn no_text_of_any_language_lands_out_of_sight() {
+    // into_inner: a panicked test beside this one must not poison this one's font loading
+    // and hide the next failure behind a lock error.
+    let mut system = font_system().write().unwrap_or_else(|e| e.into_inner());
     for font in [fllm_app::app::FONT_REGULAR, fllm_app::app::FONT_SEMIBOLD, fllm_app::i18n::FONT_HEBREW] {
-        font_system().write().unwrap().load_font(font.into());
+        system.load_font(font.into());
     }
+    drop(system);
     let mut bad: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for lang in fllm_app::i18n::LANGUAGES {
         let keys: Vec<String> = fllm_app::i18n::catalogue(lang).unwrap().keys().cloned().collect();
