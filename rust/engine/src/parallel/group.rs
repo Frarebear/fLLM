@@ -152,6 +152,16 @@ pub(crate) fn worker_loop(decoder: &RustDecoder, ctx: &ParCtx) {
                 return;
             }
         };
+        // the leader's per-pass choices travel in the descriptor: the invariant
+        // guard is thread-local, the row settings live on each rank's own decoder
+        let _invariant = desc.batch_invariant.then(crate::cpu_kernels::BatchInvariant::enter);
+        decoder.set_row_positions3(desc.row_positions3.clone());
+        decoder.set_row_deepstack(desc.row_deepstack.clone());
+        decoder.set_row_visible_lengths(desc.row_visible_lengths.clone());
+        match &desc.layer_tap {
+            Some(layers) => decoder.set_layer_tap(layers),
+            None => decoder.clear_layer_tap(),
+        }
         let result = decoder.forward_with_hidden(
             &desc.ids,
             &desc.lengths,

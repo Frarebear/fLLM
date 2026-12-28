@@ -629,6 +629,10 @@ impl RustDecoder {
             return Err("embedding output and MTP hidden-state capture are not available with tensor / pipeline parallelism".into());
         }
         if par.is_leader() {
+            // Per-pass choices of the calling thread travel with the step: the
+            // BatchInvariant guard is thread-local, the row settings live on this
+            // decoder only. Workers apply both from the descriptor (A1).
+            let settings = self.row_settings();
             let desc = StepDesc {
                 ids: ids.to_vec(),
                 lengths: lengths.to_vec(),
@@ -636,6 +640,11 @@ impl RustDecoder {
                 logit_rows: logit_rows.to_vec(),
                 embeddings,
                 overrides: overrides.to_vec(),
+                batch_invariant: crate::cpu_kernels::batch_invariant(),
+                row_positions3: settings.positions3,
+                row_deepstack: settings.deepstack,
+                row_visible_lengths: settings.visible_lengths,
+                layer_tap: settings.layer_tap,
             };
             let mut bytes = desc.encode();
             comm(par.control.broadcast_bytes(&mut bytes, 0))?;

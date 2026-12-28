@@ -8,6 +8,26 @@ use std::sync::{Arc, Mutex};
 /// Errors of the collectives carry this prefix, so that a worker can tell a broken group from a rejected request.
 pub const COMM_ERROR: &str = "[comm] ";
 
+/// Wire protocol of a parallel group (step descriptors, state operations, hand-offs).
+/// Ranks of different builds refuse each other at start-up with one sentence instead
+/// of desynchronising mid-run: the per-pass choices of protocol 2 (batch-invariant
+/// kernels, row settings) are mandatory, and plain kernels on one stage *are* the
+/// fault they carry, so there is no safe fallback for a mixed group.
+pub const PROTOCOL: u32 = 2;
+
+/// What a group decided about its stages at start-up (exchanged once, see
+/// `ParCtx::exchange_start`): the leader must decide recurrent-state handling for
+/// the group, not for its own stage.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GroupCaps {
+    /// Some stage holds recurrent layers.
+    pub any_recurrent: bool,
+    /// Every stage can leave per-token step checkpoints at once.
+    pub all_checkpoints: bool,
+    /// Some stage holds RWKV-7 layers (their layer-0 values travel with the hand-off).
+    pub any_rwkv7: bool,
+}
+
 /// Turns a host-memory group into the communicator that carries tensors.
 pub type DataPlane<'a> = &'a dyn Fn(&Arc<dyn Communicator>) -> Result<Arc<dyn Communicator>, String>;
 
@@ -27,6 +47,8 @@ pub struct ParCtx {
     pub gpu: bool,
     /// Rank 0 only: the threads of the other local ranks, joined when the group ends.
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// Decided at start-up by `exchange_start`; `None` before it ran (a single-device decoder never sets it).
+    caps: Mutex<Option<GroupCaps>>,
 }
 
 impl ParCtx {
@@ -46,12 +68,47 @@ impl ParCtx {
         let pp_host = control.split(tp_rank, stage)?;
         let tp = if cfg.tp > 1 { data_plane(&tp_host)? } else { tp_host };
         let pp = if cfg.pp > 1 { data_plane(&pp_host)? } else { pp_host };
-        Ok(Self { cfg, rank, stage, tp_rank, tp, pp, control, gpu, workers: Mutex::new(Vec::new()) })
+        Ok(Self { cfg, rank, stage, tp_rank, tp, pp, control, gpu, workers: Mutex::new(Vec::new()), caps: Mutex::new(None) })
     }
 
     /// Host-memory groups only (the CPU simulation).
     pub fn new_host(cfg: Arc<ParallelConfig>, rank: usize, control: Arc<dyn Communicator>) -> Result<Self, String> {
         Self::new(cfg, rank, control, false, &|group| Ok(group.clone()))
+    }
+
+    /// Exchange protocol and stage capabilities once at start-up (called by every
+    /// rank after its decoder loaded): ranks of different builds refuse each other
+    /// here with one sentence, and the group decisions (any recurrent stage, all
+    /// stages checkpoint-capable, RWKV-7 anywhere) land in `caps`.
+    pub fn exchange_start(&self, local_recurrent: bool, local_checkpoints: bool, local_rwkv7: bool) -> Result<GroupCaps, String> {
+        let world = self.control.size();
+        let mut send = vec![0.0f32; 4];
+        send[0] = PROTOCOL as f32;
+        send[1] = f32::from(local_recurrent);
+        send[2] = f32::from(local_checkpoints);
+        send[3] = f32::from(local_rwkv7);
+        let mut all = vec![0.0f32; 4 * world];
+        self.control.all_gather(&send, &mut all).map_err(|e| e.to_string())?;
+        for r in 0..world {
+            let v = all[r * 4] as u32;
+            if v != PROTOCOL {
+                return Err(format!(
+                    "parallel ranks run different builds (rank {r} speaks protocol {v}, this rank speaks protocol {PROTOCOL}): start every rank from the same binary"
+                ));
+            }
+        }
+        let caps = GroupCaps {
+            any_recurrent: (0..world).any(|r| all[r * 4 + 1] != 0.0),
+            all_checkpoints: (0..world).all(|r| all[r * 4 + 2] != 0.0),
+            any_rwkv7: (0..world).any(|r| all[r * 4 + 3] != 0.0),
+        };
+        *self.caps.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(caps);
+        Ok(caps)
+    }
+
+    /// The group decisions of `exchange_start` (`None` before it ran).
+    pub fn caps(&self) -> Option<GroupCaps> {
+        *self.caps.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn attach_workers(&self, handles: Vec<std::thread::JoinHandle<()>>) {
@@ -123,6 +180,19 @@ impl Drop for ParCtx {
     }
 }
 
+/// DeepStack features of one pass: per level, (row, values) pairs.
+pub type DeepstackLevels = Vec<Vec<(usize, Vec<f32>)>>;
+
+/// The per-pass row settings of the leader (positions3, DeepStack, visible
+/// lengths, layer tap), carried in every step descriptor.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RowSettings {
+    pub positions3: Option<Vec<[u32; 3]>>,
+    pub deepstack: Option<DeepstackLevels>,
+    pub visible_lengths: Option<Vec<usize>>,
+    pub layer_tap: Option<Vec<usize>>,
+}
+
 /// Everything a forward step needs besides the weights and the KV cache.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StepDesc {
@@ -132,6 +202,20 @@ pub struct StepDesc {
     pub logit_rows: Vec<usize>,
     pub embeddings: bool,
     pub overrides: Vec<(usize, Vec<f32>)>,
+    /// The leader entered a `BatchInvariant` guard for this pass (draft verification or
+    /// an accepted-prefix replay): every rank must run the batch-invariant kernels, so
+    /// the choice travels with the step instead of living on the leader's thread.
+    pub batch_invariant: bool,
+    /// Row positions3 / DeepStack / visible lengths / layer tap of this pass, when the
+    /// leader set them: applied on every rank before its forward pass (the leader's
+    /// per-call decoder settings reach only its own stage otherwise).
+    pub row_positions3: Option<Vec<[u32; 3]>>,
+    pub row_deepstack: Option<DeepstackLevels>,
+    pub row_visible_lengths: Option<Vec<usize>>,
+    pub layer_tap: Option<Vec<usize>>,
+    // Device-sampling, greedy-id and ahead requests are leader-local by design:
+    // the device steps they steer are refused with parallelism (see the audit in
+    // `docs/multi-gpu.md`), so nothing about them is carried.
 }
 
 const TAG_STEP: u8 = 1;
@@ -199,6 +283,55 @@ impl StepDesc {
                 out.extend_from_slice(&v.to_le_bytes());
             }
         }
+        //Everything after the overrides is mandatory on the wire (protocol 2): a
+        //descriptor that ends here is from an older build and is refused in decode.
+        //Mixed builds of a group refuse each other at start-up (see `ParCtx::new`).
+        put_u64(&mut out, u64::from(self.batch_invariant));
+        match &self.row_positions3 {
+            Some(rows) => {
+                put_u64(&mut out, 1);
+                put_u64(&mut out, rows.len() as u64);
+                for [a, b, c] in rows {
+                    put_u64(&mut out, *a as u64);
+                    put_u64(&mut out, *b as u64);
+                    put_u64(&mut out, *c as u64);
+                }
+            }
+            None => put_u64(&mut out, 0),
+        }
+        put_u64(&mut out, self.row_deepstack.as_ref().map_or(0, |levels| levels.len()) as u64);
+        if let Some(levels) = &self.row_deepstack {
+            for level in levels {
+                put_u64(&mut out, level.len() as u64);
+                for (row, values) in level {
+                    put_u64(&mut out, *row as u64);
+                    put_u64(&mut out, values.len() as u64);
+                    for v in values {
+                        out.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+            }
+        }
+        match &self.row_visible_lengths {
+            Some(rows) => {
+                put_u64(&mut out, 1);
+                put_u64(&mut out, rows.len() as u64);
+                for v in rows {
+                    put_u64(&mut out, *v as u64);
+                }
+            }
+            None => put_u64(&mut out, 0),
+        }
+        match &self.layer_tap {
+            Some(layers) => {
+                put_u64(&mut out, 1);
+                put_u64(&mut out, layers.len() as u64);
+                for v in layers {
+                    put_u64(&mut out, *v as u64);
+                }
+            }
+            None => put_u64(&mut out, 0),
+        }
         out
     }
 
@@ -232,7 +365,65 @@ impl StepDesc {
             let raw = r.take(len * 4)?;
             overrides.push((row, raw.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()));
         }
-        Ok(Some(StepDesc { ids, lengths, tables, logit_rows, embeddings, overrides }))
+        // mandatory tail (protocol 2): a truncated descriptor is an older build's
+        let batch_invariant = r.u64().map_err(|_| "step descriptor from an older build (missing per-pass choices): ranks must run the same build".to_owned())? != 0;
+        let mut row_positions3 = None;
+        if r.u64()? != 0 {
+            let n = r.count(24)?;
+            let mut rows = Vec::with_capacity(n);
+            for _ in 0..n {
+                rows.push([r.u64()? as u32, r.u64()? as u32, r.u64()? as u32]);
+            }
+            row_positions3 = Some(rows);
+        }
+        let mut row_deepstack = None;
+        let levels = r.u64()? as usize;
+        if levels > 0 {
+            let mut all = Vec::with_capacity(levels);
+            for _ in 0..levels {
+                let rows = r.u64()? as usize;
+                let mut level = Vec::with_capacity(rows);
+                for _ in 0..rows {
+                    let row = r.u64()? as usize;
+                    let len = r.count(4)?;
+                    let raw = r.take(len * 4)?;
+                    level.push((row, raw.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()));
+                }
+                all.push(level);
+            }
+            row_deepstack = Some(all);
+        }
+        let mut row_visible_lengths = None;
+        if r.u64()? != 0 {
+            let n = r.count(8)?;
+            let mut rows = Vec::with_capacity(n);
+            for _ in 0..n {
+                rows.push(r.u64()? as usize);
+            }
+            row_visible_lengths = Some(rows);
+        }
+        let mut layer_tap = None;
+        if r.u64()? != 0 {
+            let n = r.count(8)?;
+            let mut layers = Vec::with_capacity(n);
+            for _ in 0..n {
+                layers.push(r.u64()? as usize);
+            }
+            layer_tap = Some(layers);
+        }
+        Ok(Some(StepDesc {
+            ids,
+            lengths,
+            tables,
+            logit_rows,
+            embeddings,
+            overrides,
+            batch_invariant,
+            row_positions3,
+            row_deepstack,
+            row_visible_lengths,
+            layer_tap,
+        }))
     }
 }
 
@@ -249,6 +440,11 @@ mod tests {
             logit_rows: vec![2, 0],
             embeddings: true,
             overrides: vec![(1, vec![0.5, -0.25]), (2, vec![])],
+            batch_invariant: true,
+            row_positions3: Some(vec![[1, 2, 3], [4, 5, 6]]),
+            row_deepstack: Some(vec![vec![(0, vec![0.5])], vec![]]),
+            row_visible_lengths: Some(vec![3, 9]),
+            layer_tap: Some(vec![0, 2]),
         };
         assert_eq!(StepDesc::decode(&d.encode()).unwrap(), Some(d));
         assert_eq!(StepDesc::decode(&StepDesc::encode_stop()).unwrap(), None);
@@ -256,6 +452,94 @@ mod tests {
         let mut bad = StepDesc::default().encode();
         bad.truncate(5);
         assert!(StepDesc::decode(&bad).is_err());
+        // a descriptor that ends after the overrides is from an older build: refused,
+        // never silently run with plain kernels (the fault protocol 2 exists for)
+        let mut old = Vec::new();
+        old.push(TAG_STEP);
+        old.push(0);
+        put_i64s(&mut old, &[5]);
+        put_i64s(&mut old, &[1]);
+        put_i64s(&mut old, &[0]);
+        put_u64(&mut old, 0);
+        put_u64(&mut old, 0);
+        let err = StepDesc::decode(&old).unwrap_err();
+        assert!(err.contains("older build"), "{err}");
+    }
+
+    /// A fake communicator that answers the start exchange with another build's
+    /// protocol number: `exchange_start` must refuse with one clear sentence.
+    #[test]
+    fn mixed_builds_refuse_each_other_at_start() {
+        use std::sync::Arc;
+        struct AlienComm;
+        impl crate::comm::Communicator for AlienComm {
+            fn rank(&self) -> usize {
+                0
+            }
+            fn size(&self) -> usize {
+                2
+            }
+            fn backend(&self) -> &'static str {
+                "alien"
+            }
+            fn all_reduce(&self, _d: &mut [f32]) -> Result<(), String> {
+                Ok(())
+            }
+            fn all_gather(&self, _s: &[f32], recv: &mut [f32]) -> Result<(), String> {
+                // rank 0 speaks our protocol, rank 1 an older one
+                recv[0] = PROTOCOL as f32;
+                recv[4] = 1.0;
+                Ok(())
+            }
+            fn reduce_scatter(&self, _s: &[f32], _r: &mut [f32]) -> Result<(), String> {
+                Ok(())
+            }
+            fn broadcast(&self, _d: &mut [f32], _root: usize) -> Result<(), String> {
+                Ok(())
+            }
+            fn all_to_all(&self, _s: &[f32], _sc: &[usize], _r: &mut [f32], _rc: &[usize]) -> Result<(), String> {
+                Ok(())
+            }
+            fn send(&self, _d: &[f32], _p: usize) -> Result<(), String> {
+                Ok(())
+            }
+            fn recv(&self, _d: &mut [f32], _p: usize) -> Result<(), String> {
+                Ok(())
+            }
+            fn barrier(&self) -> Result<(), String> {
+                Ok(())
+            }
+            fn broadcast_bytes(&self, _d: &mut Vec<u8>, _root: usize) -> Result<(), String> {
+                Ok(())
+            }
+            fn send_bytes(&self, _d: &[u8], _p: usize) -> Result<(), String> {
+                Ok(())
+            }
+            fn recv_bytes(&self, _p: usize) -> Result<Vec<u8>, String> {
+                Ok(Vec::new())
+            }
+            fn exchange_counts(&self, sc: &[usize]) -> Result<Vec<usize>, String> {
+                Ok(sc.to_vec())
+            }
+            fn split(&self, _c: usize, _k: usize) -> Result<Arc<dyn crate::comm::Communicator>, String> {
+                Ok(Arc::new(AlienComm))
+            }
+        }
+        let cfg = Arc::new(super::super::config::ParallelConfig { tp: 1, pp: 2, ..Default::default() });
+        let ctx = ParCtx {
+            cfg,
+            rank: 0,
+            stage: 0,
+            tp_rank: 0,
+            tp: Arc::new(AlienComm),
+            pp: Arc::new(AlienComm),
+            control: Arc::new(AlienComm),
+            gpu: false,
+            workers: Mutex::new(Vec::new()),
+            caps: Mutex::new(None),
+        };
+        let err = ctx.exchange_start(true, false, false).unwrap_err();
+        assert!(err.contains("different builds") && err.contains("protocol 1"), "{err}");
     }
 
     #[test]

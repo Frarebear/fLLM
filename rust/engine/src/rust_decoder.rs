@@ -2794,7 +2794,10 @@ impl RustDecoder {
 
     /// One rank of a parallel group: only this rank's pipeline stage is loaded, and every projection is cut to this rank's share.
     pub(crate) fn load_sharded(model: &GgufModel, device: &str, par: Arc<crate::parallel::ParCtx>) -> Result<Self, String> {
-        Self::load_layers_ex(model, device, None, Some(par))
+        let decoder = Self::load_layers_ex(model, device, None, Some(par.clone()))?;
+        let (recurrent, checkpoints, rwkv7) = decoder.local_group_caps();
+        par.exchange_start(recurrent, checkpoints, rwkv7)?;
+        Ok(decoder)
     }
 
     /// Hybrid architectures whose NextN block is a plain attention layer (no recurrent state of its own).
@@ -5654,6 +5657,25 @@ impl RustDecoder {
 
     /// Three-axis position ids (time, height, width) for the rows of the next forward pass, or `None` for the ordinary positions. The
     /// caller clears them after the pass. Rows of text carry the same id on every axis.
+    /// This stage's share of the group decisions (`ParCtx::exchange_start`): recurrent
+    /// layers here, step checkpoints everywhere on this stage, RWKV-7 layers here.
+    pub(crate) fn local_group_caps(&self) -> (bool, bool, bool) {
+        let rwkv7 = self.layers.iter().any(|l| matches!(l.attn, Attn::Rwkv(ref rw) if rw.is_v7()));
+        (self.has_recurrent_state(), self.step_checkpoints_supported(), rwkv7)
+    }
+
+    /// The per-pass row settings of the next forward pass (for the step descriptor:
+    /// every rank of a group needs the same choice, see `parallel::ctx::StepDesc`).
+    pub(crate) fn row_settings(&self) -> crate::parallel::ctx::RowSettings {
+        let tap = self.layer_tap.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|(layers, _)| layers.clone());
+        crate::parallel::ctx::RowSettings {
+            positions3: self.row_positions3(),
+            deepstack: self.row_deepstack().map(|levels| (*levels).clone()),
+            visible_lengths: self.row_visible_lengths(),
+            layer_tap: tap,
+        }
+    }
+
     pub fn set_row_positions3(&self, positions: Option<Vec<[u32; 3]>>) {
         *self.row_positions3.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = positions;
     }
