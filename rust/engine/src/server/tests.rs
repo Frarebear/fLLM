@@ -6675,8 +6675,24 @@ async fn recurrent_variant_models_keep_per_sequence_state_through_the_server() {
         assert_eq!(mixed, solo, "{kind}: concurrent completions differ from solo ones");
         assert_eq!(h.state.cache.stats()["hits"], 0, "{kind}: a concurrent answer came from the response cache, not the model");
         assert_eq!(greedy_text(&h, prompts[0]).await, solo[0], "{kind}: repeated prompt differs");
-        let _ = h.post("/v1/chat/completions", json!({"model": "tiny", "messages": [{"role": "user", "content": "cancel me please now"}], "max_tokens": 64, "temperature": 0})).await;
-        assert_eq!(greedy_text(&h, prompts[1]).await, solo[1], "{kind}: after cancel differs");
+        // a really aborted request (stream dropped mid-generation), then a new request
+        // on the freed slot must still match its solo text
+        h.state.metrics.inject_delay_ms.store(30, Ordering::Relaxed);
+        let request = h.post("/v1/chat/completions", json!({"model": "tiny", "messages": [{"role": "user", "content": prompts[0]}], "max_tokens": 64, "temperature": 0, "stream": true, "ignore_eos": true}));
+        // the client gives up mid-stream: the future is dropped
+        assert!(tokio::time::timeout(Duration::from_millis(100), request).await.is_err(), "{kind}: the streaming request finished before it could be dropped");
+        h.state.metrics.inject_delay_ms.store(0, Ordering::Relaxed);
+        let mut aborted = 0.0;
+        for _ in 0..100 {
+            let text = h.get("/metrics").await.text();
+            aborted = metric_value(&text, "vllm:request_success_total{model_name=\"tiny\",finished_reason=\"abort\"}").unwrap_or(0.0);
+            if aborted > 0.0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(aborted, 1.0, "{kind}: the dropped request was not counted as aborted");
+        assert_eq!(greedy_text(&h, prompts[1]).await, solo[1], "{kind}: after a real abort differs");
     }
 }
 
