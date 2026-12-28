@@ -1002,18 +1002,20 @@ impl ModelConfig {
         let eps = mfloat(mapping, a, "attention.layer_norm_rms_epsilon")
             .or_else(|| mfloat(mapping, a, "attention.layer_norm_epsilon"))
             .unwrap_or(1e-6);
-        let norm = if has(mapping, "blk.0.attn_norm.bias")
+        let norm = if a == "phimoe" {
+            // phimoe: the reference model uses LayerNorm, but the phi3 graph phimoe reuses in llama.cpp RMS-normalises (bias added after); follow the file's writer
+            if fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta) {
+                NormKind::Rms
+            } else {
+                NormKind::Layer
+            }
+        } else if has(mapping, "blk.0.attn_norm.bias")
             || has(mapping, "output_norm.bias")
             || matches!(
                 a,
                 "command-r" | "cohere" | "cohere2" | "cohere2_moe" | "jais2" | "nemotron" | "mpt" | "olmo" | "stablelm" | "dbrx"
             ) {
-            // phimoe: the reference model uses LayerNorm, but the phi3 graph phimoe reuses in llama.cpp RMS-normalises (bias added after); follow the file's writer
-            if a == "phimoe" && fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta) {
-                NormKind::Rms
-            } else {
-                NormKind::Layer
-            }
+            NormKind::Layer
         } else {
             NormKind::Rms
         };
@@ -1039,7 +1041,7 @@ impl ModelConfig {
                 // Phi-3 GGUFs carry no rope.scaling.type: the long / short factor tensors and rope.scaling.attn_factor
                 // are what llama.cpp goes by (the factors pick by context length, the factor scales cos / sin)
                 if matches!(scaling, RopeScaling::None)
-                    && a == "phi3"
+                    && matches!(a, "phi3" | "phimoe")
                     && has(mapping, "rope_factors_long.weight")
                     && mfloat(mapping, a, "rope.scaling.attn_factor").is_some()
                 {
