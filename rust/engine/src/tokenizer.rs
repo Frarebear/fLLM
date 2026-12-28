@@ -29,7 +29,6 @@ pub struct SpecialTok {
 pub struct TokenizerBundle {
     tokenizer: Tokenizer,
     special: Vec<SpecialTok>,
-    plain_tokenizer: Option<Tokenizer>,
     skipped_special_ids: HashSet<u32>,
     vocab_size: usize,
     eos_ids: Vec<u32>,
@@ -143,9 +142,13 @@ fn added_token_flags(json_bytes: &[u8]) -> std::collections::HashMap<String, (bo
     out
 }
 
-/// The flags llama.cpp derives for a GGUF file by model name (`llama-vocab.cpp` token attributes):
-/// phi-3 covers its special tokens with RSTRIP (except <unk>, <s>, <|endoftext|>) and </s>;
-/// aion lists its chat markers; jina/modern-bert mask tokens get LSTRIP.
+/// The flags llama.cpp derives for a GGUF file by model name (`llama-vocab.cpp` token attributes,
+/// `_set_tokenid_attr` block, llama.cpp 525dba5): phi-3 covers its special tokens with RSTRIP
+/// (except <unk>, <s>, <|endoftext|>) and </s>; aion lists its chat markers; jina/modern-bert mask
+/// tokens get LSTRIP. Our extension: phimoe joins the phi-3 branch by architecture — llama.cpp does
+/// not list it, but its `phimoe` graph reuses `llama-arch.cpp`'s phi3 tokenizer path, and the released
+/// Phi-3.5-MoE tokenizer.json carries rstrip=true on the same tokens, so files without that trusted
+/// JSON need the same rule to tokenise alike.
 fn llama_derived_flags(metadata: &serde_json::Map<String, Value>, lit: &str) -> (bool, bool) {
     let name = metadata.get("general.name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
     let arch = metadata.get("general.architecture").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
@@ -168,15 +171,6 @@ fn llama_derived_flags(metadata: &serde_json::Map<String, Value>, lit: &str) -> 
         return (lit == "[MASK]", false);
     }
     (false, false)
-}
-
-/// A copy of the tokenizer without its added tokens, for encoding plain segments
-/// (the crate would otherwise match special literals the splitter deliberately rejected).
-fn plain_clone(tk: &Tokenizer) -> Option<Tokenizer> {
-    let text = tk.to_string(true).ok()?;
-    let mut v: Value = serde_json::from_str(&text).ok()?;
-    v.as_object_mut()?.remove("added_tokens");
-    Tokenizer::from_bytes(v.to_string().as_bytes()).ok()
 }
 
 impl TokenizerBundle {
@@ -366,10 +360,8 @@ impl TokenizerBundle {
             })
             .collect();
         let fim = fim_tokens(metadata, &special).map(Box::new);
-        let plain_tokenizer = plain_clone(&tokenizer);
         Ok(Self {
             tokenizer,
-            plain_tokenizer,
             special,
             skipped_special_ids,
             vocab_size: tokens.len(),
@@ -505,16 +497,26 @@ impl TokenizerBundle {
         let bytes = text.as_bytes();
         let mut cursor = 0;
         while cursor < text.len() {
-            // Earliest position at/after cursor starting with any special literal
-            // (longest literal wins at one position, as before).
+            // Earliest accepted position at/after cursor starting with any special literal
+            // (longest literal wins at one position). A single_word match that is not a whole
+            // word is postponed, as in the tokenizers crate: the run from cursor stays one
+            // plain piece (merges may cross that place) and the search resumes after it.
             let mut found: Option<(usize, &SpecialTok)> = None;
             let mut scan = cursor;
             while scan < text.len() {
                 if first_bytes.contains(&bytes[scan]) {
                     for s in &self.special {
-                        if text[scan..].starts_with(s.lit.as_str())
-                            && found.as_ref().is_none_or(|(p, prev)| scan < *p || (scan == *p && s.lit.len() > prev.lit.len()))
-                        {
+                        if !text[scan..].starts_with(s.lit.as_str()) {
+                            continue;
+                        }
+                        if s.single_word {
+                            let before_word = text[..scan].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_');
+                            let after_word = text[scan + s.lit.len()..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_');
+                            if before_word || after_word {
+                                continue;
+                            }
+                        }
+                        if found.as_ref().is_none_or(|(p, prev)| scan < *p || (scan == *p && s.lit.len() > prev.lit.len())) {
                             found = Some((scan, s));
                         }
                     }
@@ -528,19 +530,6 @@ impl TokenizerBundle {
                 ids.extend(self.encode_plain(&text[cursor..])?);
                 break;
             };
-            if tok.single_word {
-                let before_word = text[..start].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_');
-                let after_word = text[start + tok.lit.len()..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_');
-                if before_word || after_word {
-                    // not a whole word: treat as plain text and keep scanning past this byte
-                    let next = start + text[start..].chars().next().map(char::len_utf8).unwrap_or(1);
-                    // encode the plain run up to the end of this occurrence in one go below via cursor advance:
-                    // fall through by encoding [cursor..next] as plain text now
-                    ids.extend(self.encode_plain(&text[cursor..next])?);
-                    cursor = next;
-                    continue;
-                }
-            }
             if start > cursor {
                 let mut seg_end = start;
                 if tok.lstrip {
@@ -587,9 +576,12 @@ impl TokenizerBundle {
         let text = sentencepiece_text.as_deref().unwrap_or(text);
         // GGUF flags control BOS insertion in TokenizerBundle; disabling the HF
         // post-processor here prevents serialized templates from inserting it twice.
-        // The plain clone has no added tokens, so a special literal the splitter rejected
-        // (single_word) stays ordinary text here instead of matching again.
-        self.plain_tokenizer.as_ref().unwrap_or(&self.tokenizer)
+        // encode_special_tokens=false keeps special literals the splitter rejected
+        // (single_word) as ordinary text here instead of matching again, on the one
+        // tokenizer (a second copy duplicated the whole vocabulary in memory).
+        let mut plain = self.tokenizer.clone();
+        plain.set_encode_special_tokens(false);
+        plain
             .encode(text, false)
             .map(|encoding| encoding.get_ids().to_vec())
             .map_err(|error| format!("GGUF tokenization failed: {error}"))
@@ -1655,10 +1647,8 @@ impl TokenizerBundle {
             .collect();
         special.sort_by(|a, b| b.lit.len().cmp(&a.lit.len()).then_with(|| a.lit.cmp(&b.lit)));
         let skipped: HashSet<u32> = special.iter().map(|s| s.id).collect();
-        let plain_tokenizer = plain_clone(&tk);
         Some(TokenizerBundle {
             tokenizer: tk,
-            plain_tokenizer,
             special,
             skipped_special_ids: skipped,
             vocab_size: vocab.len(),
@@ -1701,10 +1691,8 @@ impl TokenizerBundle {
             grammar_bytes[id] = text.as_bytes().to_vec();
         }
         special.sort_by(|a, b| b.lit.len().cmp(&a.lit.len()).then_with(|| a.lit.cmp(&b.lit)));
-        let plain_tokenizer = plain_clone(&tokenizer);
         Ok(TokenizerBundle {
             tokenizer,
-            plain_tokenizer,
             skipped_special_ids: special.iter().map(|s| s.id).collect(),
             special,
             vocab_size: grammar_bytes.len(),
@@ -2075,6 +2063,50 @@ mod tests {
             "trailing<|sys|>",
             "plain words here",
             "x<|end|>y",
+        ] {
+            let want = reference.encode(text, false).unwrap().get_ids().to_vec();
+            let got = bundle.encode_without_bos(text).unwrap();
+            assert_eq!(got, want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn single_word_rejection_keeps_merges_crossing_it() {
+        // byte-level BPE whose merges cross a rejected single_word token: "aWORDb" must merge
+        // like plain text (the tokenizers crate post-pones rejected matches, it does not cut).
+        let mut vocab = String::new();
+        for b in 0u16..=255 {
+            let token = match b as u8 {
+                0x21..=0x7e | 0xa1..=0xac | 0xae..=0xff => (b as u32) as u8 as char,
+                b => char::from_u32(256 + b as u32).unwrap_or('?'),
+            }
+            .to_string();
+            if b > 0 {
+                vocab.push(',');
+            }
+            vocab.push_str(&format!("{}:{}", serde_json::to_string(&token).unwrap(), b));
+        }
+        // merged tokens at ids 300..305
+        let extra = [("aW", 300u32), ("WO", 301), ("OR", 302), ("ORD", 303)];
+        for (t, id) in extra {
+            vocab.push_str(&format!(",{}:{}", serde_json::to_string(t).unwrap(), id));
+        }
+        let json = format!(
+            "{{\"version\":\"1.0\",\"truncation\":null,\"padding\":null,\"added_tokens\":[\
+             {{\"id\":1002,\"content\":\"WORD\",\"single_word\":true,\"lstrip\":false,\"rstrip\":false,\"normalized\":false,\"special\":true}},\
+             {{\"id\":1003,\"content\":\"<|end|>\",\"single_word\":false,\"lstrip\":false,\"rstrip\":false,\"normalized\":false,\"special\":true}}],\
+             \"normalizer\":null,\"pre_tokenizer\":{{\"type\":\"ByteLevel\",\"add_prefix_space\":false,\"trim_offsets\":true,\"use_regex\":true}},\
+             \"post_processor\":null,\"decoder\":null,\"model\":{{\"type\":\"BPE\",\"dropout\":null,\"unk_token\":null,\"continuing_subword_prefix\":\"\",\"end_of_word_suffix\":\"\",\"fuse_unk\":false,\"vocab\":{{{vocab}}},\"merges\":[\"a W\",\"W O\",\"O R\",\"OR D\"]}}}}"
+        );
+        let reference = Tokenizer::from_bytes(json.as_bytes()).unwrap();
+        let bundle = TokenizerBundle::from_hf_json_bytes(json.as_bytes()).unwrap();
+        for text in [
+            "aWORDb",              // merges cross the rejected token (aW, then full word)
+            "x aWORDb y<|end|>",   // crossing, then a valid token follows
+            "aWORDb<cWORDd",       // two crossing places
+            "<|end|>aWORDb",       // valid token first, then crossing
+            "pre WORD post",       // whole word, uses the added token
+            "qWORD<|end|>zq",      // rejects, then valid token right after
         ] {
             let want = reference.encode(text, false).unwrap().get_ids().to_vec();
             let got = bundle.encode_without_bos(text).unwrap();
