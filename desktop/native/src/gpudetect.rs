@@ -437,25 +437,41 @@ pub fn forced_variant(os: &str, arch: &str) -> Option<Variant> {
 /// freeze the start (the probe itself runs in a task, but each program it
 /// starts still gets its own bound).
 pub fn run_limited(program: &str, args: &[&str], secs: u64) -> Option<std::process::Output> {
-    let child = std::process::Command::new(program).args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    use std::io::Read;
+    let mut child = std::process::Command::new(program).args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    // a reader thread drains the pipe while we wait: reading only after the
+    // child ends deadlocks once the output passes the pipe size (a desktop's
+    // `ldconfig -p` alone is already past 52,926 bytes on the small wl-03)
+    let mut pipe = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        buf
+    });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-    let mut child = child;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break Some(status),
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    return None;
+                    break None;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(25));
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            Err(_) => return None,
+            Err(_) => break None,
         }
+    };
+    if status.is_none() {
+        // over the limit: kill, reap, and the closed pipe ends the reader
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = reader.join();
+        return None;
     }
-    child.wait_with_output().ok()
+    let status = status?;
+    let stdout = reader.join().ok()?;
+    Some(std::process::Output { status, stdout, stderr: Vec::new() })
 }
-
 
 /// functions; each one is tested against canned text, and [`decide`] is
 /// tested against made-up machines).
@@ -876,6 +892,24 @@ mod tests {
         assert_eq!(kind_of_name("Intel Arc A770"), CardKind::Intel);
         assert_eq!(kind_of_name("Arcidge Virtual Adapter"), CardKind::Other, "the letters arc in another word are not Intel");
         assert_eq!(kind_of_name("Microsoft Basic Render Driver"), CardKind::Other);
+    }
+
+    #[test]
+    fn run_limited_reads_a_large_output_completely_within_the_limit() {
+        // 1 MB of output: a reader that only reads after waiting deadlocks at
+        // the pipe size (the reviewer measured 70,000 bytes -> None after 4 s)
+        let out = run_limited("python3", &["-c", "import sys; sys.stdout.write('x' * 1000000)"], 10)
+            .expect("1 MB within the limit arrives complete");
+        assert_eq!(out.stdout.len(), 1_000_000);
+    }
+
+    #[test]
+    fn run_limited_kills_a_hanging_program_and_leaves_no_zombie() {
+        let t0 = std::time::Instant::now();
+        let out = run_limited("python3", &["-c", "import time; time.sleep(60)"], 1);
+        assert!(out.is_none());
+        let took = t0.elapsed();
+        assert!(took < std::time::Duration::from_secs(10), "gave up at the limit, took {took:?}");
     }
 
     #[test]

@@ -375,7 +375,9 @@ pub fn free_bytes(dir: &Path) -> Option<u64> {
 
 #[cfg(unix)]
 fn free_bytes_of(dir: &Path) -> Option<u64> {
-    let out = std::process::Command::new("df").arg("-Pk").arg(dir).output().ok()?;
+    // a dead network mount must not hang the start: df gets the same limit
+    // as every other probe program (reading with a thread, see gpudetect)
+    let out = crate::gpudetect::run_limited("df", &["-Pk", &dir.to_string_lossy()], 5)?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let line = text.lines().rfind(|l| !l.trim().is_empty())?;
     line.split_whitespace().nth(3)?.parse::<u64>().ok()?.checked_mul(1024)
