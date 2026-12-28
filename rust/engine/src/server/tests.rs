@@ -6708,10 +6708,6 @@ async fn recurrent_variant_models_match_with_suffix_speculation() {
     }
 }
 
-/// Control for the test above on models that carried per-sequence state before this
-/// branch: LFM3 (ShortConv history) and RWKV-7 (recurrent state). Same shape: solo vs
-/// concurrent greedy texts identical, response-cache hits stay 0 with the cache off.
-/// A failure here is a defect in main's state handling, not in these two families.
 /// Overwrite a generated checkpoint dir's toy tokenizer with a char-piece BPE whose
 /// pieces fit the tiny vocabularies (the generated `t{n}` vocab encodes no text).
 fn char_tokenizer(dir: &std::path::Path) {
@@ -6726,6 +6722,12 @@ fn char_tokenizer(dir: &std::path::Path) {
     std::fs::write(dir.join("tokenizer_config.json"), json!({"bos_token": "<s>", "eos_token": "</s>", "unk_token": "<unk>"}).to_string()).unwrap();
 }
 
+/// Control for the per-sequence state test above on models that carried such state
+/// before this branch: LFM2 (ShortConv history) and Falcon-H1 (Mamba layers). Same
+/// shape: solo vs concurrent greedy texts identical, response-cache hits stay 0 with
+/// the cache off. A failure here is a defect in main's state handling, not in these
+/// two families. (The RWKV tinies answered every prompt with the same text, so they
+/// cannot serve as this control.)
 #[tokio::test]
 async fn recurrent_controls_keep_per_sequence_state_through_the_server() {
     let lfm2_gguf: PathBuf = {
