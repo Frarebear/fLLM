@@ -612,6 +612,10 @@ pub struct App {
     /// The binary of the server this app started (which variant folder, which
     /// file): only an answer of exactly that server confirms an engine swap.
     owned_binary: Option<std::path::PathBuf>,
+    /// The server inputs this app was started with (explicit URL and
+    /// whether the usual port answered): every later start reuses them, so
+    /// no choice reads the environment behind the app's back.
+    server_inputs: (Option<String>, bool),
     /// A load, unload or restart is under way: the server is away for a moment and the window says so instead of "no server".
     switching: bool,
     /// What a switch of the model waits for (`waitForRestart` of the Studio): the old engine goes away and the new one answers.
@@ -1407,22 +1411,21 @@ struct ScheduleAsk {
 /// The one start the real app and the tests share: recovery of an
 /// interrupted engine swap runs before `App::with` and before any engine
 /// is started, so a half-installed engine is never run and its files are
-/// never exchanged under a running process. `started` logs the engine
-/// start (empty in the app, the order in the test).
-pub fn start_with(data_file: std::path::PathBuf, started: Vec<String>) -> (App, Task<Message>) {
+/// never exchanged under a running process.
+pub fn start(data_file: std::path::PathBuf, explicit_url: Option<String>, eighty_answers: bool) -> (App, Task<Message>) {
     // `with` recovers interrupted swaps and collects every pending one;
-    // the engine is started only after that, through the same recorded
-    // step the tests observe.
+    // the engine is started only after that.
     let (mut app, task) = App::with(String::new(), data_file);
-    let _ = started;
-    app.start_engine_recorded(&|_| {});
+    app.server_inputs = (explicit_url.clone(), eighty_answers);
+    app.start_engine_with(explicit_url, eighty_answers);
     (app, task)
 }
 
 impl App {
     pub fn new() -> (App, Task<Message>) {
         let data = store::data_file();
-        let (mut app, task) = start_with(data, Vec::new());
+        let (url_now, eighty_now) = crate::sidecar::env_inputs();
+        let (mut app, task) = start(data, url_now, eighty_now);
         // the first-start engine page opens when this installation has no engine
         // that fits the card (no stored engine, or the stored one is older than
         // the release the offer comes from); it is armed here and read by the
@@ -1695,6 +1698,7 @@ impl App {
             sidecar_stdin: None,
             sidecar_note: None,
             owned_binary: None,
+            server_inputs: (None, false),
             fs: crate::firststart::FirstStart::default(),
             fs_ctl: std::sync::Arc::new(crate::firststart::RunControl::default()),
             fs_stage_root: data_file_stage.with_file_name("engine-stage"),
@@ -2108,15 +2112,15 @@ impl App {
                 self.server = Server::Ready(model);
                 self.switching = false;
                 self.models.busy = None;
-                self.confirm_swap_from_answer();
-                self.server_first_answer()
+                let confirm = self.confirm_swap_from_answer();
+                Task::batch([confirm, self.server_first_answer()])
             }
             Message::Connected(Err(e)) if e == models::NO_MODEL => {
                 self.server = Server::NoModel;
                 self.switching = false;
                 self.models.busy = None;
-                self.confirm_swap_from_answer();
-                self.server_first_answer()
+                let confirm = self.confirm_swap_from_answer();
+                Task::batch([confirm, self.server_first_answer()])
             }
             Message::Create(msg) => create::update(&mut self.create, &self.base, msg),
             Message::Regenerate(i) => {
@@ -6667,7 +6671,7 @@ impl App {
             }
             Message::StartLocalServer => {
                 let log = self.data_file.with_file_name("server.log");
-                let chosen = crate::sidecar::choose_managed(&log);
+                let chosen = crate::sidecar::choose_for(&self.data_file, self.server_inputs.0.clone(), self.server_inputs.1, &log);
                 self.base = chosen.url.clone();
                 self.take_chosen(chosen);
                 if self.sidecar.is_some() || self.sidecar_note.is_none() {
@@ -10389,12 +10393,10 @@ impl App {
     }
 
     /// Starts the engine exactly once per call and records the binary it
-    /// ran, so an answer can be told apart from a foreign server. `note`
-    /// keeps a start log line for the test that drives the start order.
-    pub(crate) fn start_engine_recorded(&mut self, log_note: &dyn Fn(&str)) {
+    /// ran, so an answer can be told apart from a foreign server.
+    pub(crate) fn start_engine_with(&mut self, explicit_url: Option<String>, eighty_answers: bool) {
         let log = self.data_file.with_file_name("server.log");
-        log_note("start");
-        let chosen = crate::sidecar::choose_managed(&log);
+        let chosen = crate::sidecar::choose_for(&self.data_file, explicit_url, eighty_answers, &log);
         self.base = chosen.url.clone();
         self.take_chosen(chosen);
     }
@@ -10403,12 +10405,11 @@ impl App {
     /// stopped), exchanges nothing, and starts the engine that is there
     /// now -- the shared restart after a swap decision. Returns the
     /// connecting task when a server was started (or already answers).
-    pub(crate) fn restart_engine_after_swap(&mut self, preferred: Option<std::path::PathBuf>) -> Task<Message> {
-        let owned = self.owned_binary.is_some() || self.sidecar.is_some();
+    pub(crate) fn restart_engine_after_swap(&mut self, preferred: Option<std::path::PathBuf>, owned_before_stop: bool) -> Task<Message> {
         self.sidecar = None;
         self.sidecar_stdin = None;
         self.owned_binary = None;
-        if !owned {
+        if !owned_before_stop {
             // the app did not start the server it uses: the files change,
             // the connection stays -- no engine beside the foreign one
             return Task::none();
@@ -10418,9 +10419,10 @@ impl App {
         let root = crate::firststart::engine_root(&self.data_file);
         let binary = preferred.filter(|p| p.is_file())
             .or_else(|| crate::firststart::stored_engine(&root, std::env::consts::OS, std::env::consts::ARCH).map(|(_, p)| p).filter(|p| p.is_file()))
-            .or_else(crate::sidecar::locate);
+            .or_else(|| crate::sidecar::locate_for(&self.data_file));
         let log = self.data_file.with_file_name("server.log");
-        let chosen = crate::sidecar::choose_from(std::env::var("FLLM_URL").ok().filter(|u| !u.trim().is_empty()).map(|u| u.trim_end_matches('/').to_string()), crate::sidecar::answers(crate::sidecar::DEFAULT_URL), binary, &log);
+        let (url_in, eighty_in) = (self.server_inputs.0.clone(), self.server_inputs.1);
+        let chosen = crate::sidecar::choose_from(url_in, eighty_in, binary, &log);
         self.base = chosen.url.clone();
         self.take_chosen(chosen);
         if self.sidecar.is_some() || self.sidecar_note.is_none() {
@@ -10442,12 +10444,6 @@ impl App {
         self.sidecar_note = chosen.note;
     }
 
-    /// Records the binary of a server this app started (the tests hold a
-    /// real `Sidecar`; the app path goes through `take_chosen`).
-    #[doc(hidden)]
-    pub fn remember_owned_binary(&mut self, binary: std::path::PathBuf) {
-        self.owned_binary = Some(binary);
-    }
 
     /// The binary of the server this app started, if any.
     pub fn owned_binary(&self) -> Option<std::path::PathBuf> {
@@ -10459,12 +10455,6 @@ impl App {
         &self.base
     }
 
-    /// Holds a sidecar the app started (a test holds a real one; stopping
-    /// it is the same drop the app path uses).
-    #[doc(hidden)]
-    pub fn set_sidecar_for_test(&mut self, sidecar: crate::sidecar::Sidecar) {
-        self.sidecar = Some(sidecar);
-    }
 
     /// How many engine swaps are waiting for a decision in this run.
     pub fn fs_pending_count(&self) -> usize {
@@ -10495,15 +10485,11 @@ impl App {
                     self.fs_pending.push(p);
                 }
                 Ok(None) => {
-                    // a journal whose variant word the reader rejects still
-                    // waits: keep it by its folder, never drop it silently
+                    // a journal that cannot be read is named, never dropped
                     let dir = crate::firststart::variant_dir(&root, v);
-                    if dir.join(crate::firststart::ENGINE_PENDING).is_file() {
-                        if let Some(p) = crate::firststart::engine_pending_lenient(&dir, v) {
-                            self.fs_pending.push(p);
-                        } else {
-                            errors.push(format!("The engine swap of the {} engine could not be read ({}). It was left where it is.", v.label(), dir.join(crate::firststart::ENGINE_PENDING).display()));
-                        }
+                    let journal = dir.join(crate::firststart::ENGINE_PENDING);
+                    if journal.is_file() {
+                        errors.push(format!("The engine swap of the {} engine could not be read ({}). It was left where it is.", v.label(), journal.display()));
                     }
                 }
                 Err(e) => errors.push(e),
@@ -10535,18 +10521,18 @@ impl App {
 
     /// The started engine answered (Connected Ok, or Err(NO_MODEL)): the
     /// swap is confirmed, the journal goes and the page closes if open.
-    pub(crate) fn confirm_swap_from_answer(&mut self) {
-        let Some(pending) = self.started_pending() else { return };
+    pub(crate) fn confirm_swap_from_answer(&mut self) -> Task<Message> {
+        let Some(pending) = self.started_pending() else { return Task::none() };
         let root = crate::firststart::engine_root(&self.data_file);
         let dir = crate::firststart::variant_dir(&root, pending.variant);
         if let Err(e) = crate::firststart::commit_engine(&dir) {
             self.toast = Some(e);
-            return;
+            return Task::none();
         }
         let variant = pending.variant;
         self.take_fs_pending(variant);
         self.after_swap_decided();
-        let _ = self.release_waiting_tour();
+        self.release_waiting_tour()
     }
 
     /// The Settings card's *Back to the previous engine*: the same
@@ -10555,6 +10541,7 @@ impl App {
     pub(crate) fn engine_rollback_from_card(&mut self) -> Task<Message> {
         let p = self.dk.engine_pending.clone().or_else(|| self.fs_pending_current().cloned());
         let Some(p) = p else { return Task::none() };
+        let owned_before_stop = self.owned_binary.is_some() || self.sidecar.is_some();
         let root = crate::firststart::engine_root(&self.data_file);
         let dir = crate::firststart::variant_dir(&root, p.variant);
         self.sidecar = None;
@@ -10564,12 +10551,12 @@ impl App {
             Ok(()) => {
                 self.take_fs_pending(p.variant);
                 self.dk.engine_pending = self.fs_pending_current().cloned();
-                let task = self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)));
+                let task = self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)), owned_before_stop);
                 self.dk.status = "The previous engine is running again.".into();
                 task
             }
             Err(e) => {
-                let task = self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)));
+                let task = self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)), owned_before_stop);
                 self.dk.status = e;
                 task
             }
@@ -10585,6 +10572,7 @@ impl App {
         self.fs.dismissed = false;
         self.fs.done = false;
         let Some(p) = self.fs_pending_current().cloned() else { return Task::none() };
+        let owned_before_stop = self.owned_binary.is_some() || self.sidecar.is_some();
         let root = crate::firststart::engine_root(&self.data_file);
         let dir = crate::firststart::variant_dir(&root, p.variant);
         // stopping comes before the exchange (on Windows a running
@@ -10599,15 +10587,22 @@ impl App {
                 self.after_swap_decided();
                 // the engine was stopped above: one is started again even
                 // when another swap takes the page next
-                self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)))
+                self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)), owned_before_stop)
             }
             Err(e) => {
                 // start whatever is there again and show the error
-                let task = self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)));
+                let task = self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)), owned_before_stop);
                 self.toast = Some(e);
                 task
             }
         }
+    }
+
+    /// Closes the swap page for good: state leaves `SwapPending` and the
+    /// page is dismissed, so `fs_open()` is false by both readings.
+    pub(crate) fn close_swap_page(&mut self) {
+        self.fs.dismissed = true;
+        self.fs.state = crate::firststart::FsState::NothingNeeded;
     }
 
     /// After a keep/rollback decision: the next waiting swap takes the
@@ -10619,10 +10614,7 @@ impl App {
             self.fs.dismissed = false;
         } else {
             self.dk.engine_pending = None;
-            self.fs.dismissed = true;
-            if matches!(self.fs.state, crate::firststart::FsState::SwapPending { .. }) {
-                self.fs.state = crate::firststart::FsState::NothingNeeded;
-            }
+            self.close_swap_page();
         }
     }
 
@@ -10939,7 +10931,7 @@ impl App {
                 self.sidecar_stdin = None;
                 self.owned_binary = None;
                 let log = self.data_file.with_file_name("server.log");
-                let chosen = crate::sidecar::choose_managed(&log);
+                let chosen = crate::sidecar::choose_for(&self.data_file, self.server_inputs.0.clone(), self.server_inputs.1, &log);
                 self.base = chosen.url.clone();
                 self.take_chosen(chosen);
                 if self.sidecar.is_some() || self.sidecar_note.is_none() {

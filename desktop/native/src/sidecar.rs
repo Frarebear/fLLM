@@ -36,8 +36,7 @@ fn binary_name() -> &'static str {
 
 /// Where the server binary is: `FLLM_RS`, then next to this program, then the PATH.
 pub fn locate() -> Option<PathBuf> {
-    let stored = crate::firststart::stored_engine(&crate::firststart::engine_root(&crate::store::data_file()), std::env::consts::OS, std::env::consts::ARCH).map(|(_, p)| p);
-    locate_in_stored(std::env::var_os("FLLM_RS").map(PathBuf::from), std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)), std::env::var_os("PATH"), stored)
+    locate_for(&crate::store::data_file())
 }
 
 pub fn locate_in(explicit: Option<PathBuf>, beside: Option<PathBuf>, path: Option<std::ffi::OsString>) -> Option<PathBuf> {
@@ -149,7 +148,28 @@ pub fn choose(log: &Path) -> (String, Option<Sidecar>, Option<String>) {
 }
 
 pub fn choose_managed(log: &Path) -> Chosen {
-    choose_from(env_url(), answers(DEFAULT_URL), locate(), log)
+    let (url, eighty) = env_inputs();
+    choose_for(&crate::store::data_file(), url, eighty, log)
+}
+
+/// The server choice with its inputs named: the data file (for the stored
+/// engine), the explicit URL, whether the usual port answers, and the log.
+/// The app passes the environment; a test passes its own folder with a fake
+/// engine in the variant folder -- the same function either way.
+pub fn choose_for(data_file: &Path, explicit_url: Option<String>, eighty_answers: bool, log: &Path) -> Chosen {
+    choose_from(explicit_url, eighty_answers, locate_for(data_file), log)
+}
+
+/// The environment's inputs for `choose_for` (what the app passes).
+pub fn env_inputs() -> (Option<String>, bool) {
+    (env_url(), answers(DEFAULT_URL))
+}
+
+/// The engine binary for `data_file`: a stored engine of its folder first,
+/// then `FLLM_RS`, beside the app, then the PATH.
+pub fn locate_for(data_file: &Path) -> Option<PathBuf> {
+    let stored = crate::firststart::stored_engine(&crate::firststart::engine_root(data_file), std::env::consts::OS, std::env::consts::ARCH).map(|(_, p)| p);
+    locate_in_stored(std::env::var_os("FLLM_RS").map(PathBuf::from), std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)), std::env::var_os("PATH"), stored)
 }
 
 fn env_url() -> Option<String> {
