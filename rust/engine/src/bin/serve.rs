@@ -2481,6 +2481,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if helper_on { "as requested" } else { "off" }
                 );
                 wire_expert_slots(&plan, "cpu", 0, gpu_memory_utilization)?;
+                // The decoder load that follows (same thread) attaches the CPU
+                // stand-in backends for the slot pools; no other cpu load does.
+                fllm_engine::rust_decoder::arm_cpu_standin_attach();
                 single_device_plan = Some(plan);
             } else if helper_on {
                 return Err(format!(

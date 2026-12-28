@@ -1097,6 +1097,24 @@ fn gpu_expert_slots(layers: usize) -> Option<usize> {
 /// a decoder with exactly that many layers, like the primary plan.
 static GPU_EXPERT_HELPER_SLOTS: std::sync::Mutex<Option<(usize, usize, String)>> = std::sync::Mutex::new(None);
 
+thread_local! {
+    /// Serve asked for the CPU stand-in attach on its next cpu load (the
+    /// `--device cpu` expert-helper wiring). Thread-local so a concurrent
+    /// test load on another thread never attaches a backend it did not ask
+    /// for; consumed by the first cpu load on this thread.
+    static CPU_STANDIN_ATTACH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Arm the CPU stand-in attach for the next cpu load on this thread (serve's
+/// `--device cpu` helper wiring calls this before loading).
+pub fn arm_cpu_standin_attach() {
+    CPU_STANDIN_ATTACH.with(|c| c.set(true));
+}
+
+fn take_cpu_standin_attach() -> bool {
+    CPU_STANDIN_ATTACH.with(|c| c.replace(false))
+}
+
 /// Forget the helper slot plan (a new model load).
 pub fn clear_gpu_expert_helper() {
     if let Ok(mut slot) = GPU_EXPERT_HELPER_SLOTS.lock() {
@@ -6126,8 +6144,9 @@ impl RustDecoder {
                 // `attach_accelerator` does for a card, so the slot wiring runs
                 // end to end through serve. Without a helper plan the CPU path
                 // stays backend-less host compute, as before.
-                if let Some((helper_slots, helper_spec)) = gpu_expert_helper(self.layers.len()) {
-                    if helper_slots > 0 && !helper_spec.is_empty() {
+                if take_cpu_standin_attach() {
+                    if let Some((helper_slots, helper_spec)) = gpu_expert_helper(self.layers.len()) {
+                        if helper_slots > 0 && !helper_spec.is_empty() {
                         let helper_backend = crate::devices::create_backend(&helper_spec)
                             .map_err(|e| format!("the expert helper device {helper_spec} cannot be created ({e}); the start stops here"))?;
                         self.attach_helper_backend(helper_backend, &helper_spec)?;
@@ -6142,6 +6161,7 @@ impl RustDecoder {
                                 (policy.slot_count(), policy.helper_slot_count())
                             };
                             crate::parallel::helper::note_loaded(&shared.helper_device.clone(), prim, help);
+                        }
                         }
                     }
                 }
