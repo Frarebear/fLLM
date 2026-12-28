@@ -483,3 +483,52 @@ fn zamba2_decodes_incrementally_and_rolls_back() {
     let (config, specs) = zamba2_specs();
     exercise_state(config, &specs, 0x5eed_0003);
 }
+
+/// The seven mixture/hybrid families loaded directly from their safetensors folders
+/// (`testdata/hybrid7/<arch>`, tiny random checkpoints from `scripts/hf_golden.py`):
+/// batch and token-by-token logits must equal the recorded transformers rows in
+/// `golden.json` by token id, at prompt lengths 1, 2, 4, 12 and 40 (each row is the
+/// last-position logits of that prompt). The direct path is the one
+/// `serve --model <folder>` takes; no GGUF file is written.
+#[test]
+fn hybrid7_families_load_directly_and_match_transformers_logits() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/hybrid7");
+    for arch in ["flex_olmo", "jetmoe", "lfm2_moe", "doge", "nemotron_h", "olmo_hybrid", "jamba"] {
+        let dir = root.join(arch);
+        let golden: Value = serde_json::from_str(&fs::read_to_string(dir.join("golden.json")).unwrap()).unwrap();
+        let ids: Vec<i64> = golden["ids"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+        let mut model = GgufModel::load(dir.to_str().unwrap(), 128, 1, 2).unwrap();
+        model.set_kv_formats(crate::kv_format::KvFormat::F32, crate::kv_format::KvFormat::F32);
+        let dec = RustDecoder::load(&model, "cpu").unwrap();
+        let table: Vec<i64> = (0..model.table_stride()).map(|n| n as i64).collect();
+        let vocab = model.vocab_size();
+        for len in [1usize, 2, 4, 12, 40] {
+            let want: Vec<f32> = golden["rows"][len.to_string()]
+                .as_array()
+                .unwrap_or_else(|| panic!("{arch}: golden row for length {len}"))
+                .iter()
+                .map(|v| v.as_f64().unwrap() as f32)
+                .collect();
+            assert_eq!(want.len(), vocab, "{arch}: golden row width at length {len}");
+            let prompt = &ids[..len];
+            let lengths: Vec<i64> = (1..=len).map(|n| n as i64).collect();
+            let rows: Vec<usize> = (0..len).collect();
+            let mut key = vec![0u16; model.key_buffer_len().unwrap()];
+            let mut value = vec![0u16; model.value_buffer_len().unwrap()];
+            let batched = dec.forward(prompt, &lengths, &table.repeat(len), &mut key, &mut value, &rows, false).unwrap();
+            let last = vocab;
+            let diff = batched[batched.len() - last..].iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            assert!(diff <= 1e-4, "{arch}: direct safetensors batch differs from transformers by {diff} at length {len}");
+            // token by token on a fresh decoder (recurrent state must match the batch pass)
+            let dec2 = RustDecoder::load(&model, "cpu").unwrap();
+            let mut key2 = vec![0u16; model.key_buffer_len().unwrap()];
+            let mut value2 = vec![0u16; model.value_buffer_len().unwrap()];
+            let mut step_logits = Vec::new();
+            for (n, id) in prompt.iter().enumerate() {
+                step_logits = dec2.forward(&[*id], &[n as i64 + 1], &table, &mut key2, &mut value2, &[0], false).unwrap();
+            }
+            let diff2 = step_logits.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            assert!(diff2 <= 1e-4, "{arch}: direct safetensors token-by-token differs from transformers by {diff2} at length {len}");
+        }
+    }
+}
