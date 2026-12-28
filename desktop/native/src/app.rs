@@ -8033,9 +8033,9 @@ impl App {
 
     fn switching_card(&self, t: Tokens) -> Element<'_, Message> {
         let what = match self.models.busy.as_deref() {
-            Some("") => "Unloading the model…".to_string(),
-            Some(r) => format!("Loading {}…", r.rsplit(['/', '\\']).next().unwrap_or(r)),
-            None => "The server is starting…".to_string(),
+            Some("") => crate::i18n::tr("Unloading the model…", &[]),
+            Some(r) => crate::i18n::tr("Loading {0}…", &[r.rsplit(['/', '\\']).next().unwrap_or(r).to_string()]),
+            None => crate::i18n::tr("The server is starting…", &[]),
         };
         // the `.dialog` of the Studio's `switchOverlay`: a box of its own over the dim
         let card = container(
@@ -10481,9 +10481,16 @@ impl App {
     /// that an answer really came from the server it started.
     pub(crate) fn take_chosen(&mut self, chosen: crate::sidecar::Chosen) {
         self.owned_binary = chosen.sidecar.as_ref().map(|s| s.binary.clone());
+        let started = chosen.sidecar.is_some();
         self.sidecar = chosen.sidecar;
         self.sidecar_stdin = chosen.stdin;
         self.sidecar_note = chosen.note;
+        // a server this app just started needs a moment: the window says
+        // so instead of "no server" until its first answer (the same state
+        // App::new arms for its own start)
+        if started {
+            self.switching = true;
+        }
     }
 
 

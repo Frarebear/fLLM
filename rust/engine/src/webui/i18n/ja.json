@@ -1511,5 +1511,13 @@
   "The previous engine is running again.": "前のエンジンが再び動作しています。",
   "A swap waits: back to the previous engine, or keep this one.": "交換が待機中です。前のエンジンに戻るか、このエンジンを維持してください。",
   "Driver: {0}": "ドライバー：{0}",
-  "Driver: {0}.{1}.{2}": "ドライバー：{0}.{1}.{2}"
+  "Driver: {0}.{1}.{2}": "ドライバー：{0}.{1}.{2}",
+  "The server is starting…": "サーバーを起動中…",
+  "Unloading the model…": "モデルをアンロード中…",
+  "Loading {0}…": "{0} を読み込み中…",
+  "The engine is starting…": "エンジンを起動中…",
+  "NVIDIA graphics card": "NVIDIA グラフィックス カード",
+  "AMD graphics card": "AMD グラフィックス カード",
+  "Intel graphics card": "Intel グラフィックス カード",
+  "graphics card": "グラフィックス カード"
 }

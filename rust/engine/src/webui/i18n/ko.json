@@ -1511,5 +1511,13 @@
   "The previous engine is running again.": "이전 엔진이 다시 실행 중입니다.",
   "A swap waits: back to the previous engine, or keep this one.": "교체가 대기 중입니다: 이전 엔진으로 돌아가거나 이 엔진을 유지하세요.",
   "Driver: {0}": "드라이버: {0}",
-  "Driver: {0}.{1}.{2}": "드라이버: {0}.{1}.{2}"
+  "Driver: {0}.{1}.{2}": "드라이버: {0}.{1}.{2}",
+  "The server is starting…": "서버를 시작하는 중…",
+  "Unloading the model…": "모델을 언로드하는 중…",
+  "Loading {0}…": "{0}을(를) 로드하는 중…",
+  "The engine is starting…": "엔진을 시작하는 중…",
+  "NVIDIA graphics card": "NVIDIA 그래픽 카드",
+  "AMD graphics card": "AMD 그래픽 카드",
+  "Intel graphics card": "Intel 그래픽 카드",
+  "graphics card": "그래픽 카드"
 }

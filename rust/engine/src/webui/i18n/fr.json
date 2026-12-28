@@ -1511,5 +1511,13 @@
   "The previous engine is running again.": "Le moteur précédent fonctionne à nouveau.",
   "A swap waits: back to the previous engine, or keep this one.": "Un échange attend : retour au moteur précédent ou garder celui-ci.",
   "Driver: {0}": "Pilote : {0}",
-  "Driver: {0}.{1}.{2}": "Pilote : {0}.{1}.{2}"
+  "Driver: {0}.{1}.{2}": "Pilote : {0}.{1}.{2}",
+  "The server is starting…": "Le serveur démarre…",
+  "Unloading the model…": "Déchargement du modèle…",
+  "Loading {0}…": "Chargement de {0}…",
+  "The engine is starting…": "Le moteur démarre…",
+  "NVIDIA graphics card": "Carte graphique NVIDIA",
+  "AMD graphics card": "Carte graphique AMD",
+  "Intel graphics card": "Carte graphique Intel",
+  "graphics card": "carte graphique"
 }

@@ -1511,5 +1511,13 @@
   "The previous engine is running again.": "先前的引擎已再次运行。",
   "A swap waits: back to the previous engine, or keep this one.": "有一次引擎更换待决定：返回先前引擎或保留此引擎。",
   "Driver: {0}": "驱动：{0}",
-  "Driver: {0}.{1}.{2}": "驱动：{0}.{1}.{2}"
+  "Driver: {0}.{1}.{2}": "驱动：{0}.{1}.{2}",
+  "The server is starting…": "服务器正在启动…",
+  "Unloading the model…": "正在卸载模型…",
+  "Loading {0}…": "正在加载 {0}…",
+  "The engine is starting…": "引擎正在启动…",
+  "NVIDIA graphics card": "NVIDIA 显卡",
+  "AMD graphics card": "AMD 显卡",
+  "Intel graphics card": "Intel 显卡",
+  "graphics card": "显卡"
 }

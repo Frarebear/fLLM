@@ -1513,5 +1513,13 @@
   "The previous engine is running again.": "Прежний движок снова работает.",
   "A swap waits: back to the previous engine, or keep this one.": "Ожидает замена: назад к прежнему движку или оставить этот.",
   "Driver: {0}": "Драйвер: {0}",
-  "Driver: {0}.{1}.{2}": "Драйвер: {0}.{1}.{2}"
+  "Driver: {0}.{1}.{2}": "Драйвер: {0}.{1}.{2}",
+  "The server is starting…": "Сервер запускается…",
+  "Unloading the model…": "Выгрузка модели…",
+  "Loading {0}…": "Загрузка {0}…",
+  "The engine is starting…": "Движок запускается…",
+  "NVIDIA graphics card": "Видеокарта NVIDIA",
+  "AMD graphics card": "Видеокарта AMD",
+  "Intel graphics card": "Видеокарта Intel",
+  "graphics card": "видеокарта"
 }

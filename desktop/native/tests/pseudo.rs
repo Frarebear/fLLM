@@ -369,6 +369,42 @@ fn every_visible_text_reaches_the_lookup() {
     let _ = app.update(Message::ShortcutsOpen);
     check("shortcuts", &app, &mut leaks);
     let _ = app.update(Message::ShortcutsClose);
+    // the switching overlay in all three forms (loading, unloading, starting):
+    // reached through the real messages, so a text here can only pass marked
+    {
+        let _ = app.update(Message::LoadModel("/models/qwen.gguf".into()));
+        assert!(app.switching(), "loading switches");
+        check("switching (loading)", &app, &mut leaks);
+        let _ = app.update(Message::Connected(Ok(ModelInfo::new("qwen", 8192))));
+        let _ = app.update(Message::UnloadModel);
+        assert!(app.switching(), "unloading switches");
+        check("switching (unloading)", &app, &mut leaks);
+        // the starting form with nothing loading or unloading: the state a
+        // real start is in while the sidecar it started has not answered
+        // (App::with sets switching for it, busy stays None). The stored
+        // engine of the folder is the fake of firststart_window's tests:
+        // a script that never answers, started through the same start().
+        #[cfg(unix)]
+        {
+            let dir2 = tempfile::tempdir().unwrap();
+            let path2 = dir2.path().join("chats.json");
+            Store::default().save(&path2).unwrap();
+            let root = fllm_app::firststart::engine_root(&path2);
+            let vdir = fllm_app::firststart::variant_dir(&root, fllm_app::selfupdate::Variant::Cuda);
+            std::fs::create_dir_all(&vdir).unwrap();
+            let exe = fllm_app::firststart::engine_binary(&vdir);
+            let script = "#!/usr/bin/env python3\nimport time; time.sleep(60)\n";
+            std::fs::write(&exe, script).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(vdir.join("version.txt"), env!("CARGO_PKG_VERSION")).unwrap();
+            let (starting, _t2) = fllm_app::app::start(path2, None, false);
+            assert!(starting.switching(), "a started sidecar that has not answered switches (owned: {:?})", starting.owned_binary());
+            assert!(starting.models().busy.is_none(), "nothing is loading in the starting form");
+            check("switching (starting)", &starting, &mut leaks);
+        }
+        let _ = app.update(Message::Connected(Ok(ModelInfo::new("qwen", 8192))));
+    }
     let _ = app.update(Message::ChatsDeleteAsk);
     check("delete-all dialog", &app, &mut leaks);
     let _ = app.update(Message::ChatsDeleteCancel);
