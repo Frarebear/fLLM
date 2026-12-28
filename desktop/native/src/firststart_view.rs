@@ -18,15 +18,15 @@ fn small<'a>(t: Tokens, s: impl Into<String>) -> Element<'a, Message> {
     text(s.into()).size(12).color(t.muted).into()
 }
 
-fn primary<'a>(t: Tokens, label: &'a str, msg: Message) -> Element<'a, Message> {
+fn primary<'a>(t: Tokens, label: String, msg: Message) -> Element<'a, Message> {
     button(text(label).size(13)).on_press(msg).padding([6, 14]).style(theme::primary_button(t)).into()
 }
 
-fn secondary<'a>(t: Tokens, label: &'a str, msg: Message) -> Element<'a, Message> {
+fn secondary<'a>(t: Tokens, label: String, msg: Message) -> Element<'a, Message> {
     button(text(label).size(12)).on_press(msg).padding([5, 12]).style(theme::secondary_button(t)).into()
 }
 
-fn ghost<'a>(t: Tokens, label: &'a str, msg: Message) -> Element<'a, Message> {
+fn ghost<'a>(t: Tokens, label: String, msg: Message) -> Element<'a, Message> {
     button(text(label).size(12)).on_press(msg).padding([5, 12]).style(theme::ghost_button(t)).into()
 }
 
@@ -41,9 +41,11 @@ fn card_lines<'a>(t: Tokens, fs: &'a FirstStart) -> Element<'a, Message> {
             _ => "graphics",
         });
         if !card.driver_text.is_empty() {
-            line.push_str(&format!(", driver {}", card.driver_text));
+            line.push_str(", ");
+            line.push_str(&crate::i18n::tr("Driver: {0}", &[card.driver_text.clone()]));
         } else if let Some(d) = card.driver {
-            line.push_str(&format!(", driver {}.{}.{}", d.0, d.1, d.2));
+            line.push_str(", ");
+            line.push_str(&crate::i18n::tr("Driver: {0}.{1}.{2}", &[d.0.to_string(), d.1.to_string(), d.2.to_string()]));
         }
         col = col.push(text(crate::firststart_strings::found_card_label()).size(13).color(t.fg_soft));
         col = col.push(text(line).size(14).color(t.fg).font(Font { weight: iced::font::Weight::Semibold, ..crate::app::UI_FONT }));

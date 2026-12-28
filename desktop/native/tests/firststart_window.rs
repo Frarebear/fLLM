@@ -68,13 +68,13 @@ fn the_offer_shows_the_card_the_engine_and_its_size() {
     for words in [
         fllm_app::firststart_strings::welcome_title(),
         fllm_app::firststart_strings::found_card_label(),
-        "NVIDIA GeForce RTX 4070 (NVIDIA), driver 575.51.02",
+        "NVIDIA GeForce RTX 4070 (NVIDIA), Driver: 575.51.02".to_string(),
         fllm_app::firststart_strings::download_engine(),
         fllm_app::firststart_strings::more_engines(),
         fllm_app::firststart_strings::have_file(),
         fllm_app::firststart_strings::continue_without(),
     ] {
-        assert!(ui.find(words).is_ok(), "{words}");
+        assert!(ui.find(words.as_str()).is_ok(), "{words}");
     }
     assert!(ui.find(fllm_app::firststart_strings::driver_fits("575.51.2")).is_ok());
     assert!(ui.find("Recommended engine: NVIDIA (CUDA): 240.0 MB").is_ok(), "the offer line carries the size");
@@ -138,6 +138,8 @@ fn a_fresh_installation_without_a_model_opens_the_engine_page_then_the_tour() {
     // no data file yet: the very first start
     let fresh = dir.path().join("fresh-chats.json");
     let (mut app, _task) = App::with("http://127.0.0.1:9".into(), fresh);
+    // the language picker of the first start is over the engine page
+    let _ = app.update(Message::LangFirstStartDone);
     let _ = app.update(Message::Connected(Err(fllm_app::models::NO_MODEL.into())));
     // the probe task is not run by the test; the decision message is what
     // Connected(NO_MODEL) must produce: Looked machine arrives, then ReleaseRead

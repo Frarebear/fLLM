@@ -224,9 +224,13 @@ fn every_key_is_used_and_every_used_key_exists() {
         }
         let mut rest = src.as_str();
         while let Some(i) = rest.find("text_in(") {
+            // a word boundary before the name, as in the JS scan: `driver_text_in(` is not a lookup
+            let before_ok = i == 0 || !rest.as_bytes()[i - 1].is_ascii_alphanumeric() && rest.as_bytes()[i - 1] != b'_';
             let tail = &rest[i..];
-            if let Some(q) = tail.find('"') {
-                if let Some(j) = tail[q + 1..].find('"') { used.insert(tail[q + 1..q + 1 + j].to_string()); }
+            if before_ok {
+                if let Some(q) = tail.find('"') {
+                    if let Some(j) = tail[q + 1..].find('"') { used.insert(tail[q + 1..q + 1 + j].to_string()); }
+                }
             }
             rest = &rest[i + 8..];
         }

@@ -266,6 +266,9 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
     'about {0} tokens': 'a count approximation prefix, one word followed by a number',
     'about {0} / {1} tokens': 'a count approximation prefix, one word followed by numbers',
     'on this computer': 'a location label under the model row, not a glued continuation',
+    'AMD (HIP)': 'a product name (the AMD HIP build), identical in every language',
+    'NVIDIA (CUDA)': 'a product name (the NVIDIA CUDA build), identical in every language',
+    '{0} MB': 'a size with no words of its own, identical in every language',
   };
   const bad = [];
   for (const k of enKeys) {
@@ -342,6 +345,8 @@ test('no multiword entry equals English unless allow-listed with a reason', () =
     '{0} tokens · {1} bytes',
     // shell program names and a command template: identical by definition
     'bash / zsh', 'cmd', 'fllm-rs connect TOOL',
+    'AMD (HIP)', 'NVIDIA (CUDA)', // product names for the two GPU builds, spelled the same in every language
+    '{0} MB', // a size with no words of its own
   ]);
   const decode = (s) => s.replace(/&amp;/g, '&').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
   for (const lang of LANGS.filter((l) => l !== 'en')) {

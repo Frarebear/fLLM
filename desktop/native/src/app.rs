@@ -10528,7 +10528,7 @@ impl App {
                     let dir = crate::firststart::variant_dir(&root, v);
                     let journal = dir.join(crate::firststart::ENGINE_PENDING);
                     if journal.is_file() {
-                        errors.push(format!("The engine swap of the {} engine could not be read ({}). It was left where it is.", v.label(), journal.display()));
+                        errors.push(crate::i18n::tr("The engine swap of the {0} engine could not be read ({1}). It was left where it is.", &[v.label().to_string(), journal.display().to_string()]));
                     }
                 }
                 Err(e) => errors.push(e),
@@ -10591,7 +10591,7 @@ impl App {
                 self.take_fs_pending(p.variant);
                 self.dk.engine_pending = self.fs_pending_current().cloned();
                 let task = self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)), owned_before_stop);
-                self.dk.status = "The previous engine is running again.".into();
+                self.dk.status = crate::i18n::tr("The previous engine is running again.", &[]);
                 task
             }
             Err(e) => {
@@ -10871,7 +10871,7 @@ impl App {
         let run = self.fs.run;
         let Some(variant) = self.fs.downloading.or_else(|| self.fs.offer.as_ref().map(|o| o.decision.recommended)) else { return Task::none() };
         let Some(plan) = self.fs.plan_of(variant).cloned() else {
-            self.fs.on(crate::firststart::FsEvent::Done(run, Err("This release has no engine bundle for this system. Try again later, or choose a downloaded file.".into())));
+            self.fs.on(crate::firststart::FsEvent::Done(run, Err(crate::firststart_strings::no_release_body())));
             return Task::none();
         };
         self.fs_ctl.begin(run);

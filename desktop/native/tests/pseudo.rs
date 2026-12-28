@@ -133,6 +133,8 @@ fn is_data(text: &str) -> bool {
         "search", "tokenizer", "usage", "browser", "desktop", "automatic", "[server]",
         // more harness query words (pane_query of mcp/runtime/skills: "protocol", "turbo", "skill")
         "protocol", "turbo", "skill",
+        // harness detail words of the first-start pseudo check (the raw error behind Details)
+        "offline-detail", "detail", "failed-detail",
     ];
     if data.contains(&t) {
         return true;
@@ -370,6 +372,64 @@ fn every_visible_text_reaches_the_lookup() {
     let _ = app.update(Message::ChatsDeleteAsk);
     check("delete-all dialog", &app, &mut leaks);
     let _ = app.update(Message::ChatsDeleteCancel);
+
+    // every state of the first-start engine page and the swap page: the
+    // FsState variants are parsed from firststart.rs, so a new state
+    // without a check fails here
+    {
+        use fllm_app::firststart::{FsEvent, FsState};
+        use fllm_app::selfupdate::Phase;
+        let fs_src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/firststart.rs")).expect("firststart.rs");
+        let mut states: BTreeSet<String> = BTreeSet::new();
+        if let Some(start) = fs_src.find("pub enum FsState {") {
+            let body = &fs_src[start..];
+            // the enum's closing brace stands alone on a line (fields carry {: } calls)
+            let end = body.lines().position(|l| l.trim() == "}").map(|n| body.lines().take(n).map(|l| l.len() + 1).sum::<usize>()).unwrap_or(body.len());
+            let body = &body[..end];
+            for line in body.lines() {
+                let line = line.trim().trim_end_matches(',');
+                let head = line.split([' ', '{', '(']).next().unwrap_or("");
+                if !head.is_empty() && head.chars().all(|c| c.is_ascii_alphabetic()) && !line.starts_with("//") {
+                    states.insert(head.to_string());
+                }
+            }
+        }
+        assert!(states.contains("Offer") && states.contains("SwapPending") && states.contains("Failed"), "FsState parsed: {states:?}");
+        let machine = fllm_app::gpudetect::Machine { cards: Vec::new(), os: "linux".into(), arch: "x86_64".into(), gui: true };
+        let release = fllm_app::updates::Release { tag: "v0.3.0".into(), url: "https://x/page".into(), version: (0, 3, 0), assets: vec![fllm_app::updates::Asset { name: "fllm-desktop-linux-x86_64.tar.gz".into(), url: "https://x/a".into(), size: 240_000_000 }, fllm_app::updates::Asset { name: "fllm-desktop-linux-x86_64.tar.gz.sha256".into(), url: "https://x/a.sha256".into(), size: 65 }] };
+        let _ = app.update(Message::Fs(FsEvent::Looked(Ok(machine))));
+        let _ = app.update(Message::Fs(FsEvent::ReleaseRead(Ok(Some(release)))));
+        let _ = app.update(Message::Fs(FsEvent::Build));
+        check("first-start Offer", &app, &mut leaks);
+        let _ = app.update(Message::Fs(FsEvent::Download(fllm_app::selfupdate::Variant::Cuda)));
+        let _ = app.update(Message::FsPhase(app.fs.run, Phase::Download { written: 60_000_000, total: 240_000_000 }));
+        check("first-start Downloading", &app, &mut leaks);
+        let _ = app.update(Message::Fs(FsEvent::Pause));
+        check("first-start Downloading (paused)", &app, &mut leaks);
+        let _ = app.update(Message::Fs(FsEvent::Resume));
+        let _ = app.update(Message::FsPhase(app.fs.run, Phase::Verify));
+        check("first-start Verifying", &app, &mut leaks);
+        let _ = app.update(Message::Fs(FsEvent::HaveFile));
+        check("first-start FileChoice", &app, &mut leaks);
+        // the remaining states by direct assignment, then the swap page
+        for (label, state) in [
+            ("first-start Offline", FsState::Offline { detail: "offline-detail".into() }),
+            ("first-start Error", FsState::Error { detail: "detail".into() }),
+            ("first-start NoRelease", FsState::NoRelease),
+            ("first-start Unpacking", FsState::Unpacking),
+            ("first-start Testing", FsState::Testing),
+            ("first-start Installing", FsState::Installing),
+            ("first-start Ready", FsState::Ready),
+            ("first-start Failed", FsState::Failed { message: "failed-detail".into(), can_resume: false }),
+            ("swap page", FsState::SwapPending { from_version: "0.2.5".into(), to_version: "0.2.6".into(), variant: fllm_app::selfupdate::Variant::Cuda }),
+        ] {
+            app.fs.state = state;
+            assert!(states.iter().any(|s| label.contains(s) || s.contains(&label.split(' ').nth(1).unwrap_or("")) || label == "swap page"), "state {label} not in parsed set");
+            check(label, &app, &mut leaks);
+        }
+        app.fs.state = FsState::Offer;
+        app.fs.dismissed = true;
+    }
 
     // Every text is in-scope interface text and must show the pseudo marks. The same
     // text seen through two passes is one defect: keep its first line only.

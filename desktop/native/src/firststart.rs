@@ -227,7 +227,7 @@ fn remove_engine_pending(dir: &Path) {
 pub fn commit_engine(dir: &Path) -> Result<(), String> {
     if let Some(mut p) = engine_pending(dir).filter(|p| p.state != KEEPING) {
         p.state = KEEPING.into();
-        write_engine_pending(dir, &p).map_err(|e| format!("The previous engine was not deleted: the journal could not be written ({e})."))?;
+        write_engine_pending(dir, &p).map_err(|e| crate::i18n::tr("The previous engine was not deleted: the journal could not be written ({0}).", &[e.to_string()]))?;
     }
     delete_old(dir);
     remove_engine_pending(dir);
@@ -237,12 +237,12 @@ pub fn commit_engine(dir: &Path) -> Result<(), String> {
 /// Puts the previous engine back, byte for byte.
 pub fn rollback_engine(dir: &Path, pending: &EnginePending) -> Result<(), String> {
     if pending.state == KEEPING {
-        return Err("The previous engine is already being deleted, so it cannot be put back.".into());
+        return Err(crate::i18n::tr("The previous engine is already being deleted, so it cannot be put back.", &[]));
     }
     if pending.state == "installed" {
         let mut stamped = pending.clone();
         stamped.state = "rolling-back".into();
-        write_engine_pending(dir, &stamped).map_err(|e| format!("Nothing was changed: the journal could not be written ({e})."))?;
+        write_engine_pending(dir, &stamped).map_err(|e| crate::i18n::tr("Nothing was changed: the journal could not be written ({0}).", &[e.to_string()]))?;
     }
     for rel in &pending.added {
         let target = dir.join(rel);
@@ -260,15 +260,15 @@ pub fn rollback_engine(dir: &Path, pending: &EnginePending) -> Result<(), String
         let aside = PathBuf::from(format!("{}{}.new", target.display(), selfupdate::OLD));
         let _ = std::fs::remove_file(&aside);
         if target.exists() {
-            std::fs::rename(&target, &aside).map_err(|e| format!("{rel} could not be moved aside: {e}"))?;
+            std::fs::rename(&target, &aside).map_err(|e| crate::i18n::tr("{0} could not be moved aside: {1}", &[rel.to_string(), e.to_string()]))?;
             crash_step();
             if let Err(e) = std::fs::rename(&old, &target) {
                 let _ = std::fs::rename(&aside, &target);
-                return Err(format!("{rel} could not be put back: {e}"));
+                return Err(crate::i18n::tr("{0} could not be put back: {1}", &[rel.to_string(), e.to_string()]));
             }
             let _ = std::fs::remove_file(&aside);
         } else {
-            std::fs::rename(&old, &target).map_err(|e| format!("{rel} could not be put back: {e}"))?;
+            std::fs::rename(&old, &target).map_err(|e| crate::i18n::tr("{0} could not be put back: {1}", &[rel.to_string(), e.to_string()]))?;
         }
         crash_step();
     }
@@ -333,19 +333,19 @@ fn crash_step() {
 pub fn apply_engine(stage: &Path, dir: &Path, variant: selfupdate::Variant, from_version: &str, to_version: &str) -> Result<usize, String> {
     let exe = if cfg!(windows) { "fllm-rs.exe" } else { "fllm-rs" };
     if !stage.join(".complete").is_file() {
-        return Err("The new engine is not whole (it was not unpacked to the end).".into());
+        return Err(crate::i18n::tr("The new engine is not whole (it was not unpacked to the end).", &[]));
     }
     if !stage.join(exe).is_file() {
-        return Err(format!("The new engine has no {exe}."));
+        return Err(crate::i18n::tr("The new engine has no {0}.", &[exe.to_string()]));
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("The engine folder could not be made ({}): {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| crate::i18n::tr("The engine folder could not be made ({0}): {1}", &[dir.display().to_string(), e.to_string()]))?;
     // version.txt is part of the exchange (written into the stage copy here,
     // journalled with the other files, restored by a rollback like them)
     let stage_version = stage.join("version.txt");
     if stage_version.is_file() {
         let _ = std::fs::remove_file(&stage_version);
     }
-    std::fs::write(&stage_version, format!("{to_version}\n")).map_err(|e| format!("The engine version could not be written: {e}"))?;
+    std::fs::write(&stage_version, format!("{to_version}\n")).map_err(|e| crate::i18n::tr("The engine version could not be written: {0}", &[e.to_string()]))?;
     if engine_pending(dir).is_some() {
         commit_engine(dir)?;
     }
@@ -361,7 +361,7 @@ pub fn apply_engine(stage: &Path, dir: &Path, variant: selfupdate::Variant, from
     let exe_existed = dir.join(exe).is_file();
     let total: u64 = files.iter().map(|rel| std::fs::metadata(stage.join(rel)).map_or(0, |m| m.len())).sum();
     if selfupdate::fits_with_margin(dir, total, 16 * 1024 * 1024) == Some(false) {
-        return Err(format!("There is not enough free disk space to install the engine ({} MB needed). Free some space, then try again.", total / 1_000_000));
+        return Err(crate::i18n::tr("There is not enough free disk space to install the engine ({0} MB needed). Free some space, then try again.", &[format!("{}", total / 1_000_000)]));
     }
     // leftovers of an older swap must go before the journal is written: a
     // rollback takes whatever is there for the previous version
@@ -385,7 +385,7 @@ pub fn apply_engine(stage: &Path, dir: &Path, variant: selfupdate::Variant, from
         replaced: replaced.clone(),
         state: "installing".into(),
     };
-    write_engine_pending(dir, &pending).map_err(|e| format!("The engine was not installed, nothing was changed: the journal could not be written ({e})."))?;
+    write_engine_pending(dir, &pending).map_err(|e| crate::i18n::tr("The engine was not installed, nothing was changed: the journal could not be written ({0}).", &[e.to_string()]))?;
     let put_back = |dir: &Path, made: &[PathBuf], moved: &[(PathBuf, PathBuf)]| {
         for t in made {
             let _ = std::fs::remove_file(t);
@@ -413,12 +413,12 @@ pub fn apply_engine(stage: &Path, dir: &Path, variant: selfupdate::Variant, from
             if target.exists() {
                 let old = PathBuf::from(format!("{}{}", target.display(), selfupdate::OLD));
                 let _ = std::fs::remove_file(&old);
-                std::fs::rename(&target, &old).map_err(|e| format!("{} could not be moved aside: {e}", rel.display()))?;
+                std::fs::rename(&target, &old).map_err(|e| crate::i18n::tr("{0} could not be moved aside: {1}", &[rel.display().to_string(), e.to_string()]))?;
                 moved.push((target.clone(), old));
                 crash_step();
             }
             made.push(target.clone());
-            std::fs::copy(stage.join(rel), &target).map_err(|e| format!("{} could not be written: {e}", rel.display()))?;
+            std::fs::copy(stage.join(rel), &target).map_err(|e| crate::i18n::tr("{0} could not be written: {1}", &[rel.display().to_string(), e.to_string()]))?;
             sync_file(&target)?;
             crash_step();
         }
@@ -427,13 +427,13 @@ pub fn apply_engine(stage: &Path, dir: &Path, variant: selfupdate::Variant, from
     if let Err(e) = result {
         put_back(dir, &made, &moved);
         remove_engine_pending(dir);
-        return Err(format!("The engine was not installed, nothing was changed: {e}"));
+        return Err(crate::i18n::tr("The engine was not installed, nothing was changed: {0}", &[e.to_string()]));
     }
     pending.state = "installed".into();
     if let Err(e) = write_engine_pending(dir, &pending) {
         put_back(dir, &made, &moved);
         remove_engine_pending(dir);
-        return Err(format!("The engine was not kept, nothing was changed back in place: the journal could not be finished ({e}). The previous engine was put back."));
+        return Err(crate::i18n::tr("The engine was not kept, nothing was changed back in place: the journal could not be finished ({0}). The previous engine was put back.", &[e.to_string()]));
     }
     let _ = std::fs::remove_dir_all(stage);
     Ok(files.len())
@@ -461,7 +461,7 @@ fn clear_leftover(target: &Path) -> Result<(), String> {
             } else {
                 std::fs::remove_file(&old)
             }
-            .map_err(|e| format!("The engine was not installed, nothing was changed: {} of an earlier swap could not be deleted ({e}).", old.display()))
+            .map_err(|e| crate::i18n::tr("The engine was not installed, nothing was changed: {0} of an earlier swap could not be deleted ({1}).", &[old.display().to_string(), e.to_string()]))
         }
     }
 }
@@ -501,9 +501,9 @@ fn read_part_meta(path: &Path) -> Option<PartMeta> {
 /// network again.
 pub async fn fetch_sum(plan: &Plan) -> Result<String, String> {
     let client = reqwest::Client::builder().user_agent(concat!("fllm-app/", env!("CARGO_PKG_VERSION"))).connect_timeout(Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
-    let resp = client.get(&plan.sum_url).send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("The checksum could not be fetched: {e}"))?;
+    let resp = client.get(&plan.sum_url).send().await.and_then(|r| r.error_for_status()).map_err(|e| crate::i18n::tr("The checksum could not be fetched: {0}", &[e.to_string()]))?;
     let text = resp.text().await.map_err(|e| e.to_string())?;
-    selfupdate::parse_sum(&text).ok_or_else(|| "The checksum file of the release is not readable.".to_string())
+    selfupdate::parse_sum(&text).ok_or_else(|| crate::i18n::tr("The checksum file of the release is not readable.", &[]))
 }
 
 /// The shared controls of one download run: pause and cancel flags plus the
@@ -533,11 +533,11 @@ impl RunControl {
 /// Hashes a file by streaming it (never the whole file in memory).
 pub fn hash_file(path: &Path) -> Result<String, String> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path).map_err(|e| format!("The file could not be read: {e}"))?;
+    let mut f = std::fs::File::open(path).map_err(|e| crate::i18n::tr("The file could not be read: {0}", &[e.to_string()]))?;
     let mut hash = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
     loop {
-        let n = f.read(&mut buf).map_err(|e| format!("The file could not be read: {e}"))?;
+        let n = f.read(&mut buf).map_err(|e| crate::i18n::tr("The file could not be read: {0}", &[e.to_string()]))?;
         if n == 0 {
             break;
         }
@@ -569,7 +569,7 @@ pub async fn stage_resume(plan: &Plan, root: &Path, version: &str, ctl: &Arc<Run
     let dest = root.join(version);
     let part = root.join(format!("{}{PART_SUFFIX}", plan.name));
     let meta_path = root.join(format!("{}{PART_SUFFIX}{PART_META_SUFFIX}", plan.name));
-    tokio::fs::create_dir_all(root).await.map_err(|e| format!("The folder for the download could not be made: {e}"))?;
+    tokio::fs::create_dir_all(root).await.map_err(|e| crate::i18n::tr("The folder for the download could not be made: {0}", &[e.to_string()]))?;
     let client = reqwest::Client::builder().user_agent(concat!("fllm-app/", env!("CARGO_PKG_VERSION"))).connect_timeout(Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
 
     let want = fetch_sum(plan).await?;
@@ -617,7 +617,7 @@ pub async fn stage_resume(plan: &Plan, root: &Path, version: &str, ctl: &Arc<Run
         if use_range {
             request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
         }
-        let resp = request.send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("The download failed: {e}"))?;
+        let resp = request.send().await.and_then(|r| r.error_for_status()).map_err(|e| crate::i18n::tr("The download failed: {0}", &[e.to_string()]))?;
         if use_range {
             let is206 = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
             let cr = resp.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).and_then(parse_content_range);
@@ -640,7 +640,7 @@ pub async fn stage_resume(plan: &Plan, root: &Path, version: &str, ctl: &Arc<Run
         }
     }
     let Some(resp) = resp_opt else {
-        return Err("The download failed: the server did not answer the resume request.".into());
+        return Err(crate::i18n::tr("The download failed: the server did not answer the resume request.", &[]));
     };
     let total = if resumed { plan.size } else { resp.content_length().unwrap_or(plan.size) };
     if total > plan.size && plan.size > 0 {
@@ -654,7 +654,7 @@ pub async fn stage_resume(plan: &Plan, root: &Path, version: &str, ctl: &Arc<Run
     } else {
         tokio::fs::File::create(&part).await
     }
-    .map_err(|e| format!("The download could not be saved: {e}"))?;
+    .map_err(|e| crate::i18n::tr("The download could not be saved: {0}", &[e.to_string()]))?;
     let mut written = have;
     let mut last = written;
     let mut body = resp.bytes_stream();
@@ -697,7 +697,7 @@ pub async fn stage_resume(plan: &Plan, root: &Path, version: &str, ctl: &Arc<Run
                     meta.written = written;
                     let _ = write_part_meta(&meta_path, &meta);
                 }
-                return Err(format!("The download could not be saved: {e}"));
+                return Err(crate::i18n::tr("The download could not be saved: {0}", &[e.to_string()]));
             }
         }
         written += chunk.len() as u64;
@@ -776,7 +776,7 @@ async fn unpack_part(part: PathBuf, dest: PathBuf, plan_name: &str) -> Result<Pa
     let _ = tokio::fs::remove_file(&part).await;
     unpacked.map_err(|e| {
         let _ = std::fs::remove_dir_all(&out);
-        format!("The download could not be unpacked: {e}")
+        crate::i18n::tr("The download could not be unpacked: {0}", &[e.to_string()])
     })?;
     Ok(out)
 }
@@ -912,7 +912,7 @@ pub struct ProbeAnswer {
 /// stopped before this returns, whatever the answer was.
 pub async fn probe_expect(binary: &Path, log: &Path, variant: selfupdate::Variant) -> Result<ProbeAnswer, String> {
     let port = crate::sidecar::probe_port();
-    let mut sidecar = crate::sidecar::Sidecar::start(binary, port, log).map_err(|e| format!("The engine could not be started: {e}"))?;
+    let mut sidecar = crate::sidecar::Sidecar::start(binary, port, log).map_err(|e| crate::i18n::tr("The engine could not be started: {0}", &[e.to_string()]))?;
     let url = sidecar.url.clone();
     let deadline = tokio::time::Instant::now() + PROBE_BUDGET;
     let client = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
@@ -962,7 +962,7 @@ pub async fn probe_expect(binary: &Path, log: &Path, variant: selfupdate::Varian
 async fn hardware_devices(client: &reqwest::Client, url: &str) -> Result<(Vec<String>, Vec<String>), String> {
     let resp = client.get(format!("{url}/api/studio/hardware")).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("the engine answered {}", resp.status()));
+        return Err(crate::i18n::tr("the engine answered {0}", &[resp.status().to_string()]));
     }
     let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
     let compiled = v.get("compiled_backends").and_then(serde_json::Value::as_array).map(|a| a.iter().filter_map(serde_json::Value::as_str).map(str::to_string).collect()).unwrap_or_default();
