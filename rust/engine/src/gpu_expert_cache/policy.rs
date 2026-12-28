@@ -1081,6 +1081,23 @@ impl Policy {
         self.stats.deferred += deferred;
         self.last_named_cost_s = named_cost_s;
         for promo in &out {
+            // Marks live in the target device's tables: an exchange fill to the
+            // helper (named beside its swap above) marks the helper tables,
+            // exactly like the promotions `plan_helper_round` names.
+            if promo.to == PromoteTo::Helper {
+                if promo.fill {
+                    self.helper_staged_fill[promo.victim_slot] = true;
+                }
+                if let Some(f) = self.flat(promo.incoming) {
+                    self.helper_staged_incoming[f] = true;
+                }
+                if !promo.fill {
+                    if let Some(f) = self.flat(promo.victim) {
+                        self.helper_staged_victim[f] = true;
+                    }
+                }
+                continue;
+            }
             if promo.fill {
                 self.staged_fill[promo.victim_slot] = true;
             }
