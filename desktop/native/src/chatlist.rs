@@ -421,14 +421,14 @@ impl ChatList {
             list = list.push(container(text(msg).size(13).color(t.muted)).padding([6, 10]));
         }
         for (name, chats) in groups {
-            list = list.push(container(text(name).size(11).color(t.muted)).padding(Padding { top: 8.0, right: 10.0, bottom: 2.0, left: 10.0 }));
+            list = list.push(container(text(crate::i18n::tr(&name, &[])).size(11).color(t.muted)).padding(Padding { top: 8.0, right: 10.0, bottom: 2.0, left: 10.0 }));
             for c in chats {
                 list = list.push(self.row(t, c, current, hover, can_act));
             }
         }
         if archived_count > 0 && self.search.trim().is_empty() {
             list = list.push(
-                button(text(if self.show_archived { "Hide archived".to_string() } else { format!("Archived ({archived_count})") }).size(12))
+                button(text(if self.show_archived { crate::i18n::tr("Hide archived", &[]) } else { crate::i18n::tr("Archived ({0})", &[archived_count.to_string()]) }).size(12))
                     .on_press(Message::List(ListMsg::ShowArchived(!self.show_archived)))
                     .padding([4, 10])
                     .style(theme::ghost_button(t)),
@@ -443,7 +443,8 @@ impl ChatList {
         let open_menu = self.menu == Some(c.id);
         if let Some((id, name)) = &self.renaming {
             if *id == c.id {
-                let input = text_input("Name", name)
+                let name_ph = crate::i18n::tr("Name", &[]);
+                let input = text_input(&name_ph, name)
                     .on_input(|s| Message::List(ListMsg::RenameInput(s)))
                     .on_submit(Message::List(ListMsg::RenameEnd(true)))
                     .size(14)

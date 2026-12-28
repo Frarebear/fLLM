@@ -680,7 +680,7 @@ pub async fn prepare(
                                     }
                                     text = format!("{}\n\n{}", p.title, p.snippet);
                                     entry.snippet_only = true;
-                                    failure = Some(format!("{}: the page has no readable text (using the search snippet)", p.url));
+                                    failure = Some(crate::i18n::tr("{0}: the page has no readable text (using the search snippet)", &[p.url.clone()]));
                                 } else {
                                     text = page;
                                 }
@@ -693,7 +693,7 @@ pub async fn prepare(
                                 }
                                 text = format!("{}\n\n{}", p.title, p.snippet);
                                 entry.snippet_only = true;
-                                failure = Some(format!("{}: {why} (using the search snippet)", p.url));
+                                failure = Some(crate::i18n::tr("{0}: {1} (using the search snippet)", &[p.url.clone(), why.clone()]));
                             }
                             Err(e) => {
                                 if p.snippet.is_empty() {
@@ -702,7 +702,7 @@ pub async fn prepare(
                                 }
                                 text = format!("{}\n\n{}", p.title, p.snippet);
                                 entry.snippet_only = true;
-                                failure = Some(format!("{}: {e} (using the search snippet)", p.url));
+                                failure = Some(crate::i18n::tr("{0}: {1} (using the search snippet)", &[p.url.clone(), e.to_string()]));
                             }
                         }
                         entry.date = find_date(&text);

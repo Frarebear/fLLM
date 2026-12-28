@@ -4382,7 +4382,7 @@ impl App {
                 }
             }
             Message::McpSaved(name, Ok(_)) => {
-                self.toast = Some(format!("Saved {name}"));
+                self.toast = Some(crate::i18n::tr("Saved {0}", &[name.clone()]));
                 self.clear_mcp_form();
                 self.mcp_refresh()
             }
@@ -5318,7 +5318,7 @@ impl App {
             Message::KeyCreated(Ok(created)) => {
                 // the secret is shown once, the boxes are cleared, the table comes again
                 self.new_key = Some(created.secret.clone());
-                self.toast = Some(format!("API key \"{}\" created", created.key.label));
+                self.toast = Some(crate::i18n::tr("API key \"{0}\" created", &[created.key.label.clone()]));
                 self.key_label.clear();
                 self.key_rpm.clear();
                 self.key_tpm.clear();
@@ -5359,7 +5359,7 @@ impl App {
                 Task::none()
             }
             Message::DiagnosticsBuilt(Err(e)) => {
-                self.toast = Some(format!("The diagnostics bundle could not be built: {e}"));
+                self.toast = Some(crate::i18n::tr("The diagnostics bundle could not be built: {0}", &[e.clone()]));
                 Task::none()
             }
             Message::DiagnosticsSave => {
@@ -5367,7 +5367,7 @@ impl App {
                     match crate::localapi::save_bundle_to_downloads(bundle) {
                         Ok(path) => {
                             self.diag_preview = None;
-                            self.toast = Some(format!("Diagnostics saved to {}", path.display()));
+                            self.toast = Some(crate::i18n::tr("Diagnostics saved to {0}", &[path.display().to_string()]));
                         }
                         Err(e) => self.toast = Some(e),
                     }
@@ -5489,7 +5489,7 @@ impl App {
             Message::ProvSaved(Ok(answer)) => {
                 // `provSave`: the toast, the form cleared, and the test of what was saved
                 let name = self.prov_form.name.trim().to_string();
-                self.toast = Some(format!("Saved {name}"));
+                self.toast = Some(crate::i18n::tr("Saved {0}", &[name.clone()]));
                 let id = answer.pointer("/provider/id").and_then(|v| v.as_str()).map(str::to_string);
                 self.prov_form = crate::providers::Form::default();
                 match id {
@@ -6067,7 +6067,7 @@ impl App {
                         self.owned_binary = None;
                         if !(self.switching || self.switch_wait.is_some()) {
                             self.switching = false;
-                            self.sidecar_note = Some(format!("The server that the app started has ended. Its output is in {}.", self.data_file.with_file_name("server.log").display()));
+                            self.sidecar_note = Some(crate::i18n::tr("The server that the app started has ended. Its output is in {0}.", &[self.data_file.with_file_name("server.log").display().to_string()]));
                         }
                     }
                 }
@@ -6666,7 +6666,7 @@ impl App {
             Message::HfTokenPage => Task::perform(models::open_url(self.base.clone(), "https://huggingface.co/settings/tokens".into()), Message::HfTokenOpened),
             Message::HfTokenOpened(answer) => {
                 if let Err(e) = answer {
-                    self.models.hf_error = Some(format!("The page could not be opened: {e}"));
+                    self.models.hf_error = Some(crate::i18n::tr("The page could not be opened: {0}", &[e.clone()]));
                 }
                 Task::none()
             }
@@ -7338,7 +7338,7 @@ impl App {
         if voice.notify {
             speech::notify(&body);
         }
-        self.toast = Some(format!("Alert: {body}"));
+        self.toast = Some(crate::i18n::tr("Alert: {0}", &[body.clone()]));
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -8299,13 +8299,14 @@ impl App {
 
     /// The dialog of the *Remember* button under a message (the Studio's askDialog for prjRemember).
     fn remember_window(&self, t: Tokens) -> Element<'_, Message> {
+        let remember_ph = crate::i18n::tr("Remember", &[]);
         let window = container(
             column![
                 text(crate::i18n::tr("Remember", &[])).size(16).font(bold()),
                 text(crate::i18n::tr("This is added to the instructions of every chat. Edit it first if you like. Memories stay on this computer.", &[]))
                     .size(13)
                     .color(t.fg_soft),
-                text_input("Remember", &self.remember_text)
+                text_input(&remember_ph, &self.remember_text)
                     .on_input(Message::RememberEdit)
                     .on_submit(Message::RememberOk)
                     .size(14)
@@ -9497,7 +9498,7 @@ impl App {
                 }
                 if plan.others.len() > 4 {
                     actions = actions.push(
-                        text(format!("and {} more on the Models page", plan.others.len() - 4))
+                        text(crate::i18n::tr("and {0} more on the Models page", &[plan.others.len().saturating_sub(4).to_string()]))
                             .size(12)
                             .color(t.muted),
                     );
@@ -9577,7 +9578,7 @@ impl App {
         }
         let card = column![
             text(crate::i18n::tr("No fLLM server found", &[])).size(22).font(bold()),
-            text(format!("The window needs a running server at {}. Start one with `fllm-rs studio` (or `fllm-rs serve --model …`), or point the window at another with FLLM_URL.", self.base)).size(14).color(t.fg_soft),
+            text(crate::i18n::tr("The window needs a running server at {0}. Start one with `fllm-rs studio` (or `fllm-rs serve --model …`), or point the window at another with FLLM_URL.", &[self.base.clone()])).size(14).color(t.fg_soft),
             text(reason).size(12).color(t.muted),
             text(self.sidecar_note.clone().unwrap_or_default()).size(12).color(t.muted),
             actions,
@@ -9725,7 +9726,7 @@ impl App {
         }
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         if size > rag::MAX_TEXT_ATTACHMENT {
-            self.toast = Some(format!("{name} is too large (more than {}).", format_bytes(rag::MAX_TEXT_ATTACHMENT)));
+            self.toast = Some(crate::i18n::tr("{0} is too large (more than {1}).", &[name.clone(), format_bytes(rag::MAX_TEXT_ATTACHMENT)]));
             return Task::none();
         }
         let text = match text {
@@ -9767,7 +9768,7 @@ impl App {
         if text.chars().count() as u64 / 4 + 4 + whole <= room {
             self.attachments.push(Attachment::Text { name, text, size });
         } else {
-            self.toast = Some(format!("{name} is too long for the context: the passages that match your question are used."));
+            self.toast = Some(crate::i18n::tr("{0} is too long for the context: the passages that match your question are used.", &[name.clone()]));
             self.attachments.push(Attachment::Doc { name, text, size, pages, truncated });
         }
     }
@@ -9791,9 +9792,9 @@ impl App {
         let mut text = text;
         if text.chars().count() > room {
             text = text.chars().take(room).collect();
-            note = Some(format!("{name} is long: only its first {} characters are kept in this chat.", group(room as u64)));
+            note = Some(crate::i18n::tr("{0} is long: only its first {1} characters are kept in this chat.", &[name.clone(), group(room as u64)]));
         } else if truncated {
-            note = Some(format!("{name} is very long: only the first part was read."));
+            note = Some(crate::i18n::tr("{0} is very long: only the first part was read.", &[name.clone()]));
         }
         let chars = text.chars().count();
         if let Some(chat) = self.store.chat_mut(id) {
@@ -10115,7 +10116,7 @@ impl App {
         self.asst_menu = false;
         self.save();
         if !silent {
-            self.toast = Some(format!("Assistant \"{}\" selected", a.name));
+            self.toast = Some(crate::i18n::tr("Assistant \"{0}\" selected", &[a.name.clone()]));
         }
         if a.model.is_empty() {
             return Task::none();
@@ -10139,7 +10140,7 @@ impl App {
             .find(|m| m.name == model || m.reference == model)
             .map(|m| (m.reference.clone(), m.name.clone()));
         let Some((reference, name)) = found else {
-            self.toast = Some(format!("The model \"{}\" is not available here; the current model stays.", model));
+            self.toast = Some(crate::i18n::tr("The model \"{0}\" is not available here; the current model stays.", &[model.to_string()]));
             return Task::none();
         };
         let loaded = match &self.server {
@@ -11449,7 +11450,7 @@ impl App {
         if start > 0 {
             let more = start.min(CHAT_WINDOW);
             col = col.push(
-                container(button(text(format!("Show {more} earlier message{}", if more == 1 { "" } else { "s" })).size(13)).on_press(Message::ShowEarlier).padding([6, 16]).style(theme::secondary_button(t))).width(Length::Fill).center_x(Length::Fill),
+                container(button(text(if more == 1 { crate::i18n::tr("Show {0} earlier message", &[more.to_string()]) } else { crate::i18n::tr("Show {0} earlier messages", &[more.to_string()]) }).size(13)).on_press(Message::ShowEarlier).padding([6, 16]).style(theme::secondary_button(t))).width(Length::Fill).center_x(Length::Fill),
             );
         }
         for (i, m) in self.messages.iter().enumerate().skip(start) {
@@ -11625,7 +11626,7 @@ impl App {
                     let starting = live && m.content.is_empty();
                     let label = if starting { "Thinking" } else { "Thought process" };
                     let head = button(
-                        text(format!("{label} ({} characters)", m.reasoning.chars().count()))
+                        text(crate::i18n::tr("{0} ({1} characters)", &[label.to_string(), m.reasoning.chars().count().to_string()]))
                             .size(12)
                             .color(t.muted),
                     )
@@ -11751,7 +11752,7 @@ impl App {
                     if let Some(s) = &m.stats {
                         if s.tokens_per_second > 0.0 && self.store.show_speed {
                             meta = meta.push(
-                                text(format!("{:.1} tokens/s · {} tokens{}", s.tokens_per_second, s.completion_tokens, if s.prompt_per_second > 0.0 { format!(" · prompt {:.0} tokens/s", s.prompt_per_second) } else { String::new() }))
+                                text(crate::i18n::tr("{0} tokens/s · {1} tokens{2}", &[speed_text(s.tokens_per_second), group(s.completion_tokens), if s.prompt_per_second > 0.0 { crate::i18n::tr(" · prompt {0} tokens/s", &[speed_text(s.prompt_per_second)]) } else { String::new() }]))
                                     .size(12)
                                     .color(t.muted),
                             );
@@ -11876,7 +11877,7 @@ impl App {
 
     fn composer(&self, t: Tokens) -> Element<'_, Message> {
         let editor = text_editor(&self.editor)
-            .placeholder("Ask anything or give an instruction")
+            .placeholder(crate::i18n::tr("Ask anything or give an instruction", &[]))
             .on_action(Message::Edit)
             .key_binding(|kp: KeyPress| {
                 // while the menu under a "/" is open its keys belong to it (the Studio's keydown
@@ -12132,11 +12133,17 @@ fn bold() -> Font {
 }
 
 /// 8192 -> "8,192".
+/// A speed with one decimal in the language of the interface (the comma of most languages).
+pub fn speed_text(v: f64) -> String {
+    let s = format!("{v:.1}");
+    match crate::i18n::current() {
+        "de" | "pt" | "fr" | "es" | "ru" => s.replace('.', ","),
+        _ => s,
+    }
+}
+
 pub fn group(n: u64) -> String {
-    let digits = n.to_string();
-    let mut parts: Vec<&str> = digits.as_bytes().rchunks(3).map(|c| std::str::from_utf8(c).unwrap_or("")).collect();
-    parts.reverse();
-    parts.join(",")
+    crate::i18n::format_count(crate::i18n::current(), i64::try_from(n).unwrap_or(i64::MAX))
 }
 
 /// The images the window shrinks itself (the `file.type.startsWith('image/')` of the Studio).
@@ -12250,23 +12257,10 @@ fn rag_snippet(text: &str) -> String {
     }
 }
 
-/// Bytes as the Studio shows them (`formatBytes`): "0 B", "457 B", "4.2 KB", "20.0 MB".
+/// Bytes as the Studio shows them (`formatBytes`): "0 B", "457 B", "4.2 KB", "20.0 MB" --
+/// in the language of the interface (the grouping and the decimal point follow it).
 pub fn format_bytes(b: u64) -> String {
-    if b == 0 {
-        return "0 B".to_string();
-    }
-    let units = ["B", "KB", "MB", "GB", "TB"];
-    let mut i = 0usize;
-    let mut v = b as f64;
-    while v >= 1024.0 && i < units.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        format!("{b} B")
-    } else {
-        format!("{v:.1} {}", units[i])
-    }
+    crate::i18n::format_bytes(crate::i18n::current(), b)
 }
 
 /// The colour of the layer behind a dialog: what `.modal-backdrop` of the Studio's `style.css`
@@ -12351,11 +12345,12 @@ fn nav_item<'a>(t: Tokens, bytes: &'static [u8], label: String, selected: bool, 
 }
 
 fn asst_label<'a>(t: Tokens, label: &'a str) -> Element<'a, Message> {
-    text(label).size(13).color(t.fg_soft).into()
+    text(crate::i18n::tr(label, &[])).size(13).color(t.fg_soft).into()
 }
 
 fn asst_text_input<'a>(t: Tokens, placeholder: &'a str, value: &'a str, on_input: fn(String) -> Message, width: Length) -> Element<'a, Message> {
-    text_input(placeholder, value)
+    let placeholder = crate::i18n::tr(placeholder, &[]);
+    text_input(&placeholder, value)
         .on_input(on_input)
         .size(14)
         .padding([7, 10])
@@ -12373,7 +12368,7 @@ fn asst_text_input<'a>(t: Tokens, placeholder: &'a str, value: &'a str, on_input
 
 fn asst_area<'a>(t: Tokens, content: &'a Content, on_action: fn(Action) -> Message, placeholder: &'a str, min: f32) -> Element<'a, Message> {
     text_editor(content)
-        .placeholder(placeholder)
+        .placeholder(crate::i18n::tr(placeholder, &[]))
         .on_action(on_action)
         .padding(10)
         .size(14)

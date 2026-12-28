@@ -156,10 +156,16 @@ pub fn rows_sorted(data: &UsageData) -> Vec<(&String, &Entry)> {
 /// How many tokens: millions with two decimals, thousands with one, small numbers as they are —
 /// `fmtTokens` of `usage.js`.
 pub fn fmt_tokens(n: u64) -> String {
+    // the decimal point follows the language (a comma in most, as in the counts)
+    let dec = match crate::i18n::current() {
+        "de" | "pt" | "fr" | "es" | "ru" => ',',
+        _ => '.',
+    };
+    let with_dec = |s: String| if dec == '.' { s } else { s.replace('.', &dec.to_string()) };
     if n >= 1_000_000 {
-        format!("{:.2}M", n as f64 / 1e6)
+        with_dec(format!("{:.2}M", n as f64 / 1e6))
     } else if n >= 1_000 {
-        format!("{:.1}k", n as f64 / 1_000.0)
+        with_dec(format!("{:.1}k", n as f64 / 1_000.0))
     } else {
         n.to_string()
     }

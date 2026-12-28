@@ -552,7 +552,7 @@ pub fn view<'a>(t: Tokens, s: &'a EngineState, connected: bool) -> Element<'a, M
         footer = footer.push(text(crate::i18n::tr("Saved. The changes take effect when the server restarts.", &[])).size(13).color(t.fg_soft).width(Length::Fill));
         footer = footer.push(button(text(crate::i18n::tr("Restart the server now", &[])).size(13)).on_press(Message::RestartServer).padding([5, 14]).style(crate::theme::primary_button(t)));
     } else if !locked.is_empty() {
-        footer = footer.push(text(format!("Set by the environment of the server and not changeable here: {}.", locked.join(", "))).size(12).color(t.muted).width(Length::Fill));
+        footer = footer.push(text(crate::i18n::tr("Set by the environment of the server and not changeable here: {0}.", &[locked.join(", ")])).size(12).color(t.muted).width(Length::Fill));
     } else {
         footer = footer.push(Space::new().width(Length::Fill));
     }

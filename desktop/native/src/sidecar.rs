@@ -195,10 +195,10 @@ pub fn choose_from(explicit_url: Option<String>, eighty_answers: bool, binary: O
         return Chosen { url: DEFAULT_URL.to_string(), sidecar: None, stdin: None, note: None };
     }
     match binary {
-        None => Chosen { url: DEFAULT_URL.to_string(), sidecar: None, stdin: None, note: Some(format!("The app did not find `{}` next to itself or on the PATH, so it could not start a server of its own.", binary_name())) },
+        None => Chosen { url: DEFAULT_URL.to_string(), sidecar: None, stdin: None, note: Some(crate::i18n::tr("The app did not find `{0}` next to itself or on the PATH, so it could not start a server of its own.", &[binary_name().to_string()])) },
         Some(binary) => match Sidecar::start_managed(&binary, free_port(), log) {
             Ok((s, pipe)) => Chosen { url: s.url.clone(), sidecar: Some(s), stdin: pipe, note: None },
-            Err(e) => Chosen { url: DEFAULT_URL.to_string(), sidecar: None, stdin: None, note: Some(format!("The app could not start {}: {e}.", binary.display())) },
+            Err(e) => Chosen { url: DEFAULT_URL.to_string(), sidecar: None, stdin: None, note: Some(crate::i18n::tr("The app could not start {0}: {1}.", &[binary.display().to_string(), e.to_string()])) },
         },
     }
 }

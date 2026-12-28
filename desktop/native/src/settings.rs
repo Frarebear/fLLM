@@ -1328,7 +1328,7 @@ pub fn page<'a>(
                 "Format specification",
                 "The JSON schema, GBNF grammar or regular expression the answer is generated under.",
                 text_editor(spec_editor)
-                    .placeholder("JSON schema, GBNF grammar or regular expression")
+                    .placeholder(crate::i18n::tr("JSON schema, GBNF grammar or regular expression", &[]))
                     .on_action(Message::SamplingSpecEdit)
                     .padding(12)
                     .size(13)
@@ -1443,7 +1443,7 @@ pub fn page<'a>(
     );
     pers = pers.push(
         text_editor(personal.about)
-            .placeholder("For example: I am a nurse. Keep answers short, use metric units, and explain medical terms.")
+            .placeholder(crate::i18n::tr("For example: I am a nurse. Keep answers short, use metric units, and explain medical terms.", &[]))
             .on_action(Message::AboutEdit)
             .padding(10)
             .size(14)
@@ -1583,11 +1583,12 @@ pub fn page<'a>(
         let Some(held) = personal.plib_texts.get(&p.id) else { continue };
         let title_of = p.id.clone();
         let text_of = p.id.clone();
+        let title_ph = crate::i18n::tr("Title", &[]);
         pers = pers.push(
             container(
                 row![
                     column![
-                        text_input("Title", &p.title)
+                        text_input(&title_ph, &p.title)
                             .on_input(move |v| Message::PromptTitle(title_of.clone(), v))
                             .size(13)
                             .padding([6, 8])

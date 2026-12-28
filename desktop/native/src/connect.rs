@@ -326,13 +326,13 @@ pub fn section<'a>(t: Tokens, v: ConnectView<'a>, copied: &Option<String>) -> El
             pick_list(tool_labels, selected_tool, |label: String| {
                 Message::ConnectTool(label.split(" - ").next().unwrap_or(label.as_str()).to_string())
             })
-            .placeholder("Select a tool"),
+            .placeholder(crate::i18n::tr("Select a tool", &[])),
             pick_list(
                 SHELLS.iter().map(|(_, label)| *label).collect::<Vec<_>>(),
                 shell_label(v.shell),
                 |label: &'static str| Message::ConnectShell(shell_id(label)),
             )
-            .placeholder("Shell"),
+            .placeholder(crate::i18n::tr("Shell", &[])),
         ]
         .spacing(10),
     );

@@ -419,7 +419,7 @@ pub fn update(state: &mut CreateState, base: &str, msg: CreateMsg) -> Task<Messa
             let start_image = state.video_start_image.trim();
             if is_video && !start_image.is_empty() {
                 if let Err(e) = std::fs::metadata(start_image).and_then(|_| std::fs::File::open(start_image)) {
-                    state.error = Some(format!("The start image {start_image} cannot be read: {e}"));
+                    state.error = Some(crate::i18n::tr("The start image {0} cannot be read: {1}", &[start_image.to_string(), e.to_string()]));
                     return Task::none();
                 }
             }
@@ -509,7 +509,7 @@ pub fn update(state: &mut CreateState, base: &str, msg: CreateMsg) -> Task<Messa
             })
         }
         CreateMsg::MediaExported(Ok(path)) => {
-            state.media_status = Some(format!("Saved to {path}"));
+            state.media_status = Some(crate::i18n::tr("Saved to {0}", &[path.clone()]));
             Task::none()
         }
         CreateMsg::MediaExported(Err(e)) => {
@@ -546,7 +546,7 @@ pub fn update(state: &mut CreateState, base: &str, msg: CreateMsg) -> Task<Messa
         }
         CreateMsg::ArenaModelsLoaded(Err(e)) => {
             state.arena_models_busy = false;
-            state.arena_models_note = Some(format!("Could not load provider models: {e}"));
+            state.arena_models_note = Some(crate::i18n::tr("Could not load provider models: {0}", &[e.clone()]));
             Task::none()
         }
         CreateMsg::ArenaBlind(v) => { state.arena_blind = v; Task::none() }
@@ -1353,7 +1353,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
             let mut c = column![text(info.as_str()).size(12).color(t.muted)].spacing(8);
             if let Some(file) = &state.preview_file {
                 c = c.push(
-                    button(text(format!("Download {file}")).size(12).color(t.fg_soft))
+                    button(text(crate::i18n::tr("Download {0}", &[file.clone()])).size(12).color(t.fg_soft))
                         .on_press(Message::Create(CreateMsg::ExportMedia(file.clone())))
                         .padding([6, 12])
                         .style(theme::secondary_button(t)),
@@ -1626,7 +1626,7 @@ fn arena_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
             .spacing(8)
             .into()
         } else {
-            text(format!("{title}: run an Arena comparison above to inspect speed & answer quality side by side."))
+            text(crate::i18n::tr("{0}: run an Arena comparison above to inspect speed & answer quality side by side.", &[title.to_string()]))
                 .size(13)
                 .color(t.muted)
                 .into()
@@ -1707,7 +1707,7 @@ fn recipe_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
             t,
             "Generated Recipe",
             column![
-                text(format!("Built {} {} examples{}", out.examples, out.format, out.saved_path.as_deref().map(|p| format!(" -> {p}")).unwrap_or_default())).size(13).color(t.ok),
+                text(crate::i18n::tr("Built {0} {1} examples{2}", &[out.examples.to_string(), out.format.clone(), out.saved_path.as_deref().map(|p| format!(" -> {p}")).unwrap_or_default()])).size(13).color(t.ok),
                 text(out.preview.as_str()).size(12).color(t.fg_soft),
             ]
             .spacing(6)

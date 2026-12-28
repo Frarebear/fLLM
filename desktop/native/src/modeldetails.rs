@@ -146,10 +146,11 @@ pub fn cards<'a>(t: Tokens, v: View<'a>) -> Element<'a, Message> {
     }
     // other names: "Apps that ask for a name like gpt-4o-mini get this model."
     let can_add = facts.is_some() && !s.busy && !s.alias.trim().is_empty();
+    let alias_ph = crate::i18n::tr("e.g. claude-3-sonnet", &[]);
     body = body.push(
         row![
             column![text(crate::i18n::tr("Other names", &[])).size(14), text(crate::i18n::tr("Apps that ask for a name like gpt-4o-mini get this model.", &[])).size(12).color(t.muted)].spacing(3).width(Length::Fill),
-            text_input("e.g. claude-3-sonnet", &s.alias)
+            text_input(&alias_ph, &s.alias)
                 .on_input(|x| Message::Facts(FactsMsg::Alias(x)))
                 .on_submit_maybe(can_add.then_some(Message::Facts(FactsMsg::Add)))
                 .font(Font::MONOSPACE)

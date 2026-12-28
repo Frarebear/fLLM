@@ -236,6 +236,8 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
   // with reasons; everything else is red.
   const KEEP = {
     ' · saved to {0}': 'a trailing tag on the built-records line',
+    ' · prompt {0} tokens/s': 'a trailing tag on the tokens-per-second line',
+    'and {0} more on the Models page': 'a continuation after the models already shown, not a glued sentence',
     'About me and how to answer': 'a settings tab title (begins with a capitalised heading word)',
     'After the first answer the model gives a new chat a short title.': 'a complete sentence whose first word is capitalised',
     'After this time a saved answer is dropped.': 'a complete sentence whose first word is capitalised',
@@ -315,6 +317,7 @@ test('no multiword entry equals English unless allow-listed with a reason', () =
     'Tie', 'Top K', 'Top P', 'Min P', 'Top-k', 'Top-p', 'Typical P', 'ShareGPT (conversations)',
     'AMD (HIP)', 'NVIDIA (CUDA)', // product names for the two GPU builds, spelled the same in every language
     '{0} MB', // a size with no words of its own, spelled the same in every language
+    '{0} tokens/s · {1} tokens{2}', ' · prompt {0} tokens/s', // unit lines: tokens per second reads the same in these languages
     // endpoint and format labels: the same wire text in every language
     'Format (apng / avi)', 'Format (chatml | alpaca | sharegpt)', 'Quant (auto/q4_k/q8_0/bf16/f32)',
     'Mirostat (0/1/2)', 'Authorization=Bearer ${MY_TOKEN}', 'GET /props (llama.cpp Server Properties)',

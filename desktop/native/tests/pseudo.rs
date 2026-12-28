@@ -135,6 +135,8 @@ fn is_data(text: &str) -> bool {
         "protocol", "turbo", "skill",
         // harness detail words of the first-start pseudo check (the raw error behind Details)
         "offline-detail", "detail", "failed-detail",
+        // the seeded group chats of the walk below (their titles are user data)
+        "group chat 0", "group chat 1", "group chat 2", "group chat 3", "group chat 4",
     ];
     if data.contains(&t) {
         return true;
@@ -169,6 +171,16 @@ fn is_data(text: &str) -> bool {
         return true;
     }
     if t == "local" {
+        return true;
+    }
+    // the sidecar notes are built once at the start, in the language set at construction
+    // (like the factory prompts above): in this walk that is the system language, not the
+    // pseudo one switched on per check
+    if t.starts_with("The app did not find `") || t.starts_with("The app could not start ") {
+        return true;
+    }
+    // the Down page's reason: the fetch error text itself (data from the network layer)
+    if t.starts_with("no server at ") {
         return true;
     }
     if t.starts_with("fllm-rs serve ") {
@@ -321,7 +333,21 @@ fn every_visible_text_reaches_the_lookup() {
     let panes = settings_pane_ids();
     assert!(panes.contains(&"general".to_string()) && panes.contains(&"appearance".to_string()), "settings panes parsed: {panes:?}");
 
-    let (mut app, _dir) = app_with(Store::default());
+    let mut seeded = Store::default();
+    {
+        // one chat per list group (Today, Yesterday, Previous 7 days, Previous 30 days,
+        // Older): the group titles are drawn only with chats in their group
+        let now = chrono::Local::now().timestamp();
+        for (i, days) in [0i64, 1, 5, 20, 60].into_iter().enumerate() {
+            seeded.chats.push(fllm_app::store::ChatRecord {
+                id: 90 + i as u64,
+                title: format!("group chat {i}"),
+                updated: now - days * 86_400,
+                ..Default::default()
+            });
+        }
+    }
+    let (mut app, _dir) = app_with(seeded);
     for view in &views {
         match view.as_str() {
             "Chat" => { let _ = app.update(Message::Go(View::Chat)); }
@@ -336,6 +362,16 @@ fn every_visible_text_reaches_the_lookup() {
             continue;
         }
         check(&format!("view {view}"), &app, &mut leaks);
+    }
+    // the page without a server (never Connected): the hint with the base URL
+    // and the note about the missing engine are drawn only here
+    {
+        let dir_down = tempfile::tempdir().unwrap();
+        let path_down = dir_down.path().join("chats.json");
+        Store::default().save(&path_down).unwrap();
+        let (mut down, _t) = fllm_app::app::start(path_down, None, false);
+        let _ = down.update(Message::Connected(Err("no server at http://127.0.0.1:8080".into())));
+        check("server down", &down, &mut leaks);
     }
     // every settings pane: the search query keeps one pane at a time
     let _ = app.update(Message::Go(View::Settings));
@@ -480,3 +516,76 @@ fn every_visible_text_reaches_the_lookup() {
     fllm_app::i18n::set_language_here("en");
     assert!(leaks.is_empty(), "texts that never reached tr():\n{}", leaks.iter().take(400).cloned().collect::<Vec<_>>().join("\n"));
 }
+
+/// Visible literals that skip the lookup, found in the sources: the walk above cannot see a
+/// placeholder (no Text candidate carries it; a text input's candidate holds its value, not
+/// its placeholder) nor a text that only a state it never builds draws. So the sources are
+/// scanned for the shapes a visible literal takes: `.placeholder("…")`, `text_input("…", …)`,
+/// `text("…")` with words, `text(format!("…"))` with words, a `format!` sentence put into a
+/// note/toast, and the label/placeholder literals of the `asst_*` helpers (the helpers route
+/// their label/placeholder through the lookup, so at the call site they must be catalogue
+/// keys). Allowed with reasons: unit lines and numeric example values are data.
+#[test]
+fn no_visible_literal_skips_the_lookup() {
+    let src_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+    let en = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../rust/engine/src/webui/i18n/en.json")).expect("en.json");
+    let is_key = |lit: &str| {
+        let escaped = lit.replace('\\', "\\\\").replace('"', "\\\"");
+        en.contains(&format!("\"{escaped}\""))
+    };
+    // unit lines and timing lines: the words are units and variable names, not sentences
+    let allowed_prefixes = ["{} tok", "{s} s"];
+    let lower_words = |s: &str| s.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| w.len() >= 2 && w.chars().all(|c| c.is_ascii_lowercase())).count();
+    let mut bad: Vec<String> = Vec::new();
+    let mut entries: Vec<_> = std::fs::read_dir(src_dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rs")).collect();
+    entries.sort();
+    for path in entries {
+        let text_all = std::fs::read_to_string(&path).expect("source");
+        // from the first #[cfg(test)] on, the file holds its own tests, not drawn text
+        let body = text_all.split("\n#[cfg(test)]").next().unwrap_or(&text_all);
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        // (pattern, what, min lowercase words, keys-only)
+        for (pat, what, min_words, keys_only) in [
+            (".placeholder(\"", "placeholder", 0usize, false),
+            ("text_input(\"", "text_input", 0usize, false),
+            ("text(\"", "text", 1usize, false),
+            ("text(format!(\"", "text(format!)", 2usize, false),
+            ("= Some(format!(\"", "note/toast format!", 2usize, false),
+            ("note: Some(format!(\"", "note format!", 2usize, false),
+            ("asst_label(t, \"", "asst_label", 0usize, true),
+            ("asst_text_input(t, \"", "asst_text_input", 0usize, true),
+        ] {
+            let mut rest = body;
+            let mut off = 0usize;
+            while let Some(i) = rest.find(pat) {
+                let line = body[..off + i].matches('\n').count() + 1;
+                let after = &rest[i + pat.len()..];
+                if let Some(end) = after.find('"') {
+                    let lit = after[..end].replace("\\\"", "\"");
+                    let numeric = !lit.is_empty() && lit.chars().all(|c| c.is_ascii_digit() || c == '.');
+                    if !lit.trim().is_empty() && !numeric && !allowed_prefixes.iter().any(|a| lit.starts_with(a)) {
+                        if keys_only {
+                            if !is_key(&lit) {
+                                bad.push(format!("{file}:{line} [{what}] not a catalogue key: {lit:?}"));
+                            }
+                        } else if lower_words(&lit) >= min_words && (what != "text" || lit.contains(' ')) && (min_words > 0 || lit.contains(' ') || lit.chars().all(|c| c.is_ascii_alphabetic())) {
+                            bad.push(format!("{file}:{line} [{what}] {lit:?}"));
+                        }
+                    }
+                }
+                off += i + pat.len();
+                rest = &rest[i + pat.len()..];
+            }
+        }
+    }
+    // the asst_* helpers route their label/placeholder through the lookup themselves
+    let app_src = std::fs::read_to_string(src_dir.join("app.rs")).expect("app.rs");
+    for helper in ["fn asst_label", "fn asst_text_input", "fn asst_area"] {
+        let at = app_src.find(helper).unwrap_or_else(|| panic!("{helper} not found"));
+        let tail = &app_src[at..];
+        let end = tail.find("\nfn ").unwrap_or(tail.len());
+        assert!(tail[..end].contains("i18n::tr("), "{helper} does not route its text through the lookup");
+    }
+    assert!(bad.is_empty(), "visible literals that skip the lookup (route them through tr()):\n{}", bad.join("\n"));
+}
+

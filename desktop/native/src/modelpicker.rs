@@ -66,19 +66,12 @@ pub fn clean_path_text(text: &str) -> String {
     text.trim().trim_matches(|c| c == '"' || c == '\'').trim().to_string()
 }
 
-/// `formatBytes` of core.js (binary units, one decimal).
+/// `formatBytes` of core.js (binary units, one decimal), in the language of the interface.
 pub fn format_bytes(bytes: f64) -> String {
     if bytes.is_nan() || bytes <= 0.0 {
         return "0 B".into();
     }
-    let units = ["B", "KB", "MB", "GB", "TB"];
-    let i = ((bytes.ln() / 1024f64.ln()).floor().max(0.0) as usize).min(units.len() - 1);
-    let v = bytes / 1024f64.powi(i as i32);
-    if i == 0 {
-        format!("{v:.0} {}", units[i])
-    } else {
-        format!("{v:.1} {}", units[i])
-    }
+    crate::i18n::format_bytes(crate::i18n::current(), bytes.round() as u64)
 }
 
 // ---- what the server says ----------------------------------------------------------------------------------
@@ -391,12 +384,13 @@ fn entry_button<'a>(t: Tokens, marker: &'a str, name: String, extra: Element<'a,
 }
 
 pub fn view<'a>(t: Tokens, p: &'a Picker) -> Element<'a, Message> {
+    let path_ph = crate::i18n::tr("Path, folder or owner/name", &[]);
     let mp = |m: MpMsg| Message::Mp(m);
     let mut body = column![
         text(crate::i18n::tr("Choose a model", &[])).size(16).font(Font { weight: iced::font::Weight::Bold, ..Font::default() }),
         text(crate::i18n::tr("A .gguf file (the first part of a split file is enough), a Hugging Face model folder with config.json and .safetensors files, or a Hugging Face name like owner/name or owner/name:Q4_K_M.", &[])).size(12).color(t.muted),
         row![
-            text_input("Path, folder or owner/name", &p.path).on_input(move |s| Message::Mp(MpMsg::Edit(s))).on_submit(Message::Mp(MpMsg::Check)).font(Font::MONOSPACE).size(13).padding([8, 12]).style(field_style(t)),
+            text_input(&path_ph, &p.path).on_input(move |s| Message::Mp(MpMsg::Edit(s))).on_submit(Message::Mp(MpMsg::Check)).font(Font::MONOSPACE).size(13).padding([8, 12]).style(field_style(t)),
             small_button(t, "Check", Some(mp(MpMsg::Check)), false),
         ]
         .spacing(8)

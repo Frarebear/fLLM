@@ -1658,7 +1658,7 @@ pub fn update_tools(s: &mut ModelsState, base: &str, msg: ModelsToolMsg) -> iced
             let out = v["output"].as_str().unwrap_or("");
             s.convert.busy = running;
             s.convert.error = v["error"].as_str().map(str::to_owned);
-            s.convert.status = Some(format!("{status} · {tensors} tensors · {mb} MB{}", if out.is_empty() { String::new() } else { format!(" -> {out}") }));
+            s.convert.status = Some(crate::i18n::tr("{0} · {1} tensors · {2} MB{3}", &[status.to_string(), tensors.to_string(), mb.to_string(), if out.is_empty() { String::new() } else { format!(" -> {out}") }]));
             iced::Task::none()
         }
         ModelsToolMsg::ConvertPolled(Err(e)) => {

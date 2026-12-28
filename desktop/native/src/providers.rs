@@ -694,7 +694,7 @@ fn key_box<'a>(t: Tokens, form: &'a Form, v: ProvidersView<'a>) -> Element<'a, M
     let mut body = column![box_input(t, form.key_placeholder(has_key, preset.is_some_and(|p| p.local)), &form.key, Message::ProvFormKey, true)].spacing(6);
     // the link under the key field: where this service hands out keys (`provShowKeyLink`)
     if let Some(link) = preset.and_then(provider_key_link) {
-        body = body.push(text(format!("Get a key at {}", link.1)).size(12).color(t.primary));
+        body = body.push(text(crate::i18n::tr("Get a key at {0}", &[link.1.to_string()])).size(12).color(t.primary));
     }
     if has_key {
         body = body.push(
