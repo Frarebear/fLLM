@@ -1342,7 +1342,7 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
     let got = decode(&dec, &model, &prompt, 4, Some(&reference.tokens)).unwrap();
     let eps_seen = take_fused_norm_eps();
     assert!(
-        eps_seen.iter().any(|e| *e == 0.1f32),
+        eps_seen.contains(&0.1f32),
         "the joined final-norm call must run with the output epsilon 0.1, saw {eps_seen:?}"
     );
     let scale = reference.logits.iter().flatten().fold(0f32, |m, v| m.max(v.abs())).max(1e-6);
