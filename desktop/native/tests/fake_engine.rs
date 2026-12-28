@@ -7,8 +7,11 @@
 //! - `studio --no-open --host H --port P` (how the app starts it): listen,
 //!   one thread per connection like the real server;
 //!   with `FLLM_FAKE_ENGINE_NEVER=1` (or a `<exe>.never` marker file
-//!   beside the copy, which the window tests use) it listens but never
-//!   answers;
+//!   beside the copy, which the window tests and the live swap proof use)
+//!   it listens but never answers -- except under the install probe
+//!   (its path then holds `engine-stage`): the probe must pass for the
+//!   swap to happen at all, and only the installed engine, started by
+//!   the app, stays silent;
 //!   with `FLLM_EXIT_ON_STDIN_EOF=1` it ends when stdin closes (how the app
 //!   stops a started engine: dropping the pipe).
 //! - anything else: print the pid file next to itself and exit.
@@ -90,8 +93,9 @@ fn main() {
             _ => i += 1,
         }
     }
-    let never = std::env::var_os("FLLM_FAKE_ENGINE_NEVER").is_some()
-        || PathBuf::from(format!("{}.never", exe.display())).exists();
+    let never = (std::env::var_os("FLLM_FAKE_ENGINE_NEVER").is_some()
+        || PathBuf::from(format!("{}.never", exe.display())).exists())
+        && !exe.to_string_lossy().contains("engine-stage");
     if std::env::var_os("FLLM_EXIT_ON_STDIN_EOF").is_some() {
         std::thread::spawn(|| {
             let mut buf = [0u8; 4096];
