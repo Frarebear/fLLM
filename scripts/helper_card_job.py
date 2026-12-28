@@ -2,7 +2,7 @@
 # Works in /content/job, logs to job.log, packs out.tgz, last line ALLDONE.
 # Arms: A = 25% primary + 25% helper on the same card (--moe-expert-helper cuda:0:N),
 # B = 25% primary alone (same primary count), C = everything resident (auto budget).
-# A/B alternate over 5 rounds, C runs in rounds 0/2/4. Same texts, log-probs
+# A/B alternate over 5 rounds, C runs in rounds one, three and five. Same texts, log-probs
 # compared, helper counters read after each arm. One failed arm never ends the job.
 import json, os, shutil, subprocess, tarfile, time, traceback, urllib.request
 JOB = "/content/job"; OUT = f"{JOB}/out"; SRC = f"{JOB}/src"; BIN = f"{SRC}/target/release/fllm-rs"; PORT = 18099
@@ -119,7 +119,7 @@ def real_model():
     args_primary = ["--device", "cuda:0", "--gpu-expert-cache", f"{mib}M"]
     args_all = ["--device", "cuda:0"]
     env = {**base, "FLLM_MOE_EXPERT_HELPER": "off"}
-    # A/B alternate over 5 rounds (order flipped each round against drift); C in rounds 0/2/4.
+    # A/B alternate over 5 rounds (order flipped each round against drift); C in rounds one, three and five.
     speed = {"helper": [], "primary": [], "all": []}; keep = {}
     for r in range(5):
         order = [("helper", args_helper), ("primary", args_primary)] if r % 2 == 0 else [("primary", args_primary), ("helper", args_helper)]
