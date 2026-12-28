@@ -174,7 +174,27 @@ pub struct EnginePending {
     pub state: String,
 }
 
-fn engine_pending(dir: &Path) -> Option<EnginePending> {
+/// Reads the journal in `dir` even when its variant word is not a known
+/// marker (an older writer used the display label): the folder decides.
+pub fn engine_pending_lenient(dir: &Path, variant: selfupdate::Variant) -> Option<EnginePending> {
+    let text = std::fs::read_to_string(dir.join(ENGINE_PENDING)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let list = |key: &str| -> Vec<String> {
+        v.get(key).and_then(serde_json::Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect())
+    };
+    Some(EnginePending {
+        from_version: v.get("from_version")?.as_str()?.to_owned(),
+        to_version: v.get("to_version")?.as_str()?.to_owned(),
+        variant: selfupdate::Variant::from_marker(v.get("variant")?.as_str()?).unwrap_or(variant),
+        exe_existed: v.get("exe_existed")?.as_bool()?,
+        added: list("added"),
+        replaced: list("replaced"),
+        state: v.get("state").and_then(serde_json::Value::as_str).unwrap_or("installed").to_owned(),
+    })
+}
+
+/// The journalled engine swap in `dir`, if any (read at start and after an install).
+pub fn engine_pending(dir: &Path) -> Option<EnginePending> {
     let text = std::fs::read_to_string(dir.join(ENGINE_PENDING)).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     let list = |key: &str| -> Vec<String> {

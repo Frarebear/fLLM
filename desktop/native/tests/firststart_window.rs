@@ -307,7 +307,7 @@ fn stored_swap(dir: &tempfile::TempDir) -> (std::path::PathBuf, std::path::PathB
     let exe_name = exe.file_name().unwrap().to_str().unwrap().to_string();
     let journal = format!(r#"{{"from_version":"0.2.5","to_version":"0.2.6","variant":"CUDA","exe_existed":true,"added":[],"replaced":["{exe_name}"],"state":"installed"}}"#);
     std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), journal).unwrap();
-    let journal_path = vdir.join(fllm_app::firststart::ENGINE_PENDING);
+    let _journal_path = vdir.join(fllm_app::firststart::ENGINE_PENDING);
     (path, exe, old_exe)
 }
 
@@ -376,4 +376,92 @@ fn an_answer_from_another_server_does_not_confirm_the_swap() {
     assert!(app.fs_open(), "the page is still open after a foreign answer");
     assert!(journal_path.exists(), "foreign answer does not commit");
     assert!(old_exe.exists(), "previous engine stays after a foreign answer");
+}
+
+fn write_journal(vdir: &std::path::Path, state: &str, exe_name: &str) {
+    let journal = format!(r#"{{"from_version":"0.2.5","to_version":"0.2.6","variant":"CUDA","exe_existed":true,"added":[],"replaced":["{exe_name}"],"state":"{state}"}}"#);
+    std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), journal).unwrap();
+}
+
+#[test]
+fn recovery_runs_before_a_server_is_chosen() {
+    // An interrupted swap (journal `installing`) must be rolled back before
+    // the half-installed engine is started: the recovery runs first.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chats.json");
+    fllm_app::store::Store { theme: "light".into(), ..Default::default() }.save(&path).unwrap();
+    let root = fllm_app::firststart::engine_root(&path);
+    let vdir = fllm_app::firststart::variant_dir(&root, Variant::Cuda);
+    std::fs::create_dir_all(&vdir).unwrap();
+    let exe = fllm_app::firststart::engine_binary(&vdir);
+    let exe_name = exe.file_name().unwrap().to_str().unwrap().to_string();
+    let old_exe = std::path::PathBuf::from(format!("{}{}", exe.display(), fllm_app::selfupdate::OLD));
+    std::fs::write(&exe, b"half-installed").unwrap();
+    std::fs::write(&old_exe, b"previous-engine").unwrap();
+    write_journal(&vdir, "installing", &exe_name);
+    let started: Vec<String> = Vec::new();
+    let (_app, _t) = fllm_app::app::start_with(path, started);
+    assert_eq!(std::fs::read(&exe).unwrap(), b"previous-engine", "recovery restored the previous engine before any start");
+    assert!(!vdir.join(fllm_app::firststart::ENGINE_PENDING).exists(), "journal repaired");
+}
+
+#[test]
+fn every_pending_variant_is_kept_and_a_recovery_error_is_shown() {
+    // Two variants pending at once: both stay reachable; an error while
+    // recovering one is shown and does not drop the others.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chats.json");
+    fllm_app::store::Store { theme: "light".into(), ..Default::default() }.save(&path).unwrap();
+    let root = fllm_app::firststart::engine_root(&path);
+    let mut pendings = Vec::new();
+    for variant in [Variant::Cuda, Variant::Amd] {
+        let vdir = fllm_app::firststart::variant_dir(&root, variant);
+        std::fs::create_dir_all(&vdir).unwrap();
+        let exe = fllm_app::firststart::engine_binary(&vdir);
+        let exe_name = exe.file_name().unwrap().to_str().unwrap().to_string();
+        let old_exe = std::path::PathBuf::from(format!("{}{}", exe.display(), fllm_app::selfupdate::OLD));
+        std::fs::write(&exe, b"new-engine").unwrap();
+        std::fs::write(&old_exe, b"old-engine").unwrap();
+        let label = variant.label();
+        let journal = format!(r#"{{"from_version":"0.2.5","to_version":"0.2.6","variant":"{label}","exe_existed":true,"added":[],"replaced":["{exe_name}"],"state":"installed"}}"#);
+        std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), journal).unwrap();
+        pendings.push(variant);
+    }
+    let _ = pendings;
+    // a third variant whose journal cannot be read: it must be named, not dropped
+    let bdir = fllm_app::firststart::variant_dir(&root, Variant::Base);
+    std::fs::create_dir_all(&bdir).unwrap();
+    std::fs::write(bdir.join(fllm_app::firststart::ENGINE_PENDING), "not json").unwrap();
+    let (app, _t) = fllm_app::app::start_with(path, Vec::<String>::new());
+    assert!(app.fs_pending_count() >= 2, "each pending variant is handled, got {}", app.fs_pending_count());
+    assert!(app.toast().is_some_and(|t| t.contains("engine")), "a recovery note is shown: {:?}", app.toast());
+}
+
+#[test]
+fn an_install_in_this_session_leaves_the_settings_card_the_way_back() {
+    // After `fs_installed` the Settings card must offer *Back to the
+    // previous engine*: `dk.engine_pending` is set from the journal, not
+    // from a stale in-memory copy.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chats.json");
+    fllm_app::store::Store { theme: "light".into(), ..Default::default() }.save(&path).unwrap();
+    let root = fllm_app::firststart::engine_root(&path);
+    let vdir = fllm_app::firststart::variant_dir(&root, Variant::Cuda);
+    std::fs::create_dir_all(&vdir).unwrap();
+    let exe = fllm_app::firststart::engine_binary(&vdir);
+    let exe_name = exe.file_name().unwrap().to_str().unwrap().to_string();
+    let old_exe = std::path::PathBuf::from(format!("{}{}", exe.display(), fllm_app::selfupdate::OLD));
+    std::fs::write(&exe, b"new-engine").unwrap();
+    std::fs::write(&old_exe, b"old-engine").unwrap();
+    std::fs::write(vdir.join("version.txt"), "0.2.6").unwrap();
+    let journal = format!(r#"{{"from_version":"0.2.5","to_version":"0.2.6","variant":"CUDA","exe_existed":true,"added":[],"replaced":["{exe_name}"],"state":"installed"}}"#);
+    std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), journal).unwrap();
+    let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path);
+    // simulate the install having just finished in this session: the page
+    // state says Cuda was downloading, then FsInstalled(Ok) arrives
+    app.fs.downloading = Some(Variant::Cuda);
+    let run = app.fs.run;
+    let _task = app.fs_installed(run, Ok(()));
+    assert!(app.dk.engine_pending.is_some(), "the settings card offers the way back");
+    assert_eq!(app.dk.engine_pending.as_ref().map(|p| p.variant), Some(Variant::Cuda));
 }

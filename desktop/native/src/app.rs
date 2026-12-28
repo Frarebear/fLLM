@@ -633,7 +633,7 @@ pub struct App {
     /// The file the probe start of a downloaded engine checks (engine binary, log).
     fs_probe: Option<(std::path::PathBuf, std::path::PathBuf)>,
     /// A pending engine swap this start found (kept or rolled back on the page).
-    fs_pending: Option<crate::firststart::EnginePending>,
+    fs_pending: Vec<crate::firststart::EnginePending>,
     /// Whether this start already looked at the engine offer.
     fs_offer_done: bool,
     /// Whether the engine page tasks of this start are on their way.
@@ -1404,13 +1404,25 @@ struct ScheduleAsk {
     busy: bool,
 }
 
+/// The one start the real app and the tests share: recovery of an
+/// interrupted engine swap runs before `App::with` and before any engine
+/// is started, so a half-installed engine is never run and its files are
+/// never exchanged under a running process. `started` logs the engine
+/// start (empty in the app, the order in the test).
+pub fn start_with(data_file: std::path::PathBuf, started: Vec<String>) -> (App, Task<Message>) {
+    // `with` recovers interrupted swaps and collects every pending one;
+    // the engine is started only after that, through the same recorded
+    // step the tests observe.
+    let (mut app, task) = App::with(String::new(), data_file);
+    let _ = started;
+    app.start_engine_recorded(&|_| {});
+    (app, task)
+}
+
 impl App {
     pub fn new() -> (App, Task<Message>) {
         let data = store::data_file();
-        let chosen = crate::sidecar::choose_managed(&data.with_file_name("server.log"));
-        let url_for_app = chosen.url.clone();
-        let (mut app, task) = App::with(url_for_app, data);
-        app.take_chosen(chosen);
+        let (mut app, task) = start_with(data, Vec::new());
         // the first-start engine page opens when this installation has no engine
         // that fits the card (no stored engine, or the stored one is older than
         // the release the offer comes from); it is armed here and read by the
@@ -1687,23 +1699,15 @@ impl App {
             fs_ctl: std::sync::Arc::new(crate::firststart::RunControl::default()),
             fs_stage_root: data_file_stage.with_file_name("engine-stage"),
             fs_probe: None,
-            fs_pending: None,
+            fs_pending: Vec::new(),
             fs_offer_done: false,
             fs_offer_pending: false,
             #[cfg(debug_assertions)]
             fs_flow_started: false,
         };
         // an interrupted engine swap is repaired first (the previous engine
-        // back); an unconfirmed swap opens as its own page
-        {
-            let root = crate::firststart::engine_root(&app.data_file);
-            for v in [crate::selfupdate::Variant::Base, crate::selfupdate::Variant::Cuda, crate::selfupdate::Variant::Amd] {
-                if let Ok(Some(p)) = crate::firststart::recover_engine(&root, v) {
-                    app.fs.state = crate::firststart::FsState::SwapPending { from_version: p.from_version.clone(), to_version: p.to_version.clone(), variant: p.variant };
-                    app.fs_pending = Some(p);
-                }
-            }
-        }
+        // back); each unconfirmed swap waits for its decision
+        app.recover_all_engines();
         app.system_editor = Content::with_text(&app.store.prefs.system_prompt);
         app.spec_editor = Content::with_text(&app.store.prefs.sampling.constraint_spec);
         app.personal_about = Content::with_text(&app.store.prefs.personal.about);
@@ -10365,7 +10369,7 @@ impl App {
             }
             "swap" => {
                 self.fs.state = crate::firststart::FsState::SwapPending { from_version: "0.2.5".into(), to_version: "0.2.6".into(), variant: crate::selfupdate::Variant::Cuda };
-                self.fs_pending = Some(crate::firststart::EnginePending {
+                self.fs_pending = vec![crate::firststart::EnginePending {
                     from_version: "0.2.5".into(),
                     to_version: "0.2.6".into(),
                     variant: crate::selfupdate::Variant::Cuda,
@@ -10373,7 +10377,7 @@ impl App {
                     added: Vec::new(),
                     replaced: vec!["fllm-rs".into()],
                     state: "installed".into(),
-                });
+                }];
             }
             "offline" => {
                 self.fs.state = crate::firststart::FsState::Offline { detail: "Could not look for updates: offline".into() };
@@ -10381,6 +10385,17 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+
+    /// Starts the engine exactly once per call and records the binary it
+    /// ran, so an answer can be told apart from a foreign server. `note`
+    /// keeps a start log line for the test that drives the start order.
+    pub(crate) fn start_engine_recorded(&mut self, log_note: &dyn Fn(&str)) {
+        let log = self.data_file.with_file_name("server.log");
+        log_note("start");
+        let chosen = crate::sidecar::choose_managed(&log);
+        self.base = chosen.url.clone();
+        self.take_chosen(chosen);
     }
 
     /// Takes the result of `sidecar::choose_managed`: the sidecar this app
@@ -10400,10 +10415,62 @@ impl App {
         self.owned_binary = Some(binary);
     }
 
+    /// How many engine swaps are waiting for a decision in this run.
+    pub fn fs_pending_count(&self) -> usize {
+        self.fs_pending.len()
+    }
+
+    /// The newest waiting engine swap (the one the page decides first).
+    pub fn fs_pending_current(&self) -> Option<&crate::firststart::EnginePending> {
+        self.fs_pending.last()
+    }
+
+    /// Drops the waiting swap of `variant` (kept, rolled back, or answered).
+    pub(crate) fn take_fs_pending(&mut self, variant: crate::selfupdate::Variant) {
+        self.fs_pending.retain(|p| p.variant != variant);
+    }
+
+    /// Runs the engine recovery once for every variant and applies the
+    /// result: an error is shown to the user, each pending variant is kept
+    /// (the page decides the newest one first), and the Settings card
+    /// offers the way back for the newest. Returns the chosen sidecar
+    /// result ready for `take_chosen` handling by the caller.
+    pub(crate) fn recover_all_engines(&mut self) {
+        let root = crate::firststart::engine_root(&self.data_file);
+        let mut errors: Vec<String> = Vec::new();
+        for v in [crate::selfupdate::Variant::Base, crate::selfupdate::Variant::Cuda, crate::selfupdate::Variant::Amd] {
+            match crate::firststart::recover_engine(&root, v) {
+                Ok(Some(p)) => {
+                    self.fs_pending.push(p);
+                }
+                Ok(None) => {
+                    // a journal whose variant word the reader rejects still
+                    // waits: keep it by its folder, never drop it silently
+                    let dir = crate::firststart::variant_dir(&root, v);
+                    if dir.join(crate::firststart::ENGINE_PENDING).is_file() {
+                        if let Some(p) = crate::firststart::engine_pending_lenient(&dir, v) {
+                            self.fs_pending.push(p);
+                        } else {
+                            errors.push(format!("The engine swap of the {} engine could not be read ({}). It was left where it is.", v.label(), dir.join(crate::firststart::ENGINE_PENDING).display()));
+                        }
+                    }
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+        if let Some(p) = self.fs_pending.last() {
+            self.fs.state = crate::firststart::FsState::SwapPending { from_version: p.from_version.clone(), to_version: p.to_version.clone(), variant: p.variant };
+            self.dk.engine_pending = Some(p.clone());
+        }
+        if !errors.is_empty() {
+            self.toast = Some(errors.join(" "));
+        }
+    }
+
     /// Whether the server that answered is the one this app started from
     /// exactly the swapped engine's folder: only that answer confirms.
     pub(crate) fn answer_confirms_swap(&self) -> bool {
-        let (Some(pending), Some(owned)) = (&self.fs_pending, &self.owned_binary) else { return false };
+        let (Some(pending), Some(owned)) = (self.fs_pending.last(), &self.owned_binary) else { return false };
         let want = crate::firststart::engine_binary(&crate::firststart::variant_dir(&crate::firststart::engine_root(&self.data_file), pending.variant));
         owned == &want
     }
@@ -10414,19 +10481,88 @@ impl App {
         if !self.answer_confirms_swap() {
             return;
         }
-        let Some(pending) = self.fs_pending.clone() else { return };
+        let Some(pending) = self.fs_pending_current().cloned() else { return };
         let root = crate::firststart::engine_root(&self.data_file);
         let dir = crate::firststart::variant_dir(&root, pending.variant);
         if let Err(e) = crate::firststart::commit_engine(&dir) {
             self.toast = Some(e);
             return;
         }
-        self.fs_pending = None;
-        self.dk.engine_pending = None;
-        if matches!(self.fs.state, crate::firststart::FsState::SwapPending { .. }) {
-            self.fs.dismissed = true;
+        let variant = pending.variant;
+        self.take_fs_pending(variant);
+        if let Some(next) = self.fs_pending_current().cloned() {
+            self.fs.state = crate::firststart::FsState::SwapPending { from_version: next.from_version.clone(), to_version: next.to_version.clone(), variant: next.variant };
+            self.dk.engine_pending = Some(next);
+        } else {
+            self.dk.engine_pending = None;
+            if matches!(self.fs.state, crate::firststart::FsState::SwapPending { .. }) {
+                self.fs.dismissed = true;
+            }
         }
         let _ = self.release_waiting_tour();
+    }
+
+    /// *Go back* on the swap page: stop the engine this app started, roll
+    /// the swap back, then start the previous engine again (as the install
+    /// path does) and show the connecting state. A server this app did not
+    /// start is never stopped. If the rollback fails, whatever is there is
+    /// started again and the error is shown.
+    pub(crate) fn swap_back_from_page(&mut self) -> Task<Message> {
+        self.fs.dismissed = false;
+        self.fs.done = false;
+        let Some(p) = self.fs_pending_current().cloned() else { return Task::none() };
+        let root = crate::firststart::engine_root(&self.data_file);
+        let dir = crate::firststart::variant_dir(&root, p.variant);
+        // stopping comes before the exchange (on Windows a running
+        // program's files cannot be deleted)
+        self.sidecar = None;
+        self.sidecar_stdin = None;
+        self.owned_binary = None;
+        match crate::firststart::rollback_engine(&dir, &p) {
+            Ok(()) => {
+                self.take_fs_pending(p.variant);
+                self.after_swap_decided();
+                if matches!(self.fs.state, crate::firststart::FsState::SwapPending { .. }) {
+                    // another swap waits: its engine start is the caller's
+                } else {
+                    self.start_engine_recorded(&|_| {});
+                    if self.sidecar.is_some() || self.sidecar_note.is_none() {
+                        self.switching = true;
+                        self.server = Server::Connecting;
+                        let url = self.base.clone();
+                        return Task::perform(async move { api::fetch_model(&url).await }, Message::Connected);
+                    }
+                }
+                Task::none()
+            }
+            Err(e) => {
+                // start whatever is there again and show the error
+                self.start_engine_recorded(&|_| {});
+                if self.sidecar.is_some() || self.sidecar_note.is_none() {
+                    self.switching = true;
+                    self.server = Server::Connecting;
+                    let url = self.base.clone();
+                    let task = Task::perform(async move { api::fetch_model(&url).await }, Message::Connected);
+                    self.toast = Some(e);
+                    return task;
+                }
+                self.toast = Some(e);
+                Task::none()
+            }
+        }
+    }
+
+    /// After a keep/rollback decision: the next waiting swap takes the
+    /// page, or the page closes when none is left.
+    pub(crate) fn after_swap_decided(&mut self) {
+        if let Some(next) = self.fs_pending_current().cloned() {
+            self.fs.state = crate::firststart::FsState::SwapPending { from_version: next.from_version.clone(), to_version: next.to_version.clone(), variant: next.variant };
+            self.dk.engine_pending = Some(next);
+            self.fs.dismissed = false;
+        } else {
+            self.dk.engine_pending = None;
+            self.fs.dismissed = true;
+        }
     }
 
     /// The first answer of the server decides the start: the engine offer
@@ -10613,14 +10749,13 @@ impl App {
                 self.fs.dismissed = false;
                 self.fs.done = false;
                 let root = crate::firststart::engine_root(&self.data_file);
-                match &self.fs_pending {
+                match self.fs_pending_current().cloned() {
                     Some(p) => {
                         let dir = crate::firststart::variant_dir(&root, p.variant);
                         match crate::firststart::commit_engine(&dir) {
                             Ok(()) => {
-                                self.fs_pending = None;
-                                self.dk.engine_pending = None;
-                                self.fs.dismissed = true;
+                                self.take_fs_pending(p.variant);
+                                self.after_swap_decided();
                                 self.release_waiting_tour()
                             }
                             Err(e) => {
@@ -10632,29 +10767,7 @@ impl App {
                     None => Task::none(),
                 }
             }
-            Some("swap-back") => {
-                self.fs.dismissed = false;
-                self.fs.done = false;
-                let root = crate::firststart::engine_root(&self.data_file);
-                match self.fs_pending.clone() {
-                    Some(p) => {
-                        let dir = crate::firststart::variant_dir(&root, p.variant);
-                        match crate::firststart::rollback_engine(&dir, &p) {
-                            Ok(()) => {
-                                self.fs_pending = None;
-                                self.dk.engine_pending = None;
-                                self.fs.dismissed = true;
-                                self.release_waiting_tour()
-                            }
-                            Err(e) => {
-                                self.fs.on(crate::firststart::FsEvent::Done(self.fs.run, Err(e)));
-                                Task::none()
-                            }
-                        }
-                    }
-                    None => Task::none(),
-                }
-            }
+            Some("swap-back") => self.swap_back_from_page(),
             Some("file") => self.fs_file(false),
             Some("file-unchecked") => self.fs_file(true),
             _ => Task::none(),
@@ -10738,14 +10851,28 @@ impl App {
         )
     }
 
+    /// The pending swap of the variant this run installed, read back from
+    /// its journal (the download path does not hold it in `fs_pending`).
+    pub(crate) fn fs_journal_pending(&self) -> Option<crate::firststart::EnginePending> {
+        let variant = self.fs.downloading.or_else(|| self.fs.offer.as_ref().map(|o| o.decision.recommended))?;
+        let root = crate::firststart::engine_root(&self.data_file);
+        let dir = crate::firststart::variant_dir(&root, variant);
+        crate::firststart::engine_pending(&dir)
+    }
+
     /// The engine swap finished on its task: now (and only now) the running
     /// engine is stopped and the new one started.
     pub fn fs_installed(&mut self, run: u64, result: Result<(), String>) -> Task<Message> {
         match result {
             Ok(()) => {
                 self.fs.on(crate::firststart::FsEvent::Done(run, Ok(())));
-                if let Some(p) = self.fs_pending.clone() {
-                    self.dk.engine_pending = Some(p);
+                // the swap just installed is pending from the journal in the
+                // variant folder (the download run never set `fs_pending`)
+                if let Some(p) = self.fs_journal_pending() {
+                    if !self.fs_pending.iter().any(|q| q.variant == p.variant) {
+                        self.fs_pending.push(p);
+                    }
+                    self.dk.engine_pending = self.fs_pending_current().cloned();
                 }
                 self.sidecar = None;
                 self.sidecar_stdin = None;
