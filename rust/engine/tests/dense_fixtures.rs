@@ -124,3 +124,8 @@ fn vaultgemma_tiny_matches_recorded_logits() {
 fn baichuan_m1_tiny_matches_recorded_logits() {
     check_arch("baichuan_m1");
 }
+
+#[test]
+fn nanochat_variant_tiny_matches_recorded_logits() {
+    check_arch("nanochat_variant");
+}
