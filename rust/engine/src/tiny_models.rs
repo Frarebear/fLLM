@@ -4038,4 +4038,54 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
         let _ = fs::remove_dir_all(&dir);
     }
 
+
+    /// The same sleeping helper with `FLLM_MOE_EXPERT_HELPER_GATE=off` stays
+    /// on: batches keep running, no switch-off is counted, answers exact.
+    #[test]
+    fn expert_helper_gate_off_switch_keeps_a_slow_helper_on() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        std::env::set_var("FLLM_MOE_EXPERT_HELPER_GATE", "off");
+        use crate::backend::cpu::CpuBackend;
+        use crate::backend::Backend;
+        let dir = scratch("moe-helper-gateon");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        let host = RustDecoder::load(&model, "cpu").unwrap();
+        let reference = decode(&host, &model, &PROMPT, STEPS, None).unwrap();
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::gpu_expert_cache::set_prices_for_test(Some((1.0 / 4.0e9, 0.0)));
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        crate::gpu_expert_cache::set_prices_for_test(None);
+        let (stand_in, _batches, _fail, _uploads, _fu, sleep_ms, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        let offs_before = crate::parallel::helper::snapshot().switch_offs;
+        let batches_before = crate::parallel::helper::snapshot().batches;
+        sleep_ms.store(300, std::sync::atomic::Ordering::Relaxed);
+        let got = decode(&dec, &model, &PROMPT, STEPS, Some(&reference.tokens)).unwrap();
+        sleep_ms.store(0, std::sync::atomic::Ordering::Relaxed);
+        std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+        let snap = crate::parallel::helper::snapshot();
+        eprintln!("expert-helper gate=off: switch-offs {} -> {}, batches {} -> {}", offs_before, snap.switch_offs, batches_before, snap.batches);
+        assert_eq!(snap.switch_offs, offs_before, "the gate switched the helper off while disabled");
+        assert!(snap.batches > batches_before + 8, "the helper stopped running batches");
+        let mut worst = 0f32;
+        for (g, w) in got.logits.iter().zip(&reference.logits) {
+            worst = worst.max(relative_difference(g, w).0);
+        }
+        assert!(worst < 1e-4, "logits differ by {worst:.3e}");
+        assert_eq!(got.tokens, reference.tokens);
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }

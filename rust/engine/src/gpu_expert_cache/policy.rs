@@ -1289,7 +1289,7 @@ impl Policy {
         self.helper_batch_count += 1;
         let ratio = helper_s / cpu_s;
         self.helper_gate = if self.helper_gate <= 0.0 { ratio } else { 0.8 * self.helper_gate + 0.2 * ratio };
-        if self.helper_batches_judged() && self.helper_gate > 1.0 / 1.25 {
+        if self.helper_batches_judged() && self.helper_gate > 1.0 / 1.25 && crate::parallel::helper::gate_enabled() {
             self.switch_helper_off();
             return true;
         }
@@ -1298,6 +1298,11 @@ impl Policy {
 
     fn helper_batches_judged(&self) -> bool {
         self.helper_batch_count >= 8
+    }
+
+    #[cfg(test)]
+    pub fn helper_batch_count_for_test(&self) -> u64 {
+        self.helper_batch_count
     }
 
     /// Consecutive helper batches that may fail before the helper is treated

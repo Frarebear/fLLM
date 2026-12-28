@@ -1260,3 +1260,23 @@ fn a_failed_exchange_half_keeps_ownership_unique() {
     }
 }
 
+/// With `FLLM_MOE_EXPERT_HELPER_GATE=off` the measured gate never switches
+/// the helper off, however slow its batches prove; the batches are still
+/// counted. The dead-helper switch-off (consecutive failures) stays active.
+#[test]
+fn the_gate_off_switch_keeps_a_slow_helper_but_counts_its_batches() {
+    let _one = crate::gpu_expert_cache::test_lock();
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    std::env::set_var("FLLM_MOE_EXPERT_HELPER_GATE", "off");
+    let switched_any = (0..20).any(|_| p.note_helper_batch(0.020, 0.010));
+    std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+    assert!(!switched_any, "the gate switched the helper off while disabled");
+    assert!(!p.helper_switched_off());
+    assert_eq!(p.helper_batch_count_for_test(), 20, "batches stopped being counted");
+    assert!(p.helper_slot_of(key(0, 4)).is_some(), "residents released while the gate was off");
+    // Without the switch the same batches switch it off.
+    assert!((0..8).any(|_| p.note_helper_batch(0.020, 0.010)), "the gate stopped judging after the switch was removed");
+}
+

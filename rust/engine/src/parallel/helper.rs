@@ -119,6 +119,18 @@ pub fn switch() -> HelperSwitch {
     }
 }
 
+/// Whether the measured gate may switch the helper off:
+/// `FLLM_MOE_EXPERT_HELPER_GATE=off` (also `0`, `false`, `no`) keeps the
+/// helper on: batches are still measured and counted, but the gate never
+/// switches off. The switch-off after consecutive failed batches (a dead
+/// helper) stays active either way. Default on.
+pub fn gate_enabled() -> bool {
+    match std::env::var("FLLM_MOE_EXPERT_HELPER_GATE") {
+        Ok(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"),
+        Err(_) => true,
+    }
+}
+
 /// Set the switch from the command line (`--moe-expert-helper`); it wins over the environment.
 pub fn configure(value: HelperSwitch) {
     *VALUE.lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
