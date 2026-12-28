@@ -42,7 +42,7 @@ pub(crate) enum Arch {
     /// Qwen3.5 style hybrid: layer 0 gated DeltaNet, layer 1 full attention with an output gate, dense feed-forward
     Qwen35,
     /// Same hybrid reversed (attention layer 0, gated DeltaNet layer 1): a split puts
-    /// the recurrent layer only on a later stage (A2/2a).
+    /// the recurrent layer only on a later stage.
     Qwen35Rev,
     K2Horizon,
     Deepseek,

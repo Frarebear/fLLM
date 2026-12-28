@@ -151,6 +151,10 @@ behaviour between versions).
   whose recurrent layers sit on a later card could answer wrongly after a rejected
   draft. Both are fixed; if a card fails mid-run the requests fail with an error,
   `/health` and `/ready` turn red and the process ends so a supervisor restarts it.
+- **A model split over several cards stopped answering after ten minutes without
+  a request** (the waiting cards gave up, the server stayed "ok" and every later
+  request failed). It now waits as long as it takes; stopping it while idle still
+  ends it at once.
 - **A repeated request with another setting no longer gets the old answer.** At temperature 0 the answer cache ignored
   `min_tokens`, `stop_token_ids`, `ignore_eos`, `logit_bias`, the DRY settings and changes made in the Studio, and it mixed
   up chat and plain completions. The key now covers everything the engine receives. See

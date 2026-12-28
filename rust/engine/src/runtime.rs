@@ -163,11 +163,11 @@ pub struct InferenceRuntime {
     dspine: Option<crate::dspine::DSpineEngine>,
     /// Distributions the draft model drew this step's draft tokens from (only for sequences with a draft model proposal).
     draft_q: std::collections::HashMap<i64, Vec<Option<crate::speculative::Dist>>>,
-    /// A parallel group error killed the ranks' shared state for good (A2/2f):
+    /// A parallel group error killed the ranks' shared state for good:
     /// every later step would fail the same way, so the server stops (a supervisor
     /// restarts it) instead of answering "ok" with a dead group.
     group_dead: std::sync::atomic::AtomicBool,
-    /// First KV blocks with an outstanding group snapshot (A2/2g): taken at candidate
+    /// First KV blocks with an outstanding group snapshot: taken at candidate
     /// build, released after the verdict; anything left at round start belongs to a
     /// sequence that ended, was cancelled or was preempted and is released then.
     held_firsts: std::collections::HashSet<i64>,
@@ -1067,7 +1067,7 @@ impl InferenceRuntime {
         self.beam_outbox.insert(request.to_owned(), queue);
     }
 
-    /// Group-wide recurrent decision (A2/2a): the leader's own layers say nothing
+    /// Group-wide recurrent decision: the leader's own layers say nothing
     /// about later stages. From the capabilities exchanged at start-up; a single
     /// decoder (or a group that has not exchanged, in tests) falls back to its own.
     fn group_recurrent(&self, decoder: &crate::rust_decoder::RustDecoder) -> bool {

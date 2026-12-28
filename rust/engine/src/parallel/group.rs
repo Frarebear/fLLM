@@ -137,8 +137,12 @@ pub(crate) fn worker_loop(decoder: &RustDecoder, ctx: &ParCtx) {
     let mut key = vec![0u16; key_len];
     let mut value = vec![0u16; value_len];
     // Test hook for the kill test: FLLM_FAIL_WORKER_STEP_AFTER=N makes this worker
-    // fail its Nth step with its own error, exactly once. Unset in normal runs.
+    // fail its Nth step with its own error, exactly once. Only in builds with the
+    // `test-hooks` feature — a release binary must not carry a way to fail a step.
+    #[cfg(feature = "test-hooks")]
     let fail_after: Option<u64> = std::env::var("FLLM_FAIL_WORKER_STEP_AFTER").ok().and_then(|v| v.parse().ok());
+    #[cfg(not(feature = "test-hooks"))]
+    let fail_after: Option<u64> = None;
     let mut steps_done: u64 = 0;
     loop {
         let mut message = Vec::new();
@@ -151,7 +155,7 @@ pub(crate) fn worker_loop(decoder: &RustDecoder, ctx: &ParCtx) {
             ctx.control.abort();
             return;
         }
-        // state operations ride the same control channel between steps (A2)
+        // state operations ride the same control channel between steps
         if let Some(op) = match crate::parallel::ctx::StateOp::decode(&message) {
             Ok(op) => op,
             Err(e) => {

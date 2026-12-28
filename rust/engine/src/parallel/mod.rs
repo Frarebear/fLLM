@@ -9,9 +9,9 @@
 //! * `split`: the layer-split planner (which layers go to which device, memory and speed aware).
 //! * `selftest`: the CPU simulation that proves multi-rank runs equal the single-device run (`fllm-rs selftest-parallel`).
 #[cfg(test)]
-pub mod a1_tests;
+pub mod split_choice_tests;
 #[cfg(test)]
-pub mod a2_tests;
+pub mod split_state_tests;
 pub mod cluster_plan;
 pub mod config;
 pub mod eplb;

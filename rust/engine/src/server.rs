@@ -62,7 +62,7 @@ struct Metrics {
     /// Milliseconds since `started` at which the worker loop last made progress (it also wakes once a second when idle).
     heartbeat_ms: AtomicU64,
     worker_panics: AtomicU64,
-    /// A parallel group error ended the group for good (A2/2f): `/health` and
+    /// A parallel group error ended the group for good: `/health` and
     /// `/ready` go red at once and the worker loop stops the process.
     group_dead: AtomicBool,
     queue_rejections: AtomicU64,
@@ -1872,7 +1872,7 @@ fn run_worker_loop(
                     let _ = catch_unwind(AssertUnwindSafe(|| runtime.cancel_request(&request_id)));
                 }
                 if runtime.group_dead() {
-                    // the parallel group is gone for good (A2/2f): /health and /ready
+                    // the parallel group is gone for good: /health and /ready
                     // turn red and the process ends, so a supervisor restarts it
                     metrics.group_dead.store(true, Ordering::Relaxed);
                     return Err(format!("the parallel group failed and cannot continue; stopping (last error: {error})"));
@@ -2566,7 +2566,7 @@ async fn health() -> Json<Value> {
     Json(json!({"status":"ok"}))
 }
 
-/// `/health` of the main router: never "ok" with a dead parallel group (A2/2f) —
+/// `/health` of the main router: never "ok" with a dead parallel group —
 /// a supervisor reading /health must restart the process, not keep routing to it.
 async fn health_app(state: &AppState) -> Response {
     if state.metrics.group_dead.load(Ordering::Relaxed) {

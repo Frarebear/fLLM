@@ -76,6 +76,9 @@ tokio-tungstenite = { version = "0.29", default-features = false }
 # The x86-64 AVX-512 / AMX kernels are compiled in by default: they are #[target_feature] functions chosen at run time by CPUID,
 # so the binary still runs on any x86-64 CPU (docs/cpu-kernels.md, "Building with the avx512 feature"). `--no-default-features` leaves them out.
 default = ["avx512", "npu-openvino", "npu-xdna-native", "computer-use"]
+# Test hooks that must not ship in a release binary (e.g. forcing a worker step
+# to fail for the kill test): opt-in via --features test-hooks.
+test-hooks = []
 rust-gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 cuda = []
 # NVML telemetry needs no feature: libloading is always linked and the library is opened at

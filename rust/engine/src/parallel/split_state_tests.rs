@@ -133,7 +133,7 @@ fn plain_reference(model: &GgufModel) -> Vec<i64> {
 
 #[test]
 fn recurrent_every_stage_verify_windows_match_plain_without_hanging() {
-    let (model, path) = load_arch("a2-rwkv7", Arch::Rwkv7);
+    let (model, path) = load_arch("split-rwkv7", Arch::Rwkv7);
     assert!(model.is_stateful(), "fixture must be recurrent");
     let reference = plain_reference(&model);
     assert!(reference.windows(2).any(|w| w[0] != w[1]), "constant output proves little: {reference:?}");
@@ -149,7 +149,7 @@ fn recurrent_every_stage_verify_windows_match_plain_without_hanging() {
 /// pp=2 puts the recurrent layer on stage 0 only; pp=3 cannot split 2 layers.
 #[test]
 fn hybrid_recurrent_on_first_stage_only_matches_plain() {
-    let (model, path) = load_arch("a2-qwen35", Arch::Qwen35);
+    let (model, path) = load_arch("split-qwen35", Arch::Qwen35);
     assert!(model.is_stateful(), "fixture must be recurrent");
     let reference = plain_reference(&model);
     assert!(reference.windows(2).any(|w| w[0] != w[1]), "constant output proves little: {reference:?}");
@@ -163,7 +163,7 @@ fn hybrid_recurrent_on_first_stage_only_matches_plain() {
 /// decision would snapshot nothing and leave stage 1 ahead after a rejection.
 #[test]
 fn hybrid_recurrent_only_on_later_stage_matches_plain() {
-    let (model, path) = load_arch("a2-qwen35rev", Arch::Qwen35Rev);
+    let (model, path) = load_arch("split-qwen35rev", Arch::Qwen35Rev);
     assert!(model.is_stateful(), "fixture must be recurrent");
     // stage 0 (layer 0, full attention) alone must report no recurrent state
     let reference = plain_reference(&model);
@@ -178,7 +178,7 @@ fn hybrid_recurrent_only_on_later_stage_matches_plain() {
 /// block then works (no stale held copy, no error, correct text afterwards).
 #[test]
 fn cancel_releases_held_snapshots_on_every_rank() {
-    let (model, path) = load_arch("a2-cancel", Arch::Rwkv7);
+    let (model, path) = load_arch("split-cancel", Arch::Rwkv7);
     let reference = plain_reference(&model);
     assert!(reference.windows(2).any(|w| w[0] != w[1]));
     let model2 = model.duplicate().unwrap();
@@ -222,7 +222,7 @@ fn cancel_releases_held_snapshots_on_every_rank() {
 /// the server then stops (see `InferenceRuntime::group_dead`).
 #[test]
 fn aborted_group_fails_the_step_instead_of_hanging() {
-    let (model, path) = load_arch("a2-abort", Arch::Rwkv7);
+    let (model, path) = load_arch("split-abort", Arch::Rwkv7);
     let model2 = model.duplicate().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -264,7 +264,7 @@ fn aborted_group_fails_the_step_instead_of_hanging() {
 /// *next* message is unbounded; the deadline applies inside a step only).
 #[test]
 fn idle_worker_waits_past_the_step_deadline() {
-    let (model, path) = load_arch("a2-idle", Arch::Qwen3);
+    let (model, path) = load_arch("split-idle", Arch::Qwen3);
     let model2 = model.duplicate().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -300,7 +300,7 @@ fn idle_worker_waits_past_the_step_deadline() {
 /// for the next step's activations.
 #[test]
 fn leader_step_failure_aborts_the_group() {
-    let (model, path) = load_arch("a2-leaderfail", Arch::Qwen3);
+    let (model, path) = load_arch("split-leaderfail", Arch::Qwen3);
     let model2 = model.duplicate().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
