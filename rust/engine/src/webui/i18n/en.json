@@ -1312,7 +1312,7 @@
   "Runs natively inside {0} without Python. Accepts a diffusers directory, a single {1} (ComfyUI/BFL/FP8), or a {2} file (local path, {3}, or {4}). Family is auto-detected from tensor names & shapes; missing encoders/VAE use documented ungated defaults.": "Runs natively inside {0} without Python. Accepts a diffusers directory, a single {1} (ComfyUI/BFL/FP8), or a {2} file (local path, {3}, or {4}). Family is auto-detected from tensor names & shapes; missing encoders/VAE use documented ungated defaults.",
   "Runs real Wan checkpoints through {0} ({1}). APNG plays inline in the browser; MJPEG AVI is downloadable.": "Runs real Wan checkpoints through {0} ({1}). APNG plays inline in the browser; MJPEG AVI is downloadable.",
   "Format curated {0} lines, {1} blocks, or imported documents (PDF, DOCX, CSV, JSON, MD, TXT) into Unsloth/TRL-ready ChatML, Alpaca, or ShareGPT {2} datasets.": "Format curated {0} lines, {1} blocks, or imported documents (PDF, DOCX, CSV, JSON, MD, TXT) into Unsloth/TRL-ready ChatML, Alpaca, or ShareGPT {2} datasets.",
-  "A {0} file (the first part of a split file is enough), a Hugging Face model {1} with config.json and .safetensors files, or a Hugging Face name like {2} or {3}.": "A {0} file (the first part of a split file is enough), a Hugging Face model {1} with config.json and .safetensors files, or a Hugging Face name like {2} or {3}.",
+  "A {0} file (the first part of a split file is enough), a Hugging Face model folder with config.json and .safetensors files, or a Hugging Face name like {1} or {2}.": "A {0} file (the first part of a split file is enough), a Hugging Face model folder with config.json and .safetensors files, or a Hugging Face name like {1} or {2}.",
   "Keep answers for (seconds)": "Keep answers for (seconds)",
   "Send traces to (empty = off)": "Send traces to (empty = off)",
   "Also send the result to (webhook, ntfy or Telegram)": "Also send the result to (webhook, ntfy or Telegram)",
@@ -1321,6 +1321,5 @@
   "Run": "Run",
   "Type": "Type",
   "Has not run yet.": "Has not run yet.",
-  "\n({0} more: call the skill tool with action \"list\")": "\n({0} more: call the skill tool with action \"list\")",
   "Search (for example github, postgres, files)": "Search (for example github, postgres, files)"
 }

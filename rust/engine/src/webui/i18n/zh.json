@@ -697,8 +697,8 @@
   "Z-Image-Turbo Q4_K_M (GGUF)": "Z-Image-Turbo Q4_K_M (GGUF)",
   "adapter.gguf / safetensors": "adapter.gguf / safetensors",
   "auto": "auto",
-  "auto (0.90)": "auto（0.90）",
-  "auto (or all, or a number)": "auto（或全部，或一个数字）",
+  "auto (0.90)": "auto (0.90)",
+  "auto (or all, or a number)": "auto（或 all，或一个数字）",
   "avx-vnni": "avx-vnni",
   "avx2-fma": "avx2-fma",
   "avx512-vnni": "avx512-vnni",
@@ -1310,7 +1310,7 @@
   "Runs natively inside {0} without Python. Accepts a diffusers directory, a single {1} (ComfyUI/BFL/FP8), or a {2} file (local path, {3}, or {4}). Family is auto-detected from tensor names & shapes; missing encoders/VAE use documented ungated defaults.": "在 {0} 内原生运行，无需 Python。接受一个 diffusers 目录、一个单独的 {1}（ComfyUI/BFL/FP8）或一个 {2} 文件（本地路径、{3} 或 {4}）。家族由张量名称和形状自动检测；缺失的编码器/VAE 使用文档中记录的无门控默认值。",
   "Runs real Wan checkpoints through {0} ({1}). APNG plays inline in the browser; MJPEG AVI is downloadable.": "通过 {0}（{1}）运行真实的 Wan 检查点。APNG 在浏览器中内联播放；MJPEG AVI 可下载。",
   "Format curated {0} lines, {1} blocks, or imported documents (PDF, DOCX, CSV, JSON, MD, TXT) into Unsloth/TRL-ready ChatML, Alpaca, or ShareGPT {2} datasets.": "将精选的 {0} 行、{1} 块或导入的文档（PDF、DOCX、CSV、JSON、MD、TXT）格式化为可用于 Unsloth/TRL 的 ChatML、Alpaca 或 ShareGPT {2} 数据集。",
-  "A {0} file (the first part of a split file is enough), a Hugging Face model {1} with config.json and .safetensors files, or a Hugging Face name like {2} or {3}.": "一个 {0} 文件（分割文件的第一部分就足够）、一个带 config.json 和 .safetensors 文件的 Hugging Face 模型{1}，或一个 Hugging Face 名称，如 {2} 或 {3}。",
+  "A {0} file (the first part of a split file is enough), a Hugging Face model folder with config.json and .safetensors files, or a Hugging Face name like {1} or {2}.": "一个 {0} 文件（分割文件的第一部分就足够）、一个带 config.json 和 .safetensors 文件的 Hugging Face 模型文件夹，或一个 Hugging Face 名称，如 {1} 或 {2}。",
   "Keep answers for (seconds)": "保留答案的时间（秒）",
   "Send traces to (empty = off)": "发送跟踪到（留空 = 关闭）",
   "Also send the result to (webhook, ntfy or Telegram)": "还将结果发送到（webhook、ntfy 或 Telegram）",
@@ -1321,6 +1321,5 @@
   "Run": "运行",
   "Type": "类型",
   "Has not run yet.": "尚未运行。",
-  "\n({0} more: call the skill tool with action \"list\")": "\n（还有 {0} 个：用 action \"list\" 调用技能工具）",
   "Search (for example github, postgres, files)": "搜索（例如 github、postgres、文件）"
 }

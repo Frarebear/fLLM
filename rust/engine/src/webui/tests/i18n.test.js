@@ -241,7 +241,6 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
   // with reasons; everything else is red.
   const KEEP = {
     ' · saved to {0}': 'a trailing tag on the built-records line',
-    '\n({0} more: call the skill tool with action "list")': 'a continuation line of the skills list answer (model-visible, byte-identical in English)',
     'About me and how to answer': 'a settings tab title (begins with a capitalised heading word)',
     'After the first answer the model gives a new chat a short title.': 'a complete sentence whose first word is capitalised',
     'After this time a saved answer is dropped.': 'a complete sentence whose first word is capitalised',
@@ -333,7 +332,7 @@ test('no multiword entry equals English unless allow-listed with a reason', () =
     'Stable Diffusion XL base (Diffusers)', 'Tongyi-MAI/Z-Image-Turbo (Diffusers)',
     'Wan2.1-T2V-1.3B (Diffusers)', 'Wan2.2-TI2V-5B (T2V + I2V)',
     'Z-Image-Turbo BF16 (ComfyUI ST)', 'Z-Image-Turbo Q4_K_M (GGUF)',
-    'Temp A', 'Temp B', 'fllm-rs 0.1.2', 'fllm-rs doctor --gpu', 'e.g. claude-3-sonnet',
+    'Temp A', 'Temp B', 'fllm-rs 0.1.2', 'fllm-rs doctor --gpu', 'e.g. claude-3-sonnet', 'auto (0.90)',
     'C:\\Models\\model.gguf, a model folder, or owner/name', 'Blind A/B',
     'Prompt {0}', '{0} tok', 'Frames (4k+1: 5, 9, 17, 33, 49, 81, 121)',
     // size/preset labels and component file names: numbers and wire names, same in every language
@@ -359,6 +358,15 @@ test('no multiword entry equals English unless allow-listed with a reason', () =
   }
 });
 
+
+test('values a user types and texts the model reads stay out of the translation', () => {
+  const typed = { 'auto (or all, or a number)': /auto.*\ball\b/, 'auto (0.90)': /^auto \(0\.90\)$/ };
+  for (const lang of LANGS) {
+    const cat = flat(cats[lang]);
+    for (const [key, want] of Object.entries(typed)) assert(want.test(cat[key]), `${lang}: ${key} -> ${cat[key]}`);
+  }
+  assert.deepStrictEqual(enKeys.filter((k) => /call the skill tool|with action "/.test(k)), []);
+});
 
 test('the embedded page carries English and the active language only', () => {
   const rs = fs.readFileSync(path.join(__dirname, '..', '..', 'webui.rs'), 'utf8');

@@ -697,8 +697,8 @@
   "Z-Image-Turbo Q4_K_M (GGUF)": "Z-Image-Turbo Q4_K_M (GGUF)",
   "adapter.gguf / safetensors": "adapter.gguf / safetensors",
   "auto": "auto",
-  "auto (0.90)": "auto（0.90）",
-  "auto (or all, or a number)": "auto（またはすべて、または数値）",
+  "auto (0.90)": "auto (0.90)",
+  "auto (or all, or a number)": "auto（または all、または数値）",
   "avx-vnni": "avx-vnni",
   "avx2-fma": "avx2-fma",
   "avx512-vnni": "avx512-vnni",
@@ -1310,7 +1310,7 @@
   "Runs natively inside {0} without Python. Accepts a diffusers directory, a single {1} (ComfyUI/BFL/FP8), or a {2} file (local path, {3}, or {4}). Family is auto-detected from tensor names & shapes; missing encoders/VAE use documented ungated defaults.": "{0} 内で Python なしにネイティブに動作します。diffusers ディレクトリ、単一の {1}（ComfyUI/BFL/FP8）、または {2} ファイル（ローカルパス、{3}、または {4}）を受け付けます。ファミリーはテンソル名と形状から自動検出されます。不足しているエンコーダー/VAE はドキュメント化されたゲートなしのデフォルトを使用します。",
   "Runs real Wan checkpoints through {0} ({1}). APNG plays inline in the browser; MJPEG AVI is downloadable.": "本物の Wan チェックポイントを {0}（{1}）で実行します。APNG はブラウザ内で再生され、MJPEG AVI はダウンロードできます。",
   "Format curated {0} lines, {1} blocks, or imported documents (PDF, DOCX, CSV, JSON, MD, TXT) into Unsloth/TRL-ready ChatML, Alpaca, or ShareGPT {2} datasets.": "厳選された {0} 行、{1} ブロック、またはインポートしたドキュメント（PDF、DOCX、CSV、JSON、MD、TXT）を Unsloth/TRL 対応の ChatML、Alpaca、ShareGPT {2} データセットに整形します。",
-  "A {0} file (the first part of a split file is enough), a Hugging Face model {1} with config.json and .safetensors files, or a Hugging Face name like {2} or {3}.": "{0} ファイル（分割ファイルの最初の部分で十分です）、config.json と .safetensors ファイルのある Hugging Face モデル{1}、または {2} や {3} のような Hugging Face 名前。",
+  "A {0} file (the first part of a split file is enough), a Hugging Face model folder with config.json and .safetensors files, or a Hugging Face name like {1} or {2}.": "{0} ファイル（分割ファイルの最初の部分で十分です）、config.json と .safetensors ファイルのある Hugging Face モデルフォルダー、または {1} や {2} のような Hugging Face 名前。",
   "Keep answers for (seconds)": "回答を保持する時間（秒）",
   "Send traces to (empty = off)": "トレースの送信先（空 = オフ）",
   "Also send the result to (webhook, ntfy or Telegram)": "結果も送信する（webhook、ntfy、Telegram）",
@@ -1321,6 +1321,5 @@
   "Run": "実行",
   "Type": "種類",
   "Has not run yet.": "まだ実行されていません。",
-  "\n({0} more: call the skill tool with action \"list\")": "\n（あと {0} 件：スキルツールを action \"list\" で呼び出してください）",
   "Search (for example github, postgres, files)": "検索（例：github、postgres、ファイル）"
 }

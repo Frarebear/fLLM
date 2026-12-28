@@ -697,8 +697,8 @@
   "Z-Image-Turbo Q4_K_M (GGUF)": "Z-Image-Turbo Q4_K_M (GGUF)",
   "adapter.gguf / safetensors": "adapter.gguf / safetensors",
   "auto": "auto",
-  "auto (0.90)": "אוטומטי (0.90)",
-  "auto (or all, or a number)": "אוטומטי (או הכל, או מספר)",
+  "auto (0.90)": "auto (0.90)",
+  "auto (or all, or a number)": "auto (או all, או מספר)",
   "avx-vnni": "avx-vnni",
   "avx2-fma": "avx2-fma",
   "avx512-vnni": "avx512-vnni",
@@ -1312,7 +1312,7 @@
   "Runs natively inside {0} without Python. Accepts a diffusers directory, a single {1} (ComfyUI/BFL/FP8), or a {2} file (local path, {3}, or {4}). Family is auto-detected from tensor names & shapes; missing encoders/VAE use documented ungated defaults.": "רץ באופן מקורי בתוך {0} ללא Python. מקבל תיקיית diffusers, קובץ {1} יחיד (ComfyUI/BFL/FP8), או קובץ {2} (נתיב מקומי, {3}, או {4}). המשפחה מזוהה משמות וצורות הטנסורים; מקודדים/VAE חסרים משתמשים בברירות מחדל מתועדות ללא שער.",
   "Runs real Wan checkpoints through {0} ({1}). APNG plays inline in the browser; MJPEG AVI is downloadable.": "מריץ נקודות ביקורת Wan אמיתיות דרך {0} ({1}). APNG מנוגן בדפדפן; AVI של MJPEG ניתן להורדה.",
   "Format curated {0} lines, {1} blocks, or imported documents (PDF, DOCX, CSV, JSON, MD, TXT) into Unsloth/TRL-ready ChatML, Alpaca, or ShareGPT {2} datasets.": "מעצב שורות {0} שנבחרו, בלוקים {1}, או מסמכים מיובאים (PDF, DOCX, CSV, JSON, MD, TXT) למערכי נתונים {2} של ChatML, Alpaca או ShareGPT מוכנים ל־Unsloth/TRL.",
-  "A {0} file (the first part of a split file is enough), a Hugging Face model {1} with config.json and .safetensors files, or a Hugging Face name like {2} or {3}.": "קובץ {0} (החלק הראשון של קובץ מפוצל מספיק), תיקיית מודל Hugging Face {1} עם קבצי config.json ו־.safetensors, או שם Hugging Face כמו {2} או {3}.",
+  "A {0} file (the first part of a split file is enough), a Hugging Face model folder with config.json and .safetensors files, or a Hugging Face name like {1} or {2}.": "קובץ {0} (החלק הראשון של קובץ מפוצל מספיק), תיקיית מודל Hugging Face עם קבצי config.json ו־.safetensors, או שם Hugging Face כמו {1} או {2}.",
   "Keep answers for (seconds)": "שמירת תשובות במשך (שניות)",
   "Send traces to (empty = off)": "שליחת מעקבים אל (ריק = כבוי)",
   "Also send the result to (webhook, ntfy or Telegram)": "שלח גם את התוצאה אל (webhook, ntfy או Telegram)",
@@ -1323,6 +1323,5 @@
   "Run": "הפעלה",
   "Type": "סוג",
   "Has not run yet.": "עדיין לא הופעלה.",
-  "\n({0} more: call the skill tool with action \"list\")": "\n({0} נוספים: קרא לכלי המיומנויות עם action \"list\")",
   "Search (for example github, postgres, files)": "חיפוש (למשל github, postgres, קבצים)"
 }

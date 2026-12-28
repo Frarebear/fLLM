@@ -697,8 +697,8 @@
   "Z-Image-Turbo Q4_K_M (GGUF)": "Z-Image-Turbo Q4_K_M (GGUF)",
   "adapter.gguf / safetensors": "adapter.gguf / safetensors",
   "auto": "auto",
-  "auto (0.90)": "auto (0,90)",
-  "auto (or all, or a number)": "auto (или все, или число)",
+  "auto (0.90)": "auto (0.90)",
+  "auto (or all, or a number)": "auto (или all, или число)",
   "avx-vnni": "avx-vnni",
   "avx2-fma": "avx2-fma",
   "avx512-vnni": "avx512-vnni",
@@ -1312,7 +1312,7 @@
   "Runs natively inside {0} without Python. Accepts a diffusers directory, a single {1} (ComfyUI/BFL/FP8), or a {2} file (local path, {3}, or {4}). Family is auto-detected from tensor names & shapes; missing encoders/VAE use documented ungated defaults.": "Работает нативно внутри {0} без Python. Принимает каталог diffusers, один {1} (ComfyUI/BFL/FP8) или файл {2} (локальный путь, {3} или {4}). Семейство определяется по именам и формам тензоров; отсутствующие кодировщики/VAE используют документированные значения по умолчанию без гейтинга.",
   "Runs real Wan checkpoints through {0} ({1}). APNG plays inline in the browser; MJPEG AVI is downloadable.": "Выполняет настоящие чекпоинты Wan через {0} ({1}). APNG воспроизводится прямо в браузере; MJPEG AVI можно скачать.",
   "Format curated {0} lines, {1} blocks, or imported documents (PDF, DOCX, CSV, JSON, MD, TXT) into Unsloth/TRL-ready ChatML, Alpaca, or ShareGPT {2} datasets.": "Форматирует подобранные строки {0}, блоки {1} или импортированные документы (PDF, DOCX, CSV, JSON, MD, TXT) в наборы данных {2} ChatML, Alpaca или ShareGPT, готовые для Unsloth/TRL.",
-  "A {0} file (the first part of a split file is enough), a Hugging Face model {1} with config.json and .safetensors files, or a Hugging Face name like {2} or {3}.": "Файл {0} (достаточно первой части разделённого файла), папка {1} модели Hugging Face с файлами config.json и .safetensors, или имя Hugging Face вроде {2} или {3}.",
+  "A {0} file (the first part of a split file is enough), a Hugging Face model folder with config.json and .safetensors files, or a Hugging Face name like {1} or {2}.": "Файл {0} (достаточно первой части разделённого файла), папка модели Hugging Face с файлами config.json и .safetensors, или имя Hugging Face вроде {1} или {2}.",
   "Keep answers for (seconds)": "Хранить ответы в течение (секунд)",
   "Send traces to (empty = off)": "Отправлять трассировки на (пусто = выключено)",
   "Also send the result to (webhook, ntfy or Telegram)": "Отправлять результат также на (webhook, ntfy или Telegram)",
@@ -1323,6 +1323,5 @@
   "Run": "Выполнить",
   "Type": "Тип",
   "Has not run yet.": "Ещё не запускалась.",
-  "\n({0} more: call the skill tool with action \"list\")": "\n({0} ещё: вызовите инструмент навыков с action \"list\")",
   "Search (for example github, postgres, files)": "Поиск (например github, postgres, файлы)"
 }

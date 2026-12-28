@@ -499,8 +499,8 @@ pub fn index_text(skills: &[Skill]) -> String {
         shown += 1;
     }
     if shown < list.len() {
-        out.push_str(&crate::i18n::tr("\n({0} more: call the skill tool with action \"list\")", &[(list.len() - shown).to_string()]));
-
+        // the model reads this list: it stays English in every interface language
+        out.push_str(&format!("\n({} more: call the skill tool with action \"list\")", list.len() - shown));
     }
     out
 }

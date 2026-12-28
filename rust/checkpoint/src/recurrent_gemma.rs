@@ -58,7 +58,10 @@ pub(crate) fn config(cfg: &Value) -> Result<Value, String> {
         "rms_norm_eps": flt(cfg, "rms_norm_eps").unwrap_or(1e-6),
         "rope_theta": theta,
         "max_position_embeddings": num(cfg, "max_position_embeddings").unwrap_or(8192),
-        "hidden_activation": "gelu_pytorch_tanh",
+        "hidden_activation": cfg.get("hidden_activation").cloned().unwrap_or_else(|| "gelu_pytorch_tanh".into()),
+        // Griffin checkpoints train the MLP with SiLU (pszemraj/griffin-*); released RecurrentGemma
+        // uses GELU-tanh. The flag lets the Gemma plan validation accept the file's own activation.
+        "_recurrent_gemma_activation": cfg.get("hidden_activation").cloned().unwrap_or_else(|| "gelu_pytorch_tanh".into()),
         "tie_word_embeddings": cfg.get("tie_word_embeddings").and_then(Value::as_bool).unwrap_or(true),
     });
     for key in ["bos_token_id", "eos_token_id", "pad_token_id", "_name_or_path"] {
@@ -108,6 +111,10 @@ pub(crate) fn plan(cfg: &Value) -> Result<Plan, String> {
     plan.meta.push((format!("{a}.embedding_scale"), Meta::F32((hidden as f64).sqrt() as f32)));
     plan.meta.push((format!("{a}.final_logit_softcapping"), Meta::F32(flt(cfg, "logits_soft_cap").unwrap_or(30.0) as f32)));
     plan.meta.push((format!("{a}.rglru.width"), Meta::U32(lru_width as u32)));
+    // The MLP activation this file was trained with (released RecurrentGemma: gelu_pytorch_tanh;
+    // Griffin fine-tunes: silu). The decoder reads it back instead of assuming GELU-tanh.
+    let act = cfg.get("hidden_activation").and_then(Value::as_str).unwrap_or("gelu_pytorch_tanh");
+    plan.meta.push((format!("{a}.activation"), Meta::Str(act.to_ascii_lowercase())));
     plan.meta.push((format!("{a}.rglru.kernel"), Meta::U32(kernel as u32)));
     plan.meta.push((format!("{a}.rglru.blocks"), Meta::U32(heads as u32)));
     plan.meta.push((format!("{a}.rglru.layer_flags"), Meta::Bools(flags.clone())));
