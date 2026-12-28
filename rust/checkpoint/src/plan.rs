@@ -800,12 +800,12 @@ impl Plan {
                 "att.time_decay" => plain("time_mix_decay.weight"),
                 "att.time_decay_w1" => transposed("time_mix_decay_w1.weight"),
                 "att.time_decay_w2" => transposed("time_mix_decay_w2.weight"),
-                "att.time_first" => plain("time_mix_first.weight"),
-                "ffn.key.weight" => transposed("channel_mix_key.weight"),
+                "att.time_first" | "att.time_faaaa" => plain("time_mix_first.weight"),
+                "ffn.key.weight" => plain("channel_mix_key.weight"),
                 "ffn.receptance.weight" => transposed("channel_mix_receptance.weight"),
-                "ffn.value.weight" => transposed("channel_mix_value.weight"),
-                "ffn.time_mix_k" => plain("channel_mix_lerp_k.weight"),
-                "ffn.time_mix_r" => plain("channel_mix_lerp_r.weight"),
+                "ffn.value.weight" => plain("channel_mix_value.weight"),
+                "ffn.time_mix_k" | "ffn.time_maa_k" => plain("channel_mix_lerp_k.weight"),
+                "ffn.time_mix_r" | "ffn.time_maa_r" => plain("channel_mix_lerp_r.weight"),
                 _ => Err(format!("unsupported forward-affecting layer tensor {n:?}")),
             }
         })();
@@ -4132,6 +4132,7 @@ mod tests {
             ("blocks.1.att.time_maa_r", "blk.1.time_mix_lerp_r.weight"),
             ("blocks.1.att.time_decay", "blk.1.time_mix_decay.weight"),
             ("blocks.1.att.time_first", "blk.1.time_mix_first.weight"),
+            ("blocks.1.att.time_faaaa", "blk.1.time_mix_first.weight"),
             ("blocks.1.ffn.time_mix_k", "blk.1.channel_mix_lerp_k.weight"),
         ] {
             assert_eq!(v6p.map(hf).unwrap(), t(gguf), "{hf}");
