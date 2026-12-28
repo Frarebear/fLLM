@@ -294,7 +294,7 @@ test('the visible buttons of the repaired block read as themselves in every lang
     'Switch to the light theme': ['Zum hellen Design wechseln', 'Passer au thème clair', 'Cambiar al tema claro', 'Mudar para o tema claro', 'Переключить на светлую тему', '切换到浅色主题', 'ライトテーマに切り替え', '밝은 테마로 전환', 'מעבר לערכת נושא בהירה'],
     'Try it': ['Probier es aus', 'Essaie', 'Pruébalo', 'Experimente', 'Попробовать', '试一试', '試す', '시도하기', 'נסה זאת'],
     'Unpin': ['Nicht mehr anheften', 'Désépingler', 'Desanclar', 'Desafixar', 'Открепить', '取消置顶', 'ピン留めを解除', '고정 해제', 'ביטול הצמדה'],
-    'Unarchive': ['Dearchivieren', 'Désarchiver', 'Desarchivar', 'Desarquivar', 'Разархивировать', '取消归档', 'アーカイブを解除', '보관 해제', 'ביטול ארכוב'],
+    'Unarchive': ['Aus dem Archiv holen', 'Désarchiver', 'Desarchivar', 'Desarquivar', 'Разархивировать', '取消归档', 'アーカイブを解除', '보관 해제', 'ביטול ארכוב'],
   };
   const langs = LANGS.filter((l) => l !== 'en');
   const bad = [];
