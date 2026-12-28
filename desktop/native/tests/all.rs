@@ -136,6 +136,9 @@ mod window_research;
 #[path = "window_state.rs"]
 mod window_state;
 
+#[path = "dialog_dim.rs"]
+mod dialog_dim;
+
 /// The files with a program of their own, see above.
 const OWN_PROGRAM: [&str; 4] = ["chatlist", "rich_blocks", "sessions_window", "fake_engine"];
 
