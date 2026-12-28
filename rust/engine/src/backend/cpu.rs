@@ -184,6 +184,23 @@ pub(crate) fn cpu_activate_code(mode: i32, x: f32) -> Result<f32, BackendError> 
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Epsilons seen by the fused add-norm ops on the CPU stream since the last take
+    /// (test proof that the joined device path ran, and with which epsilon).
+    static FUSED_NORM_EPS: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn record_fused_norm_eps(eps: f32) {
+    FUSED_NORM_EPS.with(|v| v.borrow_mut().push(eps));
+}
+
+#[cfg(test)]
+pub(crate) fn take_fused_norm_eps() -> Vec<f32> {
+    FUSED_NORM_EPS.with(|v| std::mem::take(&mut *v.borrow_mut()))
+}
+
 /// Host CPU backend device.
 pub struct CpuBackend {
     capabilities: BackendCapabilities,
@@ -1598,6 +1615,57 @@ impl Stream for CpuStream {
             }
             Ok(())
         })?
+    }
+
+    /// Fused residual add + RMSNorm on the CPU stream: the same two passes in one call, so the
+    /// joined device path the decoder prefers runs here too (the activation format of `next` is
+    /// F32 on this stream, so no conversion is owed).
+    #[allow(clippy::too_many_arguments)]
+    fn add_rms_norm(
+        &mut self,
+        x: &mut DeviceBuffer,
+        branch: &DeviceBuffer,
+        scale: f32,
+        weight: &DeviceBuffer,
+        eps: f32,
+        out: &mut DeviceBuffer,
+        _next: Option<&DeviceWeight>,
+    ) -> Result<bool, BackendError> {
+        #[cfg(test)]
+        crate::backend::cpu::record_fused_norm_eps(eps);
+        self.residual_add(x, branch, scale)?;
+        self.rms_norm(out, x, weight, eps)?;
+        Ok(true)
+    }
+
+    /// `quantized_linear_add_norm` on the CPU stream, composed from its own GEMM, residual add
+    /// and norm (see `add_rms_norm`).
+    #[allow(clippy::too_many_arguments)]
+    fn quantized_linear_add_norm(
+        &mut self,
+        residual: &mut DeviceBuffer,
+        x: &DeviceBuffer,
+        weight: &DeviceWeight,
+        bias: Option<&DeviceBuffer>,
+        scale: f32,
+        norm: &DeviceBuffer,
+        eps: f32,
+        out: &mut DeviceBuffer,
+        _next: Option<&DeviceWeight>,
+    ) -> Result<bool, BackendError> {
+        #[cfg(test)]
+        crate::backend::cpu::record_fused_norm_eps(eps);
+        let rows = read_f32(x)?.len() / weight.cols.max(1);
+        let mut branch = DeviceBuffer::new(
+            0,
+            weight.rows * rows * 4,
+            0,
+            std::sync::Arc::new(CpuBufferInner::new(weight.rows * rows * 4)),
+        );
+        self.quantized_linear(&mut branch, x, weight, bias)?;
+        self.residual_add(residual, &branch, scale)?;
+        self.rms_norm(out, residual, norm, eps)?;
+        Ok(true)
     }
 
     #[allow(clippy::too_many_arguments)]

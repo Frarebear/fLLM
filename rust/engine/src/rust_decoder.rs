@@ -10601,11 +10601,11 @@ impl RustDecoder {
                     match dev_weights.layers.get(i + 1) {
                         Some(next) if !next.host_layer && next.attn_norm_b.is_none() => next.attn_norm.as_ref().map(|w| {
                             let first = if self.layers.get(i + 1).is_some_and(|l| matches!(l.attn, Attn::Std { .. })) { next.q.as_ref() } else { None };
-                            (w, first)
+                            (w, first, cfg.eps)
                         }),
                         Some(_) => None,
                         None if loop_idx + 1 == loop_count && dev_weights.final_norm_b.is_none() => {
-                            Some((&dev_weights.final_norm, head_direct.then_some(&dev_weights.head)))
+                            Some((&dev_weights.final_norm, head_direct.then_some(&dev_weights.head), cfg.output_eps))
                         }
                         None => None,
                     }
@@ -10613,10 +10613,10 @@ impl RustDecoder {
                     None
                 };
                 let mut fused = false;
-                if let Some((norm_w, first)) = next_target {
+                if let Some((norm_w, first, norm_eps)) = next_target {
                     let mut pre = scratch.acquire(rows * hidden * 4).map_err(err)?;
                     if stream
-                        .quantized_linear_add_norm(&mut x_buf, &act_buf, down_w, down_w.bias.as_ref(), cfg.residual_scale, norm_w, cfg.eps, &mut pre, first)
+                        .quantized_linear_add_norm(&mut x_buf, &act_buf, down_w, down_w.bias.as_ref(), cfg.residual_scale, norm_w, norm_eps, &mut pre, first)
                         .map_err(err)?
                     {
                         carried_norm = Some(pre);
@@ -10650,10 +10650,10 @@ impl RustDecoder {
                         self.groups,
                     )?;
                     let mut joined = false;
-                    if let Some((norm_w, first)) = next_target {
+                    if let Some((norm_w, first, norm_eps)) = next_target {
                         let mut pre = scratch.acquire(rows * hidden * 4).map_err(err)?;
                         if stream
-                            .add_rms_norm(&mut x_buf, &ffn_out_buf, cfg.residual_scale, norm_w, cfg.eps, &mut pre, first)
+                            .add_rms_norm(&mut x_buf, &ffn_out_buf, cfg.residual_scale, norm_w, norm_eps, &mut pre, first)
                             .map_err(err)?
                         {
                             carried_norm = Some(pre);
