@@ -7540,7 +7540,7 @@ impl App {
             // the engine page is above the tour (first start order: language,
             // engine page, tour): while it is open it covers everything else
             // always dimmed, and the background does not react while the page is open
-            layers = layers.push(backdrop(Message::FsBackdrop)).push(crate::firststart_view::view(t, &self.fs));
+            layers = layers.push(backdrop(Message::FsBackdrop)).push(crate::firststart_view::view(t, &self.fs, self.switching));
         }
         if self.shortcuts_open {
             // the backdrop of `.modal-backdrop`: a click beside the window closes the overview
@@ -7607,9 +7607,12 @@ impl App {
                 .push(backdrop(Message::RuntimeConfirmCancel))
                 .push(crate::runtime::confirm_window(t, kind));
         }
-        if self.switching {
+        if self.switching && !self.fs_open() {
             // `switchOverlay` of the Studio: `data-modal-static`, so a click on the dim is
-            // captured and does nothing — the page waits behind the glass until the engine is back
+            // captured and does nothing — the page waits behind the glass until the engine is back.
+            // While the first-start or swap page is open it stays reachable instead: the card
+            // must not cover its buttons (exactly the user who needs the page may wait a long
+            // time for an engine that never answers); the page itself says so while starting.
             layers = layers
                 .push(backdrop(Message::OverlayClick))
                 .push(self.switching_card(t));

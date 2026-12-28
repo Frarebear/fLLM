@@ -345,3 +345,8 @@ pub fn swap_sentence(variant: crate::selfupdate::Variant, to_version: &str) -> S
 pub fn swap_not_answered() -> String {
     crate::i18n::tr("It has not answered yet, so the previous engine is still the safe one.", &[])
 }
+/// One line of the swap page while the started engine is on its way up:
+/// the page stays reachable, this line says why nothing has answered yet.
+pub fn engine_starting_line() -> String {
+    crate::i18n::tr("The engine is starting\u{2026}", &[])
+}

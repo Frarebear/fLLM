@@ -725,3 +725,25 @@ fn go_back_with_a_foreign_server_changes_only_the_files() {
     drop(foreign);
 }
 
+#[test]
+fn the_swap_page_stays_clickable_while_the_engine_is_starting() {
+    // A swap is waiting and the started engine has not answered yet, so the
+    // app is switching: the swap page must stay on top and its buttons must
+    // take a real click; the switching card must not be drawn over it.
+    let (mut app, _dir) = fresh_app();
+    app.fs.state = FsState::SwapPending { from_version: "0.2.5".into(), to_version: "0.2.6".into(), variant: fllm_app::selfupdate::Variant::Cuda };
+    let _ = app.update(Message::LoadModel("/models/qwen.gguf".into()));
+    assert!(app.switching(), "the engine is starting behind the page");
+    let mut ui = sim(&app);
+    assert!(ui.find("The server is starting\u{2026}").is_err(), "no switching card over the swap page");
+    assert!(ui.find(fllm_app::firststart_strings::swap_keep()).is_ok(), "keep button present");
+    assert!(ui.find(fllm_app::firststart_strings::swap_back()).is_ok(), "go-back button present");
+    // the page itself says the engine is starting now
+    assert!(ui.find(fllm_app::firststart_strings::engine_starting_line()).is_ok(), "the page says the engine is starting");
+    drop(ui);
+    let mut ui = sim(&app);
+    ui.click(fllm_app::firststart_strings::swap_back()).expect("go back takes a click while switching");
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert!(msgs.iter().any(|m| matches!(m, Message::Fs(FsEvent::SwapBack))), "the click reached the page: {msgs:?}");
+}
+

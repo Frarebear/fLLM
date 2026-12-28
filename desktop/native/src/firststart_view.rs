@@ -76,7 +76,7 @@ fn downloads_line(fs: &FirstStart) -> (f64, f64, u64) {
 }
 
 /// The page itself, drawn as a layer over the window while `fs_open`.
-pub fn view<'a>(t: Tokens, fs: &'a FirstStart) -> Element<'a, Message> {
+pub fn view<'a>(t: Tokens, fs: &'a FirstStart, engine_starting: bool) -> Element<'a, Message> {
     use crate::firststart::FsEvent as E;
     let mut body = column![text(crate::firststart_strings::welcome_title()).size(24).color(t.fg)].spacing(6);
     let mut actions = row![].spacing(8);
@@ -195,9 +195,14 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart) -> Element<'a, Message> {
         }
         FsState::NothingNeeded => {}
         FsState::SwapPending { to_version, variant, .. } => {
-            // its own page: one sentence, the two buttons that decide it, nothing else
+            // its own page: the sentences that say what happened and, while
+            // the started engine is on its way up, that it is starting; the
+            // two buttons that decide it. Nothing else.
             body = body.push(text(crate::firststart_strings::swap_sentence(*variant, to_version)).size(13).color(t.fg_soft));
             body = body.push(text(crate::firststart_strings::swap_not_answered()).size(13).color(t.fg_soft));
+            if engine_starting {
+                body = body.push(small(t, crate::firststart_strings::engine_starting_line()));
+            }
             actions = actions
                 .push(primary(t, crate::firststart_strings::swap_keep(), fs_msg(crate::firststart::FsEvent::SwapKeep)))
                 .push(ghost(t, crate::firststart_strings::swap_back(), fs_msg(crate::firststart::FsEvent::SwapBack)));
