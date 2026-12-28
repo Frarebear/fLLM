@@ -1932,12 +1932,35 @@ def build(arch: str, out: Path, vocab: int = 320, seed: int = 1234) -> dict:
     return golden
 
 
+CLASSIC_FAMILIES = ("gpt_neo", "gptj", "opt", "opt_postnorm", "mpt", "persimmon",
+                     "diffllama", "mosaicgpt", "mosaicgpt_qkln", "bitnet_orig")
+
+
+def build_classic(name: str, out: Path, authors: Path | None = None) -> None:
+    """The scaled-down classic-family fixtures (hidden 48, 2 layers, 6 heads)
+    with recorded last-row logits for prompt lengths 1, 2, 4, 12 and 40,
+    written by the reference implementations; see
+    scripts/make_classic_fixtures.py (--authors takes the folder holding
+    the authors' code packages mosaicgpt/, replit15/, bitnet/)."""
+    import subprocess
+    here = Path(__file__).resolve().parent
+    cmd = [sys.executable, str(here / "make_classic_fixtures.py"), str(out)]
+    if authors is not None:
+        cmd += ["--authors", str(authors)]
+    subprocess.run(cmd, check=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("arch")
+    parser.add_argument("arch", help="architecture, or `classic`/`classic-all` for the classic family fixtures")
     parser.add_argument("output")
     parser.add_argument("--vocab", type=int, default=320)
+    parser.add_argument("--authors", type=Path, default=None)
     args = parser.parse_args()
+    if args.arch in ("classic", "classic-all"):
+        build_classic(args.arch, Path(args.output), args.authors)
+        print(f"classic fixtures written to {args.output}")
+        return 0
     golden = build(args.arch, Path(args.output), args.vocab)
     print(f"{args.arch}: {golden['shape']} logits written to {args.output}")
     return 0

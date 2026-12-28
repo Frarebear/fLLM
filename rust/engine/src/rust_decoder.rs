@@ -1803,7 +1803,8 @@ fn device_scale_inplace(
 
 pub struct DeviceModelWeights {
     pub layers: Vec<DeviceLayerWeights>,
-    pub final_norm: crate::backend::DeviceBuffer,
+    /// Uploaded output norm, or `None` when the model has none (post-norm OPT).
+    pub final_norm: Option<crate::backend::DeviceBuffer>,
     pub final_norm_b: Option<crate::backend::DeviceBuffer>,
     /// Kimi K3: score weights of the attention-residual mixture in front of the output norm.
     pub output_res: Option<crate::backend::DeviceBuffer>,
@@ -2072,6 +2073,12 @@ impl AheadStep {
 struct AheadState {
     step: Option<AheadStep>,
     conv_pool: Vec<crate::backend::DeviceBuffer>,
+    /// Recurrent snapshots held for the group state operations, by first KV
+    /// block. Only worker ranks hold one; the leader keeps its copy in the returned
+    /// `VerifySnapshot` and restores/releases from there.
+    held_snaps: std::collections::HashMap<i64, Option<VerifySnapshot>>,
+    /// Whole-sequence snapshots held for shared-prefix reads (group ops), by first block.
+    held_state_snaps: std::collections::HashMap<i64, Option<SequenceSnapshot>>,
 }
 /// The token embedding on the device: the next step reads it with the ids the sampler just produced.
 struct AheadEmbed {
@@ -2182,7 +2189,10 @@ pub struct RustDecoder {
     embedding: Embedding,
     layers: Vec<Layer>,
     head: Linear,
-    final_norm: Norm,
+    /// The output norm, or `None` when the reference model has none
+    /// (post-norm OPT): every caller skips the norm then, instead of
+    /// applying an identity-weight LayerNorm that still centres/scales.
+    final_norm: Option<Norm>,
     /// Per-layer embeddings (Gemma 4 E2B / E4B).
     ple: Option<PleGlobal>,
     /// Gemma 3n stream projections.
@@ -2387,6 +2397,23 @@ fn best_positions(mut scored: Vec<(f32, u32)>, k: usize) -> Vec<u32> {
     let mut best: Vec<u32> = scored[..k].iter().map(|s| s.1).collect();
     best.sort_unstable();
     best
+}
+
+/// The 1bitLLM authors' `activation_quant` (utils_quant.py): per token,
+/// scale so the largest magnitude is 127, round to integers in
+/// [-128, 127] (ties to even, like torch's round), and rescale. Applied to every BitLinear input of the
+/// original checkpoints (straight-through estimator path).
+fn bitnet_activation_quant(x: &mut [f32], width: usize) {
+    if width == 0 {
+        return;
+    }
+    for row in x.chunks_exact_mut(width) {
+        let max_abs = row.iter().fold(1e-5f32, |m, &v| m.max(v.abs()));
+        let scale = 127.0 / max_abs;
+        for v in row.iter_mut() {
+            *v = (*v * scale).round_ties_even().clamp(-128.0, 127.0) / scale;
+        }
+    }
 }
 
 fn rms(x: &mut [f32], weight: &[f32], eps: f32) {
@@ -2805,7 +2832,10 @@ impl RustDecoder {
 
     /// One rank of a parallel group: only this rank's pipeline stage is loaded, and every projection is cut to this rank's share.
     pub(crate) fn load_sharded(model: &GgufModel, device: &str, par: Arc<crate::parallel::ParCtx>) -> Result<Self, String> {
-        Self::load_layers_ex(model, device, None, Some(par))
+        let decoder = Self::load_layers_ex(model, device, None, Some(par.clone()))?;
+        let (recurrent, checkpoints, rwkv7) = decoder.local_group_caps();
+        par.exchange_start(recurrent, checkpoints, rwkv7)?;
+        Ok(decoder)
     }
 
     /// Hybrid architectures whose NextN block is a plain attention layer (no recurrent state of its own).
@@ -3960,11 +3990,14 @@ impl RustDecoder {
             layers,
             head,
             final_norm: match load_norm(mapping, &final_norm_name, hidden)? {
-                Some(norm) => norm,
+                Some(norm) => Some(norm),
                 // Qwen3.8-Flash-Next has no output norm (its last hyper-connection mixer is one); llama.cpp files omit the tensor.
                 // OLMo 1 is the same shape: its final norm is a parameter-free LayerNorm in the reference model
                 // (`OlmoLayerNorm` carries no weight), so neither writer stores a tensor for it.
-                None if cfg.qwen4.is_some() || cfg.arch == "olmo" => Norm { weight: vec![1.0; hidden], bias: None },
+                None if cfg.qwen4.is_some() || cfg.arch == "olmo" => Some(Norm { weight: vec![1.0; hidden], bias: None }),
+                // Post-norm OPT has no final norm at all in the reference; `None` skips it
+                // (a weight-1 LayerNorm would centre and scale, it is not the identity).
+                None if cfg.arch == "opt" && cfg.post_norms => None,
                 None => return Err("missing output_norm.weight".into()),
             },
             ple: gemma::load_global(model, &cfg)?,
@@ -5707,6 +5740,11 @@ impl RustDecoder {
     }
 
     /// Whether this decoder is one rank of a parallel group (the other ranks hold the rest of the model).
+    /// The parallel context of a sharded decoder (`None` on a single decoder).
+    pub fn par_ctx(&self) -> Option<std::sync::Arc<crate::parallel::ParCtx>> {
+        self.par.clone()
+    }
+
     pub fn is_parallel(&self) -> bool {
         self.par.is_some()
     }
@@ -5718,6 +5756,25 @@ impl RustDecoder {
 
     /// Three-axis position ids (time, height, width) for the rows of the next forward pass, or `None` for the ordinary positions. The
     /// caller clears them after the pass. Rows of text carry the same id on every axis.
+    /// This stage's share of the group decisions (`ParCtx::exchange_start`): recurrent
+    /// layers here, step checkpoints everywhere on this stage, RWKV-7 layers here.
+    pub(crate) fn local_group_caps(&self) -> (bool, bool, bool) {
+        let rwkv7 = self.layers.iter().any(|l| matches!(l.attn, Attn::Rwkv(ref rw) if rw.is_v7()));
+        (self.has_recurrent_state(), self.step_checkpoints_supported(), rwkv7)
+    }
+
+    /// The per-pass row settings of the next forward pass (for the step descriptor:
+    /// every rank of a group needs the same choice, see `parallel::ctx::StepDesc`).
+    pub(crate) fn row_settings(&self) -> crate::parallel::ctx::RowSettings {
+        let tap = self.layer_tap.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|(layers, _)| layers.clone());
+        crate::parallel::ctx::RowSettings {
+            positions3: self.row_positions3(),
+            deepstack: self.row_deepstack().map(|levels| (*levels).clone()),
+            visible_lengths: self.row_visible_lengths(),
+            layer_tap: tap,
+        }
+    }
+
     pub fn set_row_positions3(&self, positions: Option<Vec<[u32; 3]>>) {
         *self.row_positions3.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = positions;
     }
@@ -6199,6 +6256,12 @@ impl RustDecoder {
         }
         if layer.attn_res_gate.is_some() || layer.ffn_res_gate.is_some() {
             return Some("Ergo residual gate (branch/residual weighting runs on the host)");
+        }
+        if cfg.bitnet_activation_quant {
+            // The authors' BitLinear rounds every activation to 8 bits per
+            // token; no backend has a kernel for it, so these layers run on
+            // the host (printed once when the device weights are built).
+            return Some("BitLinear activation quantization (no device kernel; the layer runs on the host)");
         }
         match &layer.attn {
             Attn::Std { .. } if layer.diff.is_some() && !self.diff_device => Some("differential attention (no device kernel for this backend, or FLLM_DIFF_HOST=1)"),
@@ -8218,11 +8281,15 @@ impl RustDecoder {
                 host_summary.join(", ")
             );
         }
-        let final_norm = upload_norm("output_norm", &self.final_norm)?;
+        let final_norm = self
+            .final_norm
+            .as_ref()
+            .map(|n| upload_norm("output_norm", n))
+            .transpose()?;
         let final_norm_b = self
             .final_norm
-            .bias
             .as_ref()
+            .and_then(|n| n.bias.as_ref())
             .map(|b| upload_norm("output_norm_bias", &Norm { weight: b.clone(), bias: None }))
             .transpose()?;
         let head = self.upload_head(&*backend, |l| upload_linear("output_head", l))?;
@@ -9358,6 +9425,15 @@ impl RustDecoder {
         let kda_shape = self.kda_shape();
         // RWKV-7: the values of layer 0 of this pass, read by the value residual of every later layer
         let mut rwkv_v_first: Option<crate::backend::DeviceBuffer> = None;
+        if !first_stage && self.wants_rwkv7_handoff() {
+            // later stages: the values travelled with the hand-off
+            let seeded = self.par_take_v_first()?;
+            if !seeded.is_empty() {
+                let mut buf = scratch.acquire(seeded.len() * 4).map_err(err)?;
+                stream.upload(&mut buf, cast_f32_to_u8(&seeded)).map_err(err)?;
+                rwkv_v_first = Some(buf);
+            }
+        }
         let mut delta_plan: Option<Vec<DeltaPlanRun>> = None;
         // the norm of the next layer (or the final norm), when the residual add of this layer's feed-forward block already computed it
         let mut carried_norm: Option<crate::backend::DeviceBuffer> = None;
@@ -9400,7 +9476,9 @@ impl RustDecoder {
         }
         if self.ink2_device {
             let di = dev_weights.ink2.as_ref().ok_or("Inkling2 device weights missing")?;
-            self.ink2_device_layers(&mut **stream, &mut scratch, di, &dev_weights.final_norm, &mut x_buf, &positions, &slots, tables, lengths, dev_kv, recording)?;
+            // Inkling 2 reads its output norm here; its files always carry one.
+            let final_norm_w = dev_weights.final_norm.as_ref().ok_or("Inkling2 has no output norm tensor")?;
+            self.ink2_device_layers(&mut **stream, &mut scratch, di, final_norm_w, &mut x_buf, &positions, &slots, tables, lengths, dev_kv, recording)?;
         }
         for loop_idx in 0..loop_count {
             let kv_offset = loop_idx * self.layers.len();
@@ -9419,7 +9497,10 @@ impl RustDecoder {
                 let mut host_x = vec![0.0f32; rows * hidden];
                 stream.download(cast_f32_to_u8_mut(&mut host_x), &x_buf).map_err(err)?;
                 let mut trace = crate::cpu_profile::Trace::new(false, rows);
-                self.host_layers(i..i + 1, kv_offset, &mut host_x, &positions, tables, lengths, key, value, &mut trace, ple_host.as_deref(), &mut Vec::new())?;
+                {
+                    let mut host_v_first: Vec<f32> = Vec::new();
+                    self.host_layers(i..i + 1, kv_offset, &mut host_x, &positions, tables, lengths, key, value, &mut trace, ple_host.as_deref(), &mut Vec::new(), &mut host_v_first)?;
+                }
                 if !recording {
                     self.record_layer_tap_host(i, &host_x, rows);
                 }
@@ -10287,16 +10368,19 @@ impl RustDecoder {
                     if i == 0 {
                         debug_sum(&mut **stream, "attn_out-0", &out_buf);
                     }
-                    device_post_norm_inplace(
-                        &mut **stream,
-                        &mut scratch,
-                        cfg.norm,
-                        &mut out_buf,
-                        dev_layer.post_attn_norm.as_ref(),
-                        dev_layer.post_attn_norm_b.as_ref(),
-                        cfg.post_eps,
-                        self.groups,
-                    )?;
+                    let opt_post_dev = cfg.post_norms && cfg.arch == "opt";
+                    if !opt_post_dev {
+                        device_post_norm_inplace(
+                            &mut **stream,
+                            &mut scratch,
+                            cfg.norm,
+                            &mut out_buf,
+                            dev_layer.post_attn_norm.as_ref(),
+                            dev_layer.post_attn_norm_b.as_ref(),
+                            cfg.post_eps,
+                            self.groups,
+                        )?;
+                    }
                     dump_device(&mut **stream, "branch", i, &out_buf, rows * hidden);
                     // ZAYA: (branch + bias) * scale + (x + bias) * scale
                     if let Some(dz) = &dev_layer.zaya {
@@ -10326,6 +10410,19 @@ impl RustDecoder {
                             stream
                                 .residual_add(&mut x_buf, &out_buf, cfg.residual_scale)
                                 .map_err(err)?;
+                            if opt_post_dev {
+                                // OPT post-norm: the norm sits on the merged stream, not the branch
+                                device_post_norm_inplace(
+                                    &mut **stream,
+                                    &mut scratch,
+                                    cfg.norm,
+                                    &mut x_buf,
+                                    dev_layer.post_attn_norm.as_ref(),
+                                    dev_layer.post_attn_norm_b.as_ref(),
+                                    cfg.post_eps,
+                                    self.groups,
+                                )?;
+                            }
                             if let Some(laurel) = laurel_buf.take() {
                                 stream.residual_add(&mut x_buf, &laurel, 1.0).map_err(err)?;
                                 device_scale_inplace(
@@ -10634,7 +10731,7 @@ impl RustDecoder {
                         }),
                         Some(_) => None,
                         None if loop_idx + 1 == loop_count && dev_weights.final_norm_b.is_none() => {
-                            Some((&dev_weights.final_norm, head_direct.then_some(&dev_weights.head), cfg.output_eps))
+                            dev_weights.final_norm.as_ref().map(|w| (w, head_direct.then_some(&dev_weights.head), cfg.output_eps))
                         }
                         None => None,
                     }
@@ -10668,16 +10765,19 @@ impl RustDecoder {
                     if tp {
                         self.device_tp_reduce(&mut **stream, &mut ffn_out_buf, rows * hidden)?;
                     }
-                    device_post_norm_inplace(
-                        &mut **stream,
-                        &mut scratch,
-                        cfg.norm,
-                        &mut ffn_out_buf,
-                        dev_layer.post_ffn_norm.as_ref(),
-                        dev_layer.post_ffn_norm_b.as_ref(),
-                        cfg.post_eps,
-                        self.groups,
-                    )?;
+                    let opt_post_ffn = cfg.post_norms && cfg.arch == "opt";
+                    if !opt_post_ffn {
+                        device_post_norm_inplace(
+                            &mut **stream,
+                            &mut scratch,
+                            cfg.norm,
+                            &mut ffn_out_buf,
+                            dev_layer.post_ffn_norm.as_ref(),
+                            dev_layer.post_ffn_norm_b.as_ref(),
+                            cfg.post_eps,
+                            self.groups,
+                        )?;
+                    }
                     let mut joined = false;
                     if let Some((norm_w, first, norm_eps)) = next_target {
                         let mut pre = scratch.acquire(rows * hidden * 4).map_err(err)?;
@@ -10695,6 +10795,18 @@ impl RustDecoder {
                         stream
                             .residual_add(&mut x_buf, &ffn_out_buf, cfg.residual_scale)
                             .map_err(err)?;
+                        if opt_post_ffn {
+                            device_post_norm_inplace(
+                                &mut **stream,
+                                &mut scratch,
+                                cfg.norm,
+                                &mut x_buf,
+                                dev_layer.post_ffn_norm.as_ref(),
+                                dev_layer.post_ffn_norm_b.as_ref(),
+                                cfg.post_eps,
+                                self.groups,
+                            )?;
+                        }
                     }
                 }
 
@@ -10973,22 +11085,25 @@ impl RustDecoder {
             }
         }
         if loop_idx + 1 < loop_count && !cfg.skip_loop_final_norm {
-            if let Some(carried) = carried_norm.take() {
-                scratch.recycle(carried);
+            // Post-norm OPT has no output norm: nothing to apply between loops.
+            if let Some(final_norm_w) = dev_weights.final_norm.as_ref() {
+                if let Some(carried) = carried_norm.take() {
+                    scratch.recycle(carried);
+                }
+                let mut loop_normed = scratch.acquire(rows * hidden * 4).map_err(err)?;
+                device_norm(
+                    &mut **stream,
+                    cfg.norm,
+                    &mut loop_normed,
+                    &x_buf,
+                    final_norm_w,
+                    dev_weights.final_norm_b.as_ref(),
+                    cfg.output_eps,
+                    self.groups,
+                )?;
+                stream.copy_buffer(&mut x_buf, &loop_normed).map_err(err)?;
+                scratch.recycle(loop_normed);
             }
-            let mut loop_normed = scratch.acquire(rows * hidden * 4).map_err(err)?;
-            device_norm(
-                &mut **stream,
-                cfg.norm,
-                &mut loop_normed,
-                &x_buf,
-                &dev_weights.final_norm,
-                dev_weights.final_norm_b.as_ref(),
-                cfg.output_eps,
-                self.groups,
-            )?;
-            stream.copy_buffer(&mut x_buf, &loop_normed).map_err(err)?;
-            scratch.recycle(loop_normed);
         }
         }
         if act_check {
@@ -11036,26 +11151,37 @@ impl RustDecoder {
             stream.download(cast_f32_to_u8_mut(&mut handover), &x_buf).map_err(err)?;
             scratch.recycle(x_buf);
             self.par_send_activations(&handover)?;
+            if self.wants_rwkv7_handoff() {
+                let v_first_host = match &rwkv_v_first {
+                    Some(buf) => {
+                        let mut host = vec![0.0f32; buf.size / 4];
+                        stream.download(cast_f32_to_u8_mut(&mut host), buf).map_err(err)?;
+                        host
+                    }
+                    None => Vec::new(),
+                };
+                self.par_send_v_first(&v_first_host)?;
+            }
             return Ok(Vec::new());
         }
 
         let mut final_normed = scratch.acquire(rows * hidden * 4).map_err(err)?;
         if let Some(carried) = carried_norm.take() {
             scratch.recycle(std::mem::replace(&mut final_normed, carried));
-        } else if q4_dev.is_some() || self.ink2_device {
-            // Qwen3.8-Flash-Next has no output norm: the gate that collapsed the streams normalised them
-            stream.copy_buffer(&mut final_normed, &x_buf).map_err(err)?;
-        } else {
+        } else if let Some(final_norm) = dev_weights.final_norm.as_ref().filter(|_| q4_dev.is_none() && !self.ink2_device) {
             device_norm(
                 &mut **stream,
                 cfg.norm,
                 &mut final_normed,
                 &x_buf,
-                &dev_weights.final_norm,
+                final_norm,
                 dev_weights.final_norm_b.as_ref(),
                 cfg.output_eps,
                 self.groups,
             )?;
+        } else {
+            // Qwen3.8-Flash-Next and Inkling 2 normalised the stream before this point; post-norm OPT has no final norm
+            stream.copy_buffer(&mut final_normed, &x_buf).map_err(err)?;
         }
 
         // narrow activations: the hidden-state capture, the embeddings API and the output head work on FP32 rows
@@ -11709,7 +11835,8 @@ impl RustDecoder {
             // the host pass of this model has its own layer loop (and keeps its own per-sequence state, which the check feeds step by step like a host run would)
             host_x = self.minimax3_layers(&host_x, positions, tables, lengths, first..i + 1)?;
         } else {
-            self.host_layers(first..i + 1, kv_offset, &mut host_x, positions, tables, lengths, key, value, &mut trace, None, &mut Vec::new())?;
+            let mut host_v_first: Vec<f32> = Vec::new();
+            self.host_layers(first..i + 1, kv_offset, &mut host_x, positions, tables, lengths, key, value, &mut trace, None, &mut Vec::new(), &mut host_v_first)?;
         }
         let mut dev = vec![0.0f32; host_x.len()];
         stream.download(cast_f32_to_u8_mut(&mut dev), x).map_err(|e| e.to_string())?;
@@ -14600,6 +14727,20 @@ impl RustDecoder {
         input: &[f32],
         workspace: &mut compute::ProjectionGroupWorkspace,
     ) -> Result<Vec<f32>, String> {
+        let owned;
+        let input: &[f32] = if self.cfg.bitnet_activation_quant {
+            // gate/up read the (already sub-norm-free) input; down reads the
+            // sub-normed activation, quantized inside the Gated arm below via
+            // `input` here only for gate/up. Quantize a copy for gate/up.
+            owned = {
+                let mut v = input.to_vec();
+                bitnet_activation_quant(&mut v, self.cfg.hidden);
+                v
+            };
+            &owned
+        } else {
+            input
+        };
         match &layer.ffn {
             Ffn::Gated { gate, up, down } => {
                 let projected =
@@ -14625,6 +14766,10 @@ impl RustDecoder {
                 }
                 if let Some(weight) = &layer.ffn_sub_norm {
                     rms(g, weight, self.cfg.eps);
+                }
+                if self.cfg.bitnet_activation_quant {
+                    let width = g.len() / (input.len() / self.cfg.hidden).max(1);
+                    bitnet_activation_quant(g, width);
                 }
                 let mut shared = down.forward(g)?;
                 if let (Some(d), Some(dc)) = (&layer.doge, &self.cfg.doge) {
@@ -15183,9 +15328,16 @@ impl RustDecoder {
             let first_stage = self.par.as_ref().is_none_or(|p| p.is_first_stage());
             let last_stage = self.par.as_ref().is_none_or(|p| p.is_last_stage());
             let mut x = Vec::with_capacity(rows * cfg.hidden);
+            // RWKV-7 value residual across stages: seeded from the hand-off on later
+            // stages, sent with it by the first stage (only when the group has
+            // RWKV-7 layers — every other model keeps the plain hand-off, 2e)
+            let mut rwkv_v_first: Vec<f32> = Vec::new();
             if !first_stage {
                 // the embedding and the position tables belong to the first stage: continue from its activations
                 x = self.par_recv_activations(rows)?;
+                if self.wants_rwkv7_handoff() {
+                    rwkv_v_first = self.par_take_v_first()?;
+                }
             }
             let embed_span = crate::cpu_profile::ops::span(crate::cpu_profile::ops::EMBED);
             if first_stage && self.ngram.is_some() {
@@ -15257,22 +15409,30 @@ impl RustDecoder {
                 x = self.hc_layers(&x, &positions, tables, lengths, key, value)?;
             } else {
                 for loop_idx in 0..loop_count {
-                    self.host_layers(stage_layers.clone(), loop_idx * self.layers.len(), &mut x, &positions, tables, lengths, key, value, &mut trace, ple_inputs.as_deref(), &mut streams)?;
+                    self.host_layers(stage_layers.clone(), loop_idx * self.layers.len(), &mut x, &positions, tables, lengths, key, value, &mut trace, ple_inputs.as_deref(), &mut streams, &mut rwkv_v_first)?;
                     if loop_idx + 1 < loop_count && !cfg.skip_loop_final_norm {
-                        self.norm_final(&mut x, &self.final_norm);
+                        if let Some(norm) = &self.final_norm {
+                            self.norm_final(&mut x, norm);
+                        }
                     }
                 }
             }
             if !last_stage {
                 self.par_send_activations(&x)?;
+                if self.wants_rwkv7_handoff() {
+                    self.par_send_v_first(&rwkv_v_first)?;
+                }
                 return Ok(Vec::new());
             }
             if self.altup.is_some() {
                 x = self.altup_merge(&streams)?;
             }
-            // Qwen3.8-Flash-Next, Inkling 2 and NemoChonk already apply their output norm (with final mix for Inkling 2)
+            // Qwen3.8-Flash-Next, Inkling 2 and NemoChonk already apply their output norm (with final mix for Inkling 2);
+            // post-norm OPT has none (`final_norm` is None).
             if cfg.qwen4.is_none() && cfg.inkling2.is_none() && cfg.nemochonk.is_none() {
-                self.norm_final(&mut x, &self.final_norm);
+                if let Some(norm) = &self.final_norm {
+                    self.norm_final(&mut x, norm);
+                }
             }
             if let Some(capture) = &mut capture {
                 capture.clear();
@@ -15323,6 +15483,7 @@ impl RustDecoder {
         trace: &mut crate::cpu_profile::Trace,
         ple: Option<&[f32]>,
         streams: &mut Vec<f32>,
+        rwkv_v_first: &mut Vec<f32>,
     ) -> Result<(), String> {
         let cfg = &self.cfg;
         let rows = positions.len();
@@ -15336,8 +15497,10 @@ impl RustDecoder {
             let mut qkv_workspace = compute::ProjectionGroupWorkspace::default();
             let mut ffn_workspace = compute::ProjectionGroupWorkspace::default();
             let residual = cfg.residual_scale;
-            // RWKV-7: the values of layer 0 of this pass, read by the value residual of every later layer
-            let mut rwkv_v_first: Vec<f32> = Vec::new();
+            // RWKV-7: the values of layer 0 of this pass, read by the value residual of every later layer.
+            // In a layer split the first stage sends them with the hand-off and later
+            // stages seed this buffer from the wire (see `forward_batch`); the buffer
+            // arrives from the caller, who owns it across the pool closure.
             // LongCat-Flash: the shortcut experts of a layer join the stream after the layer that follows
             let mut pending_shortcut: Option<Vec<f32>> = None;
             let mut zaya_router: Vec<f32> = Vec::new();
@@ -15370,8 +15533,13 @@ impl RustDecoder {
                     let shared = self.zamba_call(call, i, &x, positions, tables, lengths, key, value)?;
                     normed.iter_mut().zip(&shared).for_each(|(n, s)| *n += s);
                 }
+                // OPT post-norm blocks: the branch norms apply after each
+                // sublayer (post_attn_norm / post_ffn_norm slots), not before.
+                let opt_post = cfg.post_norms && cfg.arch == "opt";
                 if let Some(norm) = &layer.attn_norm {
-                    self.norm(&mut normed, norm);
+                    if !opt_post {
+                        self.norm(&mut normed, norm);
+                    }
                 }
                 if let Some(gate) = &layer.attn_norm_gate {
                     Self::norm_gate(gate, &mut normed)?;
@@ -15383,7 +15551,7 @@ impl RustDecoder {
                 };
                 dump_layer("normed", i, &normed);
                 if let Attn::Rwkv(rw) = &layer.attn {
-                    self.rwkv_layer(rw, layer, i, &mut x, &normed, tables, lengths, &mut rwkv_v_first)?;
+                    self.rwkv_layer(rw, layer, i, &mut x, &normed, tables, lengths, &mut *rwkv_v_first)?;
                     self.record_layer_tap_host(i, &x, rows);
                     continue;
                 }
@@ -15424,6 +15592,9 @@ impl RustDecoder {
                     let hidden_size = cfg.hidden;
                     let mut shared_kv: Vec<f32> = Vec::new();
                     let mut shared_v: Vec<f32> = Vec::new();
+                    if cfg.bitnet_activation_quant {
+                        bitnet_activation_quant(&mut normed, cfg.hidden);
+                    }
                     let (q, k, v) = match &layer.attn {
                         Attn::Std { q, k, v } => {
                             let (q, k, v) = if let Some(z) = &layer.zaya {
@@ -15736,6 +15907,9 @@ impl RustDecoder {
                     if let Some(weight) = &layer.attn_sub_norm {
                         rms(&mut attn, weight, cfg.eps);
                     }
+                    if cfg.bitnet_activation_quant {
+                        bitnet_activation_quant(&mut attn, cfg.hidden);
+                    }
                     dump_layer("attnout", i, &attn);
                     if let Some(moa) = &layer.moa {
                         // the mixture of attention heads: expert j's output is the heads g * top_k + j of every key head g, through the expert's output projection
@@ -15773,6 +15947,40 @@ impl RustDecoder {
                 // row-parallel output projection: sum the partial results of the tensor-parallel group
                 self.par_tp_reduce(&mut branch)?;
                 dump_layer("branch", i, &branch);
+                if opt_post {
+                    // OPT post-norm: norm the merged stream, not the branch
+                    for (xv, bv) in x.iter_mut().zip(&branch) {
+                        *xv += bv;
+                    }
+                    if let Some(norm) = &layer.post_attn_norm {
+                        self.post_norm(&mut x, norm);
+                    }
+                    trace.mark(5);
+                    if matches!(layer.ffn, Ffn::None) {
+                        self.record_layer_tap_host(i, &x, rows);
+                        continue;
+                    }
+                    let next = x.clone();
+                    let ffn = match &layer.zaya {
+                        Some(z) => self.zaya_ffn(i, layer, z, &next, &mut zaya_router, &mut ffn_workspace)?,
+                        None => self.ffn_forward(i, layer, &next, &mut ffn_workspace)?,
+                    };
+                    dump_layer("ffn", i, &ffn);
+                    if let Some(norm) = &layer.post_ffn_norm {
+                        let mut merged = x.clone();
+                        for (xv, fv) in merged.iter_mut().zip(&ffn) {
+                            *xv += *fv;
+                        }
+                        self.post_norm(&mut merged, norm);
+                        x = merged;
+                    } else {
+                        for (xv, fv) in x.iter_mut().zip(&ffn) {
+                            *xv += *fv;
+                        }
+                    }
+                    self.record_layer_tap_host(i, &x, rows);
+                    continue;
+                }
                 if let Some(norm) = &layer.post_attn_norm {
                     self.post_norm(&mut branch, norm);
                 }
@@ -17026,6 +17234,24 @@ fn dump_layer(tag: &str, layer: usize, x: &[f32]) {
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let bytes: Vec<u8> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
         let _ = file.write_all(&bytes);
+    }
+}
+
+#[cfg(test)]
+mod bitnet_quant_tests {
+    use super::bitnet_activation_quant;
+
+    #[test]
+    fn activation_quant_rounds_ties_to_even() {
+        // Row width 2; the max entry makes the scale exactly 1, so the
+        // second entry lands on exact halves: torch.round (ties to even)
+        // gives 62.5 -> 62, 63.5 -> 64, -62.5 -> -62, 0.5 -> 0, -0.5 -> 0.
+        let cases: [(f32, f32); 5] = [(62.5, 62.0), (63.5, 64.0), (-62.5, -62.0), (0.5, 0.0), (-0.5, 0.0)];
+        for (input, want) in cases {
+            let mut row = vec![127.0f32, input];
+            bitnet_activation_quant(&mut row, 2);
+            assert_eq!(row, vec![127.0, want], "input {input}");
+        }
     }
 }
 

@@ -48,6 +48,10 @@ impl MeshComm {
         self.fabric.recv(self.peer(rank)?, self.chan)
     }
 
+    fn take_wait(&self, rank: usize) -> CommResult<Vec<u8>> {
+        self.fabric.recv_unbounded(self.peer(rank)?, self.chan)
+    }
+
     /// Send `bytes` to every other rank, then collect what the others sent (own slot holds `bytes`).
     fn exchange_all(&self, bytes: Vec<u8>) -> CommResult<Vec<Vec<u8>>> {
         let n = self.members.len();
@@ -59,6 +63,20 @@ impl MeshComm {
         let mut all = Vec::with_capacity(n);
         for r in 0..n {
             all.push(if r == self.me { bytes.clone() } else { self.take(r)? });
+        }
+        Ok(all)
+    }
+
+    fn exchange_all_wait(&self, bytes: Vec<u8>) -> CommResult<Vec<Vec<u8>>> {
+        let n = self.members.len();
+        for r in 0..n {
+            if r != self.me {
+                self.put(r, bytes.clone())?;
+            }
+        }
+        let mut all = Vec::with_capacity(n);
+        for r in 0..n {
+            all.push(if r == self.me { bytes.clone() } else { self.take_wait(r)? });
         }
         Ok(all)
     }
@@ -105,6 +123,18 @@ impl Communicator for MeshComm {
             return Err(format!("all_gather: receive buffer of {} floats, expected {} x {}", recv.len(), n, send.len()));
         }
         let raw = self.exchange_all(f32s_to_bytes(send))?;
+        for (r, bytes) in raw.iter().enumerate() {
+            bytes_to_f32s(bytes, &mut recv[r * send.len()..(r + 1) * send.len()])?;
+        }
+        Ok(())
+    }
+
+    fn all_gather_wait(&self, send: &[f32], recv: &mut [f32]) -> CommResult<()> {
+        let n = self.members.len();
+        if recv.len() != n * send.len() {
+            return Err(format!("all_gather: receive buffer of {} floats, expected {} x {}", recv.len(), n, send.len()));
+        }
+        let raw = self.exchange_all_wait(f32s_to_bytes(send))?;
         for (r, bytes) in raw.iter().enumerate() {
             bytes_to_f32s(bytes, &mut recv[r * send.len()..(r + 1) * send.len()])?;
         }
@@ -223,6 +253,23 @@ impl Communicator for MeshComm {
         Ok(())
     }
 
+    fn broadcast_bytes_wait(&self, data: &mut Vec<u8>, root: usize) -> CommResult<()> {
+        let n = self.members.len();
+        if root >= n {
+            return Err(format!("broadcast root {root} is outside the group of {n}"));
+        }
+        if self.me == root {
+            for r in 0..n {
+                if r != root {
+                    self.put(r, data.clone())?;
+                }
+            }
+        } else {
+            *data = self.take_wait(root)?;
+        }
+        Ok(())
+    }
+
     fn send_bytes(&self, data: &[u8], peer: usize) -> CommResult<()> {
         self.put(peer, data.to_vec())
     }
@@ -254,6 +301,9 @@ impl Communicator for MeshComm {
 
     fn abort(&self) {
         self.fabric.abort();
+    }
+    fn aborted(&self) -> bool {
+        self.fabric.aborted()
     }
 
     fn split(&self, color: usize, key: usize) -> CommResult<Arc<dyn Communicator>> {
