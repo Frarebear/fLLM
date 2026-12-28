@@ -231,11 +231,22 @@ fn an_unchecked_file_goes_back_to_the_file_page_with_the_reason_above_the_field(
 
 #[test]
 fn no_download_is_offered_when_the_recommended_engine_is_the_installed_one() {
-    let (mut app, _dir) = fresh_app();
-    // the pane: machine + release, with the offer already stamped installed_fits
-    let _ = app.update(Message::Fs(FsEvent::Looked(Ok(Machine { cards: Vec::new(), os: "linux".into(), arch: "x86_64".into(), gui: false }))));
+    // a stored standard engine of this app's version on disk (the real
+    // first-start download result): a machine without a card recommends
+    // exactly it, so nothing is offered and no page opens
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chats.json");
+    fllm_app::store::Store { theme: "light".into(), ..Default::default() }.save(&path).unwrap();
+    let root = fllm_app::firststart::engine_root(&path);
+    let vdir = fllm_app::firststart::variant_dir(&root, Variant::Base);
+    std::fs::create_dir_all(&vdir).unwrap();
+    std::fs::write(vdir.join("fllm-rs"), b"stored").unwrap();
+    std::fs::write(vdir.join("version.txt"), env!("CARGO_PKG_VERSION")).unwrap();
+    let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path);
+    // the real way there: machine answer, then release answer (Build inside)
+    let machine = Machine { cards: Vec::new(), os: "linux".into(), arch: "x86_64".into(), gui: false };
+    let _ = app.update(Message::FsMachine(machine));
     let _ = app.update(Message::Fs(FsEvent::ReleaseRead(Ok(Some(release())))));
-    if let Some(o) = &mut app.fs.offer { o.installed_fits = true; }
     let _ = app.update(Message::Fs(FsEvent::Build));
     assert!(matches!(app.fs.state, FsState::NothingNeeded), "no page, no download: {:?}", app.fs.state);
     assert!(!app.fs_open(), "the page stays closed");
