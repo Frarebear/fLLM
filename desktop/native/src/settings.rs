@@ -13,12 +13,22 @@ use iced::{Alignment, Element, Length, Padding};
 
 /// Two or three choices side by side; the selected one is filled.
 pub fn segmented<'a>(t: Tokens, options: Vec<(&'a str, bool, Message)>) -> Element<'a, Message> {
+    // Labels are interface text: through the lookup here, so every call site is
+    // covered at once. A label that is data (a value like "q8_0") is not a key and tr returns
+    // it unchanged. [`segmented_owned`] keeps caller-built labels untouched.
+    segmented_owned(t, options.into_iter().map(|(label, selected, message)| (crate::i18n::tr(label, &[]), selected, message)).collect())
+}
+
+/// [`segmented`] with labels built for this draw (the translated On/Off of the appearance card).
+pub fn segmented_owned<'a>(t: Tokens, options: Vec<(String, bool, Message)>) -> Element<'a, Message> {
     let mut r = row![].spacing(2);
     for (label, selected, message) in options {
+        let width = (label.chars().count() as f32 * 7.6 + 28.0).max(80.0);
         r = r.push(
-            button(text(label).size(13).width(Length::Fill).align_x(Alignment::Center))
+            // centred by the container: iced puts a right-to-left text with a centred `align_x` beside its place
+            button(container(text(label).size(13)).center_x(Length::Fill))
                 .on_press(message)
-                .width((label.chars().count() as f32 * 7.6 + 28.0).max(80.0))
+                .width(width)
                 .padding([5, 10])
                 .style(move |_, status| {
                     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -248,6 +258,20 @@ fn mem_input<'a>(t: Tokens, placeholder: &'a str, value: &'a str, on_input: fn(S
 
 /// A setting with a title and a sentence of help on the left and its control on the right.
 pub fn setting<'a>(t: Tokens, title: &'a str, help: &'a str, control: Element<'a, Message>) -> Element<'a, Message> {
+    // Title and help are interface text: through the lookup. A title that is data
+    // (a file name) is not a catalogue key, so tr falls back to the title itself, unchanged.
+    let mut lines = column![text(crate::i18n::tr(title, &[])).size(14)].spacing(3).width(Length::Fill);
+    if !help.is_empty() {
+        lines = lines.push(text(crate::i18n::tr(help, &[])).size(12).color(t.muted));
+    }
+    row![lines, container(control).width(280).align_x(iced::alignment::Horizontal::Right)]
+        .spacing(20)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// [`setting`] with a title and help text built for this draw (the language row appends the font note).
+pub fn setting_owned<'a>(t: Tokens, title: String, help: String, control: Element<'a, Message>) -> Element<'a, Message> {
     row![column![text(title).size(14), text(help).size(12).color(t.muted)].spacing(3).width(Length::Fill), container(control).width(280).align_x(iced::alignment::Horizontal::Right)]
         .spacing(20)
         .align_y(Alignment::Center)
@@ -302,6 +326,8 @@ pub struct LookView<'a> {
     pub font_size: u16,
     pub tint: bool,
     pub speed: bool,
+    /// The language of the interface (`prefs.ui_lang`; empty follows the system).
+    pub lang: &'a str,
 }
 
 /// What the usage card shows: the counters, the price rows and the line under its buttons.
@@ -361,7 +387,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
     };
     let mut body = column![].spacing(14);
     body = body.push(
-        text("The processor and graphics cards fLLM can use, and a few ways to check that they work.")
+        text(crate::i18n::tr("The processor and graphics cards fLLM can use, and a few ways to check that they work.", &[]))
             .size(13)
             .color(t.muted),
     );
@@ -369,11 +395,11 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
     // the buttons of the card header (`btnMeasureBandwidth` and `btnRunSimdSelftest`)
     body = body.push(
         row![
-            button(text("Measure memory speed").size(12).color(t.fg_soft))
+            button(text(crate::i18n::tr("Measure memory speed", &[])).size(12).color(t.fg_soft))
                 .on_press(Message::MeasureBandwidth)
                 .padding([5, 10])
                 .style(crate::app::starter_style(t)),
-            button(text("Check the processor").size(12).color(t.fg_soft))
+            button(text(crate::i18n::tr("Check the processor", &[])).size(12).color(t.fg_soft))
                 .on_press(Message::SelftestCpu)
                 .padding([5, 10])
                 .style(crate::app::starter_style(t)),
@@ -389,7 +415,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
         .map(String::as_str)
         .unwrap_or("Runs a short answer with the loaded model and measures how fast it reads and writes.");
     let speed_button = {
-        let b = button(text("Run speed test").size(12).color(t.fg_soft))
+        let b = button(text(crate::i18n::tr("Run speed test", &[])).size(12).color(t.fg_soft))
             .padding([5, 10])
             .style(crate::app::starter_style(t));
         if view.speed_test_busy {
@@ -454,7 +480,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
     // System memory: the line of the Studio under the title, the bar and the numbers beside it —
     // before the report arrives the row holds what `shell.html` writes into it
     let (memory_line, memory_free, memory_pct) = match view.report {
-        None => (String::from("Measuring ..."), String::from("—"), 35),
+        None => (crate::i18n::tr("Measuring ...", &[]), String::from("—"), 35),
         Some(_) => {
             let memory = crate::tour::system_memory(report);
             (memory.desc, memory.free_text, memory.pct)
@@ -487,7 +513,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
     body = body.push(
         row![
             column![
-                text("System memory").size(14),
+                text(crate::i18n::tr("System memory", &[])).size(14),
                 text(memory_line).size(12).color(t.muted)
             ]
             .spacing(3)
@@ -601,7 +627,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
         if group.others.len() == 1 {
             head = head.push(text(format!("+ {}", group.others[0].1)).size(12).color(t.muted));
         } else if !group.others.is_empty() {
-            head = head.push(text(format!("+ {} more interfaces", group.others.len())).size(12).color(t.muted));
+            head = head.push(text(crate::i18n::tr("+ {0} more interfaces", &[group.others.len().to_string()])).size(12).color(t.muted));
         }
         card_row = card_row.push(head);
         // the bar of what the card has used (`deviceMemory`: ok, a warning, high): the used part
@@ -661,9 +687,9 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
         );
     }
     if report.devices.is_empty() {
-        body = body.push(text("Reading the devices of this machine …").size(13).color(t.muted));
+        body = body.push(text(crate::i18n::tr("Reading the devices of this machine …", &[])).size(13).color(t.muted));
     } else {
-        body = body.push(text("Compute devices").size(15).font(bold()));
+        body = body.push(text(crate::i18n::tr("Compute devices", &[])).size(15).font(bold()));
         body = body.push(devices);
     }
 
@@ -671,7 +697,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
     // NPU_EXPLANATION stand under it in any case.
     let npu = crate::npu::npu_card_model(view.npu);
     let mut npu_body = column![].spacing(8);
-    npu_body = npu_body.push(text("NPU (neural processing unit)").size(15).font(bold()));
+    npu_body = npu_body.push(text(crate::i18n::tr("NPU (neural processing unit)", &[])).size(15).font(bold()));
     let summary_colour = match npu.tone {
         "good" => t.ok,
         "warn" => t.primary,
@@ -710,7 +736,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
     }
     if npu.cancel {
         npu_actions = npu_actions.push(
-            button(text("Cancel").size(13).color(t.fg_soft))
+            button(text(crate::i18n::tr("Cancel", &[])).size(13).color(t.fg_soft))
                 .on_press(Message::NpuSetup("cancel"))
                 .padding([8, 14])
                 .style(crate::app::starter_style(t)),
@@ -719,7 +745,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
     if npu.remove {
         // the Studio asks first (`confirmDialog` in front of the DELETE)
         npu_actions = npu_actions.push(
-            button(text("Remove the runtime").size(13).color(t.fg_soft))
+            button(text(crate::i18n::tr("Remove the runtime", &[])).size(13).color(t.fg_soft))
                 .on_press(Message::NpuRemove)
                 .padding([8, 14])
                 .style(crate::app::starter_style(t)),
@@ -734,9 +760,9 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
                 .spacing(3),
         );
     }
-    npu_body = npu_body.push(text("Explanation").size(12).font(bold()).color(t.muted));
+    npu_body = npu_body.push(text(crate::i18n::tr("Explanation", &[])).size(12).font(bold()).color(t.muted));
     for paragraph in npu.explanation {
-        npu_body = npu_body.push(text(paragraph).size(12).color(t.muted));
+        npu_body = npu_body.push(text(crate::i18n::tr(paragraph, &[])).size(12).color(t.muted));
     }
     body = body.push(
         container(npu_body).width(Length::Fill).padding(14).style(theme::card(t, theme::R_LG, false)),
@@ -747,7 +773,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
     let amd = crate::amdnpu::amd_npu_model(view.amd_npu, view.amd_chosen);
     if amd.visible {
         let mut amd_body = column![].spacing(8);
-        amd_body = amd_body.push(text("AMD NPU (Ryzen AI): native kernels and FastFlowLM").size(15).font(bold()));
+        amd_body = amd_body.push(text(crate::i18n::tr("AMD NPU (Ryzen AI): native kernels and FastFlowLM", &[])).size(15).font(bold()));
         let amd_tone = if amd.tone == "good" {
             t.ok
         } else if amd.tone == "warn" {
@@ -847,19 +873,19 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
     // The table of the scheduler (`hwSlotsTableWrap` of `panels.js`): which of the slots is
     // working on an answer right now.
     let mut slots_card = column![].spacing(8);
-    slots_card = slots_card.push(text("Chats answered at the same time").size(15).font(bold()));
+    slots_card = slots_card.push(text(crate::i18n::tr("Chats answered at the same time", &[])).size(15).font(bold()));
     if !view.slots.is_empty() {
         let mut head = row![].spacing(12);
-        head = head.push(cell(String::from("Slot"), 80.0, t.muted));
-        head = head.push(cell(String::from("State"), 200.0, t.muted));
-        head = head.push(cell(String::from("Max Context"), 140.0, t.muted));
-        head = head.push(cell(String::from("Task"), 140.0, t.muted));
+        head = head.push(cell("Slot".to_string(), 80.0, t.muted));
+        head = head.push(cell("State".to_string(), 200.0, t.muted));
+        head = head.push(cell("Max Context".to_string(), 140.0, t.muted));
+        head = head.push(cell("Task".to_string(), 140.0, t.muted));
         slots_card = slots_card.push(head);
         for slot in view.slots {
             let mut line = row![].spacing(12);
             line = line.push(cell(format!("#{}", slot.id), 80.0, t.fg));
             line = line.push(cell(slot.state.clone(), 200.0, t.fg));
-            line = line.push(cell(format!("{} tok", slot.n_ctx), 140.0, t.fg));
+            line = line.push(cell(crate::i18n::tr("{0} tok", &[slot.n_ctx.to_string()]), 140.0, t.fg));
             line = line.push(cell(
                 if slot.running { String::from("Running") } else { String::from("Idle") },
                 140.0,
@@ -875,14 +901,14 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
     // The report of *Check the processor* (`simdSelftestCard` of `listeners-panels.js`)
     if let Some(report) = view.selftest {
         let mut check = column![].spacing(8);
-        check = check.push(text("Processor check").size(15).font(bold()));
+        check = check.push(text(crate::i18n::tr("Processor check", &[])).size(15).font(bold()));
         check = check.push(text(report.title.clone()).size(13).color(t.fg_soft));
         let mut head = row![].spacing(12);
-        head = head.push(cell(String::from("Feature level"), 170.0, t.muted));
-        head = head.push(cell(String::from("Checks"), 70.0, t.muted));
-        head = head.push(cell(String::from("Passed"), 70.0, t.muted));
-        head = head.push(cell(String::from("Failed"), 70.0, t.muted));
-        head = head.push(cell(String::from("Result"), 70.0, t.muted));
+        head = head.push(cell("Feature level".to_string(), 170.0, t.muted));
+        head = head.push(cell("Checks".to_string(), 70.0, t.muted));
+        head = head.push(cell("Passed".to_string(), 70.0, t.muted));
+        head = head.push(cell("Failed".to_string(), 70.0, t.muted));
+        head = head.push(cell("Result".to_string(), 70.0, t.muted));
         check = check.push(head);
         for row_data in &report.rows {
             let mut line = row![].spacing(12);
@@ -942,14 +968,14 @@ fn appearance_card<'a>(t: Tokens, look: LookView<'a>) -> Element<'a, Message> {
     })
     .padding([6, 10])
     .style(select_style(t));
-    body = body.push(setting(t, "Theme", "By default the page follows the light or dark setting of your system.", theme_control.into()));
+    body = body.push(setting_owned(t, crate::i18n::tr("Theme", &[]), crate::i18n::tr("By default the page follows the light or dark setting of your system.", &[]), theme_control.into()));
 
     // Accent color: the eight of the Studio, the chosen one ringed like `.accent-swatch.active`
     let mut swatches = row![].spacing(8).align_y(Alignment::Center);
     for accent in theme::ACCENTS {
         let chosen = accent.value == look.accent;
         let colour = accent.thumb;
-        let label = accent.name;
+        let label = crate::i18n::tr(accent.name, &[]);
         let text_colour = theme::on_accent(colour);
         swatches = swatches.push(
             button(text(label).size(11).color(text_colour))
@@ -970,7 +996,7 @@ fn appearance_card<'a>(t: Tokens, look: LookView<'a>) -> Element<'a, Message> {
                 }),
         );
     }
-    body = body.push(setting(t, "Accent color", "Colors the sidebar and the controls.", swatches.wrap().vertical_spacing(6).into()));
+    body = body.push(setting_owned(t, crate::i18n::tr("Accent color", &[]), crate::i18n::tr("Colors the sidebar and the controls.", &[]), swatches.wrap().vertical_spacing(6).into()));
 
     // Font size: the base the whole interface draws with
     let size_now = look.font_size;
@@ -991,23 +1017,41 @@ fn appearance_card<'a>(t: Tokens, look: LookView<'a>) -> Element<'a, Message> {
     })
     .padding([6, 10])
     .style(select_style(t));
-    body = body.push(setting(t, "Font size", "Base size of the text in the whole interface.", size_control.into()));
+    body = body.push(setting_owned(t, crate::i18n::tr("Font size", &[]), crate::i18n::tr("Base size of the text in the whole interface.", &[]), size_control.into()));
 
     // Tint your messages: the bubble of the accent, or the Studio's secondary
-    body = body.push(setting(
+    body = body.push(setting_owned(
         t,
-        "Tint your messages",
-        "Tints your messages in the accent color.",
-        segmented(t, vec![("On", look.tint, Message::LookTint(true)), ("Off", !look.tint, Message::LookTint(false))]),
+        crate::i18n::tr("Tint your messages", &[]),
+        crate::i18n::tr("Tints your messages in the accent color.", &[]),
+        segmented_owned(t, vec![(crate::i18n::tr("On", &[]), look.tint, Message::LookTint(true)), (crate::i18n::tr("Off", &[]), !look.tint, Message::LookTint(false))]),
     ));
 
     // Show generation speed: the line under every answer
-    body = body.push(setting(
+    body = body.push(setting_owned(
         t,
-        "Show generation speed",
-        "Shows tokens per second and the time to the first token below every answer.",
-        segmented(t, vec![("On", look.speed, Message::LookSpeed(true)), ("Off", !look.speed, Message::LookSpeed(false))]),
+        crate::i18n::tr("Show generation speed", &[]),
+        crate::i18n::tr("Shows tokens per second and the time to the first token below every answer.", &[]),
+        segmented_owned(t, vec![(crate::i18n::tr("On", &[]), look.speed, Message::LookSpeed(true)), (crate::i18n::tr("Off", &[]), !look.speed, Message::LookSpeed(false))]),
     ));
+
+    // Language: takes effect at once, without a restart; the model is never told.
+    let lang_now = if look.lang.is_empty() { crate::i18n::system_language() } else { crate::i18n::from_tag(look.lang).unwrap_or("en") };
+    let lang_labels: Vec<&'static str> = crate::i18n::LANGUAGES.iter().map(|c| crate::i18n::native_name(c)).collect();
+    let lang_chosen = crate::i18n::native_name(lang_now);
+    let lang_control = pick_list(lang_labels, Some(lang_chosen), |label: &'static str| {
+        let code = crate::i18n::LANGUAGES.iter().find(|c| crate::i18n::native_name(c) == label).copied().unwrap_or("en");
+        Message::LookLang(code.to_string())
+    })
+    .padding([6, 10])
+    .style(select_style(t));
+    let font_note = crate::i18n::font_note(lang_now).unwrap_or_default();
+    let lang_help = if font_note.is_empty() {
+        crate::i18n::tr("Language of the interface. The model still answers as it did; this only changes what the app shows.", &[])
+    } else {
+        format!("{} {font_note}", crate::i18n::tr("Language of the interface. The model still answers as it did; this only changes what the app shows.", &[]))
+    };
+    body = body.push(setting_owned(t, crate::i18n::tr("Language", &[]), lang_help, lang_control.into()));
 
     body.into()
 }
@@ -1022,7 +1066,7 @@ fn secondary_ring(t: Tokens) -> iced::Color {
 fn usage_card<'a>(t: Tokens, view: UsageView<'a>) -> Element<'a, Message> {
     let mut body = column![].spacing(12);
     body = body.push(
-        text("Tokens are counted from the usage block of every answer. A local model costs nothing; for a model behind a provider, add its price below and the cost appears here and in /cost.")
+        text(crate::i18n::tr("Tokens are counted from the usage block of every answer. A local model costs nothing; for a model behind a provider, add its price below and the cost appears here and in /cost.", &[]))
             .size(13)
             .color(t.muted),
     );
@@ -1030,7 +1074,7 @@ fn usage_card<'a>(t: Tokens, view: UsageView<'a>) -> Element<'a, Message> {
     // the table: model, answers, input, output, cost, and the row of everything together
     if view.data.by_model.is_empty() {
         body = body.push(
-            text("Nothing counted yet in this browser. Ask something in Chat.")
+            text(crate::i18n::tr("Nothing counted yet in this browser. Ask something in Chat.", &[]))
                 .size(13)
                 .color(t.muted),
         );
@@ -1038,11 +1082,11 @@ fn usage_card<'a>(t: Tokens, view: UsageView<'a>) -> Element<'a, Message> {
         let mut table = column![].spacing(4);
         table = table.push(
             row![
-                text("Model").size(12).color(t.muted).width(240),
-                text("Answers").size(12).color(t.muted).width(80),
-                text("Input").size(12).color(t.muted).width(90),
-                text("Output").size(12).color(t.muted).width(90),
-                text("Cost").size(12).color(t.muted).width(90),
+                text(crate::i18n::tr("Model", &[])).size(12).color(t.muted).width(240),
+                text(crate::i18n::tr("Answers", &[])).size(12).color(t.muted).width(80),
+                text(crate::i18n::tr("Input", &[])).size(12).color(t.muted).width(90),
+                text(crate::i18n::tr("Output", &[])).size(12).color(t.muted).width(90),
+                text(crate::i18n::tr("Cost", &[])).size(12).color(t.muted).width(90),
             ]
             .spacing(8),
         );
@@ -1062,7 +1106,7 @@ fn usage_card<'a>(t: Tokens, view: UsageView<'a>) -> Element<'a, Message> {
         let all = crate::usage::totals(view.data, view.prices);
         table = table.push(
             row![
-                text("All").size(13).font(bold()).width(240),
+                text(crate::i18n::tr("Total", &[])).size(13).font(bold()).width(240),
                 text(all.calls.to_string()).size(13).font(bold()).width(80),
                 text(crate::usage::fmt_tokens(all.prompt)).size(13).font(bold()).width(90),
                 text(crate::usage::fmt_tokens(all.completion)).size(13).font(bold()).width(90),
@@ -1076,21 +1120,21 @@ fn usage_card<'a>(t: Tokens, view: UsageView<'a>) -> Element<'a, Message> {
         body = body.push(table);
     }
     body = body.push(
-        button(text("Reset counters").size(13).color(t.fg_soft))
+        button(text(crate::i18n::tr("Reset counters", &[])).size(13).color(t.fg_soft))
             .on_press(Message::UsageReset)
             .padding([8, 14])
             .style(crate::app::starter_style(t)),
     );
     // the prices themselves
     body = body.push(
-        text("Prices (dollars per million tokens)").size(15).font(bold()),
+        text(crate::i18n::tr("Prices (dollars per million tokens)", &[])).size(15).font(bold()),
     ).push(
-        text("A pattern is matched against the model name; the longest match wins, * matches any tail (for example gpt-6*). Models without a row show tokens only.")
+        text(crate::i18n::tr("A pattern is matched against the model name; the longest match wins, * matches any tail (for example gpt-6*). Models without a row show tokens only.", &[]))
             .size(13)
             .color(t.muted),
     );
     if view.prices.is_empty() {
-        body = body.push(text("No price rows. Local models need none.").size(13).color(t.muted));
+        body = body.push(text(crate::i18n::tr("No price rows. Local models need none.", &[])).size(13).color(t.muted));
     }
     for (i, row) in view.prices.iter().enumerate() {
         let mut fields = row![].spacing(6).align_y(Alignment::Center);
@@ -1099,7 +1143,7 @@ fn usage_card<'a>(t: Tokens, view: UsageView<'a>) -> Element<'a, Message> {
         fields = fields.push(price_input(t, "0", &row.output_text, i, "output", 110.0));
         fields = fields.push(price_input(t, "note (optional)", &row.note, i, "note", 140.0));
         fields = fields.push(
-            button(text("Remove").size(13).color(t.fg_soft))
+            button(text(crate::i18n::tr("Remove", &[])).size(13).color(t.fg_soft))
                 .on_press(Message::PriceRemove(i))
                 .padding([6, 12])
                 .style(crate::app::starter_style(t)),
@@ -1108,12 +1152,12 @@ fn usage_card<'a>(t: Tokens, view: UsageView<'a>) -> Element<'a, Message> {
     }
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
     actions = actions.push(
-        button(text("+ Add price").size(13).color(t.fg_soft))
+        button(text(crate::i18n::tr("+ Add price", &[])).size(13).color(t.fg_soft))
             .on_press(Message::PriceAdd)
             .padding([8, 14])
             .style(crate::app::starter_style(t)),
     ).push(
-        button(text("Save prices").size(13).font(bold()))
+        button(text(crate::i18n::tr("Save prices", &[])).size(13).font(bold()))
             .on_press(Message::UsageSave)
             .padding([8, 14])
             .style(crate::app::primary_style(t)),
@@ -1351,10 +1395,10 @@ pub fn page<'a>(
             segmented(t, vec![("Replace", !prefs.system_append, Message::SystemAppend(false)), ("Add after", prefs.system_append, Message::SystemAppend(true))]),
         ));
         answers = answers.push(editor);
-        answers = answers.push(text("An empty text leaves the automatic prompt as it is.").size(12).color(t.muted));
+        answers = answers.push(text(crate::i18n::tr("An empty text leaves the automatic prompt as it is.", &[])).size(12).color(t.muted));
     }
     answers = answers.push(rule(t));
-    let limit = text_input("automatic", max_tokens_text)
+    let limit = text_input(Box::leak(crate::i18n::tr("automatic", &[]).into_boxed_str()), max_tokens_text)
         .on_input(Message::MaxTokensText)
         .on_submit(Message::SavePrefs)
         .size(14)
@@ -1368,7 +1412,7 @@ pub fn page<'a>(
             value: t.fg,
             selection: t.primary_soft,
         });
-    answers = answers.push(setting(t, "Longest answer", "In tokens. Empty lets the server decide.", row![limit, text("tokens").size(12).color(t.muted).width(60)].spacing(8).align_y(Alignment::Center).into()));
+    answers = answers.push(setting(t, "Longest answer", "In tokens. Empty lets the server decide.", row![limit, text(crate::i18n::tr("tokens", &[])).size(12).color(t.muted).width(60)].spacing(8).align_y(Alignment::Center).into()));
     // the buttons *Save as default* of the Studio's sampling popover and system prompt: what is set here becomes what the server uses
     // for every app that sends no values of its own
     answers = answers.push(rule(t));
@@ -1376,7 +1420,7 @@ pub fn page<'a>(
         t,
         "Server default",
         "Saves the sampling values (when they are Manual) and the system prompt as the defaults of the server, for the apps that use it without values of their own.",
-        button(text("Save as default").size(13)).on_press(Message::SaveDefaults).padding([5, 14]).style(theme::primary_button(t)).into(),
+        button(text(crate::i18n::tr("Save as default", &[])).size(13)).on_press(Message::SaveDefaults).padding([5, 14]).style(theme::primary_button(t)).into(),
     ));
     if let Some(note) = defaults_note {
         answers = answers.push(text(note).size(12).color(t.muted));
@@ -1384,7 +1428,7 @@ pub fn page<'a>(
     answers = answers.push(
         row![
             Space::new().width(Length::Fill),
-            button(text("Reset all answer settings").size(13)).on_press(Message::ResetPrefs).padding([5, 14]).style(theme::secondary_button(t))
+            button(text(crate::i18n::tr("Reset all answer settings", &[])).size(13)).on_press(Message::ResetPrefs).padding([5, 14]).style(theme::secondary_button(t))
         ],
     );
 
@@ -1392,8 +1436,8 @@ pub fn page<'a>(
     let mut pers = column![].spacing(12);
     pers = pers.push(
         column![
-            text("Custom instructions").size(14),
-            text("Put in front of the system prompt of your chats (switch it off for one chat in the chat menu). Everything on this page stays on this computer; it is sent only to the model you are chatting with.").size(12).color(t.muted),
+            text(crate::i18n::tr("Custom instructions", &[])).size(14),
+            text(crate::i18n::tr("Put in front of the system prompt of your chats (switch it off for one chat in the chat menu). Everything on this page stays on this computer; it is sent only to the model you are chatting with.", &[])).size(12).color(t.muted),
         ]
         .spacing(3),
     );
@@ -1421,7 +1465,7 @@ pub fn page<'a>(
                 .font(iced::Font::MONOSPACE)
                 .color(t.muted),
             Space::new().width(Length::Fill),
-            text("Use these instructions").size(12).color(t.fg_soft),
+            text(crate::i18n::tr("Use these instructions", &[])).size(12).color(t.fg_soft),
             segmented(
                 t,
                 vec![
@@ -1436,14 +1480,14 @@ pub fn page<'a>(
     pers = pers.push(rule(t));
     pers = pers.push(
         column![
-            text("Remembered facts").size(14),
-            text("The assistant saves durable facts about you on its own (a card with Undo appears in the chat). You can also start a message with \"remember that ...\" or press Remember under a message. Memories are added to the system prompt of every chat (up to 3,000 characters, fewer for small models), kept on this computer with a copy on the server, and can be switched off for one chat in the chat menu.").size(12).color(t.muted),
+            text(crate::i18n::tr("Remembered facts", &[])).size(14),
+            text(crate::i18n::tr("The assistant saves durable facts about you on its own (a card with Undo appears in the chat). You can also start a message with \"remember that ...\" or press Remember under a message. Memories are added to the system prompt of every chat (up to 3,000 characters, fewer for small models), kept on this computer with a copy on the server, and can be switched off for one chat in the chat menu.", &[])).size(12).color(t.muted),
         ]
         .spacing(3),
     );
     pers = pers.push(
         row![
-            text("Use memory").size(13).color(t.fg_soft),
+            text(crate::i18n::tr("Use memory", &[])).size(13).color(t.fg_soft),
             Space::new().width(Length::Fill),
             segmented(
                 t,
@@ -1463,7 +1507,7 @@ pub fn page<'a>(
             pers = pers.push(
                 row![
                     mem_input(t, "Remember", text_box, Message::MemEditInput, Message::MemEditEnd(true)),
-                    button(text("OK").size(12)).on_press(Message::MemEditEnd(true)).padding([4, 8]).style(theme::secondary_button(t)),
+                    button(text(crate::i18n::tr("OK", &[])).size(12)).on_press(Message::MemEditEnd(true)).padding([4, 8]).style(theme::secondary_button(t)),
                     button(text("×").size(14)).on_press(Message::MemEditEnd(false)).padding([2, 6]).style(theme::ghost_button(t)),
                 ]
                 .spacing(4)
@@ -1471,7 +1515,7 @@ pub fn page<'a>(
             );
         } else {
             let mut line = row![
-                button(text(m.text.clone()).size(13).width(Length::Fill).align_x(iced::alignment::Horizontal::Left))
+                button(container(text(m.text.clone()).size(13)).width(Length::Fill).align_x(iced::alignment::Horizontal::Left))
                     .on_press(Message::MemEditStart(m.id.clone()))
                     .padding([5, 8])
                     .style(theme::plain_button(t)),
@@ -1495,8 +1539,8 @@ pub fn page<'a>(
     }
     pers = pers.push(
         row![
-            mem_input(t, "Add something to remember", personal.new_text, Message::MemNewInput, Message::MemAddNow),
-            button(text("Add").size(13)).on_press(Message::MemAddNow).padding([5, 12]).style(theme::secondary_button(t)),
+            mem_input(t, Box::leak(crate::i18n::tr("Add something to remember", &[]).into_boxed_str()), personal.new_text, Message::MemNewInput, Message::MemAddNow),
+            button(text(crate::i18n::tr("Add", &[])).size(13)).on_press(Message::MemAddNow).padding([5, 12]).style(theme::secondary_button(t)),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
@@ -1504,7 +1548,7 @@ pub fn page<'a>(
     pers = pers.push(
         row![
             text(personal.usage.clone()).size(12).color(t.muted).width(Length::Fill),
-            button(text("Forget everything").size(13))
+            button(text(crate::i18n::tr("Forget everything", &[])).size(13))
                 .on_press(Message::MemClear)
                 .padding([5, 12])
                 .style(move |_, status| {
@@ -1525,13 +1569,13 @@ pub fn page<'a>(
     pers = pers.push(rule(t));
     pers = pers.push(
         column![
-            text("Saved prompts").size(14),
-            text("Type / in the message box to list them, pick one with the arrow keys and Enter, or keep typing to filter by title.").size(12).color(t.muted),
+            text(crate::i18n::tr("Saved prompts", &[])).size(14),
+            text(crate::i18n::tr("Type / in the message box to list them, pick one with the arrow keys and Enter, or keep typing to filter by title.", &[])).size(12).color(t.muted),
         ]
         .spacing(3),
     );
     if personal.prompts.is_empty() {
-        pers = pers.push(text("No saved prompts yet.").size(13).color(t.muted));
+        pers = pers.push(text(crate::i18n::tr("No saved prompts yet.", &[])).size(13).color(t.muted));
     }
     for p in personal.prompts {
         // the box of this row lives in the window (every saved prompt gets one when the program
@@ -1557,7 +1601,7 @@ pub fn page<'a>(
                                 selection: t.primary_soft,
                             }),
                         text_editor(held)
-                            .placeholder("Prompt")
+                            .placeholder(&*Box::leak(crate::i18n::tr("Prompt", &[]).into_boxed_str()))
                             .on_action(move |a| Message::PromptText(text_of.clone(), a))
                             .size(13)
                             .padding([6, 8])
@@ -1588,7 +1632,7 @@ pub fn page<'a>(
         );
     }
     pers = pers.push(
-        button(text("Add a prompt").size(13))
+        button(text(crate::i18n::tr("Add a prompt", &[])).size(13))
             .on_press(Message::PromptAdd)
             .padding([5, 12])
             .style(theme::secondary_button(t)),
@@ -1599,7 +1643,7 @@ pub fn page<'a>(
         t,
         "Welcome tour",
         "A short introduction to fLLM, your computer and the first steps.",
-        button(text("Show the welcome tour").size(13))
+        button(text(crate::i18n::tr("Show the welcome tour", &[])).size(13))
             .on_press(Message::TourShow)
             .padding([5, 12])
             .style(theme::secondary_button(t))
@@ -1609,7 +1653,7 @@ pub fn page<'a>(
         t,
         "Keyboard shortcuts",
         "See and change the keys.",
-        button(text("Keyboard shortcuts").size(13))
+        button(text(crate::i18n::tr("Keyboard shortcuts", &[])).size(13))
             .on_press(Message::ShortcutsOpen)
             .padding([5, 12])
             .style(theme::secondary_button(t))
@@ -1699,7 +1743,7 @@ pub fn page<'a>(
             t,
             "Try it",
             "Code and Markdown marks are left out when reading.",
-            button(text("Read a sample").size(13))
+            button(text(crate::i18n::tr("Read a sample", &[])).size(13))
                 .on_press(Message::VoiceTest)
                 .padding([5, 12])
                 .style(theme::secondary_button(t))
@@ -1738,7 +1782,7 @@ pub fn page<'a>(
                         ("Off", !v.sound, Message::VoiceSound(false)),
                     ],
                 ),
-                button(text("Play").size(13))
+                button(text(crate::i18n::tr("Play", &[])).size(13))
                     .on_press(Message::VoiceChimeTest)
                     .padding([5, 12])
                     .style(theme::ghost_button(t)),
@@ -1753,7 +1797,7 @@ pub fn page<'a>(
     }
 
     let mut content = column![].spacing(14);
-    content = content.push(container(text("Settings").size(26).font(bold())).padding(Padding { top: 14.0, right: 0.0, bottom: 4.0, left: 2.0 }));
+    content = content.push(container(text(crate::i18n::tr("Settings", &[])).size(26).font(bold())).padding(Padding { top: 14.0, right: 0.0, bottom: 4.0, left: 2.0 }));
 
     // the box over the pages (`settings-search` of `settingssearch.js`, which
     // the page puts at the head of its navigation)

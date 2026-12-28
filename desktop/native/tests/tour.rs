@@ -130,6 +130,7 @@ fn the_devices_are_merged_the_way_the_studio_merges_them() {
 /// Every step says what the Studio's `tourBody` says for it.
 #[test]
 fn every_step_says_what_the_studio_says() {
+    fllm_app::i18n::set_language_here("en");
     match body(0, None, 0, None, &[]) {
         Body::Welcome => {}
         other => panic!("the first step is the welcome: {other:?}"),
@@ -180,7 +181,7 @@ fn every_step_says_what_the_studio_says() {
     match body(2, None, 0, Some("Qwen3-4B"), &[]) {
         Body::Model { loaded, hint, open_models, .. } => {
             assert_eq!(loaded.as_deref(), Some("Qwen3-4B"));
-            assert_eq!(hint, ". You can start chatting, or look for another one.");
+            assert_eq!(hint, "", "the loaded sentence carries the rest");
             assert!(open_models);
         }
         other => panic!("the third step is the model: {other:?}"),

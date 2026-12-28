@@ -736,7 +736,7 @@ impl RustDecoder {
         for b in blocks {
             scratch.recycle(b);
         }
-        stream.rms_norm(cur, &mixed, final_norm_w, cfg.eps).map_err(err)?;
+        stream.rms_norm(cur, &mixed, final_norm_w, cfg.output_eps).map_err(err)?;
         scratch.recycle(mixed);
         if !recording {
             self.record_layer_tap_device(visit, stream, scratch, cur, rows)?;

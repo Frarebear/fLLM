@@ -143,9 +143,9 @@ test('titles: short robust prompt, thinking blocks and echoes are cleaned', () =
 
 test('every script of the page parses together, with the new files registered', () => {
   const rs = read('../webui.rs');
-  const files = [...rs.matchAll(/include_str!\("webui\/([a-z-]+\.js)"\)/g)].map((m) => m[1]).filter((f) => f !== 'runner.js');
-  assert(files.includes('prompts.js') && files.includes('tools.js'));
-  assert(files.indexOf('prompts.js') === 1 && files.indexOf('tools.js') > files.indexOf('research.js'));
+  const files = [...rs.matchAll(/include_str!\("webui\/([a-z0-9-]+\.js)"\)/g)].map((m) => m[1]).filter((f) => f !== 'runner.js');
+  assert(files.includes('prompts.js') && files.includes('tools.js') && files.includes('i18n.js'));
+  assert(files.indexOf('i18n.js') === 0 && files.indexOf('prompts.js') === 2 && files.indexOf('tools.js') > files.indexOf('research.js'));
   assert.strictEqual(Number(/SCRIPT: \[&str; (\d+)\]/.exec(rs)[1]), files.length, 'the array length matches the list');
   const source = `(() => {\n'use strict';\n${files.map(read).join('')}\n})();`;
   new Function(source); // compiles only

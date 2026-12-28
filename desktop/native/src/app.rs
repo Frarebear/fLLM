@@ -645,6 +645,10 @@ pub struct App {
     /// Debug flow driver (`FLLM_TEST_ENGINE_FLOW`) already sent its Download.
     #[cfg(debug_assertions)]
     fs_flow_started: bool,
+    /// The language picker of the first start is still open (no data file existed at the start and
+    /// nothing was chosen yet). The installer's first-start flow draws its page over this; nothing
+    /// downloads while it is open.
+    lang_first_start: bool,
 }
 
 
@@ -1321,6 +1325,10 @@ pub enum Message {
     LookTint(bool),
     /// Whether the speed under every answer shows (`chkShowSpeed` of the Studio).
     LookSpeed(bool),
+    /// The language of the interface (`selUiLang` of the Studio; empty follows the system).
+    LookLang(String),
+    /// The picker of the first start is done: the choice (or the system language) stands and the
+    LangFirstStartDone,
     /// One step forward; the last step closes it (*Get started*).
     TourNext,
     /// One step back.
@@ -1460,6 +1468,15 @@ impl App {
         // no data file yet: the very first start of the program
         let first_start = !data_file.exists();
         let store = Store::load(&data_file);
+        // the language of the interface: the saved choice, else the system language (the first start
+        // offers the picker in `first_start_window`, before any download)
+        let lang_code = if store.prefs.ui_lang.is_empty() {
+            crate::i18n::system_language().to_string()
+        } else {
+            crate::i18n::from_tag(&store.prefs.ui_lang).unwrap_or("en").to_string()
+        };
+        crate::i18n::set_language(&lang_code);
+        let lang_first_start = first_start && store.prefs.ui_lang.is_empty() && std::env::var_os("FLLM_UI_LANG").is_none();
         let dk = crate::desktopcards::DesktopPane::load(&data_file.with_file_name("desktop.json"));
         let system_dark = std::env::var("FLLM_THEME").map(|v| v == "dark").unwrap_or(false);
         let data_file_stage = data_file.clone();
@@ -1553,7 +1570,7 @@ impl App {
             prov_net_open: false,
             prov_remove: None,
             prov_loaded: false,
-            logs_text: "Loading ...".into(),
+            logs_text: crate::i18n::tr("Loading ...", &[]),
             diag_preview: None,
             key_list: crate::localapi::KeyList::default(),
             keys_loaded: false,
@@ -1567,7 +1584,7 @@ impl App {
             route: "POST:/v1/chat/completions".into(),
             route_req: iced::widget::text_editor::Content::new(),
             route_res: "// Click \"Send Request\" to inspect response".into(),
-            metrics: "Loading /metrics...".into(),
+            metrics: crate::i18n::tr("Loading /metrics...", &[]),
             metrics_open: false,
             tok_text: iced::widget::text_editor::Content::with_text(crate::localapi::TOKEN_TEXT),
             tok_special: true,
@@ -1694,6 +1711,7 @@ impl App {
             defaults_note: None,
             first_start,
             tour_pending: false,
+            lang_first_start,
             sidecar: None,
             sidecar_stdin: None,
             sidecar_note: None,
@@ -2323,7 +2341,7 @@ impl App {
                     None => self.store.assistants.push(draft.clone()),
                 }
                 self.asst_edit = None;
-                self.toast = Some(format!("Assistant \"{}\" saved", draft.name));
+                self.toast = Some(crate::i18n::tr("Assistant \"{0}\" saved", std::slice::from_ref(&draft.name)));
                 self.save();
                 if was_new || was_active {
                     return self.apply_assistant(&draft.id, true);
@@ -2356,8 +2374,8 @@ impl App {
                 let body = assistants::export_json(&a);
                 let path = chatlist::export_dir().join(format!("{}.assistant.json", chatlist::file_stem(&a.name)));
                 self.toast = Some(match std::fs::write(&path, body) {
-                    Ok(()) => format!("Saved to {}", path.display()),
-                    Err(e) => format!("The assistant could not be saved to {}: {e}", path.display()),
+                    Ok(()) => crate::i18n::tr("Saved to {0}", &[path.display().to_string()]),
+                    Err(e) => crate::i18n::tr("The assistant could not be saved to {0}: {1}", &[path.display().to_string(), e.to_string()]),
                 });
                 Task::none()
             }
@@ -2371,7 +2389,7 @@ impl App {
                             // a file that is not UTF-8 text cannot be an exported assistant
                             Ok((path, None)) => {
                                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path.as_str()).to_string();
-                                Err(format!("{name} is not a text file."))
+                                Err(crate::i18n::tr("{0} is not a text file.", std::slice::from_ref(&name)))
                             }
                             Err(e) => Err(e),
                         }
@@ -2383,7 +2401,7 @@ impl App {
                 let parsed = result.and_then(|text| assistants::parse_import(&text, assistants::new_id));
                 match parsed {
                     Ok(a) => {
-                        self.toast = Some(format!("Assistant \"{}\" imported", a.name));
+                        self.toast = Some(crate::i18n::tr("Assistant \"{0}\" imported", std::slice::from_ref(&a.name)));
                         self.store.assistants.push(a);
                         self.save();
                     }
@@ -2495,7 +2513,7 @@ impl App {
                 let id = store::uid("prj");
                 self.store.projects.push(store::Project {
                     id: id.clone(),
-                    name: name.clone(),
+                    name: name.to_string(),
                     instructions: String::new(),
                     docs: Vec::new(),
                     created: now,
@@ -2621,18 +2639,18 @@ impl App {
                         let name = path.rsplit(['/', '\\']).next().unwrap_or(path.as_str()).to_string();
                         let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
                         if ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico", "tiff"].contains(&ext.as_str()) {
-                            self.toast = Some(format!("{name}: images cannot be searched. Add text, PDF or Office files."));
+                            self.toast = Some(crate::i18n::tr("{0}: images cannot be searched. Add text, PDF or Office files.", std::slice::from_ref(&name)));
                         } else if let Some(text) = text {
                             self.store_doc(&name, text, None);
                         } else {
                             // the window reads the file itself and lets the server do the rest
                             match std::fs::read(&path) {
-                                Err(e) => self.toast = Some(format!("The file could not be read: {e}")),
+                                Err(e) => self.toast = Some(crate::i18n::tr("The file could not be read: {0}", &[e.to_string()])),
                                 Ok(bytes) => {
                                     if bytes.len() as u64 > rag::MAX_TEXT_ATTACHMENT {
-                                        self.toast = Some(format!("{name} is too large (more than 20.0 MB)."));
+                                        self.toast = Some(crate::i18n::tr("{0} is too large (more than {1}).", &[name.to_string(), "20.0 MB".to_string()]));
                                     } else if ["pdf", "docx", "xlsx", "epub", "html", "htm", "xhtml"].contains(&ext.as_str()) {
-                                        self.toast = Some(format!("Reading {name}..."));
+                                        self.toast = Some(crate::i18n::tr("Reading {0}...", std::slice::from_ref(&name)));
                                         let base = self.base.clone();
                                         return Task::perform(
                                             async move {
@@ -2642,7 +2660,7 @@ impl App {
                                             Message::PrjExtracted,
                                         );
                                     } else {
-                                        self.toast = Some(format!("{name} is not a text file."));
+                                        self.toast = Some(crate::i18n::tr("{0} is not a text file.", std::slice::from_ref(&name)));
                                     }
                                 }
                             }
@@ -2870,7 +2888,7 @@ impl App {
                         return Task::batch([a, b]);
                     }
                 }
-                self.toast = Some(if hit.from_copy { "This session is only in the copy on the computer; it is not in this app.".into() } else { "A saved session of the Code page: the page is removed, the file stays on disk.".into() });
+                self.toast = Some(if hit.from_copy { crate::i18n::tr("This session is only in the copy on the computer; it is not in this app.", &[]) } else { crate::i18n::tr("A saved session of the removed Code page: the file stays on disk.", &[]) });
                 Task::none()
             }
             Message::PastIndexOn(on) => {
@@ -2912,7 +2930,7 @@ impl App {
                 self.store.prefs.session_sent = done;
                 self.save();
                 self.refresh_past_info();
-                self.toast = Some(format!("{n} sessions copied"));
+                self.toast = Some(crate::i18n::tr_plural("sessions.count", n as i64, &[]));
                 Task::none()
             }
             Message::PastClearAsk => {
@@ -3000,7 +3018,7 @@ impl App {
                         match std::process::Command::new(install.join(&name)).env("FLLM_ROLLBACK", "1").spawn() {
                             Ok(_) => iced::exit(),
                             Err(e) => {
-                                self.dk.update = crate::updates::State::Failed(format!("The previous version is back, but the app could not be started again: {e}. Start it by hand."));
+                                self.dk.update = crate::updates::State::Failed(crate::i18n::tr("The previous version is back, but the app could not be started again: {0}. Start it by hand.", &[e.to_string()]));
                                 Task::none()
                             }
                         }
@@ -3152,9 +3170,9 @@ impl App {
             // the prompt library of the settings
             Message::PromptAdd => {
                 if self.store.prefs.saved_prompts.len() >= promptlib::limits::PROMPTS {
-                    self.toast = Some(format!("The library holds at most {} prompts.", promptlib::limits::PROMPTS));
+                    self.toast = Some(crate::i18n::tr("The library holds at most {0} prompts.", &[promptlib::limits::PROMPTS.to_string()]));
                 } else {
-                    let title = format!("Prompt {}", self.store.prefs.saved_prompts.len() + 1);
+                    let title = crate::i18n::tr("Prompt {0}", &[(self.store.prefs.saved_prompts.len() + 1).to_string()]);
                     let id = store::uid("pr");
                     self.store.prefs.saved_prompts.push(promptlib::SavedPrompt {
                         id: id.clone(),
@@ -3400,7 +3418,7 @@ impl App {
                 let path = chatlist::export_dir().join(&name);
                 match std::fs::write(&path, svg.as_bytes()) {
                     Ok(()) => self.toast = Some("Saved to your downloads.".into()),
-                    Err(e) => self.toast = Some(format!("The picture could not be saved: {e}")),
+                    Err(e) => self.toast = Some(crate::i18n::tr("The picture could not be saved: {0}", &[e.to_string()])),
                 }
                 Task::none()
             }
@@ -3812,7 +3830,7 @@ impl App {
                             report.auto_choice.as_str(),
                         )
                     }
-                    Err(e) => format!("The speed test failed: {e}"),
+                    Err(e) => crate::i18n::tr("The speed test failed: {0}", std::slice::from_ref(&e)),
                 });
                 Task::none()
             }
@@ -3901,7 +3919,7 @@ impl App {
             }
             Message::RuntimeLoaded(Err(e)) => {
                 // `load()` of `runtime.js`: `Could not read the setting: …`
-                self.runtime_say = format!("Could not read the setting: {e}");
+                self.runtime_say = crate::i18n::tr("Could not read the setting: {0}", std::slice::from_ref(&e));
                 Task::none()
             }
             Message::RuntimeTurbo(true) => {
@@ -4015,7 +4033,7 @@ impl App {
                         Message::JinjaRendered,
                     ),
                     Err(e) => {
-                        self.jinja_out = format!("Invalid JSON: {e}");
+                        self.jinja_out = crate::i18n::tr("Invalid JSON: {0}", &[e.to_string()]);
                         Task::none()
                     }
                 }
@@ -4027,7 +4045,7 @@ impl App {
                         Message::JinjaRendered,
                     ),
                     Err(e) => {
-                        self.jinja_out = format!("Invalid JSON: {e}");
+                        self.jinja_out = crate::i18n::tr("Invalid JSON: {0}", &[e.to_string()]);
                         Task::none()
                     }
                 }
@@ -4037,7 +4055,7 @@ impl App {
                 Task::none()
             }
             Message::JinjaRendered(Err(e)) => {
-                self.jinja_out = format!("Invalid JSON: {e}");
+                self.jinja_out = crate::i18n::tr("Invalid JSON: {0}", std::slice::from_ref(&e));
                 Task::none()
             }
             Message::SdkTab(lang) => {
@@ -4068,7 +4086,7 @@ impl App {
                 Task::none()
             }
             Message::ConnectLoaded(Err(e)) => {
-                self.connect_say = format!("Could not read the settings: {e}");
+                self.connect_say = crate::i18n::tr("Could not read the settings: {0}", std::slice::from_ref(&e));
                 Task::none()
             }
             Message::ConnectTool(id) => {
@@ -4132,7 +4150,7 @@ impl App {
             }
             // a setting that could not be read says so the way the page says it
             Message::EmbedLoaded(Err(e)) => {
-                self.embed_status = format!("Could not read the setting: {e}");
+                self.embed_status = crate::i18n::tr("Could not read the setting: {0}", std::slice::from_ref(&e));
                 Task::none()
             }
             Message::EmbedSave => Task::perform(
@@ -4716,7 +4734,7 @@ impl App {
             Message::ScheduleToolSaved(serial, Ok(_)) => {
                 let line = self.schedule_asks.iter().find(|ask| ask.serial == serial).map(|ask| {
                     let text = |key: &str| ask.args.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
-                    format!("Scheduled \"{}\" ({}).", text("name"), text("when"))
+                    crate::i18n::tr("Scheduled \"{0}\" ({1}).", &[text("name").to_string(), text("when").to_string()])
                 });
                 match line {
                     Some(line) => self.schedule_answered(serial, line, true),
@@ -4984,7 +5002,7 @@ impl App {
                 self.lib_status = if e.starts_with("Request failed (") {
                     "Could not install it.".into()
                 } else if e.starts_with("no server at") {
-                    format!("Could not install it: {e}")
+                    crate::i18n::tr("Could not install it: {0}", std::slice::from_ref(&e))
                 } else {
                     e
                 };
@@ -5013,7 +5031,7 @@ impl App {
                 self.lib_status = if e.starts_with("Request failed (") {
                     "Could not import it.".into()
                 } else if e.starts_with("no server at") {
-                    format!("Could not import it: {e}")
+                    crate::i18n::tr("Could not import it: {0}", std::slice::from_ref(&e))
                 } else {
                     e
                 };
@@ -5080,7 +5098,7 @@ impl App {
                 self.repo_say = if e.starts_with("Request failed (") {
                     "Could not install it.".into()
                 } else if e.starts_with("no server at") {
-                    format!("Could not install it: {e}")
+                    crate::i18n::tr("Could not install it: {0}", std::slice::from_ref(&e))
                 } else {
                     e
                 };
@@ -5206,7 +5224,7 @@ impl App {
                 self.repo_say = if e.starts_with("Request failed (") {
                     "Could not install it.".into()
                 } else if e.starts_with("no server at") {
-                    format!("Could not install it: {e}")
+                    crate::i18n::tr("Could not install it: {0}", std::slice::from_ref(&e))
                 } else {
                     e
                 };
@@ -5632,6 +5650,23 @@ impl App {
             Message::LookSpeed(on) => {
                 self.store.show_speed = on;
                 self.save();
+                Task::none()
+            }
+            Message::LookLang(code) => {
+                // Settings change the language at once, without a restart: the lookup switches and the
+                // next draw is in the new language. The model is never told (prompts stay as they are).
+                self.store.prefs.ui_lang = code.clone();
+                crate::i18n::set_language(&code);
+                self.lang_first_start = false;
+                self.save();
+                Task::none()
+            }
+            Message::LangFirstStartDone => {
+                self.lang_first_start = false;
+                if self.store.prefs.ui_lang.is_empty() {
+                    self.store.prefs.ui_lang = crate::i18n::current().to_string();
+                    self.save();
+                }
                 Task::none()
             }
             Message::HeroChoose => {
@@ -7379,7 +7414,7 @@ impl App {
         if let Some(line) = &self.toast {
             main = main.push(
                 container(
-                    button(row![text(line.as_str()).size(13).color(t.fg_soft).width(Length::Fill), text("Dismiss").size(12).color(t.muted)].spacing(12).align_y(Alignment::Center))
+                    button(row![text(line.as_str()).size(13).color(t.fg_soft).width(Length::Fill), text(crate::i18n::tr("Dismiss", &[])).size(12).color(t.muted)].spacing(12).align_y(Alignment::Center))
                         .on_press(Message::DismissToast)
                         .padding([8, 14])
                         .width(Length::Fill)
@@ -7392,8 +7427,8 @@ impl App {
             main = main.push(
                 container(
                     row![
-                        text(format!("Rewound: {hidden} message(s) after this one are hidden.")).size(13).color(t.fg_soft),
-                        button(text("Undo").size(12)).on_press(Message::RewindUndo).padding([2, 8]).style(theme::ghost_button(t)),
+                        text(crate::i18n::tr("Rewound: {0} message(s) after this one are hidden.", &[hidden.to_string()])).size(13).color(t.fg_soft),
+                        button(text(crate::i18n::tr("Undo", &[])).size(12)).on_press(Message::RewindUndo).padding([2, 8]).style(theme::ghost_button(t)),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
@@ -7496,9 +7531,14 @@ impl App {
                 .push(backdrop(Message::TourSkip))
                 .push(self.tour_window(t));
         }
-        // the engine page is above the tour (first start order: language,
-        // engine page, tour): while it is open it covers everything else
-        if self.fs_open() {
+        if self.lang_first_start {
+            // the first start: the language picker before anything downloads; until a language
+            // is chosen nothing behind this layer is reached (the engine page below stays shut
+            // while the picker is open)
+            layers = layers.push(backdrop(Message::LangFirstStartDone)).push(self.first_start_window(t));
+        } else if self.fs_open() {
+            // the engine page is above the tour (first start order: language,
+            // engine page, tour): while it is open it covers everything else
             // always dimmed, and the background does not react while the page is open
             layers = layers.push(backdrop(Message::FsBackdrop)).push(crate::firststart_view::view(t, &self.fs));
         }
@@ -7584,12 +7624,12 @@ impl App {
                 border: iced::Border { radius: 5.0.into(), ..Default::default() },
                 ..Default::default()
             }),
-            text("fLLM").size(15).font(bold()),
+            text(crate::i18n::tr("fLLM", &[])).size(15).font(bold()),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
 
-        let new_chat = button(row![svg(icon(ICON_PLUS)).width(16).height(16).style(accent_svg(t)), text("New chat").size(14)].spacing(10).align_y(Alignment::Center))
+        let new_chat = button(row![svg(icon(ICON_PLUS)).width(16).height(16).style(accent_svg(t)), text(crate::i18n::tr("New chat", &[])).size(14)].spacing(10).align_y(Alignment::Center))
             .on_press_maybe(self.live.is_none().then_some(Message::NewChat))
             .padding([7, 10])
             .width(Length::Fill)
@@ -7606,7 +7646,7 @@ impl App {
                 }),
                 Space::new().width(8),
                 text(self.status_line()).size(12).color(t.muted).width(Length::Fill),
-                button(text(if self.dark() { "Switch to light" } else { "Switch to dark" }).size(12))
+                button(text(crate::i18n::tr(if self.dark() { "Switch to light" } else { "Switch to dark" }, &[])).size(12))
                     .on_press(Message::ToggleTheme)
                     .padding([3, 8])
                     .style(theme::ghost_button(t)),
@@ -7619,10 +7659,10 @@ impl App {
 
         let online = !matches!(self.server, Server::Down(_));
         let nav = column![
-            nav_item(t, ICON_CHAT, "Chat", self.page == View::Chat, Some(Message::Go(View::Chat))),
-            nav_item(t, ICON_CREATE, "Create", self.page == View::Create, online.then_some(Message::Go(View::Create))),
-            nav_item(t, ICON_CUBE, "Models", self.page == View::Models, online.then_some(Message::Go(View::Models))),
-            nav_item(t, ICON_SETTINGS, "Settings", self.page == View::Settings, Some(Message::Go(View::Settings))),
+            nav_item(t, ICON_CHAT, crate::i18n::tr("Chat", &[]), self.page == View::Chat, Some(Message::Go(View::Chat))),
+            nav_item(t, ICON_CREATE, crate::i18n::tr("Create", &[]), self.page == View::Create, online.then_some(Message::Go(View::Create))),
+            nav_item(t, ICON_CUBE, crate::i18n::tr("Models", &[]), self.page == View::Models, online.then_some(Message::Go(View::Models))),
+            nav_item(t, ICON_SETTINGS, crate::i18n::tr("Settings", &[]), self.page == View::Settings, Some(Message::Go(View::Settings))),
         ]
         .spacing(2);
 
@@ -7632,7 +7672,7 @@ impl App {
                 new_chat,
                 nav,
                 projects,
-                container(text("Chats").size(12).font(bold()).color(t.muted)).padding(Padding { top: 16.0, right: 10.0, bottom: 4.0, left: 10.0 }),
+                container(text(crate::i18n::tr("Chats", &[])).size(12).font(bold()).color(t.muted)).padding(Padding { top: 16.0, right: 10.0, bottom: 4.0, left: 10.0 }),
                 chats,
                 footer,
             ]
@@ -7647,10 +7687,10 @@ impl App {
 
     fn status_line(&self) -> String {
         match &self.server {
-            Server::Connecting => "Connecting…".into(),
-            Server::Ready(_) => "Connected".into(),
-            Server::NoModel => "No model loaded".into(),
-            Server::Down(_) => "No server".into(),
+            Server::Connecting => crate::i18n::tr("Connecting…", &[]),
+            Server::Ready(_) => crate::i18n::tr("Connected", &[]),
+            Server::NoModel => crate::i18n::tr("No model loaded", &[]),
+            Server::Down(_) => crate::i18n::tr("No server", &[]),
         }
     }
 
@@ -7701,6 +7741,7 @@ impl App {
                     font_size: self.store.font_size,
                     tint: self.store.colored_bubble,
                     speed: self.store.show_speed,
+                    lang: &self.store.prefs.ui_lang,
                 },
                 settings::HardwareView {
                     report: self.hardware.as_ref(),
@@ -7918,18 +7959,18 @@ impl App {
                 };
                 versions
             },
-            iced::widget::button(text("Close").size(12)).on_press(Message::ArtAction(Act::Close)).padding([2, 10]).style(theme::ghost_button(t)),
+            iced::widget::button(text(crate::i18n::tr("Close", &[])).size(12)).on_press(Message::ArtAction(Act::Close)).padding([2, 10]).style(theme::ghost_button(t)),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
         .padding([8, 10]);
         let mut tools = row![].spacing(2);
         if p.fam.kind != Kind::Code && p.tab == Tab::Preview && matches!(p.fam.kind, Kind::Html | Kind::Svg) {
-            tools = tools.push(iced::widget::button(text("Reload").size(12)).on_press(Message::ArtAction(Act::Reload)).padding([2, 8]).style(theme::ghost_button(t)));
+            tools = tools.push(iced::widget::button(text(crate::i18n::tr("Reload", &[])).size(12)).on_press(Message::ArtAction(Act::Reload)).padding([2, 8]).style(theme::ghost_button(t)));
         }
         tools = tools
-            .push(iced::widget::button(text("Copy").size(12)).on_press(Message::ArtAction(Act::Copy)).padding([2, 8]).style(theme::ghost_button(t)))
-            .push(iced::widget::button(text("Download").size(12)).on_press(Message::ArtAction(Act::Download)).padding([2, 8]).style(theme::ghost_button(t)))
+            .push(iced::widget::button(text(crate::i18n::tr("Copy", &[])).size(12)).on_press(Message::ArtAction(Act::Copy)).padding([2, 8]).style(theme::ghost_button(t)))
+            .push(iced::widget::button(text(crate::i18n::tr("Download", &[])).size(12)).on_press(Message::ArtAction(Act::Download)).padding([2, 8]).style(theme::ghost_button(t)))
             .push(
                 iced::widget::button(text(if p.large { "Smaller" } else { "Larger" }).size(12))
                     .on_press(Message::ArtAction(Act::Larger))
@@ -7953,7 +7994,7 @@ impl App {
                 if p.tab == Tab::Preview && matches!(p.fam.kind, Kind::Html | Kind::Svg) {
                     // no web view in this window: the page is opened in the browser of the computer
                     col = col.push(
-                        iced::widget::button(text("Open in browser").size(13))
+                        iced::widget::button(text(crate::i18n::tr("Open in browser", &[])).size(13))
                             .on_press(Message::ArtAction(Act::OpenInBrowser))
                             .padding([6, 12])
                             .style(theme::ghost_button(t)),
@@ -7997,7 +8038,7 @@ impl App {
         let card = container(
             column![
                 text(what).size(16).font(bold()),
-                text("The server restarts its engine for this. It takes a few seconds, larger models longer.").size(13).color(t.fg_soft)
+                text(crate::i18n::tr("The server restarts its engine for this. It takes a few seconds, larger models longer.", &[])).size(13).color(t.fg_soft)
             ]
             .spacing(8)
             .max_width(440),
@@ -8015,7 +8056,7 @@ impl App {
         };
         let mut list = column![].spacing(2);
         if self.models.overview.installed.is_empty() {
-            list = list.push(container(text(if self.models.fetched { "No models downloaded yet." } else { "Looking…" }).size(13).color(t.muted)).padding([8, 10]));
+            list = list.push(container(text(crate::i18n::tr(if self.models.fetched { "No models downloaded yet." } else { "Looking…" }, &[])).size(13).color(t.muted)).padding([8, 10]));
         }
         for m in &self.models.overview.installed {
             let is_loaded = loaded.is_some_and(|l| m.name.starts_with(l) || l.starts_with(&m.name)) || self.models.overview.loaded.as_deref() == Some(m.name.as_str());
@@ -8028,7 +8069,7 @@ impl App {
                     .style(theme::row_button(t, false)),
             );
         }
-        let manage = button(text("Manage models…").size(13).color(t.fg_soft)).on_press(Message::Go(View::Models)).padding([7, 10]).width(Length::Fill).style(theme::row_button(t, false));
+        let manage = button(text(crate::i18n::tr("Manage models…", &[])).size(13).color(t.fg_soft)).on_press(Message::Go(View::Models)).padding([7, 10]).width(Length::Fill).style(theme::row_button(t, false));
         // the list keeps its own height (about eight rows) and scrolls; without that a long list took the whole height of the
         // card and pushed "Manage models…" out of it
         let panel = container(column![container(scrollable(container(list).padding(Padding { right: 10.0, ..Padding::ZERO }))).max_height(PICKER_LIST_HEIGHT), container(Space::new().height(1)).width(Length::Fill).style(move |_| container::Style { background: Some(iced::Background::Color(t.separator)), ..Default::default() }), manage].spacing(6))
@@ -8051,7 +8092,7 @@ impl App {
     fn prj_sidebar(&self, t: Tokens) -> Element<'_, Message> {
         let head = container(
             row![
-                text("Projects").size(12).font(bold()).color(t.muted),
+                text(crate::i18n::tr("Projects", &[])).size(12).font(bold()).color(t.muted),
                 Space::new().width(Length::Fill),
                 button(svg(icon(ICON_PLUS)).width(14).height(14).style(muted_svg(t)))
                     .on_press(Message::PrjNew)
@@ -8067,14 +8108,14 @@ impl App {
             col = col.push(
                 row![
                     asst_text_input(t, "New project", &self.prj_new_name, Message::PrjNewInput, Length::Fill),
-                    button(text("OK").size(12)).on_press(Message::PrjNewEnd(true)).padding([4, 8]).style(theme::secondary_button(t)),
+                    button(text(crate::i18n::tr("OK", &[])).size(12)).on_press(Message::PrjNewEnd(true)).padding([4, 8]).style(theme::secondary_button(t)),
                     button(text("×").size(14)).on_press(Message::PrjNewEnd(false)).padding([2, 6]).style(theme::ghost_button(t)),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
             );
         } else if self.store.projects.is_empty() {
-            col = col.push(container(text("No projects yet").size(13).color(t.muted)).padding([6, 10]));
+            col = col.push(container(text(crate::i18n::tr("No projects yet", &[])).size(13).color(t.muted)).padding([6, 10]));
         }
         for p in &self.store.projects {
             let open = self.prj_open.contains(&p.id);
@@ -8083,7 +8124,7 @@ impl App {
                 col = col.push(
                     row![
                         asst_text_input(t, "Project name", typed, Message::PrjRenameInput, Length::Fill),
-                        button(text("OK").size(12)).on_press(Message::PrjRenameEnd(true)).padding([4, 8]).style(theme::secondary_button(t)),
+                        button(text(crate::i18n::tr("OK", &[])).size(12)).on_press(Message::PrjRenameEnd(true)).padding([4, 8]).style(theme::secondary_button(t)),
                         button(text("×").size(14)).on_press(Message::PrjRenameEnd(false)).padding([2, 6]).style(theme::ghost_button(t)),
                     ]
                     .spacing(4)
@@ -8131,7 +8172,7 @@ impl App {
             if open {
                 if chats.is_empty() {
                     col = col
-                        .push(container(text("No chats yet").size(12).color(t.muted)).padding(Padding { top: 2.0, right: 10.0, bottom: 4.0, left: 28.0 }));
+                        .push(container(text(crate::i18n::tr("No chats yet", &[])).size(12).color(t.muted)).padding(Padding { top: 2.0, right: 10.0, bottom: 4.0, left: 28.0 }));
                 }
                 for c in chats {
                     let active = self.current == Some(c.id);
@@ -8155,8 +8196,8 @@ impl App {
         let head = row![
             text(p.name.clone()).size(26).font(bold()),
             Space::new().width(Length::Fill),
-            button(text("New chat in project").size(13)).on_press(Message::PrjNewChat).padding([6, 12]).style(theme::primary_button(t)),
-            button(text("Rename").size(13)).on_press(Message::PrjRenameStart(p.id.clone())).padding([6, 12]).style(theme::secondary_button(t)),
+            button(text(crate::i18n::tr("New chat in project", &[])).size(13)).on_press(Message::PrjNewChat).padding([6, 12]).style(theme::primary_button(t)),
+            button(text(crate::i18n::tr("Rename", &[])).size(13)).on_press(Message::PrjRenameStart(p.id.clone())).padding([6, 12]).style(theme::secondary_button(t)),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -8168,15 +8209,15 @@ impl App {
         .size(12)
         .color(t.muted);
         let instructions = column![
-            text("Instructions for every chat of this project").size(13).color(t.fg_soft),
+            text(crate::i18n::tr("Instructions for every chat of this project", &[])).size(13).color(t.fg_soft),
             asst_area(t, &self.prj_instr, Message::PrjInstr, "For example: Answer as a support engineer for your product.", 90.0),
         ]
         .spacing(4);
         let knowledge = column![
             row![
-                text("Knowledge").size(13).color(t.fg_soft),
+                text(crate::i18n::tr("Knowledge", &[])).size(13).color(t.fg_soft),
                 Space::new().width(Length::Fill),
-                button(text("Add files").size(12)).on_press(Message::PrjAddFiles).padding([4, 10]).style(theme::secondary_button(t)),
+                button(text(crate::i18n::tr("Add files", &[])).size(12)).on_press(Message::PrjAddFiles).padding([4, 10]).style(theme::secondary_button(t)),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -8184,7 +8225,7 @@ impl App {
         .spacing(4);
         let mut docs = column![].spacing(4);
         if p.docs.is_empty() {
-            docs = docs.push(text("No documents yet. Add files that every chat of this project should be able to search.").size(13).color(t.muted));
+            docs = docs.push(text(crate::i18n::tr("No documents yet. Add files that every chat of this project should be able to search.", &[])).size(13).color(t.muted));
         } else {
             for d in &p.docs {
                 let size = format!("{}{}", format_bytes(d.chars as u64), d.pages.map(|n| format!(", {n} pages")).unwrap_or_default());
@@ -8203,14 +8244,14 @@ impl App {
                 );
             }
         }
-        let note = text("Every question in a chat of this project searches these documents; the best passages are shown under your message.")
+        let note = text(crate::i18n::tr("Every question in a chat of this project searches these documents; the best passages are shown under your message.", &[]))
             .size(12)
             .color(t.muted);
         let mut chats: Vec<&store::ChatRecord> = self.store.chats.iter().filter(|c| c.project.as_deref() == Some(p.id.as_str())).collect();
         chats.sort_by_key(|c| std::cmp::Reverse(c.updated));
         let mut chat_rows = column![].spacing(2);
         if chats.is_empty() {
-            chat_rows = chat_rows.push(text("No chats in this project yet.").size(13).color(t.muted));
+            chat_rows = chat_rows.push(text(crate::i18n::tr("No chats in this project yet.", &[])).size(13).color(t.muted));
         } else {
             for c in chats {
                 let date = chrono::Local
@@ -8236,7 +8277,7 @@ impl App {
             }
         }
         let footer = row![
-            button(text("Delete project").size(13))
+            button(text(crate::i18n::tr("Delete project", &[])).size(13))
                 .on_press(Message::PrjDelete(p.id.clone()))
                 .padding([6, 12])
                 .style(move |_, status| {
@@ -8249,11 +8290,11 @@ impl App {
                     }
                 }),
             Space::new().width(Length::Fill),
-            button(text("Close").size(13)).on_press(Message::PrjClose).padding([6, 12]).style(theme::ghost_button(t)),
+            button(text(crate::i18n::tr("Close", &[])).size(13)).on_press(Message::PrjClose).padding([6, 12]).style(theme::ghost_button(t)),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        let content = column![head, usage, instructions, knowledge, docs, note, text("Chats").size(13).color(t.fg_soft), chat_rows, footer].spacing(12);
+        let content = column![head, usage, instructions, knowledge, docs, note, text(crate::i18n::tr("Chats", &[])).size(13).color(t.fg_soft), chat_rows, footer].spacing(12);
         let inner = container(content).max_width(780).width(Length::Fill).padding(Padding { top: 14.0, right: 24.0, bottom: 32.0, left: 24.0 });
         scrollable(container(inner).center_x(Length::Fill).width(Length::Fill)).height(Length::Fill).into()
     }
@@ -8262,8 +8303,8 @@ impl App {
     fn remember_window(&self, t: Tokens) -> Element<'_, Message> {
         let window = container(
             column![
-                text("Remember").size(16).font(bold()),
-                text("This is added to the instructions of every chat. Edit it first if you like. Memories stay on this computer.")
+                text(crate::i18n::tr("Remember", &[])).size(16).font(bold()),
+                text(crate::i18n::tr("This is added to the instructions of every chat. Edit it first if you like. Memories stay on this computer.", &[]))
                     .size(13)
                     .color(t.fg_soft),
                 text_input("Remember", &self.remember_text)
@@ -8281,8 +8322,8 @@ impl App {
                     }),
                 row![
                     Space::new().width(Length::Fill),
-                    button(text("Cancel").size(13)).on_press(Message::RememberCancel).padding([6, 12]).style(theme::ghost_button(t)),
-                    button(text("Remember").size(13)).on_press(Message::RememberOk).padding([6, 12]).style(theme::primary_button(t)),
+                    button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(Message::RememberCancel).padding([6, 12]).style(theme::ghost_button(t)),
+                    button(text(crate::i18n::tr("Remember", &[])).size(13)).on_press(Message::RememberOk).padding([6, 12]).style(theme::primary_button(t)),
                 ],
             ]
             .spacing(10),
@@ -8318,20 +8359,20 @@ impl App {
         }
         let mut parts: Vec<Element<'_, Message>> = vec![
             row(dots).spacing(6).into(),
-            text(tour::STEPS[step]).size(16).font(bold()).into(),
+            text(crate::i18n::tr(tour::STEPS[step], &[])).size(16).font(bold()).into(),
         ];
 
         // what this step says (`tourBody`)
         match self.tour_data.body(step) {
             tour::Body::Welcome => {
                 for paragraph in tour::WELCOME {
-                    parts.push(text(paragraph).size(13).color(t.fg_soft).into());
+                    parts.push(text(crate::i18n::tr(paragraph, &[])).size(13).color(t.fg_soft).into());
                 }
             }
             tour::Body::Computer { text: about, hint } => {
                 // the box of `.tour-box` around the line about this computer
                 parts.push(
-                    container(text(about).size(13).color(t.fg))
+                    container(text(about.clone()).size(13).color(t.fg))
                         .padding([8, 10])
                         .width(Length::Fill)
                         .style(move |_| iced::widget::container::Style {
@@ -8346,7 +8387,7 @@ impl App {
                         .into(),
                 );
                 if !hint.is_empty() {
-                    parts.push(text(hint).size(13).color(t.fg_soft).into());
+                    parts.push(text(hint.clone()).size(13).color(t.fg_soft).into());
                 }
             }
             tour::Body::Model {
@@ -8356,23 +8397,22 @@ impl App {
                 open_models,
             } => {
                 if let Some(loaded) = loaded {
-                    // `A model is already loaded: <strong>name</strong> You can start ...`
+                    // `A model is already loaded: <strong>name</strong> You can start ...` — one
+                    // sentence through the lookup, the name filled in ({0}) and set bold outside it
                     parts.push(
                         row![
-                            text("A model is already loaded: ").size(13).color(t.fg),
-                            text(loaded).size(13).font(bold()),
-                            text(hint).size(13).color(t.fg),
+                            text(crate::i18n::tr("A model is already loaded: {0}. You can start chatting, or look for another one.", std::slice::from_ref(&loaded))).size(13).color(t.fg),
                         ]
                         .spacing(0)
                         .into(),
                     );
-                } else {
-                    parts.push(text(hint).size(13).color(t.fg_soft).into());
+                } else if !hint.is_empty() {
+                    parts.push(text(hint.clone()).size(13).color(t.fg_soft).into());
                 }
                 if !suggested.is_empty() {
                     parts.push(
                         container(
-                            text(format!("Suggested: {}", suggested.join(", ")))
+                            text(crate::i18n::tr("Suggested: {0}", &[suggested.join(", ")]))
                                 .size(13)
                                 .color(t.fg),
                         )
@@ -8392,7 +8432,7 @@ impl App {
                 }
                 if open_models {
                     parts.push(
-                        button(text("Open Models").size(13))
+                        button(text(crate::i18n::tr("Open Models", &[])).size(13))
                             .on_press(Message::TourOpenModels)
                             .padding([6, 12])
                             .style(theme::ghost_button(t))
@@ -8405,7 +8445,7 @@ impl App {
                 for tip in tips {
                     list.push(
                         row![
-                            text(format!("• {}", tip.lead)).size(13).font(bold()),
+                            text(format!("• {}", crate::i18n::tr(tip.lead, &[]))).size(13).font(bold()),
                             text(tip.rest).size(13).color(t.fg_soft),
                         ]
                         .spacing(4)
@@ -8420,7 +8460,7 @@ impl App {
         let mut actions: Vec<Element<'_, Message>> = vec![Space::new().width(Length::Fill).into()];
         if !last {
             actions.push(
-                button(text("Skip").size(13))
+                button(text(crate::i18n::tr("Skip", &[])).size(13))
                     .on_press(Message::TourSkip)
                     .padding([6, 12])
                     .style(theme::ghost_button(t))
@@ -8429,7 +8469,7 @@ impl App {
         }
         if step > 0 {
             actions.push(
-                button(text("Back").size(13))
+                button(text(crate::i18n::tr("Back", &[])).size(13))
                     .on_press(Message::TourBack)
                     .padding([6, 12])
                     .style(theme::ghost_button(t))
@@ -8437,7 +8477,7 @@ impl App {
             );
         }
         actions.push(
-            button(text(if last { "Get started" } else { "Next" }).size(13))
+            button(text(crate::i18n::tr(if last { "Get started" } else { "Next" }, &[])).size(13))
                 .on_press(Message::TourNext)
                 .padding([6, 12])
                 .style(theme::primary_button(t))
@@ -8493,10 +8533,7 @@ impl App {
             // the empty line of palette.js: nothing found for what was typed
             body.push(
                 container(
-                    text(format!(
-                        "Nothing found for \"{}\".",
-                        self.palette_query.trim()
-                    ))
+                    text(crate::i18n::tr("Nothing found for \"{0}\".", &[self.palette_query.trim().to_string()]))
                     .size(13)
                     .color(t.muted),
                 )
@@ -8510,7 +8547,7 @@ impl App {
                 if last_kind != Some(item.kind) {
                     last_kind = Some(item.kind);
                     rows.push(
-                        container(text(item.kind.label()).size(11).color(t.muted))
+                        container(text(crate::i18n::tr(item.kind.label(), &[])).size(11).color(t.muted))
                             .padding(iced::Padding {
                                 top: 8.0,
                                 right: 4.0,
@@ -8543,7 +8580,7 @@ impl App {
                         .into()
                 };
                 let title = row![
-                    text(item.title.as_str()).size(13).color(t.fg).width(Length::Fill),
+                    text(crate::i18n::tr(&item.title, &[])).size(13).color(t.fg).width(Length::Fill),
                     sub,
                     hint_chip,
                 ]
@@ -8573,13 +8610,15 @@ impl App {
         // the foot: how to move, and how many rows there are (the count of palette.js)
         let count = self.palette_rows.len();
         let count_text = if count == 0 {
-            String::from("No results")
+            crate::i18n::tr("No results", &[])
+        } else if count == 1 {
+            crate::i18n::tr("{0} result", &[count.to_string()])
         } else {
-            format!("{count} result{}", if count == 1 { "" } else { "s" })
+            crate::i18n::tr("{0} results", &[count.to_string()])
         };
         body.push(
             row![
-                text("Up Down to move, Enter to open, Esc to close")
+                text(crate::i18n::tr("Up Down to move, Enter to open, Esc to close", &[]))
                     .size(11)
                     .color(t.muted)
                     .width(Length::Fill),
@@ -8621,7 +8660,7 @@ impl App {
             let changed = self.store.prefs.shortcut_overrides.contains_key(s.id);
             let capturing = self.sc_capture.as_deref() == Some(s.id);
             let chip: Element<'_, Message> = if capturing {
-                text("Press the new keys (Esc cancels)").size(12).color(t.primary).into()
+                text(crate::i18n::tr("Press the new keys (Esc cancels)", &[])).size(12).color(t.primary).into()
             } else {
                 container(text(shortcuts::format(&keys)).size(12).color(t.fg_soft))
                     .padding([2, 6])
@@ -8637,7 +8676,7 @@ impl App {
                     .into()
             };
             let mut actions: Vec<Element<'_, Message>> = vec![
-                button(text(if capturing { "Cancel" } else { "Change" }).size(12))
+                button(text(crate::i18n::tr(if capturing { "Cancel" } else { "Change" }, &[])).size(12))
                     .on_press(Message::ScChange(s.id.to_string()))
                     .padding([3, 8])
                     .style(theme::ghost_button(t))
@@ -8645,7 +8684,7 @@ impl App {
             ];
             if changed {
                 actions.push(
-                    button(text("Reset").size(12))
+                    button(text(crate::i18n::tr("Reset", &[])).size(12))
                         .on_press(Message::ScReset(s.id.to_string()))
                         .padding([3, 8])
                         .style(theme::ghost_button(t))
@@ -8654,7 +8693,7 @@ impl App {
             }
             rows.push(
                 row![
-                    text(s.desc).size(13).color(t.fg).width(Length::Fill),
+                    text(crate::i18n::tr(s.desc, &[])).size(13).color(t.fg).width(Length::Fill),
                     chip,
                     row(actions).spacing(4),
                 ]
@@ -8671,7 +8710,7 @@ impl App {
             }
             rows.push(
                 row![
-                    text(desc).size(13).color(t.fg_soft).width(Length::Fill),
+                    text(crate::i18n::tr(desc, &[])).size(13).color(t.fg_soft).width(Length::Fill),
                     container(text(shortcuts::format(&shortcuts::norm_combo(keys))).size(12).color(t.fg_soft))
                         .padding([2, 6])
                         .style(move |_| iced::widget::container::Style {
@@ -8693,8 +8732,8 @@ impl App {
         }
 
         let mut body: Vec<Element<'_, Message>> = vec![
-            text("Keyboard shortcuts").size(16).font(bold()).into(),
-            text("Choose Change, then press the new keys. A combination that is already in use is refused.")
+            text(crate::i18n::tr("Keyboard shortcuts", &[])).size(16).font(bold()).into(),
+            text(crate::i18n::tr("Choose Change, then press the new keys. A combination that is already in use is refused.", &[]))
                 .size(13)
                 .color(t.fg_soft)
                 .into(),
@@ -8707,7 +8746,7 @@ impl App {
         let mut actions: Vec<Element<'_, Message>> = Vec::new();
         if !self.store.prefs.shortcut_overrides.is_empty() {
             actions.push(
-                button(text("Reset all").size(13))
+                button(text(crate::i18n::tr("Reset all", &[])).size(13))
                     .on_press(Message::ScResetAll)
                     .padding([6, 12])
                     .style(theme::ghost_button(t))
@@ -8715,7 +8754,7 @@ impl App {
             );
         }
         actions.push(
-            button(text("Close").size(13))
+            button(text(crate::i18n::tr("Close", &[])).size(13))
                 .on_press(Message::ShortcutsClose)
                 .padding([6, 12])
                 .style(theme::primary_button(t))
@@ -8740,12 +8779,12 @@ impl App {
     fn mem_clear_window(&self, t: Tokens) -> Element<'_, Message> {
         let window = container(
             column![
-                text("Forget everything?").size(16).font(bold()),
-                text("All remembered facts will be deleted.").size(13).color(t.fg_soft),
+                text(crate::i18n::tr("Forget everything?", &[])).size(16).font(bold()),
+                text(crate::i18n::tr("All remembered facts will be deleted.", &[])).size(13).color(t.fg_soft),
                 row![
                     Space::new().width(Length::Fill),
-                    button(text("Cancel").size(13)).on_press(Message::MemClearCancel).padding([6, 12]).style(theme::ghost_button(t)),
-                    button(text("Delete all").size(13)).on_press(Message::MemClearOk).padding([6, 12]).style(move |_, status| {
+                    button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(Message::MemClearCancel).padding([6, 12]).style(theme::ghost_button(t)),
+                    button(text(crate::i18n::tr("Delete all", &[])).size(13)).on_press(Message::MemClearOk).padding([6, 12]).style(move |_, status| {
                         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                         button::Style {
                             background: Some(iced::Background::Color(if hovered { t.fill_hover } else { t.fill })),
@@ -8779,12 +8818,12 @@ impl App {
         );
         let window = container(
             column![
-                text("Delete project?").size(16).font(bold()),
+                text(crate::i18n::tr("Delete project?", &[])).size(16).font(bold()),
                 text(text_line).size(13).color(t.fg_soft),
                 row![
                     Space::new().width(Length::Fill),
-                    button(text("Cancel").size(13)).on_press(Message::PrjDeleteCancel).padding([6, 12]).style(theme::ghost_button(t)),
-                    button(text("Delete").size(13)).on_press(Message::PrjDeleteOk).padding([6, 12]).style(move |_, status| {
+                    button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(Message::PrjDeleteCancel).padding([6, 12]).style(theme::ghost_button(t)),
+                    button(text(crate::i18n::tr("Delete", &[])).size(13)).on_press(Message::PrjDeleteOk).padding([6, 12]).style(move |_, status| {
                         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                         button::Style {
                             background: Some(iced::Background::Color(if hovered { t.fill_hover } else { t.fill })),
@@ -8808,12 +8847,12 @@ impl App {
     fn temp_close_window(&self, t: Tokens) -> Element<'_, Message> {
         let window = container(
             column![
-                text("Close the temporary chat?").size(16).font(bold()),
-                text("It was never saved and will be deleted now.").size(13).color(t.fg_soft),
+                text(crate::i18n::tr("Close the temporary chat?", &[])).size(16).font(bold()),
+                text(crate::i18n::tr("It was never saved and will be deleted now.", &[])).size(13).color(t.fg_soft),
                 row![
                     Space::new().width(Length::Fill),
-                    button(text("Cancel").size(13)).on_press(Message::TempCloseCancel).padding([6, 12]).style(theme::ghost_button(t)),
-                    button(text("Close it").size(13)).on_press(Message::TempCloseOk).padding([6, 12]).style(move |_, status| {
+                    button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(Message::TempCloseCancel).padding([6, 12]).style(theme::ghost_button(t)),
+                    button(text(crate::i18n::tr("Close it", &[])).size(13)).on_press(Message::TempCloseOk).padding([6, 12]).style(move |_, status| {
                         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                         button::Style {
                             background: Some(iced::Background::Color(if hovered { t.fill_hover } else { t.fill })),
@@ -8837,12 +8876,12 @@ impl App {
     fn npu_remove_window(&self, t: Tokens) -> Element<'_, Message> {
         let window = container(
             column![
-                text("Remove the OpenVINO runtime?").size(16).font(bold()),
-                text("The NPU cannot be used until it is installed again.").size(13).color(t.fg_soft),
+                text(crate::i18n::tr("Remove the OpenVINO runtime?", &[])).size(16).font(bold()),
+                text(crate::i18n::tr("The NPU cannot be used until it is installed again.", &[])).size(13).color(t.fg_soft),
                 row![
                     Space::new().width(Length::Fill),
-                    button(text("Cancel").size(13)).on_press(Message::NpuRemoveCancel).padding([6, 12]).style(theme::ghost_button(t)),
-                    button(text("OK").size(13)).on_press(Message::NpuRemoveOk).padding([6, 12]).style(move |_, status| {
+                    button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(Message::NpuRemoveCancel).padding([6, 12]).style(theme::ghost_button(t)),
+                    button(text(crate::i18n::tr("OK", &[])).size(13)).on_press(Message::NpuRemoveOk).padding([6, 12]).style(move |_, status| {
                         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                         button::Style {
                             background: Some(iced::Background::Color(if hovered { t.fill_hover } else { t.fill })),
@@ -8867,8 +8906,8 @@ impl App {
         let bundle = self.diag_preview.as_deref().unwrap_or("");
         let window = container(
             column![
-                text("Diagnostics bundle").size(16).font(bold()),
-                text("Keys, tokens, passwords and home paths are removed. Read it, then save it to the downloads folder or attach it to a bug report.").size(13).color(t.fg_soft),
+                text(crate::i18n::tr("Diagnostics bundle", &[])).size(16).font(bold()),
+                text(crate::i18n::tr("Keys, tokens, passwords and home paths are removed. Read it, then save it to the downloads folder or attach it to a bug report.", &[])).size(13).color(t.fg_soft),
                 scrollable(
                     container(text(bundle.to_string()).size(11).font(Font::MONOSPACE).color(t.fg_soft))
                         .width(Length::Fill)
@@ -8878,8 +8917,8 @@ impl App {
                 .height(Length::Fixed(360.0)),
                 row![
                     Space::new().width(Length::Fill),
-                    button(text("Cancel").size(13)).on_press(Message::DiagnosticsCancel).padding([6, 12]).style(theme::ghost_button(t)),
-                    button(text("Save").size(13)).on_press(Message::DiagnosticsSave).padding([6, 12]).style(theme::secondary_button(t)),
+                    button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(Message::DiagnosticsCancel).padding([6, 12]).style(theme::ghost_button(t)),
+                    button(text(crate::i18n::tr("Save", &[])).size(13)).on_press(Message::DiagnosticsSave).padding([6, 12]).style(theme::secondary_button(t)),
                 ],
             ]
             .spacing(10),
@@ -8895,7 +8934,7 @@ impl App {
         let many = self.prj_pick.as_ref().is_some_and(|ids| ids.len() > 1);
         let title = if many { "Move the chats to a project" } else { "Move the chat to a project" };
         let mut list = column![button(
-            text("No project").size(13)
+            text(crate::i18n::tr("No project", &[])).size(13)
         )
         .on_press(Message::PrjPick(Some(String::new())))
         .padding([8, 10])
@@ -8921,7 +8960,7 @@ impl App {
                 container(scrollable(list)).max_height(340),
                 row![
                     Space::new().width(Length::Fill),
-                    button(text("Cancel").size(13)).on_press(Message::PrjPick(None)).padding([6, 12]).style(theme::ghost_button(t)),
+                    button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(Message::PrjPick(None)).padding([6, 12]).style(theme::ghost_button(t)),
                 ],
             ]
             .spacing(8),
@@ -8945,7 +8984,7 @@ impl App {
                 .height(16)
                 .style(move |_, _| svg::Style { color: Some(color) })
                 .into();
-            let summary = if a.system.trim().is_empty() { "No instructions".to_string() } else { a.summary() };
+            let summary = if a.system.trim().is_empty() { crate::i18n::tr("No instructions", &[]) } else { crate::i18n::tr(&a.summary(), &[]) };
             let row_i = row![
                 badge,
                 button(
@@ -8978,11 +9017,11 @@ impl App {
             );
         }
         let head = row![
-            text("Assistants").size(13).color(t.muted),
+            text(crate::i18n::tr("Assistants", &[])).size(13).color(t.muted),
             Space::new().width(Length::Fill),
-            button(text("New").size(12)).on_press(Message::AsstNew).padding([3, 8]).style(theme::ghost_button(t)),
-            button(text("Import").size(12)).on_press(Message::AsstImport).padding([3, 8]).style(theme::ghost_button(t)),
-            button(text("Save current").size(12)).on_press(Message::AsstSaveCurrent).padding([3, 8]).style(theme::ghost_button(t)),
+            button(text(crate::i18n::tr("New", &[])).size(12)).on_press(Message::AsstNew).padding([3, 8]).style(theme::ghost_button(t)),
+            button(text(crate::i18n::tr("Import", &[])).size(12)).on_press(Message::AsstImport).padding([3, 8]).style(theme::ghost_button(t)),
+            button(text(crate::i18n::tr("Save current", &[])).size(12)).on_press(Message::AsstSaveCurrent).padding([3, 8]).style(theme::ghost_button(t)),
         ]
         .spacing(2)
         .align_y(Alignment::Center);
@@ -9117,14 +9156,14 @@ impl App {
         }
         let mut actions = row![].spacing(8);
         actions = actions.push(
-            button(text("Export").size(13))
+            button(text(crate::i18n::tr("Export", &[])).size(13))
                 .on_press(Message::AsstExport)
                 .padding([6, 12])
                 .style(theme::ghost_button(t)),
         );
         if e.id.is_some() {
             actions = actions.push(
-                button(text("Delete").size(13))
+                button(text(crate::i18n::tr("Delete", &[])).size(13))
                     .on_press(Message::AsstDelete)
                     .padding([6, 12])
                     .style(move |_, status| {
@@ -9139,8 +9178,8 @@ impl App {
             );
         }
         actions = actions.push(Space::new().width(Length::Fill));
-        actions = actions.push(button(text("Cancel").size(13)).on_press(Message::AsstClose).padding([6, 12]).style(theme::ghost_button(t)));
-        actions = actions.push(button(text("Save").size(13)).on_press(Message::AsstSave).padding([6, 18]).style(theme::primary_button(t)));
+        actions = actions.push(button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(Message::AsstClose).padding([6, 12]).style(theme::ghost_button(t)));
+        actions = actions.push(button(text(crate::i18n::tr("Save", &[])).size(13)).on_press(Message::AsstSave).padding([6, 18]).style(theme::primary_button(t)));
         let mut body = column![].spacing(10);
         body = body.push(text(e.title.clone()).size(18).font(bold()));
         body = body.push(column![asst_label(t, "Name"), asst_text_input(t, "Name", &e.name, Message::AsstName, Length::Fill)].spacing(4));
@@ -9197,8 +9236,8 @@ impl App {
     fn topbar(&self, t: Tokens) -> Element<'_, Message> {
         let (name, max) = match &self.server {
             Server::Ready(m) => (m.id.clone(), m.max_context),
-            Server::Connecting => ("Connecting…".into(), 0),
-            Server::NoModel | Server::Down(_) => ("No model".into(), 0),
+            Server::Connecting => (crate::i18n::tr("Connecting…", &[]), 0),
+            Server::NoModel | Server::Down(_) => (crate::i18n::tr("No model", &[]), 0),
         };
         let pill = button(row![svg(icon(ICON_CUBE)).width(15).height(15).style(accent_svg(t)), text(name).size(13).font(Font::MONOSPACE), svg(icon(ICON_CHEVRON)).width(13).height(13).style(muted_svg(t))].spacing(8).align_y(Alignment::Center))
             .on_press_maybe((!matches!(self.server, Server::Down(_)) && self.live.is_none()).then_some(Message::TogglePicker))
@@ -9211,7 +9250,7 @@ impl App {
         let active = self.active_assistant();
         let (asst_name, asst_icon, asst_color) = match &active {
             Some(a) => (a.name.clone(), a.icon.clone(), a.color.clone()),
-            None => ("Standard".to_string(), "pen".to_string(), "patina".to_string()),
+            None => (crate::i18n::tr("Standard", &[]), "pen".to_string(), "patina".to_string()),
         };
         let badge_color = assistants::color(&asst_color);
         let asst_open = self.asst_menu;
@@ -9381,10 +9420,10 @@ impl App {
                 .map(|s| crate::hero::hero_facts(s.parameters, &s.parameter_size, &s.quantization, s.max_context))
                 .unwrap_or_default();
             let words = match &self.server {
-                Server::Ready(_) if !facts.is_empty() => format!("Running locally on this computer: {facts}."),
-                Server::Ready(_) => String::from("Running locally on this computer."),
-                _ if !facts.is_empty() => format!("Running locally on this computer: {facts}."),
-                _ => String::from("Connecting to the server…"),
+                Server::Ready(_) if !facts.is_empty() => crate::i18n::tr("Running locally on this computer: {0}.", std::slice::from_ref(&facts)),
+                Server::Ready(_) => crate::i18n::tr("Running locally on this computer.", &[]),
+                _ if !facts.is_empty() => crate::i18n::tr("Running locally on this computer: {0}.", std::slice::from_ref(&facts)),
+                _ => crate::i18n::tr("Connecting to the server…", &[]),
             };
             (words, None)
         };
@@ -9478,7 +9517,7 @@ impl App {
                 let fits = variant.map_or(rec.fits, |v| v.fits);
                 let meta = crate::hero::download_meta(name, &rec.default_quant, bytes, fits);
                 actions = actions.push(
-                    button(text("Download and start").size(14).font(bold()))
+                    button(text(crate::i18n::tr("Download and start", &[])).size(14).font(bold()))
                         .on_press(Message::HeroDownload { model: rec.id.clone(), quant: rec.default_quant.clone() })
                         .padding([10, 18])
                         .style(primary_style(t)),
@@ -9488,12 +9527,12 @@ impl App {
             }
             let mut choices = row![].spacing(8);
             choices = choices.push(
-                button(text("Choose a model file…").size(13).color(t.fg_soft))
+                button(text(crate::i18n::tr("Choose a model file…", &[])).size(13).color(t.fg_soft))
                     .on_press(Message::HeroChoose)
                     .padding([8, 14])
                     .style(starter_style(t)),
             ).push(
-                button(text("Browse models").size(13).color(t.fg_soft))
+                button(text(crate::i18n::tr("Browse models", &[])).size(13).color(t.fg_soft))
                     .on_press(Message::HeroBrowse)
                     .padding([8, 14])
                     .style(starter_style(t)),
@@ -9515,7 +9554,7 @@ impl App {
         // a chat of your own assistant can change its suggestions (the Studio's "Edit suggestions")
         if let Some(a) = self.active_assistant().filter(|a| !a.builtin) {
             hero = hero.push(
-                button(text("Edit suggestions").size(13).color(t.fg_soft))
+                button(text(crate::i18n::tr("Edit suggestions", &[])).size(13).color(t.fg_soft))
                     .on_press(Message::AsstEditOpen(a.id))
                     .padding([8, 14])
                     .style(starter_style(t)),
@@ -9526,20 +9565,20 @@ impl App {
 
     fn offline<'a>(&'a self, t: Tokens, reason: &'a str) -> Element<'a, Message> {
         let mut actions = row![
-            button(text("Try again").size(14)).on_press(Message::Retry).padding([8, 18]).style(theme::primary_button(t)),
+            button(text(crate::i18n::tr("Try again", &[])).size(14)).on_press(Message::Retry).padding([8, 18]).style(theme::primary_button(t)),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
         if std::env::var_os("FLLM_URL").is_none() && crate::sidecar::locate().is_some() {
             actions = actions.push(
-                button(text("Start local server").size(14))
+                button(text(crate::i18n::tr("Start local server", &[])).size(14))
                     .on_press(Message::StartLocalServer)
                     .padding([8, 18])
                     .style(theme::secondary_button(t)),
             );
         }
         let card = column![
-            text("No fLLM server found").size(22).font(bold()),
+            text(crate::i18n::tr("No fLLM server found", &[])).size(22).font(bold()),
             text(format!("The window needs a running server at {}. Start one with `fllm-rs studio` (or `fllm-rs serve --model …`), or point the window at another with FLLM_URL.", self.base)).size(14).color(t.fg_soft),
             text(reason).size(12).color(t.muted),
             text(self.sidecar_note.clone().unwrap_or_default()).size(12).color(t.muted),
@@ -9553,9 +9592,9 @@ impl App {
 
     fn no_model(&self, t: Tokens) -> Element<'_, Message> {
         let card = column![
-            text("No model is loaded").size(22).font(bold()),
-            text("The server is running, but it has nothing to answer with. Pick a model you have already, or download one.").size(14).color(t.fg_soft),
-            button(text("Open Models").size(14)).on_press(Message::Go(View::Models)).padding([8, 18]).style(theme::primary_button(t)),
+            text(crate::i18n::tr("No model is loaded", &[])).size(22).font(bold()),
+            text(crate::i18n::tr("The server is running, but it has nothing to answer with. Pick a model you have already, or download one.", &[])).size(14).color(t.fg_soft),
+            button(text(crate::i18n::tr("Open Models", &[])).size(14)).on_press(Message::Go(View::Models)).padding([8, 18]).style(theme::primary_button(t)),
         ]
         .spacing(10)
         .align_x(Alignment::Start)
@@ -9665,7 +9704,7 @@ impl App {
         if IMAGE_EXTS.contains(&ext.as_str()) {
             return Task::perform(
                 async move {
-                    let bytes = std::fs::read(&path).map_err(|e| format!("The file could not be read: {e}"))?;
+                    let bytes = std::fs::read(&path).map_err(|e| crate::i18n::tr("The file could not be read: {0}", &[e.to_string()]))?;
                     let data_url = shrink_image(&bytes).map_err(|e| format!("{name}: {e}"))?;
                     Ok::<(String, String), String>((name, data_url))
                 },
@@ -9675,7 +9714,7 @@ impl App {
         if server_ext(&ext) {
             return Task::perform(
                 async move {
-                    let bytes = std::fs::read(&path).map_err(|e| format!("The file could not be read: {e}"))?;
+                    let bytes = std::fs::read(&path).map_err(|e| crate::i18n::tr("The file could not be read: {0}", &[e.to_string()]))?;
                     if bytes.len() as u64 > RAG_MAX_UPLOAD {
                         return Err(format!("{name} is too large (more than 50 MB)."));
                     }
@@ -9695,12 +9734,12 @@ impl App {
             Some(t) => t,
             None => match std::fs::read(&path) {
                 Err(e) => {
-                    self.toast = Some(format!("The file could not be read: {e}"));
+                    self.toast = Some(crate::i18n::tr("The file could not be read: {0}", &[e.to_string()]));
                     return Task::none();
                 }
                 Ok(bytes) => match String::from_utf8(bytes) {
                     Err(_) => {
-                        self.toast = Some(format!("{name} is not a text file."));
+                        self.toast = Some(crate::i18n::tr("{0} is not a text file.", std::slice::from_ref(&name)));
                         return Task::none();
                     }
                     Ok(t) => t,
@@ -9708,7 +9747,7 @@ impl App {
             },
         };
         if text.contains('\0') {
-            self.toast = Some(format!("{name} is not a text file."));
+            self.toast = Some(crate::i18n::tr("{0} is not a text file.", std::slice::from_ref(&name)));
             return Task::none();
         }
         self.rag_place(name, text, size, None, false);
@@ -9774,7 +9813,7 @@ impl App {
         let memories = &self.store.prefs.personal.memories;
         let (_lines, dropped) = memory::select(memories, memory::limits::PROMPT);
         let usage = if memories.is_empty() {
-            "Nothing remembered yet.".to_string()
+            crate::i18n::tr("Nothing remembered yet.", &[])
         } else {
             format!(
                 "{} of {} entries.{}",
@@ -10055,7 +10094,7 @@ impl App {
     pub fn starter_list(&self) -> Vec<String> {
         match self.active_assistant() {
             Some(a) => assistants::starters(&a),
-            None => STARTERS.iter().map(|s| (*s).to_string()).collect(),
+            None => STARTERS.iter().map(|s| crate::i18n::tr(s, &[])).collect(),
         }
     }
 
@@ -11301,7 +11340,7 @@ impl App {
                 palette::PaletteItem::new(
                     "find-setting",
                     palette::Kind::Setting,
-                    format!("Search the settings for \"{raw}\""),
+                    crate::i18n::tr("Search the settings for \"{0}\"", &[raw.to_string()]),
                 )
                 .weak(),
                 PaletteAction::FindSetting(raw.to_string()),
@@ -11527,7 +11566,7 @@ impl App {
         }
         column![
             container(
-                text("Temporary chat: it is not saved and disappears when you close it or start another chat.")
+                text(crate::i18n::tr("Temporary chat: it is not saved and disappears when you close it or start another chat.", &[]))
                     .size(12.5)
                     .color(t.fg)
             )
@@ -11653,10 +11692,10 @@ impl App {
                     line = line.push(v);
                 }
                 if self.live.is_none() {
-                    line = line.push(button(text("Edit").size(12)).on_press(Message::EditMessage(i)).padding([3, 0]).style(theme::ghost_button(t)));
+                    line = line.push(button(text(crate::i18n::tr("Edit", &[])).size(12)).on_press(Message::EditMessage(i)).padding([3, 0]).style(theme::ghost_button(t)));
                 }
-                line = line.push(button(text("Remember").size(12)).on_press(Message::RememberOpen(i)).padding([3, 0]).style(theme::ghost_button(t)));
-                line = line.push(button(text("Rewind").size(12)).on_press(Message::RewindTo(i)).padding([3, 0]).style(theme::ghost_button(t)));
+                line = line.push(button(text(crate::i18n::tr("Remember", &[])).size(12)).on_press(Message::RememberOpen(i)).padding([3, 0]).style(theme::ghost_button(t)));
+                line = line.push(button(text(crate::i18n::tr("Rewind", &[])).size(12)).on_press(Message::RewindTo(i)).padding([3, 0]).style(theme::ghost_button(t)));
                 col.push(row![Space::new().width(Length::Fill), line]).into()
             }
             Role::Assistant => {
@@ -11711,7 +11750,7 @@ impl App {
                     .spacing(8)
                     .align_y(Alignment::Center);
                     if card.change.is_some() && !card.undone {
-                        line = line.push(button(text("Undo").size(12)).on_press(Message::MemoryUndo(i, ci)).padding([2, 6]).style(theme::ghost_button(t)));
+                        line = line.push(button(text(crate::i18n::tr("Undo", &[])).size(12)).on_press(Message::MemoryUndo(i, ci)).padding([2, 6]).style(theme::ghost_button(t)));
                     }
                     col = col.push(container(line).padding([4, 10]).style(theme::inset(t)));
                 }
@@ -11737,14 +11776,14 @@ impl App {
                     if ui.log_open {
                         // the sections of the Studio's researchLogHtml: queries, pages, problems, steps
                         if !ui.queries.is_empty() {
-                            let mut list = column![text("Queries").size(12).font(bold())].spacing(2);
+                            let mut list = column![text(crate::i18n::tr("Queries", &[])).size(12).font(bold())].spacing(2);
                             for (n, q) in ui.queries.iter().enumerate() {
                                 list = list.push(text(format!("{}. {q}", n + 1)).size(12).color(t.fg_soft));
                             }
                             col = col.push(container(list).padding([6, 10]).style(theme::inset(t)));
                         }
                         if !ui.pages.is_empty() {
-                            let mut list = column![text("Pages").size(12).font(bold())].spacing(4);
+                            let mut list = column![text(crate::i18n::tr("Pages", &[])).size(12).font(bold())].spacing(4);
                             for p in &ui.pages {
                                 let head = if p.n > 0 { format!("[{}] {}", p.n, p.title) } else { p.title.clone() };
                                 let mut line = column![button(text(head).size(12).color(t.primary)).on_press(Message::OpenUrl(p.url.clone())).padding([0, 0]).style(theme::ghost_button(t))]
@@ -11755,25 +11794,25 @@ impl App {
                                 if !p.ok {
                                     line = line.push(text(p.error.clone()).size(11).color(t.danger));
                                 } else if p.snippet_only {
-                                    line = line.push(text("search snippet only").size(11).color(t.muted));
+                                    line = line.push(text(crate::i18n::tr("search snippet only", &[])).size(11).color(t.muted));
                                 } else if !p.notes.is_empty() {
                                     line = line.push(text(p.notes.clone()).size(11).color(t.fg_soft));
                                 } else {
-                                    line = line.push(text("(nothing relevant)").size(11).color(t.muted));
+                                    line = line.push(text(crate::i18n::tr("(nothing relevant)", &[])).size(11).color(t.muted));
                                 }
                                 list = list.push(line);
                             }
                             col = col.push(container(list).padding([6, 10]).style(theme::inset(t)));
                         }
                         if !ui.failures.is_empty() {
-                            let mut list = column![text("Problems").size(12).font(bold())].spacing(2);
+                            let mut list = column![text(crate::i18n::tr("Problems", &[])).size(12).font(bold())].spacing(2);
                             for f in &ui.failures {
                                 list = list.push(text(f.clone()).size(11).color(t.danger));
                             }
                             col = col.push(container(list).padding([6, 10]).style(theme::inset(t)));
                         }
                         if !ui.events.is_empty() {
-                            let mut list = column![text("Steps").size(12).font(bold())].spacing(2);
+                            let mut list = column![text(crate::i18n::tr("Steps", &[])).size(12).font(bold())].spacing(2);
                             for (s, text_line) in &ui.events {
                                 list = list.push(text(format!("{s} s  {text_line}")).size(11).color(t.muted));
                             }
@@ -11786,7 +11825,7 @@ impl App {
                 }
                 if !live && !m.sources.is_empty() {
                     // the sources of the answer, numbered like the model cites them (ctSourcesHtml)
-                    let mut sources_line = row![text("Sources").size(12).color(t.muted)].spacing(10).align_y(Alignment::Center);
+                    let mut sources_line = row![text(crate::i18n::tr("Sources", &[])).size(12).color(t.muted)].spacing(10).align_y(Alignment::Center);
                     for s in &m.sources {
                         let title = format!("[{}] {}", s.n, ellipsize(&s.title, 70));
                         sources_line = sources_line.push(
@@ -11796,15 +11835,15 @@ impl App {
                     col = col.push(sources_line.wrap().vertical_spacing(4));
                 }
                 if !live && !m.content.is_empty() {
-                    let mut meta = row![button(text("Copy answer").size(12)).on_press(Message::Copy(i)).padding([3, 0]).style(theme::ghost_button(t))].spacing(14).align_y(Alignment::Center);
-                    meta = meta.push(button(text("MD").size(12)).on_press(Message::CopyMd(i)).padding([3, 0]).style(theme::ghost_button(t)));
-                    meta = meta.push(button(text("Read aloud").size(12)).on_press(Message::Speak(i)).padding([3, 0]).style(theme::ghost_button(t)));
-                    meta = meta.push(button(text("Retry").size(12)).on_press(Message::Regenerate(i)).padding([3, 0]).style(theme::ghost_button(t)));
+                    let mut meta = row![button(text(crate::i18n::tr("Copy answer", &[])).size(12)).on_press(Message::Copy(i)).padding([3, 0]).style(theme::ghost_button(t))].spacing(14).align_y(Alignment::Center);
+                    meta = meta.push(button(text(crate::i18n::tr("MD", &[])).size(12)).on_press(Message::CopyMd(i)).padding([3, 0]).style(theme::ghost_button(t)));
+                    meta = meta.push(button(text(crate::i18n::tr("Read aloud", &[])).size(12)).on_press(Message::Speak(i)).padding([3, 0]).style(theme::ghost_button(t)));
+                    meta = meta.push(button(text(crate::i18n::tr("Retry", &[])).size(12)).on_press(Message::Regenerate(i)).padding([3, 0]).style(theme::ghost_button(t)));
                     if let Some(v) = self.version_switch(t, i) {
                         meta = meta.push(v);
                     }
-                    meta = meta.push(button(text("Remember").size(12)).on_press(Message::RememberOpen(i)).padding([3, 0]).style(theme::ghost_button(t)));
-                    meta = meta.push(button(text("Rewind").size(12)).on_press(Message::RewindTo(i)).padding([3, 0]).style(theme::ghost_button(t)));
+                    meta = meta.push(button(text(crate::i18n::tr("Remember", &[])).size(12)).on_press(Message::RememberOpen(i)).padding([3, 0]).style(theme::ghost_button(t)));
+                    meta = meta.push(button(text(crate::i18n::tr("Rewind", &[])).size(12)).on_press(Message::RewindTo(i)).padding([3, 0]).style(theme::ghost_button(t)));
                     if let Some(s) = &m.stats {
                         if s.tokens_per_second > 0.0 && self.store.show_speed {
                             meta = meta.push(
@@ -11989,7 +12028,7 @@ impl App {
                 svg(icon(ICON_GLOBE)).width(14).height(14).style(move |theme, status| {
                     if self.use_web { accent_svg(t)(theme, status) } else { muted_svg(t)(theme, status) }
                 }),
-                text("Allow web access").size(13),
+                text(crate::i18n::tr("Allow web access", &[])).size(13),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -12003,7 +12042,7 @@ impl App {
                 svg(icon(ICON_SEARCH)).width(14).height(14).style(move |theme, status| {
                     if self.research { accent_svg(t)(theme, status) } else { muted_svg(t)(theme, status) }
                 }),
-                text("Research").size(13),
+                text(crate::i18n::tr("Research", &[])).size(13),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -12024,7 +12063,7 @@ impl App {
                 svg(icon(ICON_LINES)).width(14).height(14).style(move |theme, status| {
                     if style_id == "default" { muted_svg(t)(theme, status) } else { accent_svg(t)(theme, status) }
                 }),
-                text(if style_id == "default" { "Style".to_string() } else { format!("Style: {}", prompts::style::label_of(style_id)) })
+                text(if style_id == "default" { crate::i18n::tr("Style", &[]) } else { crate::i18n::tr("Style: {0}", &[prompts::style::label_of(style_id).to_string()]) })
                     .size(13),
             ]
             .spacing(6)
@@ -12037,7 +12076,7 @@ impl App {
             let mut items = column![].spacing(1);
             for s in prompts::style::STYLES.iter() {
                 items = items.push(
-                    button(text(s.label).size(13).width(Length::Fill).align_x(iced::alignment::Horizontal::Left))
+                    button(container(text(crate::i18n::tr(s.label, &[])).size(13)).width(Length::Fill).align_x(iced::alignment::Horizontal::Left))
                         .on_press(Message::StylePick(s.id.to_string()))
                         .padding([6, 10])
                         .width(Length::Fill)
@@ -12057,9 +12096,9 @@ impl App {
         } else {
             Space::new().height(0).into()
         };
-        let hint = text("Enter sends, Shift+Enter adds a new line").size(12).color(t.muted);
+        let hint = text(crate::i18n::tr("Enter sends, Shift+Enter adds a new line", &[])).size(12).color(t.muted);
         let banner: Element<'_, Message> = if self.editing.is_some() {
-            row![text("Changing a message: the answers after it are written again, the old ones stay as a version.").size(12).color(t.muted).width(Length::Fill), button(text("Cancel").size(12)).on_press(Message::CancelEdit).padding([2, 8]).style(theme::ghost_button(t))]
+            row![text(crate::i18n::tr("Changing a message: the answers after it are written again, the old ones stay as a version.", &[])).size(12).color(t.muted).width(Length::Fill), button(text(crate::i18n::tr("Cancel", &[])).size(12)).on_press(Message::CancelEdit).padding([2, 8]).style(theme::ghost_button(t))]
                 .align_y(Alignment::Center)
                 .padding(Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 16.0 })
                 .into()
@@ -12356,11 +12395,49 @@ pub(crate) fn muted_svg(t: Tokens) -> impl Fn(&Theme, svg::Status) -> svg::Style
     move |_, _| svg::Style { color: Some(t.muted) }
 }
 
+/// The window of the first start: the language picker, before anything downloads.
+/// The installer's first-start flow calls this where its own first page is built (its module owns
+/// `selfupdate.rs`); the choice goes to `Message::LookLang`, which applies it at once and closes
+/// the layer. A click beside the window keeps the system language (`Message::LangFirstStartDone`).
+impl App {
+    fn first_start_window(&self, t: Tokens) -> Element<'_, Message> {
+        use iced::widget::{column as col, container as cont, row as rw, text as tx};
+        let current_lang = crate::i18n::current();
+        let mut body = col![
+            tx(crate::i18n::tr("Choose your language", &[])).size(16).color(t.fg),
+            tx(crate::i18n::tr("You can change this later in Settings. Nothing is downloaded yet.", &[])).size(12).color(t.muted),
+            crate::i18n::picker(t, current_lang),
+        ]
+        .spacing(10);
+        if let Some(note) = crate::i18n::font_note(current_lang) {
+            body = body.push(tx(note).size(12).color(t.muted));
+        }
+        body = body.push(
+            rw![button(tx(crate::i18n::tr("Keep the system language", &[])).size(13))
+                .on_press(Message::LangFirstStartDone)
+                .padding([6, 12])
+                .style(theme::ghost_button(t))]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        cont(body)
+            .width(Length::Fixed(420.0))
+            .padding(20)
+            .style(move |_| container::Style {
+                background: Some(iced::Background::Color(t.surface)),
+                border: iced::Border { radius: 12.0.into(), width: 1.0, color: t.separator },
+                ..Default::default()
+            })
+            .center(Length::Fill)
+            .into()
+    }
+}
+
 fn accent_svg(t: Tokens) -> impl Fn(&Theme, svg::Status) -> svg::Style {
     move |_, _| svg::Style { color: Some(t.primary) }
 }
 
-fn nav_item<'a>(t: Tokens, bytes: &'static [u8], label: &'a str, selected: bool, on_press: Option<Message>) -> Element<'a, Message> {
+fn nav_item<'a>(t: Tokens, bytes: &'static [u8], label: String, selected: bool, on_press: Option<Message>) -> Element<'a, Message> {
     button(row![svg(icon(bytes)).width(16).height(16).style(muted_svg(t)), text(label).size(14)].spacing(10).align_y(Alignment::Center))
         .on_press_maybe(on_press)
         .padding([7, 10])
@@ -12515,9 +12592,14 @@ pub fn run() -> iced::Result {
         .map_or((iced::Size::new(1280.0, 820.0), iced::window::Position::Default), |w| w.settings());
     // the base size of the text is what the appearance card set (the `selFontSize` of the Studio)
     let look = Store::load(&store::data_file());
+    // the bundled faces: Inter for the Latin scripts, Noto Sans Hebrew for Hebrew (the CJK faces are
+    // the system's; a system without them is told by the picker note, `font.missing`).
+    let bundled: Vec<std::borrow::Cow<'static, [u8]>> = crate::i18n::bundled_fonts().iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
+    // before the first text is laid out
+    let _ = crate::i18n::clean_font_database();
     iced::application(App::new, App::update, App::view)
         .settings(iced::Settings {
-            fonts: vec![FONT_REGULAR.into(), FONT_SEMIBOLD.into()],
+            fonts: bundled,
             default_font: UI_FONT,
             default_text_size: iced::Pixels(look.font_size as f32),
             ..Default::default()
@@ -12525,6 +12607,7 @@ pub fn run() -> iced::Result {
         .title("fLLM")
         .font(FONT_REGULAR)
         .font(FONT_SEMIBOLD)
+        .font(crate::i18n::FONT_HEBREW)
         .default_font(UI_FONT)
         .theme(App::theme)
         .subscription(App::subscription)

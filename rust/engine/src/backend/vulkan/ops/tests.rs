@@ -1253,7 +1253,18 @@ fn sample_plans() -> Vec<OpPlan> {
         let kv = kv_layout(1, kvh, d, d, bs, 64);
         let params = attn_params(heads, kvh, d, d, bs, 8);
         let lengths = [20i64, 9];
-        let dt = vec![0.1f32; kvh + kvh * kvh * d];
+        // one decay per query head, distinct per head (heads != kv_heads): the per-key-head size must be refused
+        let mut dt: Vec<f32> = (0..heads).map(|h| 0.1 * (h as f32 + 1.0)).collect();
+        dt.extend((0..heads * kvh * d).map(|i| i as f32 * 0.01));
+        assert!(crate::backend::vulkan::ops::attention::plan_doge_attention(
+            &kv,
+            &params,
+            &tables(&lengths, bs, 8),
+            &lengths,
+            &vec![0.1f32; kvh + kvh * kvh * d],
+            8
+        )
+        .is_err());
         v.extend(crate::backend::vulkan::ops::attention::plan_doge_attention(&kv, &params, &tables(&lengths, bs, 8), &lengths, &dt, 8).unwrap());
     }
     v.push(crate::backend::vulkan::ops::recurrent::plan_diff_expand_v(3, 4, 16).unwrap());
@@ -1339,6 +1350,7 @@ fn sample_plans() -> Vec<OpPlan> {
         v.push(super::moe::plan_moe_gate_scale(5, 128).unwrap());
         v.push(super::attention::plan_attn_encoder(&[0, 5, 9], 2, 9, 4, 2, 64, 0.125, Some(4), Some(&[0, 7])).unwrap());
         v.push(super::recurrent::plan_logit_cap(100, 0.5, Some(30.0)).unwrap());
+        v.push(super::recurrent::plan_logit_row_scale(3, 100).unwrap());
         for has_bias in [false, true] {
             v.push(super::recurrent::plan_shortconv(1, &run, 256, 3, 128, has_bias).unwrap());
         }

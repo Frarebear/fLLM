@@ -59,7 +59,7 @@ pub fn section<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
 /// The card with a red ring and a red title (`border:1px solid var(--destructive)` of the two
 /// cards that can do damage).
 fn danger_card<'a>(t: Tokens, title: &'a str, body: Element<'a, Message>) -> Element<'a, Message> {
-    container(column![text(title).size(13).font(bold()).color(t.danger), body].spacing(12))
+    container(column![text(crate::i18n::tr(title, &[])).size(13).font(bold()).color(t.danger), body].spacing(12))
         .padding(16)
         .width(Length::Fill)
         .style(move |_| iced::widget::container::Style {
@@ -77,7 +77,7 @@ fn switch<'a>(t: Tokens, on: bool, enabled: bool, when_on: Message, when_off: Me
     let mut r = row![].spacing(2);
     for (label, selected, message) in [("On", on, when_on), ("Off", !on, when_off)] {
         r = r.push(
-            button(text(label).size(13).width(Length::Fill).align_x(Alignment::Center))
+            button(container(text(crate::i18n::tr(label, &[])).size(13)).center_x(Length::Fill))
                 .on_press_maybe(enabled.then_some(message))
                 .width(70.0)
                 .padding([5, 10])
@@ -114,9 +114,9 @@ pub const TURBO_HELP: &str = "No permission questions at all: every tool call ru
 fn turbo_card<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
     let turbo = v.status.is_some_and(|d| d.turbo);
     let body = column![
-        text(TURBO_HELP).size(13).color(t.fg_soft),
+        text(crate::i18n::tr(TURBO_HELP, &[])).size(13).color(t.fg_soft),
         row![
-            text("Enable turbo").size(13).width(Length::Fill),
+            text(crate::i18n::tr("Enable turbo", &[])).size(13).width(Length::Fill),
             switch(t, turbo, v.status.is_some(), Message::RuntimeTurbo(true), Message::RuntimeTurbo(false)),
         ]
         .spacing(10)
@@ -135,11 +135,11 @@ pub fn confirm_window<'a>(t: Tokens, kind: Confirm) -> Element<'a, Message> {
             text(kind.question()).size(13).color(t.fg_soft),
             row![
                 Space::new().width(Length::Fill),
-                button(text("Cancel").size(13))
+                button(text(crate::i18n::tr("Cancel", &[])).size(13))
                     .on_press(Message::RuntimeConfirmCancel)
                     .padding([6, 12])
                     .style(theme::ghost_button(t)),
-                button(text("OK").size(13))
+                button(text(crate::i18n::tr("OK", &[])).size(13))
                     .on_press(Message::RuntimeConfirmOk)
                     .padding([6, 12])
                     .style(theme::primary_button(t)),

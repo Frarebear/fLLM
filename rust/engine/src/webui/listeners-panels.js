@@ -106,7 +106,7 @@
       const data = await res.json();
       $('simdSelftestCard').style.display = 'block';
       const okAll = data.ok && data.failed === 0;
-      $('simdSelftestTitle').textContent = `Processor check: ${data.checks - data.failed} of ${data.checks} checks passed in ${Math.round(data.duration_ms)} ms, ${data.skipped} skipped (feature not supported by this processor)`;
+      $('simdSelftestTitle').textContent = tr("Processor check: {0} of {1} checks passed in {2} ms, {3} skipped (feature not supported by this processor)", data.checks - data.failed, data.checks, Math.round(data.duration_ms), data.skipped);
       $('simdSelftestTableWrap').innerHTML = `
         <div class="table-scroll"><table class="app-table">
           <thead><tr><th>Feature level</th><th>Checks</th><th>Passed</th><th>Failed</th><th>Result</th></tr></thead>

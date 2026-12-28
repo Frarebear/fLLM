@@ -409,6 +409,10 @@ fn auto_approve_on() -> bool {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Prefs {
+/// The language of the interface (`fllm.studio.lang.v1` of the Studio; empty means follow the system).
+    /// The window applies it with `crate::i18n::set_language` on the start and on every change.
+    #[serde(default)]
+    pub ui_lang: String,
     /// *Name new chats automatically* of Settings > General (`state.autoTitle`, on by default).
     #[serde(default = "auto_approve_on")]
     pub auto_title: bool,
@@ -647,7 +651,7 @@ fn default_top_p() -> f32 {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { auto_title: true, rich_answers: true, session_index: true, session_sent: std::collections::BTreeMap::new(), personal: Personal::default(), personal_loaded: false, tour_seen: false, shortcut_overrides: std::collections::HashMap::new(), voice: VoicePrefs::default(), saved_prompts: Vec::new(), manual_sampling: false, temperature: default_temperature(), top_p: default_top_p(), custom_system: false, system_prompt: String::new(), max_tokens: 0, system_append: false, prompt_length: crate::prompts::Length::Full, sampling: Sampling::default(), thinking_level: String::new(), assistant: String::new() }
+        Prefs { ui_lang: String::new(), auto_title: true, rich_answers: true, session_index: true, session_sent: std::collections::BTreeMap::new(), personal: Personal::default(), personal_loaded: false, tour_seen: false, shortcut_overrides: std::collections::HashMap::new(), voice: VoicePrefs::default(), saved_prompts: Vec::new(), manual_sampling: false, temperature: default_temperature(), top_p: default_top_p(), custom_system: false, system_prompt: String::new(), max_tokens: 0, system_append: false, prompt_length: crate::prompts::Length::Full, sampling: Sampling::default(), thinking_level: String::new(), assistant: String::new() }
     }
 }
 

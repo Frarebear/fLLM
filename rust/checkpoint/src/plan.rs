@@ -157,6 +157,50 @@ fn set_meta(meta: &mut Vec<(String, Meta)>, key: &str, value: Meta) {
     }
 }
 
+/// Baichuan positions and head, from the nine released repositories (first generation against
+/// Baichuan2, checked against each repository's `modeling_baichuan.py`): the 7B shapes carry
+/// `max_position_embeddings` and use rotary positions, the 13B shapes carry only
+/// `model_max_length` and use ALiBi. The generations are the tokenizers: the first generation
+/// (vocab 64000: Baichuan-7B, Baichuan-13B-Base/Chat) uses a plain linear head in both shapes;
+/// Baichuan2 (vocab 125696) uses a `NormHead` in both. The architecture name does not separate
+/// the generations (both 13B generations declare `BaichuanForCausalLM`), and no other config
+/// key does either (`z_loss_weight` and `tokenizer_class` appear on only some Baichuan2
+/// configs), so the rule is: plain head exactly for the 64k generation. The tiny-random
+/// repositories carry the same keys at 2 layers, so neither the layer count nor the name is
+/// part of the rule. A config with neither length key is refused: its positions cannot be
+/// told apart.
+pub(crate) fn baichuan_variant(cfg: &Value) -> Result<BaichuanVariant, String> {
+    let has_rope_len = cfg.get("max_position_embeddings").and_then(Value::as_u64).is_some();
+    let has_model_len = cfg.get("model_max_length").and_then(Value::as_u64).is_some();
+    // Baichuan2 normalizes the head rows on its first evaluation forward pass; the first
+    // generation (the 64000 tokenizer) keeps the plain linear head.
+    let norm_head = num(cfg, "vocab_size") != Some(64000);
+    match (has_rope_len, has_model_len) {
+        (true, _) => Ok(BaichuanVariant::Rope { norm_head }),
+        (false, true) => Ok(BaichuanVariant::Alibi { norm_head }),
+        (false, false) => Err(
+            "baichuan config carries neither max_position_embeddings (7B rotary shape) nor model_max_length (13B ALiBi shape); the variant cannot be told apart".into(),
+        ),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum BaichuanVariant {
+    Rope { norm_head: bool },
+    Alibi { norm_head: bool },
+}
+
+pub(crate) fn baichuan_norm_head(cfg: &Value) -> bool {
+    match baichuan_variant(cfg) {
+        Ok(BaichuanVariant::Rope { norm_head } | BaichuanVariant::Alibi { norm_head }) => norm_head,
+        Err(_) => false,
+    }
+}
+
+fn baichuan_alibi(cfg: &Value) -> bool {
+    matches!(baichuan_variant(cfg), Ok(BaichuanVariant::Alibi { .. }))
+}
+
 fn family_for(model_type: &str) -> Option<(Family, &'static str)> {
     Some(match model_type {
         "llama" => (Family::Llama, "llama"),
@@ -278,6 +322,7 @@ fn family_for(model_type: &str) -> Option<(Family, &'static str)> {
         "deepseek" => (Family::Llama, "deepseek"),
         "deepseek_moe" => (Family::Qwen, "deepseek_moe"),
         "baichuan" | "baichuan2" => (Family::Llama, "baichuan"),
+        "baichuan_m1" => (Family::Llama, "baichuan_m1"),
         "qwen" => (Family::Qwen, "qwen"),
         "exaone" | "exaone3" => (Family::Llama, "exaone"),
         "chatglm" => (Family::Glm, "chatglm"),
@@ -582,11 +627,23 @@ impl Plan {
             u("ssm.time_step_rank", m_heads),
             u("ssm.group_count", num(cfg, "n_groups").unwrap_or(1)),
             u("ssm.norm_groups", num(cfg, "n_groups").unwrap_or(1)),
-            (
-                format!("{arch}.ssm.time_step_min"),
-                Meta::F32(flt(cfg, "time_step_min").unwrap_or(0.0) as f32),
-            ),
         ];
+        // The dt clamp follows transformers: only `time_step_limit` (default (0, inf)) bounds
+        // dt; `time_step_min`/`time_step_max` in the config only seed the dt bias init.
+        let dt_limit: [f64; 2] = cfg
+            .get("time_step_limit")
+            .and_then(Value::as_array)
+            .map(|a| {
+                [
+                    a.first().and_then(Value::as_f64).unwrap_or(0.0),
+                    a.get(1).and_then(Value::as_f64).unwrap_or(f64::INFINITY),
+                ]
+            })
+            .unwrap_or([0.0, f64::INFINITY]);
+        meta.push((format!("{arch}.ssm.time_step_min"), Meta::F32(dt_limit[0] as f32)));
+        if dt_limit[1].is_finite() {
+            meta.push((format!("{arch}.ssm.time_step_max"), Meta::F32(dt_limit[1] as f32)));
+        }
         if let Some(nextn) = num(cfg, "num_nextn_predict_layers").or_else(|| num(cfg, "num_mtp_layers")).filter(|&n| n > 0) {
             meta.push(u("nextn_predict_layers", nextn));
         }
@@ -1247,6 +1304,9 @@ impl Plan {
                 }
             }
         }
+        if matches!(raw.as_str(), "baichuan" | "baichuan2") {
+            baichuan_variant(cfg)?;
+        }
         let (family, arch) = if matches!(raw.as_str(), "bailing_moe" | "bailing_hybrid" | "ling" | "ling_moe" | "bailing" | "bailing_v2") && num(cfg, "kv_lora_rank").is_none() {
             (Family::Qwen, "bailing_moe")
         } else if raw == "xverse" && num(cfg, "num_experts").unwrap_or(0) > 0 {
@@ -1352,11 +1412,17 @@ impl Plan {
         {
             return Err("MoE models with dense layers mixed in are unsupported".into());
         }
-        let hidden = num(cfg, "hidden_size").ok_or("config.json requires valid hidden_size")?;
+        // the authors' nanochat spellings (`n_embd`, `n_head`, `n_layer`, `n_kv_head`)
+        let hidden = num(cfg, "hidden_size")
+            .or_else(|| num(cfg, "n_embd"))
+            .ok_or("config.json requires valid hidden_size")?;
         let heads = num(cfg, "num_attention_heads")
+            .or_else(|| num(cfg, "n_head"))
             .ok_or("config.json requires valid num_attention_heads")?;
-        let layers =
-            num(cfg, "num_hidden_layers").or_else(|| num(cfg, "num_layers")).ok_or("config.json requires valid num_hidden_layers")?;
+        let layers = num(cfg, "num_hidden_layers")
+            .or_else(|| num(cfg, "num_layers"))
+            .or_else(|| num(cfg, "n_layer"))
+            .ok_or("config.json requires valid num_hidden_layers")?;
         let inter = num(cfg, "intermediate_size")
             .or_else(|| num(cfg, "ffn_hidden_size"))
             .or_else(|| num(cfg, "first_dense_intermediate_size"))
@@ -1367,9 +1433,15 @@ impl Plan {
         let kv_heads = if raw == "persimmon" {
             heads
         } else {
-            num(cfg, "num_key_value_heads").or_else(|| num(cfg, "multi_query_group_num")).unwrap_or(heads)
+            num(cfg, "num_key_value_heads")
+                .or_else(|| num(cfg, "multi_query_group_num"))
+                .or_else(|| num(cfg, "n_kv_head"))
+                .unwrap_or(heads)
         };
-        let ctx = num(cfg, "max_position_embeddings").or_else(|| num(cfg, "seq_length")).unwrap_or(40960);
+        let ctx = num(cfg, "max_position_embeddings")
+            .or_else(|| num(cfg, "seq_length"))
+            .or_else(|| num(cfg, "sequence_len"))
+            .unwrap_or(40960);
         let (nope, rope_dims, value_dim) = (
             num(cfg, "qk_nope_head_dim").unwrap_or(0),
             num(cfg, "qk_rope_head_dim").unwrap_or(0),
@@ -1448,6 +1520,9 @@ impl Plan {
             _ if arch == "apertus" => &["xielu"],
             _ if arch == "phi" => &["gelu_new", "gelu_pytorch_tanh", "gelu_fast", "gelu"],
             _ if arch == "muse-glimmer" => &["silu"],
+            // transformers' CwmMLP takes ACT2FN[config.hidden_act]: the tiny-random repo
+            // names gelu, the released checkpoints name silu
+            _ if arch == "cwm" => &["silu", "gelu"],
             Family::Gemma if cfg.get("_recurrent_gemma_activation").is_some() => &["gelu_pytorch_tanh", "gelu_new", "gelu_fast", "gelu", "silu"],
             Family::Gemma => &["gelu_pytorch_tanh", "gelu_new", "gelu_fast", "gelu"],
             Family::Starcoder2 => &["gelu_pytorch_tanh", "gelu_new", "gelu_fast"],
@@ -1558,7 +1633,10 @@ impl Plan {
         let use_window = cfg.get("use_sliding_window").and_then(Value::as_bool) != Some(false)
             // Solar-pro carries a `sliding_window` key for compatibility but attends
             // densely, so the window pattern must not be applied.
-            && raw != "solar";
+            && raw != "solar"
+            // Baichuan-M1 names its sliding layers in `sliding_window_layers`; the M1
+            // block below writes the pattern (it has no `layer_types` to derive from).
+            && raw != "baichuan_m1";
         let mut sliding_layers: Option<Vec<bool>> = None;
         if let (Some(window), true) = (window, use_window) {
             if matches!(raw.as_str(), "qwen2" | "qwen3") {
@@ -1657,13 +1735,74 @@ impl Plan {
                 Meta::Bool(true),
             ));
         }
+        if arch == "baichuan_m1" {
+            // Baichuan-M1: sliding layers carry their own head counts (the released config
+            // names both geometries), positions are rotary, the head is a NormHead, and
+            // every layer convolves its K and V projections with a window-2 kernel.
+            let swa = cfg.get("sliding_window_layers").and_then(Value::as_array);
+            let flags: Vec<bool> = (0..layers)
+                .map(|i| swa.is_some_and(|l| l.iter().any(|v| v.as_u64() == Some(i))))
+                .collect();
+            let swa_heads = num(cfg, "num_swa_attention_heads").unwrap_or(heads);
+            let swa_kv = num(cfg, "num_swa_key_value_heads").unwrap_or(kv_heads);
+            set_meta(
+                &mut meta,
+                &format!("{arch}.attention.head_count"),
+                Meta::U32s(flags.iter().map(|&s| if s { swa_heads } else { heads } as u32).collect()),
+            );
+            set_meta(
+                &mut meta,
+                &format!("{arch}.attention.head_count_kv"),
+                Meta::U32s(flags.iter().map(|&s| if s { swa_kv } else { kv_heads } as u32).collect()),
+            );
+            meta.push((
+                format!("{arch}.attention.key_length_swa"),
+                Meta::U32((hidden / swa_heads.max(1)) as u32),
+            ));
+            // the sliding layers rotate their whole (narrower) head, so their rotary
+            // width is the swa key length, not the global one; naming the swa base
+            // (the same theta) gives them their own table of that width
+            meta.push((
+                format!("{arch}.rope.dimension_count_swa"),
+                Meta::U32((hidden / swa_heads.max(1)) as u32),
+            ));
+            if let Some(theta) = flt(cfg, "rope_theta").or_else(|| cfg.get("rope_parameters").and_then(|p| p.get("rope_theta")).and_then(Value::as_f64)) {
+                meta.push((format!("{arch}.rope.freq_base_swa"), Meta::F32(theta as f32)));
+            }
+            set_meta(
+                &mut meta,
+                &format!("{arch}.attention.sliding_window_pattern"),
+                Meta::Bools(flags),
+            );
+            u!("attention.sliding_window", num(cfg, "sliding_window").unwrap_or(0));
+            if let Some(w) = num(cfg, "conv_window") {
+                if w != 2 {
+                    return Err(format!("baichuan_m1 conv_window {w} is unsupported (the reference asserts 2)"));
+                }
+                u!("attention.conv_window", w);
+            }
+            meta.push((format!("{arch}.output.norm_rows"), Meta::Bool(true)));
+        }
+        if arch == "baichuan" && baichuan_alibi(cfg) {
+            // Baichuan 13B has no rotary embedding: its reference model adds an ALiBi mask with the
+            // interleave slopes (classic::alibi_slopes, the one formula for a non-power-of-two head
+            // count). No rope.freq_base is written below for this variant.
+            meta.push((
+                format!("{arch}.attention.alibi_slopes"),
+                Meta::F32s(crate::classic::alibi_slopes(heads as usize, 8.0)),
+            ));
+            meta.push((
+                format!("{arch}.rope.layer_flags"),
+                Meta::Bools(vec![false; layers as usize]),
+            ));
+        }
 
         // rotary embeddings
         let global = rope_params(cfg, Some("full_attention"));
         let local = rope_params(cfg, Some("sliding_attention"));
         let default_theta = if matches!(
             raw.as_str(),
-            "llama" | "mistral" | "granite" | "phi3" | "gpt_neox" | "xverse" | "xverse_moe" | "minicpm" | "kolibri1"
+            "llama" | "mistral" | "granite" | "phi3" | "gpt_neox" | "xverse" | "xverse_moe" | "minicpm" | "kolibri1" | "baichuan" | "baichuan2"
         ) {
             10_000.0
         } else if raw == "chatglm" {
@@ -1680,7 +1819,9 @@ impl Plan {
             let dim = head_dim as f64;
             theta *= alpha.powf(dim / (dim - 2.0));
         }
-        f!("rope.freq_base", theta);
+        if !(arch == "baichuan" && baichuan_alibi(cfg)) {
+            f!("rope.freq_base", theta);
+        }
         if arch == "olmo3" || raw == "mellum" {
             f!("rope.freq_base_swa", local.theta.unwrap_or(theta));
         }
@@ -2136,6 +2277,16 @@ impl Plan {
         }
         if family == Family::Qwen3Next || arch == "olmo_hybrid" {
             if arch == "olmo_hybrid" {
+                // transformers builds no rotary embedding when the config names no theta
+                // (the released checkpoints set rope_theta to None): no layer rotates then.
+                let theta_named = rope_params(cfg, None).theta.is_some();
+                if !theta_named {
+                    set_meta(
+                        &mut meta,
+                        &format!("{arch}.rope.layer_flags"),
+                        Meta::Bools(vec![false; layers as usize]),
+                    );
+                }
                 f!(
                     "ssm.beta_scale",
                     if cfg.get("linear_allow_neg_eigval").and_then(Value::as_bool) == Some(true) {
@@ -2159,6 +2310,13 @@ impl Plan {
 
         // family specifics
         match arch {
+            "cwm" => {
+                // the feed-forward activation is the config's choice (gelu or silu)
+                meta.push((
+                    format!("{arch}.hidden_act"),
+                    Meta::Str(activation.clone()),
+                ));
+            }
             "command-r" | "cohere2" | "cohere2_moe" => {
                 if cfg.get("use_qk_norm").and_then(Value::as_bool) == Some(true) {
                     return Err("Cohere models with use_qk_norm are unsupported".into());
@@ -2360,7 +2518,20 @@ impl Plan {
                 }
             }
             "nanochat" => {
-                if let Some(cap) = flt(cfg, "final_logit_softcapping") {
+                // transformers NanoChatConfig defaults the final logit soft cap to 15.0;
+                // released checkpoints spell it `final_logit_softcapping` or
+                // `logits_soft_cap`, or omit it. An explicit null in either spelling means
+                // no cap; the transformers spelling wins when both name a value.
+                let cap = match cfg.get("final_logit_softcapping") {
+                    Some(Value::Null) => None,
+                    Some(v) => v.as_f64(),
+                    None => match cfg.get("logits_soft_cap") {
+                        Some(Value::Null) => None,
+                        Some(v) => v.as_f64(),
+                        None => Some(15.0),
+                    },
+                };
+                if let Some(cap) = cap {
                     f!("final_logit_softcapping", cap);
                 }
                 meta.push((
@@ -2369,6 +2540,16 @@ impl Plan {
                 ));
                 meta.push((format!("{arch}.rope.flipped"), Meta::Bool(true)));
                 meta.push((format!("{arch}.embedding_norm"), Meta::Bool(true)));
+                // The newer nanochat checkpoints (the authors' gpt.py family) add learned
+                // per-layer residual scalars and value embeddings. Their presence is decided
+                // by the tensors, so the plan only names the window pattern here: the config
+                // reads the tensors themselves and refuses a partial set.
+                if let Some(pattern) = cfg.get("window_pattern").and_then(Value::as_str) {
+                    meta.push((
+                        format!("{arch}.attention.window_pattern"),
+                        Meta::Str(pattern.to_owned()),
+                    ));
+                }
                 // parameter-free RMS norms: identity weights keep the generic decoder
                 let ones = |n: u64| vec![1.0f32; n as usize];
                 synthesized.push(("output_norm.weight".to_owned(), ones(hidden)));
@@ -3263,8 +3444,27 @@ impl Plan {
             "model.embedding_norm.weight" if matches!(self.arch.as_str(), "lfm2" | "lfm2moe") => {
                 return Ok(plain("output_norm.weight"))
             }
+            // nanochat scalars of the newer checkpoints: per-layer residual scales, the smear
+            // gate and the backout scalar (bare names in the GPT-2 layout, `model.`-prefixed
+            // in the transformers layout)
+            "resid_lambdas" | "model.resid_lambdas" if self.arch == "nanochat" => {
+                return Ok(plain("resid_lambdas.weight"))
+            }
+            "x0_lambdas" | "model.x0_lambdas" if self.arch == "nanochat" => {
+                return Ok(plain("x0_lambdas.weight"))
+            }
+            "smear_gate.weight" | "model.smear_gate.weight" if self.arch == "nanochat" => {
+                return Ok(plain("smear_gate.weight"))
+            }
+            "smear_lambda" | "model.smear_lambda" if self.arch == "nanochat" => {
+                return Ok(plain("smear_lambda.weight"))
+            }
+            "backout_lambda" | "model.backout_lambda" if self.arch == "nanochat" => {
+                return Ok(plain("backout_lambda.weight"))
+            }
             "model.final_norm.weight" if self.arch == "recurrent_gemma" => return Ok(norm("output_norm.weight")),
             "model.embed_tokens.weight"
+            | "model.word_embed.weight"
             | "model.word_embeddings.weight"
             | "transformer.wte.weight"
             | "transformer.embedding.word_embeddings.weight" => return Ok(plain("token_embd.weight")),
@@ -3282,6 +3482,19 @@ impl Plan {
             "lm_head.weight" | "transformer.output_layer.weight" => return Ok(plain("output.weight")),
             "transformer.rotary_pos_emb.inv_freq" => return Ok(Mapped::Skip),
             _ => {}
+        }
+        // nanochat value embeddings: one embedding table per layer with a gated value
+        // residual, named by layer index at the top level
+        if self.arch == "nanochat" {
+            if let Some(rest) = n
+                .strip_prefix("value_embeds.")
+                .or_else(|| n.strip_prefix("model.value_embeds."))
+            {
+                if let Some(index) = rest.strip_suffix(".weight").and_then(|i| i.parse::<u64>().ok()) {
+                    return Ok(plain(&format!("value_embeds.{index}.weight")));
+                }
+                return Err(format!("malformed nanochat value embedding tensor {n:?}"));
+            }
         }
         let layer_rest = n.strip_prefix("model.layers.")
             .or_else(|| n.strip_prefix("transformer.layers."))
@@ -3482,9 +3695,20 @@ impl Plan {
                 "pre_feedforward_layernorm.weight" => Some(("ffn_norm.weight", true)),
                 "post_feedforward_layernorm.weight" => Some(("post_ffw_norm.weight", true)),
                 "self_attn.W_pack.weight" => Some(("attn_qkv.weight", false)),
+                "self_attn.conv_k" => Some(("attn_conv_k.weight", false)),
+                "self_attn.conv_v" => Some(("attn_conv_v.weight", false)),
                 "self_attn.W_pack.bias" => Some(("attn_qkv.bias", false)),
                 "attn.c_attn.weight" => Some(("attn_qkv.weight", false)),
                 "attn.c_attn.bias" => Some(("attn_qkv.bias", false)),
+                // the released nanochat checkpoints (Karpathy's GPT-2-style layout) name the
+                // separate query/key/value projections c_q/c_k/c_v
+                "attn.ve_gate.weight" => Some(("attn_ve_gate.weight", false)),
+                "attn.c_q.weight" => Some(("attn_q.weight", false)),
+                "attn.c_k.weight" => Some(("attn_k.weight", false)),
+                "attn.c_v.weight" => Some(("attn_v.weight", false)),
+                "attn.c_q.bias" => Some(("attn_q.bias", false)),
+                "attn.c_k.bias" => Some(("attn_k.bias", false)),
+                "attn.c_v.bias" => Some(("attn_v.bias", false)),
                 "attn.c_proj.weight" => Some(("attn_output.weight", false)),
                 "attn.c_proj.bias" => Some(("attn_output.bias", false)),
                 "ln_1.weight" => Some(("attn_norm.weight", true)),
@@ -3634,6 +3858,122 @@ mod tests {
     }
 
     #[test]
+    fn cwm_activation_follows_the_config() {
+        // transformers' CwmMLP uses ACT2FN[config.hidden_act]: the tiny-random repo names
+        // gelu, the released checkpoints name silu. Both must load.
+        let mut gelu = base("cwm");
+        gelu["hidden_act"] = json!("gelu");
+        let plan = Plan::from_config(&gelu).expect("cwm with gelu must load");
+        assert!(
+            matches!(plan.meta.iter().find(|(k, _)| k == "cwm.hidden_act"), Some((_, Meta::Str(s))) if s == "gelu"),
+            "gelu must ride in the metadata"
+        );
+        let mut silu = base("cwm");
+        silu["hidden_act"] = json!("silu");
+        let plan = Plan::from_config(&silu).expect("cwm with silu must load");
+        assert!(
+            matches!(plan.meta.iter().find(|(k, _)| k == "cwm.hidden_act"), Some((_, Meta::Str(s))) if s == "silu"),
+            "silu must ride in the metadata"
+        );
+    }
+
+    #[test]
+    fn nanochat_softcap_defaults_to_15_and_reads_both_spellings() {
+        // transformers NanoChatConfig defaults final_logit_softcapping to 15.0; released
+        // checkpoints spell it `final_logit_softcapping` (Nekochu), `logits_soft_cap`
+        // (nanochat-students/d20) or omit it (dnakov/d20). Null means no cap.
+        let cap_of = |cfg: &Value| {
+            let plan = Plan::from_config(cfg).unwrap();
+            plan.meta
+                .iter()
+                .find(|(k, _)| k == "nanochat.final_logit_softcapping")
+                .map(|(_, v)| v.clone())
+        };
+        let mut missing = base("nanochat");
+        assert!(matches!(cap_of(&missing), Some(Meta::F32(v)) if v == 15.0), "absent key must default to 15.0");
+        missing["logits_soft_cap"] = json!(15.0);
+        assert!(matches!(cap_of(&missing), Some(Meta::F32(v)) if v == 15.0), "logits_soft_cap spelling");
+        let mut explicit = base("nanochat");
+        explicit["final_logit_softcapping"] = json!(30.0);
+        assert!(matches!(cap_of(&explicit), Some(Meta::F32(v)) if v == 30.0), "explicit value wins");
+        let mut none = base("nanochat");
+        none["final_logit_softcapping"] = Value::Null;
+        assert!(cap_of(&none).is_none(), "null means no cap");
+        let mut none2 = base("nanochat");
+        none2["logits_soft_cap"] = Value::Null;
+        none2["final_logit_softcapping"] = Value::Null;
+        assert!(cap_of(&none2).is_none(), "null in both spellings means no cap");
+    }
+
+    #[test]
+    fn nanochat_released_gpt2_layout_maps_to_the_same_tensors() {
+        // The released nanochat checkpoints (Karpathy's d20/d32 and mirrors) ship GPT-2 tensor
+        // names under a `nanochat` config: `transformer.h.N.attn.c_q/c_k/c_v` and
+        // `mlp.c_fc/c_proj`, with no norm tensors (the norms are parameter-free). The plan must
+        // map those names, or every released nanochat file is refused as unrecognized.
+        let plan = Plan::from_config(&base("nanochat")).unwrap();
+        assert_eq!(plan.arch, "nanochat");
+        for (src, dst) in [
+            ("attn.c_q.weight", "attn_q.weight"),
+            ("attn.c_k.weight", "attn_k.weight"),
+            ("attn.c_v.weight", "attn_v.weight"),
+            ("attn.c_proj.weight", "attn_output.weight"),
+            // the released MLP has a single projection before the squared ReLU, like the
+            // transformers layout's fc1, which the generic arm maps to ffn_up
+            ("mlp.c_fc.weight", "ffn_up.weight"),
+            ("mlp.c_proj.weight", "ffn_down.weight"),
+        ] {
+            assert_eq!(
+                plan.map(&format!("transformer.h.0.{src}")).unwrap(),
+                Mapped::Tensor { name: format!("blk.0.{dst}"), add: 0.0 },
+                "{src}"
+            );
+        }
+        // the transformers layout keeps working beside it
+        assert_eq!(
+            plan.map("model.layers.0.self_attn.q_proj.weight").unwrap(),
+            Mapped::Tensor { name: "blk.0.attn_q.weight".into(), add: 0.0 }
+        );
+        assert_eq!(
+            plan.map("model.layers.0.mlp.gate_proj.weight").unwrap(),
+            Mapped::Tensor { name: "blk.0.ffn_gate.weight".into(), add: 0.0 }
+        );
+    }
+
+    #[test]
+    fn nanochat_newer_variant_tensors_map_and_drive_the_meta() {
+        // The newer checkpoints (Karpathy's gpt.py family, e.g. Nekochu/nanochat-d24) add
+        // per-layer scalars and value embeddings. They must map to tensors, and the plan must
+        // carry the lambdas, the smear/backout scalars and the window pattern as metadata;
+        // silently dropping them would answer with a different model.
+        let plan = Plan::from_config(&base("nanochat")).unwrap();
+        for (src, dst) in [
+            ("resid_lambdas", "resid_lambdas.weight"),
+            ("x0_lambdas", "x0_lambdas.weight"),
+            ("smear_gate.weight", "smear_gate.weight"),
+            ("smear_lambda", "smear_lambda.weight"),
+            ("backout_lambda", "backout_lambda.weight"),
+            ("value_embeds.0.weight", "value_embeds.0.weight"),
+            ("value_embeds.2.weight", "value_embeds.2.weight"),
+        ] {
+            assert_eq!(
+                plan.map(src).unwrap(),
+                Mapped::Tensor { name: dst.into(), add: 0.0 },
+                "{src}"
+            );
+        }
+        assert_eq!(
+            plan.map("transformer.h.0.attn.ve_gate.weight").unwrap(),
+            Mapped::Tensor { name: "blk.0.attn_ve_gate.weight".into(), add: 0.0 }
+        );
+        // the transformers spelling of the value embeddings maps to the same tensors
+        assert_eq!(
+            plan.map("model.value_embeds.0.weight").unwrap(),
+            Mapped::Tensor { name: "value_embeds.0.weight".into(), add: 0.0 }
+        );
+    }
+
+    #[test]
     fn dsa_models_convert_as_mla_and_keep_the_indexer() {
         for model_type in ["deepseek_v32", "glm_moe_dsa"] {
             let mut cfg = base(model_type);
@@ -3748,6 +4088,88 @@ mod tests {
                 add: 0.0
             }
         );
+    }
+
+    /// transformers' OlmoHybrid model builds no rotary embedding when the config names no
+    /// theta ("Released ckpt don't use any ROPE") — the released checkpoints set it to None,
+    /// so their attention layers must not rotate.
+    #[test]
+    fn olmo_hybrid_without_a_theta_does_not_rotate() {
+        let mut cfg = base("olmo_hybrid");
+        cfg["layer_types"] = json!(["linear_attention", "linear_attention", "linear_attention", "full_attention"]);
+        cfg["linear_num_key_heads"] = json!(4);
+        cfg["linear_num_value_heads"] = json!(4);
+        cfg["linear_key_head_dim"] = json!(8);
+        cfg["linear_value_head_dim"] = json!(8);
+        cfg["linear_conv_kernel_dim"] = json!(4);
+        cfg["rope_parameters"] = json!({"rope_theta": null, "rope_type": "default"});
+        let flags = |cfg: &Value| {
+            let plan = Plan::from_config(cfg).unwrap();
+            plan.meta
+                .iter()
+                .find(|(k, _)| k == "olmo_hybrid.rope.layer_flags")
+                .map(|(_, v)| v.clone())
+        };
+        assert!(
+            matches!(flags(&cfg), Some(Meta::Bools(f)) if !f.is_empty() && f.iter().all(|v| !*v)),
+            "no theta must switch rotation off for every layer"
+        );
+        cfg["rope_parameters"] = json!({"rope_theta": 500000.0, "rope_type": "default"});
+        assert!(
+            !matches!(flags(&cfg), Some(Meta::Bools(f)) if f.iter().all(|v| !*v)),
+            "a named theta must keep rotation on"
+        );
+        // the older top-level spelling, as a float and as an integer, must also count
+        cfg.as_object_mut().unwrap().remove("rope_parameters");
+        cfg["rope_theta"] = json!(500000.0);
+        assert!(
+            !matches!(flags(&cfg), Some(Meta::Bools(f)) if f.iter().all(|v| !*v)),
+            "a top-level float rope_theta must keep rotation on"
+        );
+        cfg["rope_theta"] = json!(500000);
+        assert!(
+            !matches!(flags(&cfg), Some(Meta::Bools(f)) if f.iter().all(|v| !*v)),
+            "a top-level integer rope_theta must keep rotation on"
+        );
+        cfg["rope_theta"] = Value::Null;
+        assert!(
+            matches!(flags(&cfg), Some(Meta::Bools(f)) if !f.is_empty() && f.iter().all(|v| !*v)),
+            "a null top-level rope_theta must switch rotation off"
+        );
+        cfg.as_object_mut().unwrap().remove("rope_theta");
+        assert!(
+            matches!(flags(&cfg), Some(Meta::Bools(f)) if !f.is_empty() && f.iter().all(|v| !*v)),
+            "an absent rope_theta must switch rotation off"
+        );
+    }
+
+    /// transformers' Nemotron-H clamps dt only to `time_step_limit` (default (0, inf));
+    /// `time_step_min`/`time_step_max` in the config only seed the dt bias init.
+    #[test]
+    fn nemotron_h_dt_clamp_comes_from_time_step_limit_not_min_max() {
+        let mut cfg = base("nemotron_h");
+        cfg["mamba_num_heads"] = json!(4);
+        cfg["mamba_head_dim"] = json!(8);
+        cfg["ssm_state_size"] = json!(16);
+        cfg["n_groups"] = json!(2);
+        cfg["hybrid_override_pattern"] = json!("M");
+        cfg["time_step_min"] = json!(0.001);
+        cfg["time_step_max"] = json!(0.1);
+        let find = |cfg: &Value, key: &str| {
+            let plan = Plan::from_config(cfg).unwrap();
+            plan.meta.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+        };
+        assert!(
+            !matches!(find(&cfg, "nemotron_h.ssm.time_step_min"), Some(Meta::F32(v)) if v > 0.0),
+            "time_step_min is init-only and must not become the dt floor"
+        );
+        assert!(
+            find(&cfg, "nemotron_h.ssm.time_step_max").is_none(),
+            "time_step_max is init-only and must not become the dt ceiling"
+        );
+        cfg["time_step_limit"] = json!([0.001, 0.1]);
+        assert!(matches!(find(&cfg, "nemotron_h.ssm.time_step_min"), Some(Meta::F32(v)) if v == 0.001_f32));
+        assert!(matches!(find(&cfg, "nemotron_h.ssm.time_step_max"), Some(Meta::F32(v)) if v == 0.1_f32));
     }
 
     #[test]
@@ -3929,7 +4351,9 @@ mod tests {
 
     #[test]
     fn baichuan_qwen_chatglm_tensor_mappings() {
-        let baichuan = Plan::from_config(&base("baichuan2")).unwrap();
+        let mut baichuan_cfg = base("baichuan2");
+        baichuan_cfg["max_position_embeddings"] = json!(4096);
+        let baichuan = Plan::from_config(&baichuan_cfg).unwrap();
         assert_eq!(
             baichuan.map("model.layers.0.self_attn.W_pack.weight").unwrap(),
             Mapped::Tensor { name: "blk.0.attn_qkv.weight".into(), add: 0.0 }
@@ -3974,6 +4398,161 @@ mod tests {
             chatglm.map("transformer.rotary_pos_emb.inv_freq").unwrap(),
             Mapped::Skip
         );
+    }
+
+    /// Baichuan positions and head, from the nine released repositories (configs read from the Hub,
+    /// heads read in each repository's `modeling_baichuan.py`): the first generation (vocab 64000,
+    /// plain `nn.Linear` head) against Baichuan2 (vocab 125696, `NormHead`), crossed with the 7B
+    /// rotary shape (`max_position_embeddings`) against the 13B ALiBi shape (`model_max_length`
+    /// only). The tiny-random repositories carry the same keys at 2 layers, so the rule must not
+    /// need the released layer count.
+    #[test]
+    fn baichuan_m1_plan_carries_geometry_window_and_conv() {
+        // baichuan-inc/Baichuan-M1-14B-Instruct (model_type baichuan_m1): sliding layers
+        // carry their own head counts, every layer convolves its K and V projections with
+        // a window-2 kernel, positions are rotary (theta 1e6), the head is a NormHead.
+        let cfg = json!({
+            "model_type": "baichuan_m1", "architectures": ["BaichuanM1ForCausalLM"],
+            "hidden_size": 5120, "num_attention_heads": 20, "num_key_value_heads": 2,
+            "num_swa_attention_heads": 40, "num_swa_key_value_heads": 8,
+            "num_hidden_layers": 4, "intermediate_size": 17408, "vocab_size": 133120,
+            "max_position_embeddings": 32768, "rms_norm_eps": 1e-6, "rope_theta": 1000000.0,
+            "sliding_window": 8192, "sliding_window_layers": [1, 3], "conv_window": 2,
+            "tie_word_embeddings": false, "hidden_act": "silu"
+        });
+        let plan = Plan::from_config(&cfg).expect("baichuan_m1 must load");
+        assert_eq!(plan.arch, "baichuan_m1");
+        let find = |name: &str| plan.meta.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        // per-layer head counts: global 20/2, swa 40/8, global, swa
+        assert!(matches!(find("baichuan_m1.attention.head_count"), Some(Meta::U32s(v)) if v == vec![20, 40, 20, 40]), "head counts");
+        assert!(matches!(find("baichuan_m1.attention.head_count_kv"), Some(Meta::U32s(v)) if v == vec![2, 8, 2, 8]), "kv head counts");
+        assert!(matches!(find("baichuan_m1.attention.key_length_swa"), Some(Meta::U32(128))), "swa key length 5120/40");
+        assert!(matches!(find("baichuan_m1.attention.sliding_window_pattern"), Some(Meta::Bools(v)) if v == vec![false, true, false, true]), "window pattern");
+        assert!(matches!(find("baichuan_m1.attention.conv_window"), Some(Meta::U32(2))), "conv window");
+        assert!(matches!(find("baichuan_m1.output.norm_rows"), Some(Meta::Bool(true))), "NormHead rides");
+        // tensor mappings: W_pack fused QKV and the conv kernels
+        assert_eq!(
+            plan.map("model.layers.0.self_attn.W_pack.weight").unwrap(),
+            Mapped::Tensor { name: "blk.0.attn_qkv.weight".into(), add: 0.0 }
+        );
+        assert_eq!(
+            plan.map("model.layers.1.self_attn.conv_k").unwrap(),
+            Mapped::Tensor { name: "blk.1.attn_conv_k.weight".into(), add: 0.0 }
+        );
+        assert_eq!(
+            plan.map("model.layers.0.self_attn.conv_v").unwrap(),
+            Mapped::Tensor { name: "blk.0.attn_conv_v.weight".into(), add: 0.0 }
+        );
+    }
+
+    #[test]
+    fn baichuan_variants_follow_the_released_configs() {
+        // (config, positions, norm_head) with the real field values of each released repository.
+        let cases: Vec<(Value, BaichuanVariant)> = vec![
+            // baichuan-inc/Baichuan-7B: rotary, plain head
+            (json!({"model_type": "baichuan", "architectures": ["BaiChuanForCausalLM"], "vocab_size": 64000,
+                    "hidden_size": 4096, "num_hidden_layers": 32, "num_attention_heads": 32, "intermediate_size": 11008,
+                    "max_position_embeddings": 4096, "rms_norm_eps": 1e-6, "tie_word_embeddings": false}),
+             BaichuanVariant::Rope { norm_head: false }),
+            // baichuan-inc/Baichuan-13B-Base and Baichuan-13B-Chat: ALiBi, plain head
+            (json!({"model_type": "baichuan", "architectures": ["BaichuanForCausalLM"], "vocab_size": 64000,
+                    "hidden_size": 5120, "num_hidden_layers": 40, "num_attention_heads": 40, "intermediate_size": 13696,
+                    "model_max_length": 4096, "rms_norm_eps": 1e-6, "tie_word_embeddings": false}),
+             BaichuanVariant::Alibi { norm_head: false }),
+            // baichuan-inc/Baichuan2-7B-Base, Baichuan2-7B-Chat, Baichuan2-7B-Chat-4bits: rotary, NormHead
+            (json!({"model_type": "baichuan", "architectures": ["BaichuanForCausalLM"], "vocab_size": 125696,
+                    "hidden_size": 4096, "num_hidden_layers": 32, "num_attention_heads": 32, "intermediate_size": 11008,
+                    "max_position_embeddings": 4096, "model_max_length": 4096, "rms_norm_eps": 1e-6, "tie_word_embeddings": false}),
+             BaichuanVariant::Rope { norm_head: true }),
+            // baichuan-inc/Baichuan2-13B-Base, Baichuan2-13B-Chat, Baichuan2-13B-Chat-4bits: ALiBi, NormHead
+            (json!({"model_type": "baichuan", "architectures": ["BaichuanForCausalLM"], "vocab_size": 125696,
+                    "hidden_size": 5120, "num_hidden_layers": 40, "num_attention_heads": 40, "intermediate_size": 13696,
+                    "model_max_length": 4096, "rms_norm_eps": 1e-6, "tie_word_embeddings": false}),
+             BaichuanVariant::Alibi { norm_head: true }),
+            // optimum-intel-internal-testing/tiny-random-baichuan2-13b: 2 layers, ALiBi, NormHead
+            (json!({"model_type": "baichuan", "architectures": ["BaichuanForCausalLM"], "vocab_size": 125696,
+                    "hidden_size": 64, "num_hidden_layers": 2, "num_attention_heads": 2, "intermediate_size": 214,
+                    "model_max_length": 4096, "rms_norm_eps": 1e-6, "tie_word_embeddings": false}),
+             BaichuanVariant::Alibi { norm_head: true }),
+            // optimum-intel-internal-testing/tiny-random-baichuan2: 2 layers, rotary, NormHead
+            (json!({"model_type": "baichuan", "architectures": ["BaichuanForCausalLM"], "vocab_size": 125696,
+                    "hidden_size": 128, "num_hidden_layers": 2, "num_attention_heads": 2, "intermediate_size": 668,
+                    "max_position_embeddings": 4096, "model_max_length": 4096, "rms_norm_eps": 1e-6, "tie_word_embeddings": false}),
+             BaichuanVariant::Rope { norm_head: true }),
+        ];
+        for (cfg, want) in &cases {
+            assert_eq!(&baichuan_variant(cfg).unwrap(), want, "config {cfg}");
+            assert!(Plan::from_config(cfg).is_ok(), "plan refused {cfg}");
+        }
+        // a config with neither length key is refused: the positions cannot be told apart
+        let mut bare = cases[0].0.clone();
+        bare.as_object_mut().unwrap().remove("max_position_embeddings");
+        assert!(baichuan_variant(&bare).is_err());
+    }
+
+    #[test]
+    fn baichuan_variants_write_rope_or_alibi_metadata() {
+        // Released Baichuan2-7B shape: both length keys, rotary positions, NormHead.
+        let mut rope_cfg = base("baichuan2");
+        rope_cfg["architectures"] = json!(["BaichuanForCausalLM"]);
+        rope_cfg["vocab_size"] = json!(125696);
+        rope_cfg["max_position_embeddings"] = json!(4096);
+        rope_cfg["model_max_length"] = json!(4096);
+        let rope_plan = Plan::from_config(&rope_cfg).unwrap();
+        assert_eq!(
+            baichuan_variant(&rope_cfg).unwrap(),
+            BaichuanVariant::Rope { norm_head: true }
+        );
+        assert!(baichuan_norm_head(&rope_cfg));
+        assert!(rope_plan.meta.iter().any(|(k, _)| k == "baichuan.rope.freq_base"));
+        assert!(!rope_plan.meta.iter().any(|(k, _)| k == "baichuan.attention.alibi_slopes"));
+        assert!(!rope_plan.meta.iter().any(|(k, _)| k == "baichuan.rope.layer_flags"));
+
+        // First-generation Baichuan-7B shape: rotary positions, plain linear head.
+        let mut plain_cfg = base("baichuan2");
+        plain_cfg["architectures"] = json!(["BaiChuanForCausalLM"]);
+        plain_cfg["vocab_size"] = json!(64000);
+        plain_cfg["max_position_embeddings"] = json!(4096);
+        assert_eq!(
+            baichuan_variant(&plain_cfg).unwrap(),
+            BaichuanVariant::Rope { norm_head: false }
+        );
+        assert!(!baichuan_norm_head(&plain_cfg));
+
+        // Released 13B shape: model_max_length only, ALiBi with the interleave slopes
+        // for a head count that is no power of two (40 heads in the release; 6 here keep the
+        // fixture tiny; the variant rule needs no layer count).
+        let mut alibi_cfg = base("baichuan2");
+        alibi_cfg["architectures"] = json!(["BaichuanForCausalLM"]);
+        alibi_cfg["vocab_size"] = json!(125696);
+        alibi_cfg["model_max_length"] = json!(4096);
+        alibi_cfg["num_hidden_layers"] = json!(40);
+        alibi_cfg["num_attention_heads"] = json!(6);
+        alibi_cfg["hidden_size"] = json!(48);
+        let alibi_plan = Plan::from_config(&alibi_cfg).unwrap();
+        assert_eq!(
+            baichuan_variant(&alibi_cfg).unwrap(),
+            BaichuanVariant::Alibi { norm_head: true }
+        );
+        assert!(baichuan_norm_head(&alibi_cfg));
+        assert!(!alibi_plan.meta.iter().any(|(k, _)| k == "baichuan.rope.freq_base"));
+        let slopes = alibi_plan
+            .meta
+            .iter()
+            .find(|(k, _)| k == "baichuan.attention.alibi_slopes")
+            .map(|(_, v)| v.clone());
+        assert!(matches!(slopes, Some(Meta::F32s(ref s)) if *s == crate::classic::alibi_slopes(6, 8.0)));
+        let flags = alibi_plan
+            .meta
+            .iter()
+            .find(|(k, _)| k == "baichuan.rope.layer_flags")
+            .map(|(_, v)| v.clone());
+        assert!(matches!(flags, Some(Meta::Bools(ref s)) if *s == vec![false; 40]));
+
+        // No length key at all: refused (the variant cannot be told apart).
+        let unknown_cfg = base("baichuan2");
+        assert!(baichuan_variant(&unknown_cfg).is_err());
+        assert!(Plan::from_config(&unknown_cfg).is_err());
     }
 
     #[test]
@@ -4446,6 +5025,91 @@ mod tests {
         let p_nem = Plan::from_config(&nemotron35).unwrap();
         assert_eq!(p_nem.arch, "nemotron_h_moe");
         assert_eq!(p_nem.kinds, b"ME*E");
+    }
+
+    /// The released Nemotron-H repositories (fetched configs, December 2026): the plan must
+    /// derive the same block kinds, architecture name and head geometry from each config.
+    /// Three gated repositories (Nemotron-H-8B/47B/56B) could not be fetched anonymously.
+    #[test]
+    #[allow(clippy::type_complexity)]
+    fn released_nemotron_h_configs_plan_with_their_real_values() {
+        // (repo, pattern, arch, heads, kv, head_dim, mamba_num_heads, mamba_head_dim, experts, per_tok)
+        // (repo, pattern, arch, heads, kv, head_dim, mamba_num_heads, mamba_head_dim, experts, per_tok,
+        //  hidden, intermediate, moe_intermediate, moe_shared_intermediate)
+        let cases: &[(&str, &str, &str, u64, u64, u64, u64, u64, u64, u64, u64, u64, Option<u64>, Option<u64>)] = &[
+            (
+                "NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
+                "MEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEMEM*EMEMEMEME",
+                "nemotron_h_moe", 32, 2, 128, 64, 64, 128, 6, 2688, 1856, Some(1856), Some(3712),
+            ),
+            (
+                "NVIDIA-Nemotron-3-Super-120B-A12B-BF16",
+                "MEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEMEM*EMEMEMEM*EMEMEMEMEM*EMEMEMEMEM*EMEMEMEMEM*EMEMEMEM*EMEMEMEME",
+                "nemotron_h_moe", 32, 2, 128, 128, 64, 512, 22, 4096, 2688, Some(2688), Some(5376),
+            ),
+            (
+                "NVIDIA-Nemotron-Nano-9B-v2",
+                "M-M-M-MM-M-M-M*-M-M-M*-M-M-M-M*-M-M-M-M*-M-MM-M-M-M-M-M-",
+                "nemotron_h", 40, 8, 128, 128, 80, 0, 0, 4480, 15680, None, None,
+            ),
+        ];
+        for (repo, pattern, arch, heads, kv, head_dim, m_heads, m_dim, experts, per_tok, hidden, intermediate, moe_ff, moe_shared_ff) in cases {
+            let mut cfg = json!({
+                "model_type": "nemotron_h",
+                "hidden_size": hidden,
+                "intermediate_size": intermediate,
+                "num_attention_heads": heads,
+                "num_key_value_heads": kv,
+                "head_dim": head_dim,
+                "mamba_num_heads": m_heads,
+                "mamba_head_dim": m_dim,
+                "ssm_state_size": 128,
+                "n_routed_experts": experts,
+                "num_experts_per_tok": per_tok,
+                "vocab_size": 131072,
+                "hybrid_override_pattern": pattern,
+            });
+            if let Some(v) = moe_ff {
+                cfg["moe_intermediate_size"] = json!(v);
+            }
+            if let Some(v) = moe_shared_ff {
+                cfg["moe_shared_expert_intermediate_size"] = json!(v);
+            }
+            let plan = Plan::from_config(&cfg).unwrap_or_else(|e| panic!("{repo}: {e}"));
+            assert_eq!(plan.arch, *arch, "{repo}");
+            assert_eq!(&plan.kinds, pattern.as_bytes(), "{repo}: block kinds");
+            let get = |k: &str| {
+                plan.meta
+                    .iter()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_else(|| panic!("{repo}: missing {k}"))
+            };
+            assert!(matches!(get(&format!("{arch}.attention.head_count")), Meta::U32(v) if v as u64 == *heads), "{repo}");
+            assert!(matches!(get(&format!("{arch}.attention.head_count_kv")), Meta::U32(v) if v as u64 == *kv), "{repo}");
+            assert!(matches!(get(&format!("{arch}.attention.key_length")), Meta::U32(v) if v as u64 == *head_dim), "{repo}");
+        }
+        // NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4 names the blocks in layers_block_type.
+        let lightning = json!({
+            "model_type": "nemotron_h",
+            "hidden_size": 2688,
+            "intermediate_size": 1856,
+            "num_attention_heads": 32,
+            "num_key_value_heads": 2,
+            "head_dim": 128,
+            "mamba_num_heads": 64,
+            "mamba_head_dim": 64,
+            "ssm_state_size": 128,
+            "n_routed_experts": 128,
+            "num_experts_per_tok": 6,
+            "moe_intermediate_size": 1856,
+            "moe_shared_expert_intermediate_size": 1856,
+            "vocab_size": 131072,
+            "layers_block_type": ["mamba", "moe", "mamba", "moe", "mamba", "attention", "moe"],
+        });
+        let plan = Plan::from_config(&lightning).unwrap();
+        assert_eq!(plan.arch, "nemotron_h_moe");
+        assert_eq!(plan.kinds, b"MEMEM*E");
     }
 
     #[test]

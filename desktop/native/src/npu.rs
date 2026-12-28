@@ -147,7 +147,7 @@ pub fn npu_card_model(npu: Option<&Value>) -> NpuCard {
     let explanation = NPU_EXPLANATION;
     let Some(npu) = npu else {
         return NpuCard {
-            summary: String::from("Checking for an NPU ..."),
+            summary: crate::i18n::tr("Checking for an NPU ...", &[]),
             offload: String::new(),
             tone: "muted",
             hardware: Vec::new(),

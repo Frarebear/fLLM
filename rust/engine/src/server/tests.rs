@@ -52,6 +52,8 @@ struct Settings {
     output_cache: bool,
     /// Prefix cache of this harness (`ServerConfig::prefix_cache`).
     prefix_cache: bool,
+    /// Suffix-speculation draft length (`with_speculative` lookup; 0 = off).
+    speculative_lookup: usize,
 }
 
 impl Default for Settings {
@@ -74,6 +76,7 @@ impl Default for Settings {
             vision_double: false,
             output_cache: true,
             prefix_cache: true,
+            speculative_lookup: 0,
         }
     }
 }
@@ -163,7 +166,7 @@ fn start_with(gguf: PathBuf, settings: Settings) -> Harness {
         let tokenizer = TokenizerBundle::from_gguf(&mapping).unwrap();
         let eos: Vec<i64> = tokenizer.eos_ids().iter().map(|id| i64::from(*id)).collect();
         let model = GgufModel::load(gguf.to_str().unwrap(), settings.ctx, settings.max_seqs, 2).unwrap();
-        let mut runtime = InferenceRuntime::with_speculative(model, settings.max_seqs, 128, eos, 0, 32).unwrap();
+        let mut runtime = InferenceRuntime::with_speculative(model, settings.max_seqs, 128, eos, settings.speculative_lookup, 32).unwrap();
         runtime.attach_compute("cpu").unwrap();
         // A converted Qwen3-ASR GGUF (the fixture builds) carries its tower in
         // the file: load it the way serve does, so the audio routes can run.
@@ -6579,4 +6582,264 @@ async fn the_telemetry_snapshot_carries_slot_rows_and_placement() {
     assert!(engine["placement"].is_object(), "placement rides in the snapshot: {engine}");
     assert!(engine["placement"]["layers_total"].is_number(), "layers total: {}", engine["placement"]);
     assert!(engine["placement"]["weight_format"].is_string() || engine["placement"]["weight_format"].is_null(), "weight format: {}", engine["placement"]);
+}
+
+/// The committed variant/M1 tiny fixtures converted to GGUF once (temp dir).
+fn recurrent_variant_gguf(kind: &str) -> &'static PathBuf {
+    static NANO: OnceLock<PathBuf> = OnceLock::new();
+    static M1: OnceLock<PathBuf> = OnceLock::new();
+    let cell = if kind == "nanochat" { &NANO } else { &M1 };
+    cell.get_or_init(|| {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("testdata/{}_tiny", if kind == "nanochat" { "nanochat_variant" } else { kind }));
+        let out = crate::hybrid_tests::scratch(&format!("server-{kind}")).join("model.gguf");
+        fllm_checkpoint::convert_checkpoint(&dir, &out, fllm_checkpoint::ConvertOptions { output_dtype: fllm_checkpoint::OutputDType::F32, overwrite: true, spec_head: None }).unwrap();
+        Box::leak(Box::new(out)).to_path_buf()
+    })
+}
+
+async fn greedy_text(h: &Harness, prompt: &str) -> String {
+    let reply = h
+        .post("/v1/chat/completions", json!({"model": "tiny", "messages": [{"role": "user", "content": prompt}], "max_tokens": 24, "temperature": 0}))
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let v = reply.json();
+    v["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_owned()
+}
+
+/// Per-sequence recurrent state through the real server: the same prompts alone,
+/// four at once, twice in a row with the prefix cache on, must give identical greedy
+/// texts. Before the state moved into the per-sequence store, the nanochat smear
+/// predecessor was one global slot and the M1 convolution history one map keyed by
+/// first block, so concurrent/cut/prefixed requests mixed predecessors.
+#[tokio::test]
+async fn recurrent_variant_models_keep_per_sequence_state_through_the_server() {
+    for kind in ["nanochat", "baichuan_m1"] {
+        let gguf = recurrent_variant_gguf(kind).clone();
+        let settings = Settings { prefix_cache: true, output_cache: false, max_seqs: 4, ctx: 512, ..Settings::default() };
+        let h = start_with(gguf, settings);
+        let prompts = ["Die Hauptstadt von Frankreich ist Paris", "def add(a, b) bitte", "Emoji test mit Ümläuten und Café", "The quick brown fox jumps over"];
+        let mut solo = Vec::new();
+        for p in prompts {
+            solo.push(greedy_text(&h, p).await);
+        }
+        assert!(solo.iter().all(|t| !t.is_empty()), "{kind}: an empty answer proves nothing: {solo:?}");
+        assert!(solo.iter().any(|t| *t != solo[0]), "{kind}: every prompt gives the same text: {solo:?}");
+        // four at once
+        let mut handles = Vec::new();
+        for p in prompts {
+            let state = h.state.clone();
+            let router = h.router.clone();
+            handles.push(tokio::spawn(async move {
+                let hh = Harness { router, state: state.clone() };
+                greedy_text(&hh, p).await
+            }));
+        }
+        let mut mixed = Vec::new();
+        for handle in handles {
+            mixed.push(handle.await.unwrap());
+        }
+        assert_eq!(mixed, solo, "{kind}: concurrent completions differ from solo ones");
+        assert_eq!(h.state.cache.stats()["hits"], 0, "{kind}: a concurrent answer came from the response cache, not the model");
+        // a long prompt twice: the second must report cached prompt tokens from the
+        // prefix (state) checkpoint, and still answer identically
+        let long_prompt = "Die Hauptstadt von Frankreich ist Paris und München ist größer als Köln. ".repeat(6);
+        let first = h.post("/v1/chat/completions", json!({"model": "tiny", "messages": [{"role": "user", "content": long_prompt}], "max_tokens": 24, "temperature": 0})).await;
+        assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+        let first_text = first.json()["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_owned();
+        let second = h.post("/v1/chat/completions", json!({"model": "tiny", "messages": [{"role": "user", "content": long_prompt}], "max_tokens": 24, "temperature": 0})).await;
+        assert_eq!(second.status, StatusCode::OK, "{}", second.text());
+        let v = second.json();
+        let cached = v["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
+        assert!(cached > 0, "{kind}: repeated long prompt reported no cached tokens: {v}");
+        assert_eq!(v["choices"][0]["message"]["content"].as_str().unwrap_or_default(), first_text, "{kind}: repeated long prompt answer differs");
+        assert_eq!(greedy_text(&h, prompts[0]).await, solo[0], "{kind}: repeated prompt differs");
+        // a really aborted request (stream dropped mid-generation), then a new request
+        // on the freed slot must still match its solo text
+        h.state.metrics.inject_delay_ms.store(30, Ordering::Relaxed);
+        let request = h.post("/v1/chat/completions", json!({"model": "tiny", "messages": [{"role": "user", "content": prompts[0]}], "max_tokens": 64, "temperature": 0, "stream": true, "ignore_eos": true}));
+        // the client gives up mid-stream: the future is dropped
+        assert!(tokio::time::timeout(Duration::from_millis(100), request).await.is_err(), "{kind}: the streaming request finished before it could be dropped");
+        h.state.metrics.inject_delay_ms.store(0, Ordering::Relaxed);
+        let mut aborted = 0.0;
+        for _ in 0..100 {
+            let text = h.get("/metrics").await.text();
+            aborted = metric_value(&text, "vllm:request_success_total{model_name=\"tiny\",finished_reason=\"abort\"}").unwrap_or(0.0);
+            if aborted > 0.0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(aborted, 1.0, "{kind}: the dropped request was not counted as aborted");
+        assert_eq!(greedy_text(&h, prompts[1]).await, solo[1], "{kind}: after a real abort differs");
+    }
+}
+
+/// Suffix speculation on vs off for both recurrent-state models: greedy texts must be
+/// identical, and the telemetry counters must show drafts proposed, some accepted and
+/// some rejected (the rollback path with a per-sequence state snapshot actually ran).
+#[tokio::test]
+async fn recurrent_variant_models_match_with_suffix_speculation() {
+    for kind in ["nanochat", "baichuan_m1"] {
+        let gguf = recurrent_variant_gguf(kind).clone();
+        let base = Settings { prefix_cache: false, output_cache: false, max_seqs: 2, ctx: 512, speculative_lookup: 0, ..Settings::default() };
+        let off = start_with(gguf.clone(), base.clone());
+        let on_settings = Settings { speculative_lookup: 8, ..base };
+        let on = start_with(gguf, on_settings);
+        let prompts = [
+            "the the the the the the the the",
+            "one two three one two three one two",
+            "abc abc abc abc abc abc abc abc",
+            "Die Hauptstadt von Frankreich ist Paris und München ist",
+        ];
+        let mut wants: Vec<String> = Vec::new();
+        for p in prompts {
+            let want = greedy_text(&off, p).await;
+            let got = greedy_text(&on, p).await;
+            assert_eq!(got, want, "{kind}: speculation changed the greedy text for {p:?}");
+            assert!(!want.is_empty(), "{kind}: empty answer for {p:?} would compare nothing");
+            wants.push(want);
+        }
+        assert!(wants.windows(2).any(|w| w[0] != w[1]), "{kind}: all speculation-off answers identical, comparison is empty");
+        let t = on.get("/v1/telemetry").await.json();
+        let spec = &t["engine"]["speculation"];
+        assert!(spec["proposed"].as_u64().unwrap_or(0) > 0, "{kind}: no draft was proposed: {spec}");
+        assert!(spec["accepted"].as_u64().unwrap_or(0) > 0, "{kind}: no draft token was accepted: {spec}");
+        assert!(spec["accepted"].as_u64().unwrap() < spec["proposed"].as_u64().unwrap(), "{kind}: no draft was rejected: {spec}");
+    }
+}
+
+/// Overwrite a generated checkpoint dir's toy tokenizer with a char-piece BPE whose
+/// pieces fit the tiny vocabularies (the generated `t{n}` vocab encodes no text).
+fn char_tokenizer(dir: &std::path::Path) {
+    let mut pieces: Vec<String> = vec!["<unk>".into(), "<s>".into(), "</s>".into(), " ".into()];
+    for c in "abcdefghijklmnopqrstuvwxyz0123456789.,\n".chars() {
+        pieces.push(c.to_string());
+    }
+    pieces.dedup();
+    let vocab: serde_json::Map<String, Value> = pieces.iter().enumerate().map(|(i, p)| (p.clone(), json!(i))).collect();
+    let tok = json!({"version": "1.0", "added_tokens": [], "decoder": {"type": "Fuse"}, "model": {"type": "BPE", "vocab": vocab, "merges": []}});
+    std::fs::write(dir.join("tokenizer.json"), tok.to_string()).unwrap();
+    std::fs::write(dir.join("tokenizer_config.json"), json!({"bos_token": "<s>", "eos_token": "</s>", "unk_token": "<unk>"}).to_string()).unwrap();
+}
+
+/// The RWKV-7 tiny answers two prompts differently through the decoder and through
+/// the server, and the server's first token is the decoder's argmax for each prompt:
+/// measured numbers in the assertions below (seed 2: decoder argmax 38 ("8") vs 41
+/// (","), last-row logit difference between the prompts well above 1). The earlier
+/// seed answered "o 0 </s>" for every prompt because its argmax after the chat
+/// template was prompt-independent, not because the prompt missed the state.
+#[tokio::test]
+async fn rwkv_tiny_prompt_reaches_the_state_through_decoder_and_server() {
+    let dir = crate::hybrid_tests::scratch("server-rwkv7-seed2");
+    crate::tiny_models::write_checkpoint(&dir, crate::tiny_models::Arch::Rwkv7, 2);
+    char_tokenizer(&dir);
+    let gguf = dir.join("model.gguf");
+    fllm_checkpoint::convert_checkpoint(&dir, &gguf, fllm_checkpoint::ConvertOptions { output_dtype: fllm_checkpoint::OutputDType::F32, overwrite: true, spec_head: None }).unwrap();
+    let prompts = ["the quick brown fox jumps", "hello world this is a test"];
+    let model = crate::GgufModel::load(gguf.to_str().unwrap(), 512, 1, 2).unwrap();
+    let dec = crate::rust_decoder::RustDecoder::load(&model, "cpu").unwrap();
+    let tok = crate::tokenizer::TokenizerBundle::from_gguf(model.mapping()).unwrap();
+    let mut rows: Vec<Vec<f32>> = Vec::new();
+    let mut argmaxes: Vec<usize> = Vec::new();
+    for p in prompts {
+        // the ids of the server: this file asks for no start token
+        let ids: Vec<i64> = tok.encode(p).unwrap().iter().map(|&i| i as i64).collect();
+        let table = (0..model.table_stride()).map(|n| n as i64).collect::<Vec<_>>();
+        let mut key = vec![0u16; model.key_buffer_len().unwrap()];
+        let mut value = vec![0u16; model.value_buffer_len().unwrap()];
+        let lengths: Vec<i64> = (1..=ids.len()).map(|n| n as i64).collect();
+        let rows_idx: Vec<usize> = (0..ids.len()).collect();
+        let lg = dec.forward(&ids, &lengths, &table.repeat(ids.len()), &mut key, &mut value, &rows_idx, false).unwrap();
+        let vocab = model.vocab_size();
+        let row = lg[(ids.len() - 1) * vocab..ids.len() * vocab].to_vec();
+        argmaxes.push(row.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0);
+        rows.push(row);
+    }
+    let rowdiff = rows[0].iter().zip(&rows[1]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(rowdiff > 1.0, "decoder last rows barely differ between prompts: {rowdiff}");
+    assert_ne!(argmaxes[0], argmaxes[1], "decoder argmax same for both prompts");
+    let settings = Settings { prefix_cache: true, output_cache: false, max_seqs: 2, ctx: 512, ..Settings::default() };
+    let h = start_with(gguf, settings);
+    for (i, p) in prompts.iter().enumerate() {
+        let piece = tok.decode(&[argmaxes[i] as u32], true).unwrap();
+        let r = h.post("/v1/completions", json!({"model": "tiny", "prompt": p, "max_tokens": 4, "temperature": 0, "logprobs": 1, "ignore_eos": true})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        let text = r.json()["choices"][0]["text"].as_str().unwrap().to_owned();
+        assert!(text.starts_with(&piece), "prompt {i}: server first token {text:?} does not start with decoder argmax piece {piece:?} (id {})", argmaxes[i]);
+        // and with the decoder's own log-probability
+        let row = &rows[i];
+        let total = row.iter().map(|v| f64::from(*v).exp()).sum::<f64>().ln();
+        let want = f64::from(row[argmaxes[i]]) - total;
+        let body = r.json();
+        let got = body["choices"][0]["logprobs"]["token_logprobs"][0].as_f64().unwrap_or_else(|| panic!("prompt {i}: no log-probabilities: {body}"));
+        assert!((got - want).abs() < 1e-5, "prompt {i}: server {got}, decoder {want}");
+    }
+}
+
+/// Control for the per-sequence state test above on models that carried such state
+/// before this branch: LFM2 (ShortConv history), Falcon-H1 (Mamba layers) and RWKV-7
+/// with a seed whose answers depend on the prompt (see
+/// `rwkv_tiny_prompt_reaches_the_state_through_decoder_and_server`). Same shape: solo
+/// vs concurrent greedy texts identical, response-cache hits stay 0 with the cache off.
+/// A failure here is a defect in main's state handling, not in these families.
+#[tokio::test]
+async fn recurrent_controls_keep_per_sequence_state_through_the_server() {
+    let lfm2_gguf: PathBuf = {
+        let (config, specs) = crate::hybrid_tests::lfm2_specs();
+        let dir = crate::hybrid_tests::scratch("server-lfm2");
+        crate::hybrid_tests::write_checkpoint(&dir, config, &specs, 0x5eed_0009);
+        char_tokenizer(&dir);
+        let gguf = dir.join("model.gguf");
+        fllm_checkpoint::convert_checkpoint(&dir, &gguf, fllm_checkpoint::ConvertOptions { output_dtype: fllm_checkpoint::OutputDType::F32, overwrite: true, spec_head: None }).unwrap();
+        gguf
+    };
+    let falcon_gguf: PathBuf = {
+        let (config, specs) = crate::hybrid_tests::falcon_h1_specs(false);
+        let dir = crate::hybrid_tests::scratch("server-falconh1");
+        crate::hybrid_tests::write_checkpoint(&dir, config, &specs, 0x5eed_000a);
+        char_tokenizer(&dir);
+        let gguf = dir.join("model.gguf");
+        fllm_checkpoint::convert_checkpoint(&dir, &gguf, fllm_checkpoint::ConvertOptions { output_dtype: fllm_checkpoint::OutputDType::F32, overwrite: true, spec_head: None }).unwrap();
+        gguf
+    };
+    let rwkv_gguf: PathBuf = {
+        let dir = crate::hybrid_tests::scratch("server-rwkv7-seed2");
+        crate::tiny_models::write_checkpoint(&dir, crate::tiny_models::Arch::Rwkv7, 2);
+        char_tokenizer(&dir);
+        let gguf = dir.join("model.gguf");
+        fllm_checkpoint::convert_checkpoint(&dir, &gguf, fllm_checkpoint::ConvertOptions { output_dtype: fllm_checkpoint::OutputDType::F32, overwrite: true, spec_head: None }).unwrap();
+        gguf
+    };
+    let cases: Vec<(&str, PathBuf)> = vec![
+        ("lfm2", lfm2_gguf),
+        ("falcon_h1", falcon_gguf),
+        ("rwkv7", rwkv_gguf),
+    ];
+    for (kind, gguf) in cases {
+        let settings = Settings { prefix_cache: true, output_cache: false, max_seqs: 4, ctx: 512, ..Settings::default() };
+        let h = start_with(gguf, settings);
+        let prompts = ["the quick brown fox jumps", "hello world this is a test", "one two three four five six", "pack my box with five dozen"];
+        let mut solo = Vec::new();
+        for p in prompts {
+            solo.push(greedy_text(&h, p).await);
+        }
+        assert!(solo.iter().all(|t| !t.is_empty()), "{kind}: an empty answer proves nothing: {solo:?}");
+        assert!(solo.iter().any(|t| *t != solo[0]), "{kind}: every prompt gives the same text: {solo:?}");
+        let mut handles = Vec::new();
+        for p in prompts {
+            let state = h.state.clone();
+            let router = h.router.clone();
+            handles.push(tokio::spawn(async move {
+                let hh = Harness { router, state: state.clone() };
+                greedy_text(&hh, p).await
+            }));
+        }
+        let mut mixed = Vec::new();
+        for handle in handles {
+            mixed.push(handle.await.unwrap());
+        }
+        assert_eq!(mixed, solo, "{kind}: concurrent completions differ from solo ones");
+        assert_eq!(h.state.cache.stats()["hits"], 0, "{kind}: a concurrent answer came from the response cache, not the model");
+        assert_eq!(greedy_text(&h, prompts[0]).await, solo[0], "{kind}: repeated prompt differs");
+    }
 }

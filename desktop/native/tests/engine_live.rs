@@ -185,7 +185,7 @@ fn the_pane_has_every_card_and_the_buttons_wait_for_a_running_server() {
     let (mut app, _dir) = app();
     // no numbers yet: the controls of the live server do nothing
     let mut ui = sim(&app);
-    for words in ["Answers that were given before", "Speed and memory", "Prompt blocks on disk", "Telemetry", "Administration", "Remember identical answers", "Keep answers for", "Separate this installation", "Disk space for them", "Send traces to", "Name of this server", "Who may administer", "Stop taking new requests", "Back to the defaults"] {
+    for words in ["Answers that were given before", "Speed and memory", "Prompt blocks on disk", "Telemetry", "Administration", "Remember identical answers", "Keep answers for (seconds)", "Separate this installation", "Disk space for them", "Send traces to (empty = off)", "Name of this server", "Who may administer", "Stop taking new requests", "Back to the defaults"] {
         assert!(ui.find(words).is_ok(), "{words}");
     }
     ui.click("Empty the cache now").unwrap();

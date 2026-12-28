@@ -73,7 +73,7 @@
     }
 
     /** "Monday, 26 October 2026, 14:05 (UTC+02:00)" for a point in time. */
-    const spDate = (ms) => new Date(ms).toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+    const spDate = (ms) => new Date(ms).toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }); // model prompt text: byte-identical in every language
     function spNow(ms) {
       const d = new Date(ms);
       const date = spDate(ms);

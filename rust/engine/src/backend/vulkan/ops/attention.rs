@@ -697,7 +697,8 @@ pub fn plan_attn_encoder(
 /// Longest context of the Doge attention shader (`attn_decode_doge` keeps one decay per key in shared memory).
 pub const DOGE_MAX_CONTEXT: usize = 4096;
 
-/// Doge's dynamic mask attention (`attn_decode_doge`, f16 cache, one workgroup per row and head): see `Stream::doge_attention`. `dt` is `A` then the dt projection.
+/// Doge's dynamic mask attention (`attn_decode_doge`, f16 cache, one workgroup per row and head): see `Stream::doge_attention`. `dt` is `A` (one decay per
+/// query head) then the dt projection (`heads x kv_heads * value_dim`).
 pub fn plan_doge_attention(kv: &KvLayout, params: &AttentionParams, block_tables: &[i64], lengths: &[i64], dt: &[f32], keep: usize) -> Result<Vec<OpPlan>, BackendError> {
     kv.check()?;
     let rows = lengths.len();
@@ -708,7 +709,7 @@ pub fn plan_doge_attention(kv: &KvLayout, params: &AttentionParams, block_tables
     if kv.kv_heads != kv_heads || kv.head_dim != dk || kv.value_dim != dv || kv.block_size != params.block_size || kv.is_q8() || kv.is_generic() {
         return Err(BackendError::UnsupportedOperation("Doge attention reads an f16 cache that matches the layer".into()));
     }
-    if dk > NARROW_HEAD_WIDTH || dv > NARROW_HEAD_WIDTH || dt.len() < kv_heads + kv_heads * kv_heads * dv {
+    if dk > NARROW_HEAD_WIDTH || dv > NARROW_HEAD_WIDTH || dt.len() < heads + heads * kv_heads * dv {
         return Err(invalid("Doge attention head widths or decay weights outside the supported range"));
     }
     if params.stride == 0 || block_tables.len() != rows * params.stride || !params.scale.is_finite() {
@@ -727,7 +728,7 @@ pub fn plan_doge_attention(kv: &KvLayout, params: &AttentionParams, block_tables
     let mut meta = pack_i32(lengths)?;
     meta.extend_from_slice(&pack_i32(block_tables)?);
     let meta = Arc::new(meta);
-    let bias = Arc::new(pack_f32(&dt[..kv_heads + kv_heads * kv_heads * dv]));
+    let bias = Arc::new(pack_f32(&dt[..heads + heads * kv_heads * dv]));
     // the shader reads `keep` from the window field and ignores sinks, ALiBi and chunks
     let shaped = AttentionParams { window: Some(keep), chunk: None, sinks: None, alibi_slopes: None, ..params.clone() };
     let tuning = AttentionTuning::for_device(64);

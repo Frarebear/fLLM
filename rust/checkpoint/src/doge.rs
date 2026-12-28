@@ -68,24 +68,34 @@ pub(crate) fn plan(cfg: &Value) -> Result<Plan, String> {
 }
 
 /// GGUF name of the per-layer tensors Doge adds to (or renames in) the Llama set.
+/// Both released layouts are read: `mlp.*` with `input_*`/`post_attention_*` (Doge-320M and the
+/// transformers-named files) and `feed_forward.*` with `pre_*`/`post_*` (Doge-120M-MoE).
 pub(crate) fn map(i: u64, suf: &str) -> Option<Mapped> {
     let name = match suf {
-        "input_residual" => "doge_input_residual.weight",
-        "post_attention_residual" => "doge_post_residual.weight",
+        "input_residual" | "pre_residual" | "input_residual.weight" | "pre_residual.weight" => "doge_input_residual.weight",
+        "post_attention_residual" | "post_residual" | "post_attention_residual.weight" | "post_residual.weight" => "doge_post_residual.weight",
         "self_attn.A" => "doge_a.weight",
         "self_attn.dt_proj.weight" => "doge_dt.weight",
         "self_attn.q_norm.weight" => "attn_q_norm.weight",
         "self_attn.k_norm.weight" => "attn_k_norm.weight",
-        "mlp.router_gate.weight" => "doge_router.weight",
-        "mlp.down_embed.weight" => "doge_down_embed.weight",
-        "mlp.up_embed.weight" => "doge_up_embed.weight",
+        "mlp.router_gate.weight" | "feed_forward.router_gate.weight" => "doge_router.weight",
+        "mlp.down_embed.weight" | "feed_forward.down_embed.weight" => "doge_down_embed.weight",
+        "mlp.up_embed.weight" | "feed_forward.up_embed.weight" => "doge_up_embed.weight",
+        "feed_forward.gate_proj.weight" => "ffn_gate.weight",
+        "feed_forward.up_proj.weight" => "ffn_up.weight",
+        "feed_forward.down_proj.weight" => "ffn_down.weight",
+        "pre_layernorm.weight" => "attn_norm.weight",
+        "post_layernorm.weight" => "ffn_norm.weight",
         _ => return None,
     };
     Some(Mapped::Tensor { name: format!("blk.{i}.{name}"), add: 0.0 })
 }
 
 pub(crate) fn layer_requirements(moe: bool) -> Vec<&'static str> {
-    let mut v = vec!["doge_input_residual.weight", "doge_post_residual.weight", "doge_a.weight", "doge_dt.weight", "attn_q_norm.weight", "attn_k_norm.weight"];
+    // Released Doge checkpoints carry no per-head Q/K norms (the authors' attention has none);
+    // the tiny fixture does, and those tensors are still read when present. Require only the
+    // dynamic-mask and residual tensors every Doge layer has.
+    let mut v = vec!["doge_input_residual.weight", "doge_post_residual.weight", "doge_a.weight", "doge_dt.weight"];
     if moe {
         v.extend(["doge_router.weight", "doge_down_embed.weight", "doge_up_embed.weight"]);
     }

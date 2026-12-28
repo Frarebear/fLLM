@@ -70,7 +70,7 @@
       const models = $('modelsFallbackNotice');
       if (models) {
         models.style.display = n.show ? '' : 'none';
-        if (n.show) models.textContent = `${n.title}. ${n.lines[0] || ''} Details: Settings, Hardware.`;
+        if (n.show) models.textContent = tr("{0}. {1} Details: Settings, Hardware.", n.title, n.lines[0] || '');
       }
     }
 

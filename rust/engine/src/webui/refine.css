@@ -513,3 +513,10 @@ html.dark .seg button.active { background: var(--surface-3); box-shadow: 0 0 0 0
   .header-page { padding: 0 8px; }
   .chat-empty-hero { padding-top: 6vh; }
 }
+
+/* Language of the interface: right to left for Hebrew (dir=rtl on <html>), and the picker of Settings. */
+.ui-lang-select { min-width: 150px; max-width: 100%; }
+html[dir="rtl"] body { direction: rtl; }
+html[dir="rtl"] .sidebar-outer, html[dir="rtl"] .app-shell { direction: rtl; }
+html[dir="rtl"] .nav-item, html[dir="rtl"] .thread-row, html[dir="rtl"] .app-card-item { flex-direction: row-reverse; }
+html[dir="rtl"] .kbd-group { margin-inline-start: 0; margin-inline-end: 0; }

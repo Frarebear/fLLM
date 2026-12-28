@@ -57,6 +57,7 @@ pub mod tour;
 pub mod sidecar;
 pub mod store;
 pub mod theme;
+pub mod i18n;
 
 /// Starts the window.
 /// Restores the user's own `LD_LIBRARY_PATH` at the very start of the

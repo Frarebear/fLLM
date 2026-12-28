@@ -43,6 +43,8 @@ pub(super) fn placeholder_layer() -> Layer {
         value_moe: None,
         xielu: None,
         sinks: None,
+        conv_k: None,
+        conv_v: None,
         attn_sub_norm: None,
         ffn_sub_norm: None,
         out: dummy_linear(),
@@ -301,6 +303,11 @@ pub(super) fn shard_head(par: &ParCtx, head: Linear, vocab: usize) -> Result<Lin
         return Err(format!("the vocabulary of {vocab} rows is too small for {tp} tensor-parallel ranks"));
     }
     shard_linear(&head, ShardSpec::from_range(ShardDim::Rows, range), true, "output.weight")
+}
+
+/// The row alignment `shard_head` cuts a packed head by (1 for an unpacked head).
+pub(super) fn head_align_n(kind: u32, gpu: bool) -> usize {
+    alignment(kind, gpu).map(|a| a.n).unwrap_or(1)
 }
 
 /// Vocabulary-parallel embedding: this rank keeps the rows `first..first+held`; the other rows read as zeros and the lookups are summed.

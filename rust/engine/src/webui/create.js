@@ -71,7 +71,7 @@
         }
         const items = data.items || [];
         if (!items.length) {
-          grid.innerHTML = '<p class="app-item-desc">Generated images and videos appear here.</p>';
+          grid.innerHTML = '<p class="app-item-desc">' + tr("Generated images and videos appear here.") + '</p>';
           return;
         }
         grid.innerHTML = items.map((item) => {
@@ -137,12 +137,12 @@
       const steps = parseInt($('vidSteps')?.value, 10) || 20;
 
       btn.disabled = true;
-      btn.textContent = 'Generating…';
+      btn.textContent = tr("Generating…");
       if (cancelBtn) cancelBtn.style.display = '';
       if (progWrap) progWrap.style.display = '';
       if (progBar) progBar.style.width = '0%';
-      if (progTxt) progTxt.textContent = 'Starting…';
-      out.innerHTML = '<div class="app-item-desc">Running pure-Rust Wan video pipeline…</div>';
+      if (progTxt) progTxt.textContent = tr("Starting…");
+      out.innerHTML = '<div class="app-item-desc">' + tr("Running pure-Rust Wan video pipeline…") + '</div>';
 
       stopVideoPoll();
       createState.videoPollTimer = setInterval(async () => {
@@ -154,7 +154,7 @@
             if (st.stage === 'denoise' && st.total_steps > 0) {
               const pct = Math.min(100, Math.round((st.step / st.total_steps) * 100));
               if (progBar) progBar.style.width = `${pct}%`;
-              progTxt.textContent = `Denoising step ${st.step}/${st.total_steps} (${pct}%)`;
+              progTxt.textContent = tr("Denoising step {0}/{1} ({2}%)", st.step, st.total_steps, pct);
             } else if (st.stage) {
               progTxt.textContent = `Stage: ${st.stage}`;
             }
@@ -185,7 +185,7 @@
         const item = (data.data || [])[0] || {};
         const url = item.url || '';
         const isAvi = (item.container || '').includes('avi') || url.toLowerCase().endsWith('.avi');
-        const extLabel = isAvi ? 'Download AVI' : 'Download APNG';
+        const extLabel = isAvi ? tr("Download AVI") : tr("Download APNG");
         const dlLink = url ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(url)}" download="${escapeHtml(item.file || (isAvi ? 'video.avi' : 'video.png'))}">${extLabel}</a>` : '';
         const preview = url && !isAvi
           ? `<img src="${escapeHtml(url)}" alt="Generated video (APNG)" style="max-width:100%;border-radius:var(--r-md);border:1px solid var(--border);">`
@@ -208,12 +208,12 @@
         `;
         refreshCreateGallery();
       } catch (e) {
-        if (progTxt) progTxt.textContent = 'Stopped / failed';
+        if (progTxt) progTxt.textContent = tr("Stopped / failed");
         out.innerHTML = `<div class="app-item-desc" style="color:var(--destructive);">${escapeHtml(e.message || 'Video generation failed')}</div>`;
       } finally {
         stopVideoPoll();
         btn.disabled = false;
-        btn.textContent = 'Generate Video';
+        btn.textContent = tr("Generate Video");
         if (cancelBtn) cancelBtn.style.display = 'none';
       }
     }
@@ -247,8 +247,8 @@
         ? [{ path: loraPath, strength: Number.isNaN(loraStrengthRaw) ? 1.0 : loraStrengthRaw }]
         : undefined;
       btn.disabled = true;
-      btn.textContent = 'Generating...';
-      out.innerHTML = '<div class="app-item-desc">Running pure-Rust image pipeline...</div>';
+      btn.textContent = tr("Generating...");
+      out.innerHTML = '<div class="app-item-desc">' + tr("Running pure-Rust image pipeline...") + '</div>';
       try {
         const body = {
           prompt,
@@ -293,7 +293,7 @@
         out.innerHTML = `<div class="app-item-desc" style="color:var(--destructive);">${escapeHtml(e.message || 'Generation failed')}</div>`;
       } finally {
         btn.disabled = false;
-        btn.textContent = 'Generate Image';
+        btn.textContent = tr("Generate Image");
       }
     }
 
@@ -362,7 +362,7 @@
             : `${v.model} (T=${v.temperature}) · ${timingBits.join(' · ')}`;
           setArenaSideOutput(side, v.msg);
         } else {
-          $(`arenaMeta${side}`).textContent = `Side ${side} error`;
+          $(`arenaMeta${side}`).textContent = tr("Side {0} error", side);
           $(`arenaOut${side}`).textContent = r.reason?.message || 'Request failed';
         }
       }
@@ -378,7 +378,7 @@
         const data = await res.json();
         const list = data.datasets || [];
         if (!list.length) { box.innerHTML = ''; return; }
-        box.innerHTML = `<div class="app-item-desc" style="margin-bottom:4px;">Saved datasets:</div>` +
+        box.innerHTML = `<div class="app-item-desc" style="margin-bottom:4px;">` + tr("Saved datasets:") + `</div>` +
           list.map((d) => `
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border:1px solid var(--border);border-radius:var(--r-sm);margin-bottom:4px;">
               <span class="mono" style="font-size:12px;">${escapeHtml(d.name)} (${d.examples} rows · ${formatBytes(d.bytes)})</span>
@@ -417,7 +417,7 @@
         const jsonl = data.jsonl || '';
         createState.lastRecipeJsonl = jsonl;
         createState.lastRecipeFile = (save_as || `dataset-${format}.jsonl`).replace(/\.jsonl$/i, '') + '.jsonl';
-        $('recipeMetaText').textContent = `Built ${count} ${format} records${data.saved_path ? ` · saved to ${data.saved_path}` : ''}`;
+        $('recipeMetaText').textContent = tr("Built {0} {1} records", count, format) + (data.saved_path ? tr(" · saved to {0}", data.saved_path) : '');
         $('recipeOutputPre').textContent = jsonl || (data.preview || []).map((x) => JSON.stringify(x)).join('\n');
         if ($('recipeDownloadBtn')) $('recipeDownloadBtn').style.display = jsonl ? '' : 'none';
         refreshDatasets();
@@ -454,7 +454,7 @@
         const reader = new FileReader();
         reader.onload = () => {
           createState.videoStartImage = typeof reader.result === 'string' ? reader.result : null;
-          if ($('vidStartImgName')) $('vidStartImgName').textContent = `Start image: ${file.name}`;
+          if ($('vidStartImgName')) $('vidStartImgName').textContent = tr("Start image: {0}", file.name);
           if ($('vidStartImgMeta')) $('vidStartImgMeta').style.display = 'flex';
         };
         reader.readAsDataURL(file);
@@ -465,20 +465,20 @@
         if ($('vidStartImgMeta')) $('vidStartImgMeta').style.display = 'none';
       });
       $('vidCancelBtn')?.addEventListener('click', async () => {
-        if ($('vidProgressText')) $('vidProgressText').textContent = 'Cancelling…';
+        if ($('vidProgressText')) $('vidProgressText').textContent = tr("Cancelling…");
         await apiFetch('/api/studio/media/video/cancel', { method: 'POST' }).catch(() => {});
       });
       $('vidGenerateBtn')?.addEventListener('click', () => runCreateMedia('video'));
       $('arenaRunBtn')?.addEventListener('click', runCreateArena);
       $('arenaResetBtn')?.addEventListener('click', () => {
         createState.votes = { A: 0, tie: 0, B: 0 };
-        $('arenaScoreLabel').textContent = 'Votes — A: 0 · Tie: 0 · B: 0';
+        $('arenaScoreLabel').textContent = tr("Votes — A: 0 · Tie: 0 · B: 0");
       });
       document.querySelectorAll('[data-arena-vote]').forEach((b) => {
         b.addEventListener('click', () => {
           const v = b.dataset.arenaVote;
           createState.votes[v] = (createState.votes[v] || 0) + 1;
-          $('arenaScoreLabel').textContent = `Votes — A: ${createState.votes.A} · Tie: ${createState.votes.tie} · B: ${createState.votes.B}`;
+          $('arenaScoreLabel').textContent = tr("Votes — A: {0} · Tie: {1} · B: {2}", createState.votes.A, createState.votes.tie, createState.votes.B);
         });
       });
       $('btnRecipeImport')?.addEventListener('click', () => $('recipeImportInput')?.click());
@@ -497,7 +497,7 @@
           const text = (data.text || '').trim();
           if (text) {
             $('recipeRawText').value = $('recipeRawText').value.trim() ? `${$('recipeRawText').value.trim()}\n\n${text}` : text;
-            toast(`Imported ${file.name} (${text.length.toLocaleString()} chars)`);
+            toast(`Imported ${file.name} (${uiFormatNumber(text.length)} chars)`);
           }
         } catch (err) {
           toast(err.message || 'Could not extract document');

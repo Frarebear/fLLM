@@ -20,7 +20,7 @@ const vm = require('vm');
 const dir = path.join(__dirname, '..');
 const shell = fs.readFileSync(path.join(dir, 'shell.html'), 'utf8');
 const webuiRs = fs.readFileSync(path.join(dir, '..', 'webui.rs'), 'utf8');
-const order = [...webuiRs.matchAll(/include_str!\("webui\/([a-z]+\.js)"\)/g)].map((m) => m[1]);
+const order = [...webuiRs.matchAll(/include_str!\("webui\/([a-z0-9-]+\.js)"\)/g)].map((m) => m[1]);
 assert(order.length >= 30, `the SCRIPT list parsed (${order.length} scripts)`);
 
 const pageIds = new Set([...shell.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]));
@@ -75,7 +75,7 @@ function makeEl(tag) {
     remove() {},
     replaceChildren() {},
     setAttribute() {},
-    getAttribute(k) { return k === 'id' ? this.id || '' : null; },
+    getAttribute(k) { if (k === 'id') return this.id || ''; if (k === 'data-i18n-parts') return 'Settings file ({0})'; if (k === 'data-i18n') return 'Settings file'; return null; },
     addEventListener() {},
     removeEventListener() {},
     dispatchEvent() { return true; },
@@ -92,7 +92,7 @@ function makeEl(tag) {
     getBoundingClientRect() { return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; },
     getContext() { return null; },
     toDataURL() { return ''; },
-    cloneNode() { return makeEl(tag); },
+    cloneNode() { const c = makeEl(tag); c.children = [...this.children]; c.childNodes = [...this.childNodes]; return c; },
   };
   return el;
 }

@@ -144,8 +144,14 @@ def check_paths(files: list[Path], errors: list[str]) -> None:
 
 def check_german(files: list[Path], errors: list[str]) -> None:
     word = re.compile(r"[A-Za-zÄÖÜäöüß]+")
+    # Localized pages are German (or another language) by requirement: the German README and
+    # the per-language shorts under docs/lang/. Everything else must stay English.
+    localized = {"README.de.md"}
     for f in files:
         if f.suffix != ".md":
+            continue
+        rel = str(f.relative_to(ROOT)).replace("\\", "/")
+        if rel in localized or rel.startswith("docs/lang/"):
             continue
         text = strip_code(read(f))
         text = re.sub(r"`[^`]*`", "", text)

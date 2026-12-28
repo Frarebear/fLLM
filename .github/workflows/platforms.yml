@@ -149,7 +149,7 @@ jobs:
 
       - name: Self-test harness against the CPU backend
         shell: bash
-        run: cargo run --release --locked -p fllm-engine --features "$FEATURES" --bin fllm-rs -- selftest-gpu --device cpu --only norm,rope,kv,attention --json selftest-cpu.json
+        run: cargo run --release --locked -p fllm-engine --features "$FEATURES" --bin fllm-rs -- selftest-gpu --device cpu --only norm,rope,kv,attention,fuse --json selftest-cpu.json
 
       - name: Keep the reports
         if: always()

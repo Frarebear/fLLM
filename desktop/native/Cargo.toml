@@ -15,10 +15,17 @@ autotests = false
 
 [dependencies]
 iced = { version = "0.14", features = ["tokio", "markdown", "highlighter", "svg", "image"] }
+# the check of the system's fonts before the first text (src/i18n.rs); all three are in the lock file through iced
+fontdb = "0.23"
+iced_graphics = "0.14"
+ttf-parser = "0.25"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+# the operating system's preferred languages on Windows/macOS (GetUserPreferredUILanguages /
+# CFLocaleCopyPreferredLanguages); MIT OR Apache-2.0, see THIRD_PARTY.md
+sys-locale = "0.3"
 dirs = "6"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case", "unicode-gencat", "perf"] }

@@ -9,7 +9,7 @@ const src = fs.readFileSync(path.join(__dirname, '..', 'npu.js'), 'utf8');
 const begin = src.indexOf('// @pure-begin');
 const end = src.indexOf('// @pure-end');
 assert(begin >= 0 && end > begin, 'pure block markers not found in npu.js');
-const L = new Function(`${src.slice(begin, end)}
+const L = new Function(`const tr = (k, ...a) => a.length && typeof k === 'string' ? k.replace(/\\{(\\d+)\\}/g, (_, i) => String(a[Number(i)] ?? '')) : k;\n${src.slice(begin, end)}
 return { npuCardModel, npuProgressModel, mergeDevices, deviceBackendLabel, deviceChoices, runningDevice, deviceMemory, deviceRole, NPU_WARNING };`)();
 
 let n = 0;

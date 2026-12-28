@@ -432,11 +432,11 @@
       const cards = (m.tools || []).filter((c) => !c.quiet);
       if (!cards.length) return '';
       return `<div class="tool-cards">${cards.map((c) => `
-        <div class="tool-card is-${c.status}${c.undone ? ' undone' : ''}" title="${escapeHtml(c.detail || '')}">
+        <div class="tool-card is-${c.status}${c.undone ? ' undone' : ''}" title="${escapeHtml(tr(c.detail || ''))}">
           <svg viewBox="0 0 24 24" class="icon icon-sm">${CT_ICON[c.name] || CT_ICON.web_search}</svg>
-          <span class="tool-card-label">${escapeHtml(c.undone ? `${c.label} (undone)` : c.label)}</span>
+          <span class="tool-card-label">${escapeHtml(c.undone ? `${c.label} (${tr('undone')})` : c.label)}</span>
           ${c.status === 'running' ? '<span class="tool-card-spin"></span>' : ''}
-          ${c.change && !c.undone && !m.streaming ? `<button class="tool-card-undo" data-ct-undo="${escapeHtml(c.id)}">Undo</button>` : ''}
+          ${c.change && !c.undone && !m.streaming ? `<button class="tool-card-undo" data-ct-undo="${escapeHtml(c.id)}">${tr('Undo')}</button>` : ''}
         </div>`).join('')}</div>`;
     }
 
@@ -445,7 +445,7 @@
       const list = node.sources;
       if (!list || !list.length) return '';
       const links = list.map((s) => `<a href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(s.url)}">[${s.n}] ${escapeHtml(ctShort(s.title, 70))}</a>`).join('');
-      return `<div class="rag-sources"><span>Sources</span>${links}</div>`;
+      return `<div class="rag-sources"><span>${tr('Sources')}</span>${links}</div>`;
     }
 
     $('messagesColumn').addEventListener('click', (e) => {

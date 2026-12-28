@@ -31,6 +31,14 @@ behaviour between versions).
 - **The engine for your card on the first start:** the app finds the fitting engine (CUDA, HIP or the standard Vulkan one), shows its size and reason, and downloads it with progress and pause,
   or you choose a file you already have; the new engine takes over only after it answered on a side port,
   and an interrupted swap rolls back through the journal. See [docs/user/desktop.md](docs/user/desktop.md).
+- **Interface in ten languages (en, de, fr, es, pt, ru, zh, ja, ko, he)** in the desktop app and the web Studio.
+  The first start follows the system language; Settings > Appearance changes it at once, without a restart.
+  Translations other than English and German are not checked by native speakers.
+- **Seven dense families run from their Hub folder as-is:** point `fllm-rs serve --model owner/repo` at a baichuan (incl. M1), cwm, ministral, helium, hyperclovax, nanochat (both layouts) or vaultgemma checkpoint and it starts — no conversion step for you to run first. Each family reads its settings from the checkpoint's own config. Tiny recorded-logit fixtures for each family run in CI. See [docs/model-coverage.md](docs/model-coverage.md).
+- **Seven mixture and hybrid families start directly, with no conversion:** FlexOlmo, JetMoE, LFM2-MoE, Doge, Nemotron-H, OLMo Hybrid and Jamba load from their safetensors folders (`fllm-rs serve --model <folder or owner/repo>`).
+  Before this change Nemotron-H answered wrongly from the released files, released Doge checkpoints were refused, and Jamba Reasoning was refused; all three now match transformers (first layers measured; see [docs/model-coverage.md](docs/model-coverage.md)).
+  Nemotron-H files converted with fLLM before this change carry a wrong dt clamp; the loader now ignores that key for this family, so they answer correctly without reconverting.
+  Measured numbers per family stand in [docs/model-coverage.md](docs/model-coverage.md).
 - **Elastic VRAM (`--vram-elastic`, `POST /v1/vram`):** the running server gives device memory
   back to other programs and takes it again, without a restart and without a changed answer.
   The hot-expert pool lives in 512 MiB segments; a shrink releases the coldest segments above
@@ -176,6 +184,8 @@ behaviour between versions).
   `docs/speculative-decoding.md`.
 - **Recurrent-state checkpoints at better places, kept across a restart, and slot files.** A chat whose last message is edited now resumes at the last block boundary before it (the server passes it as a hint that never changes a result, computed only for models with recurrent layers), a long prompt also keeps spread checkpoints and one a chunk before its end, and eviction bounds each prompt's share of the budget (a quarter) before touching other chats' newest checkpoints. Checkpoints of unsalted requests join the KV disk tier through the spill thread (versioned file with a payload checksum, model identity inside, own budget `FLLM_STATE_DISK_BYTES`, headers only at startup); a gone, broken or foreign file falls back to a full read. `POST /slots/{id}?action=save|restore|erase` (llama.cpp shape, `--slot-save-path`, off without it) saves a slot prompt cache with its state; completion answers name their `id_slot` and an `id_slot` in the request pins the slot; salted prompts are refused by name. A slot is assigned at admission (the hinted `id_slot` when free, otherwise a free slot; a busy hinted slot waits behind the running request, as in llama.cpp), `id_slot` outside `0..max_seqs` is refused, and beam/cache answers name no slot; a lost or broken state file no longer loses a KV block, the spill queue is bounded in bytes with drops counted, a failed state write corrects the disk index at once, and a normal stop flushes the queued state writes (30 s limit, logged). Measured on LFM2-350M Q8_0 (release, CPU, three alternating rounds against origin/main): a short edited last message 0.14-0.23 s against 3.7-3.9 s, a long one (220 words) 0.79-1.02 s against 4.2-4.7 s (5248 against 2864 tokens skipped); a cold 6000-word prompt takes 22.7 s on both, so the extra checkpoint targets do not slow a prompt down; after a restart with a disk tier the same edited prompt skips 2384 tokens in 0.90 s.
 ### Fixed
+- **Building the engine without the default features failed on x86-64** (`--no-default-features`, since 25 December, never
+  released). It builds again, and the CI checks this build from now on.
 - **A model split over several cards (or stages) by layers answered differently with
   prompt lookup speculation on than off.** It now gives the same text either way, and
   cards running different builds refuse each other at start with one clear sentence

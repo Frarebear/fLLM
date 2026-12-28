@@ -2550,6 +2550,24 @@ pub trait Stream: Send {
         false
     }
 
+    /// In-place per-row scaling of a logit matrix (`rows x cols` floats, row-major):
+    /// `x[r * cols + c] *= scales[c]` (Baichuan2's NormHead factors 1/|w_i|). With it the
+    /// device sampler and the greedy argmax read the scaled logits without a download.
+    fn logit_row_scale_inplace(
+        &mut self,
+        _x: &mut DeviceBuffer,
+        _scales: &DeviceBuffer,
+        _rows: usize,
+        _cols: usize,
+    ) -> Result<(), BackendError> {
+        Err(BackendError::UnsupportedOperation("logit_row_scale_inplace".into()))
+    }
+
+    /// Does this stream implement [`Stream::logit_row_scale_inplace`]?
+    fn supports_logit_row_scale(&self) -> bool {
+        false
+    }
+
     /// Does this stream implement [`Stream::head_gate_mul`] and [`Stream::scale_inplace`]?
     fn supports_head_gate(&self) -> bool {
         false
@@ -3302,9 +3320,10 @@ pub trait Stream: Send {
         Err(BackendError::UnsupportedOperation("channel_scale".into()))
     }
 
-    /// Doge's dynamic mask attention over the paged cache (f16 or q8_0 keys and values, no sliding window). `dt` packs `A` (`kv_heads` floats) and the dt projection
-    /// (`kv_heads x kv_heads * value_dim`): the decay of a key for key head `g` is `exp(A[g] * softplus(w[g] . value row of all key heads))`, it is added to the
-    /// score, and a query keeps only the `keep` keys with the largest decay (ties: the lower position).
+    /// Doge's dynamic mask attention over the paged cache (f16 or q8_0 keys and values, no sliding window). `dt` packs `A` (`num_heads` floats, one per query
+    /// head) and the dt projection (`num_heads x num_kv_heads * value_dim`): the decay of a key for query head `h` is
+    /// `exp(A[h] * softplus(w[h] . value row of all key heads))`, it is added to the score, and a query keeps only the `keep` keys with the largest decay
+    /// (ties: the lower position).
     #[allow(clippy::too_many_arguments)]
     fn doge_attention(
         &mut self,
