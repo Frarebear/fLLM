@@ -132,19 +132,14 @@ test('the source scan finds every bypass (allow list is the only exception)', ()
   assert.deepStrictEqual(web, [], 'web bypass');
 });
 
-test('shell.html annotates leaves only and keeps main\'s ids', () => {
+test('shell.html annotates leaves only and uses every id once', () => {
   const parse = require(path.join(__dirname, 'i18n-shellparse.js'));
   const html = fs.readFileSync(parse.shellPath, 'utf8');
   const bad = parse.annotatedWithChildren(html);
   assert.deepStrictEqual(bad, [], 'data-i18n on elements with element children erases them at start');
-  const main = parse.mainShell();
-  if (main) {
-    const want = parse.idsOf(main);
-    const have = parse.idsOf(html);
-    // (the language picker host is part of main's shell now, so no id is
-    // deleted here any more)
-    assert.deepStrictEqual([...have].sort(), [...want].sort(), 'shell ids differ from origin/main');
-  }
+  assert.deepStrictEqual(parse.repeatedIds(html), [], 'ids that occur more than once');
+  // Every id the page scripts look up directly is in the shell or is made by a script.
+  assert.deepStrictEqual(parse.missingIds(html), [], 'ids the scripts look up and nothing creates');
 });
 
 test('every catalogue key is used and every used key exists', () => {
