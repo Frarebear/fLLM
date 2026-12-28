@@ -61,7 +61,7 @@ CONFIG_PATCH = {
             "num_experts": 4,
             "moe_top_k": 2,
             "num_shared_experts": 1,
-            "intermediate_size": 128,
+            "intermediate_size": 16,
         },
         "pop": ["rope_parameters"],
     },
@@ -86,6 +86,10 @@ CONFIG_PATCH = {
     # llama.cpp's Phi3 loader requires <s> to be marked EOG; its converter takes the EOG
     # ids from the tokenizer's eos ids, so keep bos/eos on the fixture's special slots
     "phi3": {"set": {"bos_token_id": 1, "eos_token_id": 2}},
+    # transformers 5.27 writes PhimoeForCausalLM; llama.cpp registers PhiMoEForCausalLM (the released spelling)
+    "phimoe": {"set": {"architectures": ["PhiMoEForCausalLM"]}},
+    # llama.cpp's Ernie MoE converter reads moe_k / moe_num_experts (the released config keys)
+    "ernie4_5_moe": {"set": {"moe_k": 2, "moe_num_experts": 4}},
 }
 CORPUS = [
     "The quick brown fox jumps over the lazy dog.",
@@ -156,7 +160,7 @@ def write_sentencepiece_model(out: Path, tok: Tokenizer) -> None:
 
 
 # architectures whose llama.cpp converter reads the SentencePiece `tokenizer.model`
-SPM_TOKENIZER_ARCHS = {"gemma", "gemma2", "ernie4_5", "phi3", "jamba"}
+SPM_TOKENIZER_ARCHS = {"gemma", "gemma2", "ernie4_5", "ernie4_5_moe", "phi3", "phimoe", "jamba"}
 
 
 def make_tokenizer(out: Path, vocab: int) -> Tokenizer:
@@ -321,6 +325,32 @@ def _qwen_config(vocab: int):
     return cfg
 
 
+def _hunyuan_moe_config(common):
+    """Hunyuan-MoE fixture config at released proportions (head_dim 128, dynamic NTK rope).
+
+    HF_GOLDEN_HUNYUAN_SMALL=1 builds the small variant committed under
+    rust/engine/testdata (same per-layer list fields, head_dim 16), because the
+    released-proportion fixture is 53 MB of weights.
+    """
+    import transformers as T
+
+    if os.environ.get("HF_GOLDEN_HUNYUAN_SMALL"):
+        return T.HunYuanMoEV1Config(
+            **{**common, "num_hidden_layers": 2}, num_attention_heads=4, num_key_value_heads=2,
+            head_dim=16, intermediate_size=16,
+            moe_intermediate_size=[16, 16], num_experts=4, moe_topk=[2, 2],
+            num_shared_expert=[1, 1], rms_norm_eps=1e-5, use_qk_norm=True,
+            rope_parameters={"rope_type": "dynamic", "alpha": 1000.0, "rope_theta": 10000.0, "factor": 1.0},
+        )
+    return T.HunYuanMoEV1Config(
+        **{**common, "hidden_size": 512, "max_position_embeddings": 32768}, num_attention_heads=4, num_key_value_heads=2,
+        head_dim=128, intermediate_size=256,
+        moe_intermediate_size=[256, 256, 256], num_experts=8, moe_topk=[2, 2, 2],
+        num_shared_expert=[1, 1, 1], rms_norm_eps=1e-5, use_qk_norm=True,
+        rope_parameters={"rope_type": "dynamic", "alpha": 1000.0, "rope_theta": 10000.0, "factor": 1.0},
+    )
+
+
 def config_for(arch: str, vocab: int, hidden: int = 64):
     """Smallest configuration that still exercises every code path of the architecture."""
     import transformers as T
@@ -389,7 +419,7 @@ def config_for(arch: str, vocab: int, hidden: int = 64):
         "orion": lambda: T.LlamaConfig(**common, **dense, rms_norm_eps=1e-5, rope_theta=10000.0),
         "iquestcoder": lambda: T.LlamaConfig(**common, **dense, rms_norm_eps=1e-5, rope_theta=500_000.0),
         "xverse": lambda: T.LlamaConfig(**common, **dense, rms_norm_eps=1e-6),
-        "xverse_moe": lambda: T.LlamaConfig(**common, **dense, rms_norm_eps=1e-6),
+        "xverse_moe": lambda: T.LlamaConfig(**{**common, "num_hidden_layers": 2}, **{**dense, "intermediate_size": 16}, rms_norm_eps=1e-6),
         "minicpm": lambda: T.LlamaConfig(**common, **dense, rms_norm_eps=1e-5),
         "persimmon": lambda: T.PersimmonConfig(
             **common,
@@ -576,11 +606,12 @@ def config_for(arch: str, vocab: int, hidden: int = 64):
             partial_rotary_factor=0.5, use_qk_norm=True, attention_bias=True,
         ),
         "dots1": lambda: T.Dots1Config(
-            **common, num_attention_heads=4, num_key_value_heads=2, intermediate_size=128,
-            head_dim=16, moe_intermediate_size=32, n_routed_experts=8, num_experts_per_tok=2,
+            **common, num_attention_heads=4 if os.environ.get("HF_GOLDEN_LLAMA_SHAPES") else 2, num_key_value_heads=4 if os.environ.get("HF_GOLDEN_LLAMA_SHAPES") else 2, intermediate_size=32,
+            head_dim=64 if os.environ.get("HF_GOLDEN_LLAMA_SHAPES") else 16, moe_intermediate_size=16, n_routed_experts=4, num_experts_per_tok=2,
             n_group=2, topk_group=1, first_k_dense_replace=1, n_shared_experts=1,
-            routed_scaling_factor=1.8, norm_topk_prob=True, rms_norm_eps=1e-6, sliding_window=5, attention_bias=False,
-            layer_types=["full_attention", "sliding_attention", "full_attention"],
+            routed_scaling_factor=1.8, norm_topk_prob=True, rms_norm_eps=1e-6,
+            sliding_window=5 if os.environ.get("HF_GOLDEN_SMALL_VALUES") else None, attention_bias=False, scoring_func="sigmoid",
+            layer_types=["sliding_attention", "sliding_attention", "full_attention"] if os.environ.get("HF_GOLDEN_SMALL_VALUES") else ["full_attention", "full_attention", "full_attention"],
         ),
         "minimax_m2": lambda: T.MiniMaxM2Config(
             **common, num_attention_heads=4, num_key_value_heads=2, intermediate_size=64,
@@ -588,15 +619,12 @@ def config_for(arch: str, vocab: int, hidden: int = 64):
             rotary_dim=8, score_function="sigmoid",
         ),
         "ernie4_5_moe": lambda: T.Ernie4_5_MoeConfig(
-            **common, num_attention_heads=4, num_key_value_heads=2, intermediate_size=128,
-            head_dim=16, moe_intermediate_size=32, num_experts=8, num_experts_per_tok=2,
+            **{**common, "num_hidden_layers": 2}, num_attention_heads=4, num_key_value_heads=2, intermediate_size=32,
+            head_dim=16, moe_intermediate_size=16, num_experts=4, num_experts_per_tok=2,
             moe_num_shared_experts=1, moe_layer_start_index=1, moe_layer_interval=1,
             rms_norm_eps=1e-5,
         ),
-        "hunyuan_v1_moe": lambda: T.HunYuanMoEV1Config(
-            **common, num_attention_heads=4, num_key_value_heads=2, intermediate_size=64,
-            head_dim=16, num_experts=8, moe_topk=2, num_shared_expert=1, rms_norm_eps=1e-5,
-        ),
+        "hunyuan_v1_moe": lambda: _hunyuan_moe_config(common),
         "gpt_oss": lambda: T.GptOssConfig(
             **common, num_attention_heads=4, num_key_value_heads=2, intermediate_size=32,
             head_dim=16, num_local_experts=8, num_experts_per_tok=2, sliding_window=5,
@@ -866,10 +894,10 @@ def config_for(arch: str, vocab: int, hidden: int = 64):
             mlp_layer_types=["dense", "sparse", "sparse"],
         ),
         "exaone_moe": lambda: T.ExaoneMoeConfig(
-            **common, num_attention_heads=4, num_key_value_heads=2, intermediate_size=96,
-            moe_intermediate_size=32, num_experts=8, num_experts_per_tok=2, num_shared_experts=1,
-            norm_topk_prob=True, routed_scaling_factor=1.6, n_group=2, topk_group=1,
-            first_k_dense_replace=1, sliding_window=5, rms_norm_eps=1e-5,
+            **common, num_attention_heads=2, num_key_value_heads=1, intermediate_size=32,
+            head_dim=64 if os.environ.get("HF_GOLDEN_LLAMA_SHAPES") else 16, moe_intermediate_size=16, num_experts=4, num_experts_per_tok=2, num_shared_experts=1,
+            norm_topk_prob=True, routed_scaling_factor=1.6, n_group=2 if os.environ.get("HF_GOLDEN_SMALL_VALUES") else 1, topk_group=1,
+            first_k_dense_replace=1, sliding_window=5, rms_norm_eps=1e-5, scoring_func="sigmoid",
             layer_types=["sliding_attention", "sliding_attention", "full_attention"],
             mlp_layer_types=["dense", "sparse", "sparse"],
         ),
@@ -889,11 +917,12 @@ def config_for(arch: str, vocab: int, hidden: int = 64):
             rms_norm_eps=1e-5, scale_emb=3.0, scale_depth=1.4, dim_model_base=32,
         ),
         "llama4": lambda: T.Llama4TextConfig(
-            **common, num_attention_heads=4, num_key_value_heads=2, head_dim=16,
-            intermediate_size=32, intermediate_size_mlp=96, num_local_experts=4,
-            num_experts_per_tok=1, moe_layers=[1, 2], no_rope_layer_interval=1,
-            attention_chunk_size=5, attn_temperature_tuning=True, floor_scale=4, attn_scale=0.3,
-            use_qk_norm=True, rms_norm_eps=1e-5, rope_parameters={"rope_type": "default", "rope_theta": 50000.0},
+            **{**common, "num_hidden_layers": 2}, num_attention_heads=4 if os.environ.get("HF_GOLDEN_LLAMA_SHAPES") else 2, num_key_value_heads=2 if os.environ.get("HF_GOLDEN_LLAMA_SHAPES") else 1, head_dim=64 if os.environ.get("HF_GOLDEN_LLAMA_SHAPES") else 16,
+            intermediate_size=4 if os.environ.get("HF_GOLDEN_MAVERICK") else (32 if os.environ.get("HF_GOLDEN_LLAMA_SHAPES") else 8), intermediate_size_mlp=4 if os.environ.get("HF_GOLDEN_MAVERICK") else (96 if os.environ.get("HF_GOLDEN_LLAMA_SHAPES") else 8), num_local_experts=128 if os.environ.get("HF_GOLDEN_MAVERICK") else 4,
+            num_experts_per_tok=1, moe_layers=[1] if os.environ.get("HF_GOLDEN_MAVERICK") else [0, 1], no_rope_layer_interval=2,
+            attention_chunk_size=5 if os.environ.get("HF_GOLDEN_SMALL_VALUES") else 8192, attn_temperature_tuning=True, floor_scale=4 if os.environ.get("HF_GOLDEN_SMALL_VALUES") else 8192, attn_scale=0.3 if os.environ.get("HF_GOLDEN_SMALL_VALUES") else 0.1,
+            use_qk_norm=False if os.environ.get("HF_GOLDEN_MAVERICK") else True, rms_norm_eps=1e-5, rope_parameters={"rope_type": "default", "rope_theta": 50000.0},
+            interleave_moe_layer_step=2 if os.environ.get("HF_GOLDEN_MAVERICK") else 1,
         ),
         "olmo_hybrid": lambda: T.OlmoHybridConfig(
             **{**common, "hidden_size": 32}, num_attention_heads=4, num_key_value_heads=2, intermediate_size=64,
@@ -1048,8 +1077,14 @@ def config_for(arch: str, vocab: int, hidden: int = 64):
                              "partial_rotary_factor": 0.5, "mrope_section": [2, 1, 1]},
         ),
         "phimoe": lambda: T.PhimoeConfig(
-            **common, **dense, head_dim=16, rms_norm_eps=1e-5, num_local_experts=4,
-            num_experts_per_tok=2, router_jitter_noise=0.01,
+            **{**common, "num_hidden_layers": 2, **dense, "intermediate_size": 16}, head_dim=16, rms_norm_eps=1e-5, num_local_experts=4,
+            num_experts_per_tok=2, router_jitter_noise=0.01, attention_bias=True, lm_head_bias=True,
+            rope_parameters={"rope_type": "longrope", "rope_theta": 10000.0,
+                             "original_max_position_embeddings": 8,
+                             "long_factor": [1.02, 1.06, 1.49, 12.05, 38.73, 57.49, 63.92, 64.19],
+                             "short_factor": [1.0, 1.05, 1.07, 1.17, 1.35, 1.61, 1.91, 2.42],
+                             "long_mscale": 1.2431631, "short_mscale": 1.2431631,
+                             "partial_rotary_factor": 1.0},
         ),
         "glm4_moe_lite": lambda: T.Glm4MoeLiteConfig(
             **common, num_attention_heads=4, num_key_value_heads=4, intermediate_size=128,
@@ -1845,6 +1880,9 @@ def build(arch: str, out: Path, vocab: int = 320, seed: int = 1234, hidden: int 
         for name, b in model.named_buffers():
             if name.endswith("e_score_correction_bias"):
                 b.copy_(0.2 * torch.randn_like(b))
+    if os.environ.get("HF_GOLDEN_TIE"):
+        model.config.tie_word_embeddings = True
+        model.tie_weights()
     model.eval()
     _LAST_MODEL[0] = model
     if arch == "longcat_flash_lite":
@@ -1923,13 +1961,23 @@ def build(arch: str, out: Path, vocab: int = 320, seed: int = 1234, hidden: int 
         logits = model(ids).logits[0].float()
     if margins and min(margins) < 5e-4 and seed < 1234 + 60:
         return build(arch, out, vocab, seed + 1)
-    golden = {
-        "arch": arch,
-        "ids": ids[0].tolist(),
-        "vocab": vocab,
-        "logits": logits.reshape(-1).tolist(),
-        "shape": list(logits.shape),
-    }
+    if os.environ.get("HF_GOLDEN_SLIM"):
+        golden = {
+            "arch": arch,
+            "ids": ids[0].tolist(),
+            "vocab": vocab,
+            "last": logits[11].tolist() if logits.shape[0] > 11 else logits[-1].tolist(),
+            "argmax": logits.argmax(dim=-1).tolist(),
+            "shape": list(logits.shape),
+        }
+    else:
+        golden = {
+            "arch": arch,
+            "ids": ids[0].tolist(),
+            "vocab": vocab,
+            "logits": logits.reshape(-1).tolist(),
+            "shape": list(logits.shape),
+        }
     (out / "golden.json").write_text(json.dumps(golden))
     return golden
 

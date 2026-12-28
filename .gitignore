@@ -22,6 +22,17 @@ target/
 !rust/engine/tests/fixtures/asr-parity/*.bin
 # tiny llama.cpp-converted fixtures of the GGUF parity test (llama_cpp_fixtures.rs)
 !rust/engine/tests/fixtures/llama-cpp/*.gguf
+# tiny synthetic fixtures of the seven-MoE-family direct-load test (moe_family_fixtures.rs)
+!rust/engine/testdata/dots1_tiny/*.safetensors
+!rust/engine/testdata/dots1_small_tiny/*.safetensors
+!rust/engine/testdata/ernie4_5_moe_tiny/*.safetensors
+!rust/engine/testdata/exaone_moe_tiny/*.safetensors
+!rust/engine/testdata/exaone_moe_small_tiny/*.safetensors
+!rust/engine/testdata/hunyuan_v1_moe_tiny/*.safetensors
+!rust/engine/testdata/llama4_tiny/*.safetensors
+!rust/engine/testdata/llama4_small_tiny/*.safetensors
+!rust/engine/testdata/phimoe_tiny/*.safetensors
+!rust/engine/testdata/xverse_moe_tiny/*.safetensors
 # tiny recorded-logit fixtures of the dense-family direct-load test (dense_fixtures.rs)
 !rust/engine/testdata/baichuan_tiny/*.safetensors
 !rust/engine/testdata/cwm_tiny/*.safetensors

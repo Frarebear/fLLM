@@ -625,9 +625,10 @@ pub fn prepare_checkpoint(
     let tie = cfg
         .get("tie_word_embeddings")
         .and_then(Value::as_bool)
-        // the gemma configuration classes tie by default; the released vaultgemma
-        // configs omit the key
-        .unwrap_or(matches!(arch, "gemma" | "gemma2" | "gemma3" | "gemma3_text" | "vaultgemma"))
+        // A config that says nothing follows its class default: tied for OPT, the gemma
+        // classes (released vaultgemma configs omit the key) and ERNIE 4.5 MoE (its class
+        // default is likewise true); a named `false` stays untied.
+        .unwrap_or(arch == "opt" || arch == "ernie4_5moe" || matches!(arch, "gemma" | "gemma2" | "gemma3" | "gemma3_text" | "vaultgemma"))
         // Projected OPT: the folded head (through project_out) is not the
         // folded embedding table (through project_in), so the explicit
         // output must be kept even for tied checkpoints.
@@ -4597,6 +4598,28 @@ mod quantization_config_tests {
         let text = json!({"quantization_config": ct(json!({"num_bits": 8, "type": "float", "strategy": "block", "block_structure": "128x128"}), "float-quantized")});
         assert_eq!(fp8_block_size(&text), Some((128, 128)));
         assert_eq!(fp8_block_size(&json!({"quantization_config": {"quant_method": "fp8"}})), None);
+    }
+
+    #[test]
+    fn an_ernie_config_without_tie_word_embeddings_ties_like_its_class_default() {
+        // transformers Ernie4_5_MoeConfig defaults tie_word_embeddings to true
+        // (configuration_ernie4_5_moe.py:108); a released config that leaves the
+        // key out (yujiepan/ernie-4.5-moe-tiny-random) has no lm_head tensor.
+        // prepare_checkpoint is exercised for real in the direct_tests module
+        // (ernie_without_tie_key_and_without_lm_head_converts).
+        let dir = std::env::temp_dir().join(format!("fllm-ernie-tie-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = json!({"model_type": "ernie4_5_moe", "hidden_size": 64, "num_attention_heads": 4,
+            "num_hidden_layers": 2, "intermediate_size": 128, "vocab_size": 64,
+            "moe_num_experts": 4, "moe_k": 2, "moe_intermediate_size": 32,
+            "moe_layer_interval": 1, "moe_layer_start_index": 0, "moe_layer_end_index": 1,
+            "moe_num_shared_experts": 1, "head_dim": 16, "rope_theta": 10000.0,
+            "rms_norm_eps": 1e-5, "max_position_embeddings": 4096, "hidden_act": "silu"});
+        std::fs::write(dir.join("config.json"), cfg.to_string()).unwrap();
+        let c = check_config(&dir).unwrap();
+        assert_eq!(c.architecture, "ernie4_5moe");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

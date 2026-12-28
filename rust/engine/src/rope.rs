@@ -61,8 +61,14 @@ pub fn build(rope: &RopeConfig, base: f32, positions: usize) -> RopeTables {
                 RopeScaling::Linear { factor } => 1.0 / factor,
                 _ => 1.0,
             };
-            let magnitude = match (&rope.scaling, long) {
-                (RopeScaling::LongRope { attention, .. }, _) => *attention,
+            let magnitude = match &rope.scaling {
+                RopeScaling::LongRope { attention, attention_short, .. } => {
+                    if long.is_some() {
+                        *attention
+                    } else {
+                        attention_short.unwrap_or(*attention)
+                    }
+                }
                 _ => 1.0,
             };
             for position in 0..positions {
@@ -178,6 +184,23 @@ mod tests {
         assert!((norm - magnitude).abs() < 1e-5);
         // the slowest lane is interpolated: a quarter of the angle
         assert!((angle(&scaled, 30, 3) - angle(&plain, 30, 3) / 4.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn longrope_uses_long_factors_past_original_context() {
+        let mut cfg = config(RopeScaling::LongRope {
+            original_context: 8,
+            attention: 1.0,
+            attention_short: None,
+            long: vec![1.02, 1.06, 1.49, 12.05, 38.73, 57.49, 63.92, 64.19],
+        });
+        cfg.dims = 16;
+        cfg.factors = Some(vec![1.0, 1.05, 1.07, 1.17, 1.35, 1.61, 1.91, 2.42]);
+        let long_table = build(&cfg, 10_000.0, 128);
+        let short_table = build(&cfg, 10_000.0, 8);
+        // lane 3 inverse frequencies: long 0.002624, short 0.027028 (transformers phimoe on the same config)
+        assert!((long_table.sin[8 + 3] - 0.002624f32.sin()).abs() < 1e-6, "{}", long_table.sin[8 + 3]);
+        assert!((short_table.sin[8 + 3] - 0.027028f32.sin()).abs() < 1e-6, "{}", short_table.sin[8 + 3]);
     }
 
     #[test]
