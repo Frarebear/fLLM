@@ -1300,6 +1300,8 @@ impl Policy {
     /// never reopens inside a run: a seeded request must not change its text with
     /// the clock.
     pub fn note_helper_batch(&mut self, helper_s: f64, cpu_s: f64) -> bool {
+        #[cfg(test)]
+        eprintln!("[gate-diag2] helper_s {:.4} cpu_s {:.8} count {} gate {:.3} enabled {}", helper_s, cpu_s, self.helper_batch_count, self.helper_gate, crate::parallel::helper::gate_enabled());
         if !helper_s.is_finite() || !cpu_s.is_finite() || helper_s <= 0.0 || cpu_s <= 0.0 || self.helper_switched_off {
             return false;
         }
