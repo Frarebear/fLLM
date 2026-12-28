@@ -9495,7 +9495,7 @@ impl App {
                     // sentence through the lookup, the name filled in ({0}) and set bold outside it
                     parts.push(
                         row![
-                            text(crate::i18n::tr("A model is already loaded: {0}. You can start chatting, or look for another one.", &[loaded.clone()])).size(13).color(t.fg),
+                            text(crate::i18n::tr("A model is already loaded: {0}. You can start chatting, or look for another one.", std::slice::from_ref(&loaded))).size(13).color(t.fg),
                         ]
                         .spacing(0)
                         .into(),
