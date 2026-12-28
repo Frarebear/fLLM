@@ -635,6 +635,7 @@ impl RustDecoder {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn par_forward_inner(
         &self,
         par: &Arc<ParCtx>,
