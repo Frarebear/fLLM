@@ -982,6 +982,19 @@ impl DeviceBuffer {
         }
     }
 
+    /// An empty stand-in buffer that owns no allocation (size 0, no device handle):
+    /// used where a released pool slot must keep a `DeviceBuffer` field without holding
+    /// memory (elastic VRAM, `docs/vram-elastic.md`). No kernel may read it; the slot's
+    /// policy and table entries agree that the expert is missing while it stands there.
+    pub fn empty() -> Self {
+        Self { id: 0, offset: 0, size: 0, capacity: 0, device_id: 0, handle: Arc::new(()) }
+    }
+
+    /// Whether this buffer owns no allocation (see [`DeviceBuffer::empty`]).
+    pub fn is_empty_alloc(&self) -> bool {
+        self.id == 0 && self.size == 0
+    }
+
     /// Create a sub-slice of this buffer without performing an allocation.
     pub fn slice(&self, offset: usize, len: usize) -> Result<Self, BackendError> {
         if offset.checked_add(len).is_none_or(|end| end > self.size) {
@@ -4229,6 +4242,22 @@ pub trait Backend: Send + Sync {
 
     /// Free allocated memory.
     fn free_buffer(&self, buffer: DeviceBuffer) -> Result<(), BackendError>;
+
+    /// Wait until every queued kernel of this device is done (elastic VRAM frees
+    /// released segments' buffers only after this, so no kernel can read freed
+    /// memory). The default refuses: a backend that cannot order frees after its
+    /// kernels (`UnsupportedOperation`) never releases a segment.
+    fn synchronize_device(&self) -> Result<(), BackendError> {
+        Err(BackendError::UnsupportedOperation(
+            "elastic VRAM needs a backend that can synchronize the device before freeing".into(),
+        ))
+    }
+
+    /// Free memory of this device right now (`0` when unknown): sizes an elastic
+    /// grow-back. The default answers 0 (a grow-back then maps nothing).
+    fn free_device_bytes(&self) -> u64 {
+        0
+    }
 
     /// Release any backend-owned convolution scratch buffers (e.g. CUDA/HIP `im2col` workspace)
     /// when a diffusion pipeline drops or offloads its VAE.

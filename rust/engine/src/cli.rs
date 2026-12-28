@@ -173,6 +173,13 @@ pub fn dispatch(args: &[String]) -> Result<bool, String> {
             crate::bench_agent::run(&args[1..])?;
             Ok(true)
         }
+        "calibrate" => {
+            let code = crate::calibrate::run(&args[1..])?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(true)
+        }
         "selftest-cpu" => {
             crate::cpu_selftest::run(&args[1..])?;
             Ok(true)
@@ -231,6 +238,7 @@ TYPE: q4_0, q4_1, q5_0, q5_1, q8_0, q4_k_s, q4_k_m, q5_k_s, q5_k_m, q6_k. Float 
         "bench" => crate::bench::HELP,
         "bench-serve" => crate::bench_serve::HELP,
         "bench-agent" => crate::bench_agent::HELP,
+        "calibrate" => crate::calibrate::HELP,
         "selftest-cpu" => crate::cpu_selftest::HELP,
         "selftest-parallel" => crate::parallel::selftest::HELP,
         "selftest-comm" => crate::comm::selftest::HELP,

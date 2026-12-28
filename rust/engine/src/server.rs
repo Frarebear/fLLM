@@ -52,6 +52,10 @@ use std::{
 };
 use tokio::sync::mpsc as tokio_mpsc;
 
+/// Test-only gate holding a vision hand-out (see `Metrics::vision_hold`).
+#[cfg(test)]
+type VisionHoldGate = std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+
 struct Metrics {
     observability: Arc<crate::metrics::Metrics>,
     started: Instant,
@@ -67,6 +71,11 @@ struct Metrics {
     /// Test hook: every worker step sleeps this many milliseconds first.
     #[cfg(test)]
     inject_delay_ms: AtomicU64,
+    /// Test hook: while armed, a vision hand-out waits at the gate until the test
+    /// releases it (the unload-race test holds an encode here, fires the idle
+    /// unload behind it, then releases — no sleeps anywhere).
+    #[cfg(test)]
+    vision_hold: std::sync::Mutex<Option<VisionHoldGate>>,
     requests: AtomicU64,
     generated_tokens: AtomicU64,
     forward_calls: AtomicU64,
@@ -125,15 +134,41 @@ struct AppState {
     keep_alive: std::sync::Mutex<Option<(SystemTime, api::ollama_extra::KeepAlive)>>,
     max_context: usize,
     max_sequences: usize,
+    /// The piece size the scheduler runs with (`--max-batched-tokens` as resolved at
+    /// start, planner raises included): the models route reports it and calibration
+    /// reads its default from it.
+    max_batched_tokens: usize,
+    /// CPU worker counts the model runs with (`threads`/`prefill_threads` after the
+    /// start's choice): reported on `/v1/models` and `/metrics` for calibration.
+    threads: usize,
+    prefill_threads: usize,
+    /// Speculation in force at start (method name and configured depth): reported the
+    /// same way; calibration sweeps the depth only where this already speculates.
+    speculative_method: &'static str,
+    num_speculative_tokens: usize,
+    /// Whether the model runs on a device backend (not the host): gates the
+    /// device-only calibration knobs.
+    on_device: bool,
+    /// The model's device ordinal inside its backend (`Backend::device_id`: the
+    /// number shown to the user as `cuda:N`, not the device-inventory index, which
+    /// numbers all backends in one list with the CPU host row at 0): the `device`
+    /// a `/v1/vram` call may name. Another device is refused. (The free figure a
+    /// resize sizes itself from is asked from the backend on the worker thread.)
+    device_index: usize,
     shared_choices: bool,
     hidden_size: usize,
     admission: Arc<tokio::sync::Semaphore>,
     studio_config: std::sync::RwLock<api::studio::StudioRuntimeConfig>,
     agent: api::agent::AgentSession,
-    vision: Option<Arc<dyn crate::vision::MultimodalEncoder>>,
+    /// The loaded vision encoder, weakly: the worker runtime's tower slot is the only
+    /// strong owner between requests, so clearing this mirror (or the slot) after an
+    /// idle unload really frees the tower. `upgrade()` is the fast path of an encode;
+    /// a dead weak means the tower is unloaded and the next picture reloads it.
+    vision: std::sync::Mutex<Option<std::sync::Weak<dyn crate::vision::MultimodalEncoder>>>,
     /// The Qwen3-ASR tower behind `vision`, when the loaded model has one:
-    /// transcription reads the concrete type through this handle.
-    asr: Option<Arc<crate::asr::Qwen3AsrEncoder>>,
+    /// transcription reads the concrete type through this (weak) handle. While the
+    /// tower is unloaded this is a dead weak; transcription asks the worker to reload.
+    asr: Option<std::sync::Weak<crate::asr::Qwen3AsrEncoder>>,
     vision_admission: Arc<tokio::sync::Semaphore>,
     /// Answers that were computed before, handed out again for identical deterministic requests.
     cache: Arc<crate::cache::response_cache::ResponseCache>,
@@ -184,11 +219,41 @@ struct AppState {
     pub(in crate::server) asr_state: Option<Arc<AppState>>,
     /// Live sampler for GET /v1/telemetry (lazy: no thread until the first poll).
     telemetry_sampler: Arc<crate::live_telemetry::Sampler>,
+    /// Elastic VRAM (`--vram-elastic`): locked while a resize runs (a second call
+    /// answers 409), the reserve of the last call (MiB, remembered across unloads).
+    vram_resizing: Arc<std::sync::Mutex<bool>>,
+    vram_reserve_mib: Arc<std::sync::Mutex<u64>>,
+    /// The vision tower's reload source (`--vision-idle-unload`): set exactly when the
+    /// model has a tower (loaded, or idle-unloaded): the ability is a property of the
+    /// model, so capability answers read this, never the momentary loaded state.
+    vision_source: Option<crate::vision::TowerSource>,
+    /// What the start's tower accepts (`marker` per media kind), recorded at load: the
+    /// capability snapshot the routes answer from while the tower is unloaded (it is
+    /// reloaded for a picture, so the answer is the model's, not the moment's).
+    vision_markers: (bool, bool, bool),
+    /// Generation of the loaded tower: bumped on every load in the worker and echoed
+    /// back with the reload answer. The idle-unload thread clears the mirror only when
+    /// the generation it asked to drop is still the generation it sees, so a picture
+    /// that arrives and reloads between the ask and the clear is never cleared away.
+    vision_gen: std::sync::Mutex<u64>,
+    /// When an encode started being served (start, bumped on every hand-out): the idle
+    /// clock of `--vision-idle-unload`. Set when an encode begins (on the loaded fast
+    /// path and after a reload), not only at its start, so an encode in progress counts
+    /// as in use: the unload thread also refuses to drop while an encode is running.
+    vision_last_used: std::sync::Mutex<std::time::Instant>,
+    /// Encodes in flight right now (handed out, not yet finished): the unload thread
+    /// never drops the tower while this is above zero (an encoding in progress is not idle).
+    vision_in_use: std::sync::Mutex<usize>,
+    /// `--vision-idle-unload` in force (0: the tower stays loaded, as before).
+    vision_idle_unload: std::time::Duration,
 }
 
 /// One row per requested position of every prompt, and the number of tokens the prompts shared.
 type HiddenStates = Result<(Vec<Vec<Vec<f32>>>, usize), String>;
 
+/// What a vision-tower reload answers: the encoder, its recogniser twin, and the
+/// generation of this load (the idle thread compares it before clearing its mirror).
+pub(in crate::server) type VisionTowerReply = (Arc<dyn crate::vision::MultimodalEncoder>, Option<Arc<crate::asr::Qwen3AsrEncoder>>, u64);
 /// Result of one whole-prompt decision pass: hidden rows after the final norm,
 /// plus a recorded causal prefix when one was asked for.
 type DecisionHidden = Result<(Vec<f32>, Option<crate::rust_decoder::decision_pass::PrefixState>), String>;
@@ -287,6 +352,35 @@ enum WorkerCommand {
         tokens: Vec<i64>,
         pin: bool,
         output: tokio::sync::oneshot::Sender<Result<crate::runtime::PinOutcome, String>>,
+    },
+    /// Elastic VRAM (`POST /v1/vram`): resize the expert pool between steps on this
+    /// (the worker) thread, so no step observes a half-resized pool. Carries only the
+    /// reserve: the free figure is asked from the model's backend inside the resize,
+    /// at the moment it runs; answers with the outcome (or the refusal's message).
+    VramResize {
+        target_free_bytes: u64,
+        reserve_mib: u64,
+        output: tokio::sync::oneshot::Sender<Result<crate::rust_decoder::ElasticOutcome, (u16, String)>>,
+    },
+    /// Elastic VRAM status (`GET /v1/vram`): read the pool state on the worker
+    /// thread without touching it. Its own command — a client cannot forge a
+    /// status ask through `POST /v1/vram` (the old `u64::MAX` reserve sentinel
+    /// is refused there by name).
+    VramStatus {
+        output: tokio::sync::oneshot::Sender<Result<crate::rust_decoder::ElasticStatus, (u16, String)>>,
+    },
+    /// Reload the vision tower after an idle unload (`--vision-idle-unload`): the
+    /// runtime owns the model mapping the reload reads; the AppState only downgrades
+    /// the encoder. Answers with the reloaded encoder, its recogniser twin, and the
+    /// generation of this load (or the reload's reason).
+    VisionTower {
+        output: tokio::sync::oneshot::Sender<Result<VisionTowerReply, String>>,
+    },
+    /// Drop the vision tower after its idle time (`--vision-idle-unload`): the runtime
+    /// drops its strong handle and answers the generation it dropped (`None`: none was
+    /// loaded). The idle thread clears its weak mirror only for that same generation.
+    VisionUnload {
+        output: std::sync::mpsc::Sender<Option<u64>>,
     },
     /// `GET /admin/kv-tier`: the disk tier's counters.
     KvTierStats {
@@ -606,6 +700,25 @@ pub struct ServerConfig {
     pub tts_model_preloaded: Option<Arc<crate::tts::TtsModel>>,
     /// Realtime voice settings (recogniser/voice models, session limits); see `HttpOptions`.
     pub realtime: RealtimeOptions,
+    /// The vision tower's reload source (`--vision-idle-unload`); `None` when the
+    /// model has no tower. Only the source is taken from the runtime's tower at
+    /// build (for the capability snapshot): the runtime's session slot is the one
+    /// strong owner, and a clone kept here would hold the tower (and its mmproj
+    /// mapping) alive through every idle unload.
+    pub vision_source: Option<crate::vision::TowerSource>,
+    /// `--vision-idle-unload` in force (0: never unload the tower).
+    pub vision_idle_unload: std::time::Duration,
+    /// `--vram-reserve-mib` at start: applied once after the model is up (the pool
+    /// shrinks to keep this much of the device free); 0 keeps nothing free.
+    pub vram_reserve_mib: u64,
+    /// Response-cache switch for this server (`FLLM_OUTPUT_CACHE=off` in `serve`;
+    /// the test harness sets it per state instead of process-wide env): true builds
+    /// the cache from the environment as before.
+    pub output_cache: bool,
+    /// Prefix-cache switch for this server (`FLLM_PREFIX_CACHE=off` in `serve`;
+    /// the harness sets it per runtime instead of process-wide env): true leaves
+    /// the runtime's prefix cache as built.
+    pub prefix_cache: bool,
     /// `--asr-model` sidecar engine; `None` (the default everywhere else)
     /// leaves every route exactly as it was.
     pub asr_engine: Option<AsrEngineSpec>,
@@ -683,6 +796,8 @@ fn build_state(
         inject_panic: AtomicU64::new(0),
         #[cfg(test)]
         inject_delay_ms: AtomicU64::new(0),
+        #[cfg(test)]
+        vision_hold: std::sync::Mutex::new(None),
         requests: AtomicU64::new(0),
         generated_tokens: AtomicU64::new(0),
         forward_calls: AtomicU64::new(0),
@@ -722,7 +837,7 @@ fn build_state(
     let thinking = crate::thinking::ThinkingCaps::detect(&chat_template, reasoning_family, &model_arch);
     tracing::info!("tool parser: {}, reasoning parser: {:?}, thinking: {}", tool_parser.id(), reasoning_family, thinking.control.name());
     let cache_identity = cache_gate::identity(&config.model_name, &model_arch, &chat_template, &tool_chat_template);
-    let cache = cache_gate::from_env();
+    let cache = if config.output_cache { cache_gate::from_env() } else { cache_gate::off_cache() };
     // tenant-scoped answers with a shared prefix cache would still share KV blocks: say it loudly instead of pretending
     if matches!(cache.scope(), crate::cache::response_cache::Scope::Tenant)
         && !matches!(std::env::var("FLLM_PREFIX_CACHE").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false")
@@ -768,6 +883,13 @@ fn build_state(
         keep_alive: std::sync::Mutex::new(None),
         max_context,
         max_sequences,
+        max_batched_tokens: runtime.scheduler.cfg.max_num_batched_tokens,
+        threads: runtime.model.threads().max(1) as usize,
+        prefill_threads: runtime.model.prefill_threads().max(1) as usize,
+        speculative_method: runtime.speculative_status().0.name(),
+        num_speculative_tokens: runtime.speculative_status().1,
+        on_device: runtime.accelerator_backend().is_some_and(|b| b.name() != "CPU"),
+        device_index: runtime.accelerator_backend().map_or(0, |b| b.device_id()),
         shared_choices: runtime.supports_shared_choices(),
         hidden_size,
         // requests running plus requests waiting for a sequence slot; a request beyond that gets 429 with Retry-After
@@ -781,8 +903,8 @@ fn build_state(
             system_prompt: String::new(),
             cpu_tier_cap: None,
         }),
-        vision: runtime.vision.clone(),
-        asr: runtime.asr.clone(),
+        vision: std::sync::Mutex::new(runtime.vision_tower.as_ref().map(|t| t.weak().0)),
+        asr: runtime.vision_tower.as_ref().and_then(|t| t.weak().1),
         vision_admission: Arc::new(tokio::sync::Semaphore::new(crate::vision::preprocess::MediaLimits::get().concurrency)),
         cache,
         cache_identity,
@@ -817,6 +939,21 @@ fn build_state(
         realtime_voice: Arc::new(std::sync::Mutex::new(api::realtime::VoiceRegistry::default())),
         asr_state,
         telemetry_sampler: crate::live_telemetry::sampler(),
+        vram_resizing: Arc::new(std::sync::Mutex::new(false)),
+        vram_reserve_mib: Arc::new(std::sync::Mutex::new(config.vram_reserve_mib)),
+        vision_source: runtime.vision_source.clone(),
+        vision_markers: runtime.vision_tower.as_ref().map_or((false, false, false), |t| {
+            let encoder = &t.encoder.0;
+            (
+                encoder.marker(crate::vision::MediaKind::Image).is_some(),
+                encoder.marker(crate::vision::MediaKind::Video).is_some(),
+                encoder.marker(crate::vision::MediaKind::Audio).is_some(),
+            )
+        }),
+        vision_gen: std::sync::Mutex::new(if runtime.vision_tower.is_some() { 1 } else { 0 }),
+        vision_last_used: std::sync::Mutex::new(std::time::Instant::now()),
+        vision_in_use: std::sync::Mutex::new(0),
+        vision_idle_unload: config.vision_idle_unload,
     });
     Ok((state, worker_rx, server_metrics, jump_forward))
 }
@@ -849,6 +986,7 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
         .route("/admin/diagnostics", get(admin_diagnostics))
         .route("/admin/prefix-cache", get(admin_prefix_cache).delete(admin_prefix_cache_clear))
         .route("/admin/kv-tier", get(admin_kv_tier).delete(admin_kv_tier_clear))
+        .route("/v1/vram", get(vram_status).post(vram_resize))
         .route("/admin/prefix-cache/pin", post(admin_prefix_pin))
         .route("/admin/disagg/export", post(admin_disagg_export))
         .route("/admin/disagg/import", post(admin_disagg_import).layer(DefaultBodyLimit::max(DISAGG_MAX_BODY.min(usize::MAX as u64) as usize)))
@@ -1066,20 +1204,81 @@ pub(crate) fn http_worker_threads(aux: Option<&[usize]>) -> Option<usize> {
     aux.map(|cores| cores.len().clamp(1, usize::MAX))
 }
 
+/// Drop the vision tower after `--vision-idle-unload` idle seconds between requests
+/// (docs/vram-elastic.md): a thread that wakes once a second while the server runs,
+/// never during a step. The drop goes through the worker (the runtime owns the strong
+/// handle; this thread only clears the weak mirror, and only for the generation it
+/// dropped). An encode in flight is not idle: the thread waits while one runs. Off
+/// (0) spawns nothing, and a model without a tower spawns nothing either.
+fn spawn_vision_idle_unload(state: Arc<AppState>) {
+    if state.vision_idle_unload.is_zero() || state.vision_source.is_none() {
+        return;
+    }
+    let idle = state.vision_idle_unload;
+    let _ = std::thread::Builder::new().name("fllm-vision-idle".into()).spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if *state.vision_in_use.lock().unwrap_or_else(|e| e.into_inner()) > 0 {
+            continue;
+        }
+        let last = *state.vision_last_used.lock().unwrap_or_else(|e| e.into_inner());
+        if last.elapsed() < idle {
+            continue;
+        }
+        // Re-check under the use counter: an encode that began after the first check
+        // holds the tower now, so dropping would free it under the encode's feet.
+        if *state.vision_in_use.lock().unwrap_or_else(|e| e.into_inner()) > 0 {
+            continue;
+        }
+        let generation = *state.vision_gen.lock().unwrap_or_else(|e| e.into_inner());
+        let (tx, rx) = std::sync::mpsc::channel();
+        if state.worker.send(WorkerCommand::VisionUnload { output: tx }).is_err() {
+            return;
+        }
+        // The worker answers with the generation it dropped. Clear the weak mirror
+        // only when that is still the generation on record: a picture that arrived
+        // between the ask and the clear reloads a new generation, and its mirror
+        // (and the tower behind it) stays.
+        if let Ok(Some(dropped)) = rx.recv() {
+            let gen = state.vision_gen.lock().unwrap_or_else(|e| e.into_inner());
+            if dropped == *gen && dropped >= generation {
+                *state.vision.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                tracing::info!("vision tower unloaded after {} s idle (--vision-idle-unload); the next picture reloads it", idle.as_secs());
+            }
+        }
+    });
+}
+
 pub fn serve(
     mut runtime: InferenceRuntime,
     tokenizer: TokenizerBundle,
     mut config: ServerConfig,
 ) -> Result<(), String> {
+    if !config.prefix_cache {
+        runtime.set_prefix_cache(false);
+    }
     // this thread drives the step work loop below, so it never takes the aux set: its share of a step
     // would compute on an aux core. Only the HTTP runtime thread (spawned below) takes it.
     let address = listen_address(&config.host, config.port)?;
+    // With an idle unload armed, make freed encoder buffers leave the process
+    // promptly instead of sitting in per-thread arenas (see vision::vision_memory_tuning).
+    if !config.vision_idle_unload.is_zero() {
+        crate::vision::vision_memory_tuning();
+    }
     let tls = config.http.tls_cert.is_some();
     let started = std::time::Instant::now();
     match runtime.warm_up() {
         Ok(0) => {}
         Ok(requests) => eprintln!("[fllm-rs] warm-up: {requests} synthetic requests in {:.1} s", started.elapsed().as_secs_f64()),
         Err(error) => tracing::warn!("warm-up skipped: {error}"),
+    }
+    if config.vram_reserve_mib > 0 {
+        let target = config.vram_reserve_mib.saturating_mul(1 << 20);
+        // The start reserve is a shrink; it needs no free figure (the resize asks
+        // the model's backend itself, only a grow-back needs one).
+        match runtime.resize_expert_slots(target, config.vram_reserve_mib) {
+            Ok(outcome) => tracing::info!("elastic VRAM: start reserve {} MiB applied ({} bytes given back)", config.vram_reserve_mib, -outcome.delta_bytes),
+            Err(refused) => tracing::warn!("elastic VRAM: the start reserve ({} MiB) was not applied: {}", config.vram_reserve_mib, refused.message),
+        }
     }
     runtime.set_slot_dir(config.slot_save_path.clone());
     // The `--asr-model` sidecar: its own state and worker thread, started
@@ -1113,6 +1312,11 @@ pub fn serve(
                 tts_threads: 1,
                 tts_kind: crate::tts::talker::LinKind::Bf16,
                 tts_model_preloaded: None,
+                vision_source: None,
+                vision_idle_unload: std::time::Duration::ZERO,
+                vram_reserve_mib: 0,
+                output_cache: true,
+                prefix_cache: true,
             };
             let (side_state, side_rx, side_metrics, side_jump) = build_state(&spec.runtime, spec.tokenizer, side_config, None)?;
             let mut side_runtime = spec.runtime;
@@ -1143,6 +1347,7 @@ pub fn serve(
     let context = state.http.clone();
     let rt_state = state.realtime_state.clone();
     api::studio_ops::spawn_idle_unload(state.metrics.clone());
+    spawn_vision_idle_unload(Arc::clone(&state));
     let scheduler_state = Arc::downgrade(&state);
     // the router owns the last sender of the worker channel; the worker must see it disconnect to stop
     drop(state);
@@ -1819,6 +2024,58 @@ fn accept_command(
             let result = catch_unwind(AssertUnwindSafe(|| runtime.pin_prefix(&tokens, pin)))
                 .unwrap_or_else(|payload| Err(record_panic(metrics, "pinning a prefix", payload.as_ref())));
             let _ = output.send(result);
+        }
+        WorkerCommand::VramResize { target_free_bytes, reserve_mib, output } => {
+            if !output.is_closed() {
+                let result = match runtime.resize_expert_slots(target_free_bytes, reserve_mib) {
+                    Ok(outcome) => Ok(outcome),
+                    Err(refused) => Err((refused.status, refused.message)),
+                };
+                let _ = output.send(result);
+            }
+        }
+        WorkerCommand::VramStatus { output } => {
+            if !output.is_closed() {
+                let result = match runtime.elastic_status() {
+                    Some(status) => Ok(status),
+                    None => Err((400u16, "this model has no hot-expert slot pool, so there is no VRAM to give back".to_string())),
+                };
+                let _ = output.send(result);
+            }
+        }
+        WorkerCommand::VisionUnload { output } => {
+            // The generation is the worker's own counter of tower loads; the idle
+            // thread compares it before clearing its mirror (see there).
+            let dropped = if runtime.unload_vision_idle(std::time::Duration::ZERO) {
+                let generation = {
+                    let mut g = runtime.vision_generation.lock().unwrap_or_else(|e| e.into_inner());
+                    let value = *g;
+                    *g = value.wrapping_add(1);
+                    value
+                };
+                Some(generation)
+            } else {
+                None
+            };
+            let _ = output.send(dropped);
+        }
+        WorkerCommand::VisionTower { output } => {
+            if !output.is_closed() {
+                let was_loaded = runtime.vision_loaded();
+                let result = catch_unwind(AssertUnwindSafe(|| runtime.vision_encoder())).unwrap_or_else(|payload| Err(record_panic(metrics, "reloading the vision tower", payload.as_ref())));
+                let result = result.map(|encoder| {
+                    let generation = if was_loaded {
+                        *runtime.vision_generation.lock().unwrap_or_else(|e| e.into_inner())
+                    } else {
+                        let mut g = runtime.vision_generation.lock().unwrap_or_else(|e| e.into_inner());
+                        let value = g.wrapping_add(1);
+                        *g = value;
+                        value
+                    };
+                    (encoder, runtime.asr.clone(), generation)
+                });
+                let _ = output.send(result);
+            }
         }
         WorkerCommand::SubmitDiffusion {
             request_id,
@@ -2740,6 +2997,109 @@ async fn admin_telemetry(State(state): State<Arc<AppState>>) -> Response {
     Json(state.tracer.stats()).into_response()
 }
 
+
+/// The elastic status JSON of `GET`/`POST /v1/vram` (docs/vram-elastic.md).
+fn vram_json(status: &crate::rust_decoder::ElasticStatus) -> Value {
+    json!({
+        "status": "ok",
+        "elastic": status.elastic,
+        "backend": status.backend,
+        "device": status.device,
+        "reserve_mib": status.reserve_mib,
+        "expert_slots": status.slots_live,
+        "expert_slots_total": status.slots_total,
+        "expert_cache_mib": status.mapped_bytes >> 20,
+        "expert_cache_total_mib": status.total_bytes >> 20,
+        "resizes": status.resizes,
+        "bytes_freed": status.bytes_freed,
+        "bytes_reallocated": status.bytes_reallocated,
+    })
+}
+
+/// `GET /v1/vram`: the elastic state of the loaded model (what is mapped, what the
+/// last call gave back). A model without a slot pool answers 400 with the reason.
+async fn vram_status(State(state): State<Arc<AppState>>) -> Response {
+    match elastic_via_worker(&state).await {
+        Ok(status) => Json(vram_json(&status)).into_response(),
+        Err((code, message)) => (StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST), Json(json!({"error": {"message": message, "type": "invalid_request_error"}}))).into_response(),
+    }
+}
+
+/// Ask the worker thread for the elastic status (the pool lives there; a status
+/// read from the HTTP thread would race a resize). Its own command
+/// (`VramStatus`), never a resize in disguise.
+async fn elastic_via_worker(state: &AppState) -> Result<crate::rust_decoder::ElasticStatus, (u16, String)> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    state
+        .worker
+        .send(WorkerCommand::VramStatus { output: tx })
+        .map_err(|_| (503u16, "the model worker is gone".to_string()))?;
+    match rx.await {
+        Ok(Ok(status)) => Ok(status),
+        Ok(Err(refusal)) => Err(refusal),
+        Err(_) => Err((503, "the model worker did not answer".to_string())),
+    }
+}
+
+/// `POST /v1/vram` with `{"reserve_mib": N[, "device": D]}`: give device memory back
+/// (grow the free figure to N MiB by releasing expert-pool segments) or take it again
+/// (N = 0 grows back). Runs on the worker thread between steps, so the answer never
+/// changes; a call while one runs answers 409. The `device` field, when present, is
+/// the ordinal inside the model's backend (the number shown to the user as
+/// `cuda:N`), and must equal this server's device (this server serves one device;
+/// anything else is refused with its value named). The free figure the resize sizes
+/// itself from is asked from the model's backend on the worker thread at the moment
+/// of the resize, never from the device inventory here.
+async fn vram_resize(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> Response {
+    let reserve = body.get("reserve_mib").and_then(Value::as_u64);
+    let Some(reserve_mib) = reserve else {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "reserve_mib must be a whole number of MiB (0 or more)", "type": "invalid_request_error"}}))).into_response();
+    };
+    if reserve_mib == u64::MAX {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "reserve_mib is out of range (the status question is GET /v1/vram, not a huge reserve)", "type": "invalid_request_error"}}))).into_response();
+    }
+    if let Some(device) = body.get("device") {
+        let Some(device) = device.as_u64() else {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "device must be a whole device ordinal (the number after the backend colon, as in cuda:N)", "type": "invalid_request_error"}}))).into_response();
+        };
+        if device as usize != state.device_index {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": format!("device {device} is not this server's device ({})", state.device_index), "type": "invalid_request_error"}}))).into_response();
+        }
+    }
+    // One resize at a time (the worker loop is single-threaded, so this lock only
+    // keeps a second HTTP call from queueing a second resize behind the first).
+    {
+        let mut running = state.vram_resizing.lock().unwrap_or_else(|e| e.into_inner());
+        if *running {
+            return (StatusCode::CONFLICT, Json(json!({"error": {"message": "a VRAM resize is already running", "type": "model_busy"}}))).into_response();
+        }
+        *running = true;
+    }
+    let target_free_bytes = reserve_mib.saturating_mul(1 << 20);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let sent = state.worker.send(WorkerCommand::VramResize { target_free_bytes, reserve_mib, output: tx });
+    if sent.is_err() {
+        *state.vram_resizing.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": {"message": "the model worker is gone", "type": "server_error"}}))).into_response();
+    }
+    let answer = rx.await;
+    *state.vram_resizing.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    match answer {
+        Ok(Ok(outcome)) => {
+            *state.vram_reserve_mib.lock().unwrap_or_else(|e| e.into_inner()) = reserve_mib;
+            let mut body = vram_json(&outcome.status);
+            body["delta_bytes"] = json!(outcome.delta_bytes);
+            body["slots_affected"] = json!(outcome.slots_affected);
+            if let Some(note) = &outcome.note {
+                body["note"] = json!(note);
+            }
+            Json(body).into_response()
+        }
+        Ok(Err((code, message))) => (StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST), Json(json!({"error": {"message": message, "type": "invalid_request_error"}}))).into_response(),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": {"message": "the model worker did not answer", "type": "server_error"}}))).into_response(),
+    }
+}
+
 /// `POST /admin/drain`: no new requests, running ones finish (for a rolling restart).
 async fn admin_drain(State(state): State<Arc<AppState>>) -> Response {
     state.draining.store(true, Ordering::Relaxed);
@@ -2817,6 +3177,15 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Response {
     ));
         body.push_str(&format!("# TYPE fllm_draft_proposed_tokens_total counter\nfllm_draft_proposed_tokens_total {}\n# TYPE fllm_draft_accepted_tokens_total counter\nfllm_draft_accepted_tokens_total {}\n",state.metrics.draft_proposed.load(Ordering::Relaxed),state.metrics.draft_accepted.load(Ordering::Relaxed)));
         body.push_str(&state.metrics.observability.render());
+        body.push_str(&format!(
+            "# HELP fllm_threads CPU worker counts the model runs with (calibration reads its defaults here)\n# TYPE fllm_threads gauge\nfllm_threads {}\n# TYPE fllm_prefill_threads gauge\nfllm_prefill_threads {}\n# TYPE fllm_num_speculative_tokens gauge\nfllm_num_speculative_tokens {}\n# TYPE fllm_speculative_method gauge\nfllm_speculative_method{{method=\"{}\"}} {}\n# TYPE fllm_on_device gauge\nfllm_on_device {}\n",
+            state.threads,
+            state.prefill_threads,
+            state.num_speculative_tokens,
+            state.speculative_method,
+            u8::from(state.speculative_method != "off"),
+            u8::from(state.on_device),
+        ));
         if let Some(side) = state.asr_state.as_ref() {
             body.push_str(&format!(
                 "# HELP fllm_asr_engine_loaded Whether an --asr-model sidecar engine is loaded (1) or not (0)\n# TYPE fllm_asr_engine_loaded gauge\nfllm_asr_engine_loaded 1\n# HELP fllm_asr_model_bytes Size of the ASR sidecar model file in bytes\n# TYPE fllm_asr_model_bytes gauge\nfllm_asr_model_bytes {}\n",
@@ -2905,13 +3274,10 @@ async fn models(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
         return api::anthropic::models(&state);
     }
     let created = unix_now();
-    // capabilities let clients discover media input; they mirror what the loaded encoder accepts
-    let vision = state.vision.as_ref().is_some_and(|v| v.marker(crate::vision::MediaKind::Image).is_some());
-    let video = state.vision.as_ref().is_some_and(|v| v.marker(crate::vision::MediaKind::Video).is_some());
-    // Audio is true exactly when the loaded encoder is the Qwen3-ASR tower
-    // (it accepts audio markers); every other encoder, and the Whisper stub
-    // whose loader refuses to run, keep reporting false.
-    let audio = state.asr.is_some();
+    // Capabilities are a property of the model, not of the moment: the start's tower
+    // snapshot answers while the tower is idle-unloaded (a picture reloads it, so the
+    // model still sees). The loaded weak is only a cross-check for a fresh load.
+    let (vision, video, audio) = state.vision_markers;
     let mut modalities = vec!["text"];
     modalities.extend(vision.then_some("image"));
     modalities.extend(video.then_some("video"));
@@ -2922,6 +3288,7 @@ async fn models(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
         .map(|id| {
             json!({"id":id,"object":"model","created":created,"owned_by":"fllm","root":state.model_name,
                    "parent":null,"max_model_len":state.max_context,
+                   "limits":{"max_batched_tokens":state.max_batched_tokens,"threads":state.threads,"prefill_threads":state.prefill_threads,"num_speculative_tokens":state.num_speculative_tokens,"speculative_method":state.speculative_method,"on_device":state.on_device},
                    "capabilities":{"vision":vision,"video":video,"audio":audio,"thinking":state.thinking.to_json()},"modalities":modalities})
         })
         .collect();
@@ -3038,7 +3405,9 @@ async fn chat_completions(
             "messages must be a non-empty array",
         );
     }
-    if state.vision.is_some() && media::request_has_media(messages) {
+    // The model has a tower (loaded, or idle-unloaded): a picture takes the media path
+    // and reloads the tower there. Without a tower the request stays on the text path.
+    if state.vision_source.is_some() && media::request_has_media(messages) {
         let (prompt, ids, images) = match media::prepare_media_chat(&state, messages).await {
             Ok(p) => p,
             Err(e) => return api_error(StatusCode::BAD_REQUEST, &e),
@@ -5387,7 +5756,7 @@ async fn ollama_chat(
 /// rewritten into the content parts the native vision encoder understands; requests without
 /// images stay on the ordinary chat-template path.
 async fn ollama_vision_prompt(
-    state: &AppState,
+    state: &Arc<AppState>,
     messages: &[Value],
     tools: Option<Value>,
     kwargs: Option<Map<String, Value>>,
@@ -5405,7 +5774,7 @@ async fn ollama_vision_prompt(
         )?;
         return Ok((state.tokenizer.encode(&prompt)?.into_iter().map(i64::from).collect(), ImageOverrides::default()));
     }
-    if state.vision.is_none() {
+    if state.vision_source.is_none() {
         return Err("images require a vision model (a GGUF with an imported vision tower, or --mmproj)".into());
     }
     let mut normalized = Vec::with_capacity(messages.len());
