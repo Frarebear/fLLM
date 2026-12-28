@@ -11670,7 +11670,7 @@ impl App {
             self.fs_offer_done = true;
             self.fs_offer_pending = true;
             let mut tasks = vec![
-                Task::perform(async { crate::gpudetect::probe() }, |m| Message::FsMachine(m)),
+                Task::perform(async { crate::gpudetect::probe() }, Message::FsMachine),
                 Task::perform(async { crate::updates::check(crate::updates::RELEASES_URL).await }, |r| Message::Fs(crate::firststart::FsEvent::ReleaseRead(r))),
             ];
             if was_first_start && !self.store.prefs.tour_seen && self.store.chats.is_empty() {

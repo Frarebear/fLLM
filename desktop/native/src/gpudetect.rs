@@ -710,10 +710,6 @@ pub fn compute_of_device(device: &str) -> Option<(u64, u64)> {
     }
 }
 
-fn nvidia_smi_driver() -> Option<(u64, u64, u64)> {
-    Some(nvidia_smi_driver_text().0)
-}
-
 fn nvidia_smi_driver_text() -> ((u64, u64, u64), String) {
     let Some(out) = run_limited("nvidia-smi", &["--query-gpu=driver_version", "--format=csv,noheader"], 4) else {
         return ((0, 0, 0), String::new());
