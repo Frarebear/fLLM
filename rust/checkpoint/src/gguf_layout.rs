@@ -54,7 +54,7 @@ pub static ARCH_LAYOUTS: &[ArchLayout] = &[
     ArchLayout { name: "mistral", pairs: Adjacent, proof: "llama.cpp writes Mistral as llama (adjacent pairs)" },
     ArchLayout { name: "gemma", pairs: Split, proof: "llama.cpp graph rotates half-split pairs; tokenizer probe needs a real SPM fixture" },
     ArchLayout { name: "gemma2", pairs: Split, proof: "llama.cpp graph rotates half-split pairs; tokenizer probe needs a real SPM fixture" },
-    ArchLayout { name: "gemma3", pairs: Split, proof: "committed fixtures llama4-f32.gguf and llama4-maverick-f32.gguf (128 experts, no QK norm) in tests/fixtures/llama-cpp" },
+    ArchLayout { name: "gemma3", pairs: Split, proof: "audited by scripts/gguf_audit.py (no committed fixture)" },
     ArchLayout { name: "gemma4", pairs: Split, proof: "no tiny transformers fixture builds (multimodal config)" },
     ArchLayout { name: "laguna", pairs: Split, proof: "audited by scripts/gguf_audit.py against llama.cpp's converter (see docs/model-coverage.md); no committed fixture" },
     ArchLayout { name: "mimo_v2", pairs: Split, proof: "llama.cpp writes mimo2 (alias); Xiaomi remote config, no fixture built" },
