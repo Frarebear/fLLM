@@ -67,7 +67,7 @@ convert to their text model; vision towers are not imported.
 | `chatglm` | ChatGLM2/3, GLM-4-9B-chat: fused QKV (multi-query), 2D/partial RoPE (adjacent pairs), fused SwiGLU dense_h_to_4h, RMSNorm; verified against remote code via CHATGLMPKG_DIR (3.2e-4) |
 | `falcon-h1` | Falcon-H1: concurrent Mamba-2 and attention branches in parallel in every layer, mu-P multipliers folded into weights; verified against transformers 5.19 (1.8e-4) |
 | `jamba` | Jamba: interleaved Mamba-1 with inner dt/B/C RMSNorms and attention, MoE with per-layer allocation; verified against transformers 5.19 (1.3e-4) |
-| `zamba2` | Zamba2: Mamba-2 backbone with shared transformer blocks (per-call LoRA adapters, `[x, embeddings]` input); verified against transformers 5.19 (1.6e-3 relative); by token id direct safetensors within 1.6e-5 (committed test `zamba2_tiny_matches_reference`); real Zyphra/Zamba2-1.2B greedy over 32 tokens matches transformers on 4 of 5 texts, the fifth diverges at an exact BF16 tie (16.125 vs 16.125, see docs/model-coverage.md) |
+| `zamba2` | Zamba2: Mamba-2 backbone with shared transformer blocks (per-call LoRA adapters, `[x, embeddings]` input); verified against transformers 5.19 (1.6e-3 relative); by token id direct safetensors within 1.2e-7 on the tiny fixture (committed test `zamba2_tiny_matches_reference`); real Zyphra/Zamba2-1.2B greedy over 32 tokens matches the F32 transformers reference on the German text to 5e-5 over the full row (the BF16 reference flips a tie there; F32 decides it the same way this program does, see docs/model-coverage.md) |
 
 
 DBRX currently uses the CPU decoder (`auto` selects CPU for this architecture); an explicit
