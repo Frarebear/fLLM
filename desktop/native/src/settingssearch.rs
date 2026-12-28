@@ -160,7 +160,7 @@ pub const PAGES: &[Page] = &[
     },
 ];
 
-/// The pages with their labels in the current interface language (point 4): ranking and the
+/// The pages with their labels in the current interface language: ranking and the
 /// card titles read the English label as its key, so the visible name follows the lookup.
 pub fn pages() -> Vec<Page> {
     PAGES.iter().map(|p| Page { id: p.id, label_key: p.label_key, label: crate::i18n::tr(p.label_key, &[]), text: p.text }).collect()

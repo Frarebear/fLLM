@@ -166,7 +166,7 @@ fn parse_catalogue(json: &str) -> BTreeMap<String, Entry> {
 
 fn load_all() -> BTreeMap<&'static str, BTreeMap<String, Entry>> {
     let mut all = BTreeMap::new();
-    // Pseudo language (point 4): every key becomes "⟦key⟧" so a window test can fail on any
+    // Pseudo language: every key becomes "⟦key⟧" so a window test can fail on any
     // on-screen text that never reached tr(). Built always (one extra map) but only reachable
     // when a test sets it; no production path produces the code.
     {
@@ -335,7 +335,7 @@ pub fn plural_category(code: &str, n: i64) -> &'static str {
 pub fn tr(key: &str, values: &[String]) -> String {
     let lang = current();
     // The pseudo catalogue marks every key it knows; a routed text whose key is not in the
-    // catalogue yet must still show the marks (point 4), never pass silently as plain English.
+    // catalogue yet must still show the marks, never pass silently as plain English.
     if lang == "pseudo" {
         let text = format!("⟦{key}⟧");
         return if values.is_empty() { text } else { fill(&text, values) };

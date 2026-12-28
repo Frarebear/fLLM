@@ -1,4 +1,4 @@
-// Point 8: model-visible text must be byte-identical in every interface language.
+// Model-visible text must be byte-identical in every interface language.
 // The prompt builders (prompts.js pure block), the tool schemas (tools.js), the research
 // prompt and the API answer shapes never call tr()/uiFormat* — this test evaluates the pure
 // builders once per language (with the catalogue loadable by that language) and compares

@@ -50,7 +50,7 @@ function saveUiLanguage(v) {
   try { localStorage.setItem(UI_LANG_STORAGE_KEY, v); } catch (_) {}
   try { document.cookie = 'fllm_lang=' + v + '; path=/; max-age=31536000; samesite=lax'; } catch (_) {}
 }
-/** Loads a catalogue that the embedded page did not carry (point 6) from its route. Resolves
+/** Loads a catalogue that the embedded page did not carry from its route. Resolves
  * false when the route is unreachable: the caller then keeps the English fallback, so an
  * offline page still works with exactly what was embedded. */
 function uiLoadCatalogue(lang) {
@@ -97,6 +97,13 @@ function fillPlaceholders(text, values) {
 }
 /** The catalogue text for `key` (an English string), or the key itself when no catalogue is loaded. */
 function tr(key, ...values) {
+  if (uiLang === 'pseudo') {
+    // Pseudo language: every key it knows is marked, and a key the catalogue does not know
+    // is marked too, so a text that never reached the lookup fails the proof instead of
+    // passing silently as plain English (the native app does the same).
+    const text = '⟦' + key + '⟧';
+    return fillPlaceholders(text, values.length ? values.flat(Infinity) : undefined);
+  }
   const en = uiCatalog && uiCatalog.en ? uiCatalog.en[key] : undefined;
   const cat = uiCatalog && uiCatalog[uiLang] ? uiCatalog[uiLang][key] : undefined;
   let text = cat !== undefined ? cat : en !== undefined ? en : key;
@@ -167,7 +174,7 @@ function setUiLanguage(v, redraw) {
   if (!UI_LANGUAGE_KEYS.has(v)) return;
   uiLang = v;
   saveUiLanguage(v);
-  // A catalogue the embedded page did not carry comes from its route first (point 6); the
+  // A catalogue the embedded page did not carry comes from its route first; the
   // switch applies at once either way, with English fallback while it loads or if it fails.
   uiLoadCatalogue(v).then(() => applyUiLanguage());
 }

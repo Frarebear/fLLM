@@ -1,4 +1,4 @@
-//! Point 10: native window snapshots in five languages (en, de, ru, ja, he) for the review.
+//! Native window snapshots in five languages (en, de, ru, ja, he) for review.
 //! Writes PNGs into `FLLM_SNAPSHOT_DIR` (or the run's ui-snapshots) for vision review; the
 //! height is 1800 logical px (3600 physical at the simulator's scale 2, at or below the
 //! 4096 limit the snapshot rule names). Asserts only that each picture is written and fresh;

@@ -1994,7 +1994,7 @@ pub(crate) fn bold() -> Font {
 }
 
 pub(crate) fn card<'a>(t: Tokens, title: &'a str, body: Element<'a, Message>) -> Element<'a, Message> {
-    // Card titles are interface text (point 4): through the lookup, with the English title as
+    // Card titles are interface text: through the lookup, with the English title as
     // its own fallback for titles that are data (file names) and never entered the catalogue.
     container(column![text(crate::i18n::tr(title, &[])).size(13).font(bold()).color(t.fg_soft), body].spacing(12))
         .padding(16)

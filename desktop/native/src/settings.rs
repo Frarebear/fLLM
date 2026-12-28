@@ -13,7 +13,7 @@ use iced::{Alignment, Element, Length, Padding};
 
 /// Two or three choices side by side; the selected one is filled.
 pub fn segmented<'a>(t: Tokens, options: Vec<(&'a str, bool, Message)>) -> Element<'a, Message> {
-    // Labels are interface text (point 4): through the lookup here, so every call site is
+    // Labels are interface text: through the lookup here, so every call site is
     // covered at once. A label that is data (a value like "q8_0") is not a key and tr returns
     // it unchanged. [`segmented_owned`] keeps caller-built labels untouched.
     segmented_owned(t, options.into_iter().map(|(label, selected, message)| (crate::i18n::tr(label, &[]), selected, message)).collect())
@@ -257,7 +257,7 @@ fn mem_input<'a>(t: Tokens, placeholder: &'a str, value: &'a str, on_input: fn(S
 
 /// A setting with a title and a sentence of help on the left and its control on the right.
 pub fn setting<'a>(t: Tokens, title: &'a str, help: &'a str, control: Element<'a, Message>) -> Element<'a, Message> {
-    // Title and help are interface text (point 4): through the lookup. A title that is data
+    // Title and help are interface text: through the lookup. A title that is data
     // (a file name) is not a catalogue key, so tr falls back to the title itself, unchanged.
     row![column![text(crate::i18n::tr(title, &[])).size(14), text(crate::i18n::tr(help, &[])).size(12).color(t.muted)].spacing(3).width(Length::Fill), container(control).width(280).align_x(iced::alignment::Horizontal::Right)]
         .spacing(20)

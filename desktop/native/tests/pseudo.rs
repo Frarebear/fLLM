@@ -1,4 +1,5 @@
-//! Point 4: the pseudo-language proof for the native app.
+//! The pseudo-language proof for the native app: every visible text drawn in the pseudo
+//! catalogue, which marks each key it knows, so a text that never reached the lookup fails.
 //!
 //! With the test-only `pseudo` catalogue every `tr()` answer reads `⟦English key⟧`, so any text on
 //! screen that reached the window without the lookup shows up plain. This test draws every page
@@ -253,7 +254,7 @@ fn settings_pane_ids() -> Vec<String> {
     ids.into_iter().collect()
 }
 
-/// Panes drawn by the removed-soon / pending modules (point 9): mcp + skills are the shared
+/// Panes drawn by the removed-soon / pending modules: mcp + skills are the shared
 /// files that wait for the removal to land in main, plugins/hooks/agents/jobs are removed-soon.
 /// The source scan lists the same modules as pending/removed; these panes are never collected
 /// here (each pane above renders alone), and the browser pane is proven by subtraction.
@@ -298,7 +299,7 @@ fn every_visible_text_reaches_the_lookup() {
             "Models" => { let _ = app.update(Message::Go(View::Models)); }
             "Settings" => { let _ = app.update(Message::Go(View::Settings)); }
             "Project" => { let _ = app.update(Message::Go(View::Project)); }
-            // the coding surface is removed soon (code/ is out of scope, point 9)
+            // the coding surface is removed soon (code/ is out of scope)
             "Code" => continue,
             other => panic!("new View::{other} has no pseudo check"),
         }
@@ -339,7 +340,7 @@ fn every_visible_text_reaches_the_lookup() {
     }
 
     // every settings pane: the search query keeps one pane at a time. Panes drawn by the
-    // removed-soon modules (point 9: mcp, skills, plugins, hooks, agents, jobs) are pending,
+    // removed-soon modules (mcp, skills, plugins, hooks, agents, jobs) are pending,
     // exactly as the source scan lists them — they are not collected, never counted as done.
     // (browser/desktop/runtime are in scope: their modules were routed like the rest.)
     let _ = app.update(Message::Go(View::Settings));
@@ -358,10 +359,10 @@ fn every_visible_text_reaches_the_lookup() {
         check(&format!("pane {pane}"), &app, &mut leaks);
     }
     // The browser pane (no Page; shown only with an empty query) never renders alone, so
-    // (its cards module browsercards.rs is itself pending — removed-soon, point 9 — so
+    // (its cards module browsercards.rs is itself pending — removed-soon — so
     // browser texts are subtracted as pending below and never counted either way.)
     // render everything, render each pending pane alone, and keep only what the empty
-    // The browser pane (browsercards.rs) is pending (removed-soon, point 9): it cannot be
+    // The browser pane (browsercards.rs) is pending (removed-soon): it cannot be
     // proven here and is not counted. When it leaves the pending lists, collect the
     // empty-query render, subtract the pending panes' texts and fail on the rest.
 
@@ -385,7 +386,7 @@ fn every_visible_text_reaches_the_lookup() {
     let _ = app.update(Message::Lp(fllm_app::learncards::LpMsg::DialogCancel));
     let _ = app.update(Message::SettingsQuery(String::new()));
 
-    // Pending modules (point 9): texts drawn by mcp/skills/plugins/hooks/agents/jobs stay
+    // Pending modules: texts drawn by mcp/skills/plugins/hooks/agents/jobs stay
     // untranslated until the removal lands in main; the source scan lists those files as
     // pending, and this proof drops exactly their texts by prefix — never as "translated".
     // No prefix filter: pending panes were never rendered into `leaks` (above), so every

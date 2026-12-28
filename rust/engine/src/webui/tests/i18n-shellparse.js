@@ -1,4 +1,4 @@
-// Parser test over shell.html (point 1): no annotated element may contain element children, and the
+// Parser test over shell.html: no annotated element may contain element children, and the
 // set of ids must equal main's. applyUiLanguage() writes textContent, which erases children; annotating
 // a container therefore destroys the page. This test fails on the old pass and passes on the leaf-only pass.
 // Run from the repository root:  node rust/engine/src/webui/tests/i18n.test.js  (see also i18n-scan.js)

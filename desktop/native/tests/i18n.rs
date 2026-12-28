@@ -1,7 +1,7 @@
 //! The catalogue of the native app: every language carries every English key, no entry is empty, the
 //! placeholders match, and the plurals of Russian and Hebrew carry their special forms. The same files
 //! the Studio embeds (`rust/engine/src/webui/i18n/*.json`) are parsed here, so both interfaces share one text.
-//! Every catalogue key is used by the code or the page, and every used key exists (point 2).
+//! Every catalogue key is used by the code or the page, and every used key exists.
 
 use fllm_app::i18n::{catalogue, english, is_rtl, plural_category, Entry, LANGUAGES};
 use std::collections::BTreeSet;
@@ -436,7 +436,7 @@ fn system_language_order_env_before_system_list() {
 #[test]
 fn model_prompt_is_byte_identical_in_every_interface_language() {
     // prompts::build is the native mirror of the Studio's spBuild: the model prompt, family
-    // notes and tool texts must not change with the interface language (point 8).
+    // notes and tool texts must not change with the interface language.
     let _guard = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let now = chrono::DateTime::from_timestamp(1_792_512_300, 0).unwrap().fixed_offset();
     let facts = |size| fllm_app::prompts::Facts {

@@ -125,7 +125,7 @@ fn megabytes(bytes: u64) -> String {
 
 /// The line under the *Updates* title; with a pending update it says what rolling back does.
 pub fn update_line(state: &State, current: &str, tag: &str, pending: Option<&crate::selfupdate::Pending>) -> String {
-    // Interface text (point 4): through the lookup with the English line as its key, so the
+    // Interface text: through the lookup with the English line as its key, so the
     // Settings pane shows it in the interface language. The failure arm carries a message
     // built elsewhere (already interface text at its source) and passes through unchanged.
     if let Some(p) = pending {
