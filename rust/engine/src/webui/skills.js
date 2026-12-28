@@ -1,9 +1,8 @@
     // ==========================================================================
     // Skills and scheduled tasks.
-    //  - A skill is a Markdown file (front matter: name, description, when; then the steps). The user's own skills live
-    //    in the Studio folder, the skills of a workspace in <folder>/.fllm/skills/<name>/SKILL.md.
-    //  - A scheduled task is a prompt the server runs on a clock (chat answer, or an agent run with read-only tools).
-    // Exposed on window for the chat and the code page: fllmSkillIndex, fllmSkillIndexRefresh, fllmSkillRead,
+    //  - A skill is a Markdown file (front matter: name, description, when; then the steps) in the Studio folder.
+    //  - A scheduled task is a prompt the server runs on a clock as a chat answer.
+    // Exposed on window for the chat: fllmSkillIndex, fllmSkillIndexRefresh, fllmSkillRead,
     // fllmSkillTool (+ fllmSkillToolRun), fllmSkillPropose, fllmScheduleTool (+ fllmScheduleToolRun).
     // ==========================================================================
 
@@ -52,7 +51,7 @@
       for (const s of list) {
         const desc = String(s.description || '').replace(/\s+/g, ' ').slice(0, 140);
         const when = s.when ? ` (use when: ${String(s.when).replace(/\s+/g, ' ').slice(0, 100)})` : '';
-        const line = `\n- ${s.name}${s.scope === 'workspace' ? ' [workspace]' : ''}: ${desc}${when}`;
+        const line = `\n- ${s.name}: ${desc}${when}`;
         if (shown >= maxItems || out.length + line.length > maxChars) break;
         out += line;
         shown++;
@@ -70,7 +69,7 @@
         action: { type: 'string', enum: ['list', 'read', 'create', 'update', 'delete'] },
         name: { type: 'string', description: 'Skill name: lowercase letters, digits, - and _ (up to 64 characters).' },
         content: { type: 'string', description: 'The complete SKILL.md text for create and update.' },
-        scope: { type: 'string', enum: ['user', 'workspace'], description: 'user (default) keeps the skill for every project; workspace keeps it in the current folder under .fllm/skills.' },
+        scope: { type: 'string', enum: ['user'], description: 'user (the only scope): the skill is kept for every chat.' },
       },
       required: ['action'],
     };
@@ -79,7 +78,8 @@
     function skCheckToolArgs(args) {
       const a = args || {};
       if (!['list', 'read', 'create', 'update', 'delete'].includes(a.action)) return 'action must be list, read, create, update or delete';
-      if (a.scope !== undefined && !['user', 'workspace'].includes(a.scope)) return 'scope must be user or workspace';
+      if (a.scope === 'workspace') return 'scope "workspace" was removed with the coding agent; skills live in the user folder (use scope "user")';
+      if (a.scope !== undefined && a.scope !== 'user') return 'scope must be user';
       if (a.action === 'list') return '';
       if (!skValidName(a.name)) return 'name must be 1 to 64 characters: lowercase letters, digits, - and _';
       if (a.action === 'create' || a.action === 'update') {
@@ -93,13 +93,11 @@
     const SC_TOOL = {
       name: 'schedule',
       permission: 'edit',
-      description: 'Schedule a task that runs later on a clock inside the app, for example "remind me ..." or "every morning summarise ...". The user confirms before it is saved. The prompt must be complete and self-contained, because it runs without this conversation. when is a schedule such as "every 30 minutes", "hourly", "daily at 08:30", "weekdays at 09:00", "weekly on mon,thu at 18:00" or a cron line with five fields. Tasks only run while the app is open. mode "agent" additionally needs an absolute folder and lets the task read and search it and look things up on the web; it cannot change anything.',
+      description: 'Schedule a task that runs later on a clock inside the app, for example "remind me ..." or "every morning summarise ...". The user confirms before it is saved. The prompt must be complete and self-contained, because it runs without this conversation. when is a schedule such as "every 30 minutes", "hourly", "daily at 08:30", "weekdays at 09:00", "weekly on mon,thu at 18:00" or a cron line with five fields. Tasks only run while the app is open.',
       properties: {
         name: { type: 'string', description: 'A short name for the task.' },
         prompt: { type: 'string', description: 'The complete instruction the task runs with.' },
         when: { type: 'string', description: 'The schedule.' },
-        mode: { type: 'string', enum: ['chat', 'agent'], description: 'chat (default) answers from the model; agent may read the folder and the web.' },
-        folder: { type: 'string', description: 'Absolute folder path, only for mode agent.' },
         notify: { type: 'boolean', description: 'Show a desktop notification when the result is ready.' },
         deliver: { type: 'string', description: 'Optional: send the result also to webhook:URL, ntfy:URL or telegram:CHAT_ID.' },
       },
@@ -111,8 +109,8 @@
       if (!String(a.name || '').trim()) return 'name is missing';
       if (!String(a.prompt || '').trim()) return 'prompt is missing';
       if (!String(a.when || '').trim()) return 'when is missing';
-      if (a.mode !== undefined && !['chat', 'agent'].includes(a.mode)) return 'mode must be chat or agent';
-      if (a.mode === 'agent' && !String(a.folder || '').trim()) return 'mode agent needs an absolute folder';
+      if (a.mode === 'agent') return 'mode "agent" was removed with the coding agent; scheduled tasks are chat answers now';
+      if (a.mode !== undefined && a.mode !== 'chat') return 'mode must be chat';
       return '';
     }
 
@@ -176,11 +174,8 @@
     // @pure-end
 
     const skUserFolder = { text: '' };
-    const skCache = new Map(); // workspace folder ('' for none) -> { at, list }
-    let skCurrent = null; // { name, scope } of the skill open in the editor
-    const skWorkspace = () => {
-      try { return (typeof code !== 'undefined' && code.workspace && code.workspace.root) || ''; } catch { return ''; }
-    };
+    let skCache = null; // { at, list } of the last load
+    let skCurrent = null; // { name } of the skill open in the editor
 
     async function skRequest(method, path, body) {
       const res = await apiFetch(path, body === undefined ? { method } : { method, body });
@@ -192,76 +187,67 @@
 
     const skQuery = (o) => Object.entries(o).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
 
-    /** Loads the skills of the user (and of `workspace`) and returns them. */
-    window.fllmSkillIndexRefresh = async (workspace) => {
-      const ws = workspace === undefined ? skWorkspace() : workspace;
+    /** Loads the skills of the user and returns them. */
+    window.fllmSkillIndexRefresh = async () => {
       try {
-        const data = await skRequest('GET', `/api/studio/skills?${skQuery({ workspace: ws })}`);
+        const data = await skRequest('GET', '/api/studio/skills');
         skUserFolder.text = data.user_folder || '';
-        skCache.set(ws, { at: Date.now(), list: data.skills || [] });
+        skCache = { at: Date.now(), list: data.skills || [] };
         return data.skills || [];
       } catch {
-        return (skCache.get(ws) || { list: [] }).list;
+        return (skCache || { list: [] }).list;
       }
     };
 
     /**
      * Text for the system prompt that names the available skills ('' when there are none). Synchronous: it answers from
      * the last load and refreshes in the background when that is older than a minute; await
-     * `fllmSkillIndexRefresh(workspace)` first when the list must be current.
+     * `fllmSkillIndexRefresh()` first when the list must be current.
      */
     window.fllmSkillIndex = (opts) => {
-      const ws = opts && opts.workspace !== undefined ? opts.workspace : skWorkspace();
-      const hit = skCache.get(ws);
-      if (!hit || Date.now() - hit.at > 60000) window.fllmSkillIndexRefresh(ws);
-      return skIndexText(hit ? hit.list : [], opts && opts.maxChars);
+      if (!skCache || Date.now() - skCache.at > 60000) window.fllmSkillIndexRefresh();
+      return skIndexText(skCache ? skCache.list : [], opts && opts.maxChars);
     };
 
-    /** The text of a skill (a workspace skill wins over a user skill of the same name), or null. */
-    window.fllmSkillRead = async (name, opts) => {
+    /** The text of a skill, or null. */
+    window.fllmSkillRead = async (name) => {
       if (!skValidName(name)) return null;
-      const ws = opts && opts.workspace !== undefined ? opts.workspace : skWorkspace();
-      const scopes = opts && opts.scope ? [opts.scope] : (ws ? ['workspace', 'user'] : ['user']);
-      for (const scope of scopes) {
-        try {
-          const data = await skRequest('GET', `/api/studio/skills/read?${skQuery({ name, scope, workspace: ws })}`);
-          return data.content;
-        } catch { /* try the next scope */ }
+      try {
+        const data = await skRequest('GET', `/api/studio/skills/read?${skQuery({ name })}`);
+        return data.content;
+      } catch {
+        return null;
       }
-      return null;
     };
 
     window.fllmSkillTool = SK_TOOL;
     window.fllmSkillToolDef = { type: 'function', function: { name: SK_TOOL.name, description: SK_TOOL.description, parameters: { type: 'object', properties: SK_TOOL.properties, required: SK_TOOL.required } } };
     window.fllmSkillCheckArgs = skCheckToolArgs;
 
-    /** Runs the skill tool; always resolves to the text for the model. `ctx.workspace` overrides the folder of the code page. */
-    window.fllmSkillToolRun = async (args, ctx) => {
+    /** Runs the skill tool; always resolves to the text for the model. */
+    window.fllmSkillToolRun = async (args) => {
       const problem = skCheckToolArgs(args);
       if (problem) return `Error: ${problem}`;
-      const ws = ctx && ctx.workspace !== undefined ? ctx.workspace : skWorkspace();
-      const scope = args.scope === 'workspace' ? 'workspace' : 'user';
-      if (scope === 'workspace' && !ws) return 'Error: there is no workspace folder; use scope "user".';
       try {
         if (args.action === 'list') {
-          const list = await window.fllmSkillIndexRefresh(ws);
-          return list.length ? list.map((s) => `${s.name} [${s.scope}]: ${s.description}${s.when ? ` (use when: ${s.when})` : ''}`).join('\n') : 'No skills yet.';
+          const list = await window.fllmSkillIndexRefresh();
+          return list.length ? list.map((s) => `${s.name}: ${s.description}${s.when ? ` (use when: ${s.when})` : ''}`).join('\n') : 'No skills yet.';
         }
         if (args.action === 'read') {
-          const text = await window.fllmSkillRead(args.name, { workspace: ws, scope: args.scope });
+          const text = await window.fllmSkillRead(args.name);
           return text === null ? `Error: no skill named '${args.name}'.` : text;
         }
-        const exists = (await window.fllmSkillIndexRefresh(ws)).some((s) => s.name === args.name && s.scope === scope);
+        const exists = (await window.fllmSkillIndexRefresh()).some((s) => s.name === args.name);
         if (args.action === 'create' && exists) return `Error: a skill named '${args.name}' exists already; use update to replace it.`;
-        if (args.action === 'update' && !exists) return `Error: no ${scope} skill named '${args.name}'; use create.`;
+        if (args.action === 'update' && !exists) return `Error: no skill named '${args.name}'; use create.`;
         if (args.action === 'delete') {
-          await skRequest('DELETE', `/api/studio/skills?${skQuery({ name: args.name, scope, workspace: ws })}`);
-          skCache.delete(ws);
+          await skRequest('DELETE', `/api/studio/skills?${skQuery({ name: args.name })}`);
+          skCache = null;
           return `Deleted the skill '${args.name}'.`;
         }
-        await skRequest('POST', '/api/studio/skills', { name: args.name, scope, workspace: ws, content: args.content });
-        skCache.delete(ws);
-        return `Saved the skill '${args.name}' (${scope}).`;
+        await skRequest('POST', '/api/studio/skills', { name: args.name, content: args.content });
+        skCache = null;
+        return `Saved the skill '${args.name}'.`;
       } catch (e) {
         return `Error: ${e.message}`;
       }
@@ -279,7 +265,6 @@
         <p class="app-item-desc" id="skProposalNote" style="margin-bottom:8px;">The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.</p>
         <div style="display:flex;gap:8px;margin-bottom:8px;">
           <input type="text" class="ui-input mono" id="skProposalName" placeholder="name" autocomplete="off" style="flex:1;">
-          <select class="ui-input" id="skProposalScope" style="width:auto;"><option value="user">For every project</option><option value="workspace">This folder only</option></select>
         </div>
         <textarea class="ui-input mono" id="skProposalText" rows="16" spellcheck="false"></textarea>
         <div class="dialog-actions"><button class="btn btn-ghost" id="skProposalCancel" data-dialog-cancel>Discard</button><button class="btn btn-primary" id="skProposalSave">Save skill</button></div>
@@ -288,28 +273,24 @@
       return el;
     }
 
-    /** Shows `{name, content}` for approval and saves it if the user agrees. Resolves to `{saved, name?, scope?}`. */
-    window.fllmSkillShowProposal = (proposal, opts) => new Promise((resolve) => {
+    /** Shows `{name, content}` for approval and saves it if the user agrees. Resolves to `{saved, name?}`. */
+    window.fllmSkillShowProposal = (proposal) => new Promise((resolve) => {
       const el = skEnsureProposalModal();
-      const ws = opts && opts.workspace !== undefined ? opts.workspace : skWorkspace();
       const nameEl = el.querySelector('#skProposalName');
-      const scopeEl = el.querySelector('#skProposalScope');
       const textEl = el.querySelector('#skProposalText');
       nameEl.value = proposal.name;
       textEl.value = proposal.content;
-      scopeEl.value = 'user';
-      scopeEl.querySelector('option[value="workspace"]').disabled = !ws;
       const done = (value) => { el.classList.remove('open'); el.querySelector('#skProposalSave').onclick = el.querySelector('#skProposalCancel').onclick = null; resolve(value); };
       el.querySelector('#skProposalCancel').onclick = () => done({ saved: false });
       el.querySelector('#skProposalSave').onclick = async () => {
         const name = nameEl.value.trim();
         if (!skValidName(name)) { toast('The name uses lowercase letters, digits, - and _.'); return; }
         try {
-          await skRequest('POST', '/api/studio/skills', { name, scope: scopeEl.value, workspace: ws, content: textEl.value });
-          skCache.delete(ws);
+          await skRequest('POST', '/api/studio/skills', { name, content: textEl.value });
+          skCache = null;
           toast(`Skill "${name}" saved`);
           skRefreshPane();
-          done({ saved: true, name, scope: scopeEl.value });
+          done({ saved: true, name });
         } catch (e) { toast(e.message); }
       };
       el.classList.add('open');
@@ -321,7 +302,7 @@
      * style messages of the session. Call it after a long successful task (for example from a "Save as skill" button).
      * Resolves to `{saved}`; `{saved:false, error}` when the model found nothing reusable or the request failed.
      */
-    window.fllmSkillPropose = async ({ messages, transcript, workspace } = {}) => {
+    window.fllmSkillPropose = async ({ messages, transcript } = {}) => {
       const text = transcript || skTranscript(messages);
       if (!text.trim()) return { saved: false, error: 'There is nothing to learn from yet.' };
       try {
@@ -337,7 +318,7 @@
         if (!res.ok) throw new Error((data.error && data.error.message) || `Request failed (${res.status})`);
         const parsed = skParseProposal(data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content);
         if (parsed.error) { toast(parsed.error); return { saved: false, error: parsed.error }; }
-        return await window.fllmSkillShowProposal(parsed, { workspace });
+        return await window.fllmSkillShowProposal(parsed);
       } catch (e) {
         toast(`Could not write a skill: ${e.message}`);
         return { saved: false, error: e.message };
@@ -347,15 +328,12 @@
     // ---- the pane: skills --------------------------------------------------------------------------------------
     const skTemplate = () => skCompose({ name: 'my-skill', description: 'What this skill does, in one sentence', when: 'When to use it', body: '# Title\n\n1. First step\n2. Second step\n\n## Pitfalls\n- \n' });
 
-    function skFormWorkspace() { return $('skWorkspace') ? $('skWorkspace').value.trim() : ''; }
-
     // other panes (the library) can ask for a reload after installing a skill
     window.fllmSkillsReload = () => { try { if (typeof skRefreshPane === 'function') skRefreshPane(); } catch { /* the pane is closed */ } };
 
     async function skRefreshPane() {
       const box = $('skList');
       if (!box) return;
-      const ws = skFormWorkspace();
       try {
         const data = await skRequest('GET', `/api/studio/skills?${skQuery({ workspace: ws })}`);
         skCache.set(ws, { at: Date.now(), list: data.skills || [] });
@@ -372,12 +350,11 @@
       } catch (e) { box.textContent = e.message; }
     }
 
-    async function skEdit(name, scope) {
+    async function skEdit(name) {
       try {
-        const data = await skRequest('GET', `/api/studio/skills/read?${skQuery({ name, scope, workspace: skFormWorkspace() })}`);
-        skCurrent = { name, scope };
+        const data = await skRequest('GET', `/api/studio/skills/read?${skQuery({ name })}`);
+        skCurrent = { name };
         $('skName').value = name;
-        $('skScope').value = scope;
         $('skText').value = data.content;
       } catch (e) { toast(e.message); }
     }
@@ -386,19 +363,19 @@
       const name = $('skName').value.trim();
       if (!skValidName(name)) { toast('The name uses lowercase letters, digits, - and _ (up to 64 characters).'); return; }
       try {
-        await skRequest('POST', '/api/studio/skills', { name, scope: $('skScope').value, workspace: skFormWorkspace(), content: $('skText').value });
-        skCache.clear();
+        await skRequest('POST', '/api/studio/skills', { name, content: $('skText').value });
+        skCache = null;
         toast('Skill saved');
-        skCurrent = { name, scope: $('skScope').value };
+        skCurrent = { name };
         skRefreshPane();
       } catch (e) { toast(e.message); }
     }
 
-    async function skDelete(name, scope) {
+    async function skDelete(name) {
       if (!(await askDialog({ title: `Delete the skill "${name}"?`, text: 'The file is removed from disk.', ok: 'Delete', danger: true }))) return;
       try {
-        await skRequest('DELETE', `/api/studio/skills?${skQuery({ name, scope, workspace: skFormWorkspace() })}`);
-        skCache.clear();
+        await skRequest('DELETE', `/api/studio/skills?${skQuery({ name })}`);
+        skCache = null;
         if (skCurrent && skCurrent.name === name) { skCurrent = null; $('skText').value = ''; $('skName').value = ''; }
         skRefreshPane();
       } catch (e) { toast(e.message); }
@@ -425,7 +402,7 @@
           <div class="app-card-item column" data-sc="${escapeHtml(t.id)}" style="border-bottom:1px solid var(--border);padding-bottom:8px;">
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
               <span class="app-item-title">${escapeHtml(t.name)}</span>
-              <span class="quant-chip">${escapeHtml(t.when)}</span><span class="quant-chip">${t.mode === 'agent' ? 'agent' : t.mode === 'learn' ? 'consolidate' : 'chat'}</span>
+              <span class="quant-chip">${escapeHtml(t.when)}</span><span class="quant-chip">${t.mode === 'agent' ? 'agent' : t.mode === 'learn' ? 'removed (consolidate)' : 'chat'}</span>
               ${t.deliver ? `<span class="quant-chip">${escapeHtml(String(t.deliver).split(':')[0])}</span>` : ''}${t.enabled ? '' : '<span class="quant-chip">off</span>'}${t.running ? '<span style="color:var(--primary);font-size:12px;">running</span>' : ''}
               <span style="flex:1"></span>
               <button class="btn btn-xs btn-ghost" data-sc-act="run">Run now</button>
@@ -460,21 +437,11 @@
       $('scName').value = t ? t.name : '';
       $('scPrompt').value = t ? t.prompt : '';
       $('scWhenInput').value = t ? t.when : '';
-      $('scMode').value = t ? t.mode : 'chat';
-      $('scFolder').value = t ? t.folder : '';
       $('scNotify').checked = t ? t.notify : false;
       $('scDeliver').value = t ? (t.deliver || '') : '';
       $('scEnabled').checked = t ? t.enabled : true;
       $('scFormTitle').textContent = t ? 'Edit the task' : 'New task';
-      scFolderVisibility();
       scPreview();
-    }
-
-    function scFolderVisibility() {
-      const mode = $('scMode').value;
-      $('scFolderRow').style.display = mode === 'agent' || mode === 'learn' ? 'flex' : 'none';
-      // consolidating needs no prompt of its own; the field only has to hold something
-      if (mode === 'learn' && !$('scPrompt').value.trim()) $('scPrompt').value = 'Consolidate memory and skills';
     }
 
     async function scPreview() {
@@ -488,8 +455,8 @@
 
     async function scSave() {
       const body = {
-        id: scEditing || undefined, name: $('scName').value, prompt: $('scPrompt').value, when: $('scWhenInput').value, mode: $('scMode').value,
-        folder: $('scFolder').value, notify: $('scNotify').checked, enabled: $('scEnabled').checked, deliver: $('scDeliver').value.trim(),
+        id: scEditing || undefined, name: $('scName').value, prompt: $('scPrompt').value, when: $('scWhenInput').value, mode: 'chat',
+        folder: '', notify: $('scNotify').checked, enabled: $('scEnabled').checked, deliver: $('scDeliver').value.trim(),
       };
       try {
         await skRequest('POST', '/api/studio/schedule', body);
@@ -547,20 +514,17 @@
     if ($('spane-skills')) {
       $('settingsMenuNav').addEventListener('click', (e) => {
         if (!e.target.closest('[data-spane="skills"]')) return;
-        const root = skWorkspace();
-        if (root && !$('skWorkspace').value) $('skWorkspace').value = root;
         skRefreshPane();
         scRefreshPane();
         if (window.fllmSessionIndexInfo) window.fllmSessionIndexInfo();
       });
       $('skList').addEventListener('click', (e) => {
         const edit = e.target.closest('[data-sk-edit]');
-        if (edit) skEdit(edit.dataset.skEdit, edit.dataset.skScope);
+        if (edit) skEdit(edit.dataset.skEdit);
         const del = e.target.closest('[data-sk-del]');
-        if (del) skDelete(del.dataset.skDel, del.dataset.skScope);
+        if (del) skDelete(del.dataset.skDel);
       });
-      $('skWorkspace').addEventListener('change', skRefreshPane);
-      $('btnSkNew').addEventListener('click', () => { skCurrent = null; $('skName').value = ''; $('skScope').value = 'user'; $('skText').value = skTemplate(); });
+      $('btnSkNew').addEventListener('click', () => { skCurrent = null; $('skName').value = ''; $('skText').value = skTemplate(); });
       $('btnSkSave').addEventListener('click', skSave);
       $('skText').addEventListener('input', () => {
         const name = skParse($('skText').value).meta.name;
@@ -582,7 +546,6 @@
           try { await skRequest('DELETE', `/api/studio/schedule?${skQuery({ id })}`); scRefreshPane(); } catch (err) { toast(err.message); }
         }
       });
-      $('scMode').addEventListener('change', scFolderVisibility);
       $('scWhenInput').addEventListener('input', () => { clearTimeout(scPreview.t); scPreview.t = setTimeout(scPreview, 350); });
       $('scWhenPresets').addEventListener('change', (e) => { if (e.target.value) { $('scWhenInput').value = e.target.value; e.target.value = ''; scPreview(); } });
       $('scNotify').addEventListener('change', (e) => {

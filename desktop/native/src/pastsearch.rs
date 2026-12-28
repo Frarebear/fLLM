@@ -80,8 +80,8 @@ pub fn code_doc(s: &sessions::Record, root: &str) -> Doc {
         .items
         .iter()
         .filter_map(|i| match i {
-            crate::code::Saved::User { text, sent } => Some(sent.clone().unwrap_or_else(|| text.clone())),
-            crate::code::Saved::Assistant { text } => Some(text.clone()),
+            sessions::Saved::User { text, sent } => Some(sent.clone().unwrap_or_else(|| text.clone())),
+            sessions::Saved::Assistant { text } => Some(text.clone()),
             _ => None,
         })
         .filter(|t| !t.is_empty())
@@ -328,11 +328,17 @@ pub async fn forget(base: String, id: String) {
 
 // ---- the card ---------------------------------------------------------------------------------------------------
 
-pub const HELP: &str = "Chats and code sessions are searched by their words. A text copy is also kept in the Studio folder on this computer, so they can still be found after the browser storage was cleared. Temporary chats are never copied.";
+pub const HELP: &str = "Chats are searched by their words (saved sessions of the removed Code page are searched too, as long as their files are there). A text copy is also kept in the Studio folder on this computer, so they can still be found after the browser storage was cleared. Temporary chats are never copied.";
 
 /// `fllmSessionIndexInfo`: what is searchable and what was copied.
-pub fn info_line(searchable: usize, copied: usize, enabled: bool) -> String {
-    crate::i18n::tr("{0} chats and code sessions in this app, {1} copied to the computer. {2}", &[searchable.to_string(), copied.to_string(), if enabled { String::new() } else { crate::i18n::tr("The copy is switched off.", &[]) }])
+pub fn info_line(chats: usize, code_sessions: usize, copied: usize, enabled: bool) -> String {
+    let indexed = if code_sessions > 0 {
+        crate::i18n::tr("{0} chats and {1} saved sessions of the removed Code page in this app", &[chats.to_string(), code_sessions.to_string()])
+    } else {
+        crate::i18n::tr("{0} chats in this app", &[chats.to_string()])
+    };
+    let tail = if enabled { String::new() } else { crate::i18n::tr("The copy is switched off.", &[]) };
+    crate::i18n::tr("{0}, {1} copied to the computer. {2}", &[indexed, copied.to_string(), tail])
 }
 
 pub struct PastView<'a> {
@@ -352,7 +358,7 @@ pub fn card<'a>(t: Tokens, v: PastView<'a>) -> Element<'a, Message> {
             toggler(v.enabled).on_toggle(Message::PastIndexOn).size(22),
         ]
         .align_y(Alignment::Center),
-        text_input(Box::leak(crate::i18n::tr("Search chats and code sessions", &[]).into_boxed_str()), v.query).on_input(Message::PastQuery).size(13).padding([8, 12]),
+        text_input(Box::leak(crate::i18n::tr("Search chats", &[]).into_boxed_str()), v.query).on_input(Message::PastQuery).size(13).padding([8, 12]),
     ]
     .spacing(10);
     if v.query.trim().is_empty() {

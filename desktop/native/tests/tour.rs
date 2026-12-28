@@ -205,7 +205,7 @@ fn every_step_says_what_the_studio_says() {
     // the tips with their keys
     match body(3, None, 0, None, &[]) {
         Body::Tips(tips) => {
-            assert_eq!(tips.len(), 3, "the three tips of the Studio");
+            assert_eq!(tips.len(), 2, "the two tips (the agent tip went with the coding agent)");
             assert_eq!(tips[0].lead, "Shortcuts.");
             assert!(
                 tips[0].rest.contains(&format!("Press {} or ? to see all keys", mod_label("/"))),
@@ -217,8 +217,7 @@ fn every_step_says_what_the_studio_says() {
                 "the keys of the tour: {}",
                 tips[0].rest
             );
-            assert_eq!(tips[1].lead, "Code mode.");
-            assert_eq!(tips[2].lead, "Documents.");
+            assert_eq!(tips[1].lead, "Documents.");
         }
         other => panic!("the last step is the tips: {other:?}"),
     }

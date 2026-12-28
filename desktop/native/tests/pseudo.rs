@@ -378,13 +378,6 @@ fn every_visible_text_reaches_the_lookup() {
     let _ = app.update(Message::ChatsDeleteAsk);
     check("delete-all dialog", &app, &mut leaks);
     let _ = app.update(Message::ChatsDeleteCancel);
-    // the learn dialogs (delete profile / forget) over the personalization pane
-    let _ = app.update(Message::Go(View::Settings));
-    let _ = app.update(Message::SettingsQuery("personalization".to_string()));
-    let _ = app.update(Message::Lp(fllm_app::learncards::LpMsg::DeleteProfileAsk));
-    check("learn delete-profile dialog", &app, &mut leaks);
-    let _ = app.update(Message::Lp(fllm_app::learncards::LpMsg::DialogCancel));
-    let _ = app.update(Message::SettingsQuery(String::new()));
 
     // Pending modules: texts drawn by mcp/skills/plugins/hooks/agents/jobs stay
     // untranslated until the removal lands in main; the source scan lists those files as

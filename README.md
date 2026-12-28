@@ -1,6 +1,6 @@
 # fLLM
 
-fLLM is an LLM inference engine written in Rust, with a desktop app (chat, coding agent and model manager)
+fLLM is an LLM inference engine written in Rust, with a desktop app (chat and model manager)
 on top. It runs models **as they are published**: GGUF files (all 38 ggml storage types it registers, including the K
 and IQ quants) and Hugging Face checkpoints in safetensors or PyTorch form load directly, with no conversion step and
 no GGUF file written, and quantized weights **stay quantized**: AWQ and GPTQ 4-bit (act-order included), FP8 (per-tensor
@@ -9,7 +9,7 @@ their packed form by native kernels wherever a backend has one (the tables below
 16 bits unless a table says so). It quantizes, and serves OpenAI, Anthropic, Ollama, SGLang, TGI and llama.cpp style HTTP
 APIs from one port. Backends: the CPU (AVX2, AVX-512, NEON), CUDA, native Vulkan, Metal, ROCm/HIP, OpenGL and wgpu
 (Vulkan, Metal, DirectX 12), plus SYCL, Intel NPU and TPU paths in various states. It also has a terminal chat
-(`fllm-rs run`), a headless coding agent and a Telegram / Matrix gateway, encoder and embedding models, and image input
+(`fllm-rs run`), encoder and embedding models, and image input
 (SigLIP/Idefics3 projectors, Qwen-VL).
 Block diffusion models (Nemotron-Labs-Diffusion, SDAR) fill a whole block of tokens in a few parallel passes instead of one token per pass (DiffusionGemma is refused at load with its reason); on a CPU at the reference threshold they are slower than one token per pass (294 tokens in 301 reference passes), see [docs/diffusion-language-models.md](docs/diffusion-language-models.md).
 
@@ -156,10 +156,7 @@ random checkpoints, see [docs/vision-audio.md](docs/vision-audio.md)), and `--mm
 | `studio` | start the server and open the Studio (the browser app) |
 | `amd-npu status\|list\|pull\|serve\|build-shim\|native-bench` | the NPU of an AMD Ryzen AI processor: through FastFlowLM, or with fLLM's own kernels (`build-shim` builds the helper library over XRT, `native-bench` times a projection on the NPU against the processor) ([docs/user/amd-npu.md](docs/user/amd-npu.md), [docs/npu-xdna.md](docs/npu-xdna.md)) |
 | `connect TOOL` | prints (and with `--write` writes) the settings that point Claude Code, Codex, OpenCode, Aider, Continue, Cline or an SDK at the running server ([docs/user/coding.md](docs/user/coding.md)) |
-| `agent -p "TASK"`, `gateway telegram\|matrix\|discord\|slack` | the coding agent without a browser (plan mode, permission rules, self-review, `stream-json`, resume, learning from runs on by default: skills, notes and a profile that it saves on its own and you can undo), and the same agent behind a Telegram, Matrix, Discord or Slack chat with an allowlist and pairing codes ([docs/user/agent-cli.md](docs/user/agent-cli.md)) |
-| `learn log\|undo\|on\|off\|mode\|status\|review\|accept\|reject\|memory\|profile\|forget\|consolidate` | what the agent learned from your sessions (on by default): every automatic change with its reason and a diff, one-step undo, the switch (also per project), an ask-first mode, memory entries with their source session, the profile ([docs/user/agent-cli.md](docs/user/agent-cli.md#learning-from-runs-on-by-default)) |
-| `spec new\|run\|list\|tick`, `review --pr N`, `plugins add owner/repo`, `agent --watch`, `agent --rpc`, `agent --auto` | plan a feature in requirements, design and task files and build it task by task; review a pull request with your own model; install plugins from git repositories; react to file changes; embed the agent in other programs (JSON-RPC, Python and TypeScript clients); let a model judge risky actions ([docs/user/agent-workflows.md](docs/user/agent-workflows.md)) |
-| `mcp-server`, `acp`, `skills`, `import`, `doctor`, `update --check`, `insights`, `sessions` | fLLM's agent as an MCP server and as an editor (ACP) agent, skills in the agentskills.io format, import of Claude Code / Codex / Hermes settings, health check, usage overview, search of earlier sessions ([docs/user/agent-cli.md](docs/user/agent-cli.md)) |
+| `skills`, `doctor`, `update --check`, `sessions search` | skills in the agentskills.io format, the server health check (with `--gpu` and `--bundle`), asking GitHub for a newer release, searching the stored chats |
 
 `fllm-rs <command> --help` prints the usage of each command; [docs/user/commands.md](docs/user/commands.md)
 and [docs/configuration.md](docs/configuration.md) cover every flag and environment variable.
@@ -185,7 +182,7 @@ One port, several dialects, all translated onto the same chat pipeline
 
 Common to the chat routes: streaming (SSE); tool calling with 19 tool-call parsers (Hermes/Qwen, Qwen3-Coder,
 GLM, Llama 3, Mistral, DeepSeek, Kimi, gpt-oss and others; `--tool-parser auto` picks from the chat
-template; `tool_call_grammar` limits a reply to text or valid calls, checked in the coding agent with
+template; `tool_call_grammar` limits a reply to text or valid calls, checked with
 Qwen3-4B-Instruct-2507, Qwen3-4B-Thinking-2507, Qwen3-4B and Qwen2.5-Coder-3B on a Windows PC, see
 [docs/server-api.md](docs/server-api.md#constrained-tool-calls)); reasoning split into `reasoning_content` with 7 parsers; structured output (`response_format`
 JSON schema and `json_object`, GBNF, Lark and regex grammars); log probabilities; and sampling controls
@@ -287,7 +284,7 @@ not a repeated benchmark or an AMD/multi-GPU result.
 
 ### Tools and clients
 
-`fllm-rs studio` starts the server and opens the Studio, the built-in browser app with chat, a coding agent and a
+`fllm-rs studio` starts the server and opens the Studio, the built-in browser app with chat and a
 model manager (the native desktop app has the same things in its own window, drawn by the program itself): [docs/user/studio.md](docs/user/studio.md).
 The model manager loads a GGUF file (also a split one), a Hugging Face folder with `.safetensors`, or an `owner/name` from Hugging Face, and tells you what it found before loading.
 Inside the Studio:
@@ -300,14 +297,8 @@ settings search, and its footer and Hardware page show which device runs the mod
 and the log folder.
 
 - **Chat**: projects, assistants, documents, web access and research, sampling controls, thinking levels.
-- **Coding agent** (Code page): reads, searches and edits files and runs commands in one folder, with permission
-  rules, plan and build modes, sub-agents the agent can create itself, hooks, plugins, memory, skills and MCP tools.
-  Optional and off by default: a **browser** the agent drives (a real Chrome, Chromium, Edge or Brave through the
-  DevTools protocol, shown live in a panel where you can click and leave comments), **computer use** (screenshots,
-  mouse and keyboard, every action asked first, a STOP button and a panic key) and a **command sandbox** (bubblewrap on
-  Linux; a restricted token and job object on Windows, checked on one Windows 11 machine; Seatbelt on macOS, unchecked).
-  It also **learns from your sessions, on by default** (a switch in the Code settings, per project too): it writes a skill after a complex task that went well, revises a skill that failed (the old text is kept and
-  comes back if the revision does not hold up; a skill you wrote is never overwritten), saves notes about the project and dated lines about you from your own messages. Every change is in a *What I learned* feed with Undo.
+- **No coding agent of its own**: for programming with an agent use PrimeCortex or another agent (Claude Code, Codex,
+  OpenCode) with fLLM as its server (`http://127.0.0.1:8000/v1`, see [docs/user/coding.md](docs/user/coding.md)).
 - **Skills and MCP servers**: install skills from any GitHub repository or the skills.sh directory, and find MCP servers
   in the official registry or on Smithery; nothing runs before you read the command and save it. Pictures, sound and
   files a tool returns are shown in the chat and seen by vision models, and with `--allow-engine` another assistant can
@@ -315,7 +306,7 @@ and the log folder.
   a person by itself, the tool hints tell the client to ask).
 - **Settings > Engine** for the output cache, prompt sharing, telemetry (OTLP) and the disk tier; **API keys with an
   admin right** protect the server's own settings.
-- **Live telemetry and a terminal monitor:** `GET /v1/telemetry` (schema v1) reports per-card utilisation, memory, temperature, power, clock and PCIe rate (NVML at run time, AMD through sysfs), processor, memory (container limits included) and disk reads, plus the engine's own counters; `fllm-rs monitor` watches it in seven terminal views, and a telemetry-only key can read that one route and nothing else. `fllm-rs doctor --bundle` (and Save diagnostics in the app) writes one redacted diagnostics file for bug reports. Settings, plugins, agents and notes live in fLLM's own folder
+- **Live telemetry and a terminal monitor:** `GET /v1/telemetry` (schema v1) reports per-card utilisation, memory, temperature, power, clock and PCIe rate (NVML at run time, AMD through sysfs), processor, memory (container limits included) and disk reads, plus the engine's own counters; `fllm-rs monitor` watches it in seven terminal views, and a telemetry-only key can read that one route and nothing else. `fllm-rs doctor --bundle` (and Save diagnostics in the app) writes one redacted diagnostics file for bug reports. Settings and notes live in fLLM's own folder
   (`%LOCALAPPDATA%\fLLM`, `~/.local/share/fllm`, or `FLLM_HOME`).
 - **Operation**: Docker images and Compose files, Kubernetes manifests and a Helm chart in [deploy/](deploy), and
   `fllm-router`, a prefix-aware router for several servers, which can also run disaggregated prefill / decode ([docs/router.md](docs/router.md),
@@ -326,7 +317,6 @@ and the log folder.
   ([docs/datacenter-gap.md](docs/datacenter-gap.md)); none of it has run on a GPU node yet.
 
 - **Coding tools**: Claude Code, Codex CLI, OpenCode and the OpenAI and Anthropic SDKs were run against the server (Messages and Responses APIs, streamed tool calls, `/infill` for autocomplete); `fllm-rs connect TOOL` and the Studio section *Connect a coding tool* give the exact settings, the output ceilings of the agents are cut to the context, and the conversation prefix is reused between turns (10th turn of a tool session: first token after 17 s instead of 174 s on a laptop processor). What was run, with versions, and what only has a config: [docs/user/coding.md](docs/user/coding.md).
-- **Without a browser**: `fllm-rs agent -p "task"` runs the coding agent in the terminal (reading is always allowed; edits, commands, network and memory only with `--allow-*` flags), `fllm-rs gateway telegram|matrix` puts it behind a chat with a required allowlist, and scheduled tasks can send their result to a webhook, a ntfy topic or a Telegram chat ([docs/user/agent-cli.md](docs/user/agent-cli.md)). The gateways (Telegram, Matrix, Discord, Slack) ran against stubs only, not against the real services. Around that: spec-driven planning (`fllm-rs spec`, a Specs block in the Studio), steering files with inclusion modes, eleven hook events and file-change hooks, an auto mode that lets the model judge risky actions, a gateway heartbeat (`HEARTBEAT.md`) and per-chat routes, a JSON-RPC mode with Python and TypeScript clients, `fllm-rs review --pr N` and plugins from git repositories ([docs/user/agent-workflows.md](docs/user/agent-workflows.md)); the parts were run with unit tests and stub servers, and the spec flow, the steering and the auto judge also with Qwen3-4B-Instruct-2507 (what ran and what did not: the same page). How the coding side compares with Hermes Agent, Claude Code, Codex CLI, Kiro, Pi and OpenClaw, feature by feature with what is missing and why: [docs/code-mode-gap.md](docs/code-mode-gap.md).
 
 `fllm-rs chat` and `bench` talk to any running OpenAI-compatible server;
 [docs/user/clients.md](docs/user/clients.md) covers curl, the OpenAI, Anthropic and Ollama SDKs and program integrations.
@@ -345,7 +335,6 @@ What has actually been run on hardware, and what has not:
 | Linux aarch64, macOS (Apple silicon), Windows (MSVC) | Build, unit tests and the CPU self tests run in CI on GitHub-hosted runners (the Linux and Windows runners have no GPU). The SVE kernel is opt-in and was not run. Windows release assets and the desktop installer exist since 0.1.2; the installer was tried on one Windows PC only. The Windows binary ran (CPU, native Vulkan, Studio, OpenVINO NPU) on an Intel Core Ultra 5 235U; CUDA and HIP on Windows are unverified, see [docs/windows.md](docs/windows.md) for the tester guide |
 | Apple Metal | The native Metal kernels (attention for f16 and q8_0 KV caches in decode and prompt, KV-cache writes and more) run their GPU checks on the Apple-silicon CI runner and match the CPU reference to about 1e-7. A whole model has not been run on Metal yet |
 | Vulkan | Ran on a few devices (NVIDIA RTX 2000 Ada, Intel, an AMD handheld with a Radeon 780M, and an AMD laptop with a Radeon 840M on Linux, Mesa RADV), where the native backend runs the whole model on the GPU and the integrated-GPU memory falls back to shared host memory); on an integrated GPU the plan counts against the free system memory, mapped model pages are dropped after each weight is copied, the load logs its progress and a stalled GPU wait fails with the device name after 180 s (`FLLM_VK_WAIT_TIMEOUT_S`, `FLLM_VK_TRACE`; tried with a synthetic 4.2 GiB model on an Intel Core Ultra 5 235U, not with a model larger than the RAM); slower than CUDA. On the Radeon 840M (4 compute units): self test 0 failures in 959 + 1092 checks, Llama-3.2-3B Q4_K_M writes the CPU's text at 27 to 30 tok/s (the laptop's Zen 5 CPU: 18 tok/s), a 546-token prompt runs at 270 tok/s (241 before 2026-10-31; llama.cpp's Vulkan 290; Q4_K prompts use a cooperative-matrix GEMM and the cooperative-matrix attention on this GPU); Llama-3.1-8B stays completely on the GPU (the memory plan counts the host-visible heap of the iGPU) at 106 tok/s prompt (llama.cpp 125) and 15.6 tok/s decode; 8 simultaneous requests of the 3B model produce 59 (60-word prompts) / 31 (380-word prompts) tok/s in total (two days ago: 12 / 10; llama.cpp's Vulkan: 59 / 34); the int8 matrix cores of this GPU (WMMA) run at the same rate as its float16 ones and its integer dot product (2.5 - 2.6 TMAC/s each, measured), so no kernel was built on them ([docs/benchmarks.md](docs/benchmarks.md)). Not run on a Ryzen AI Max (Strix Halo); a checklist for a first test is in [docs/windows.md](docs/windows.md). DirectX 12 through wgpu has a known bug with legacy quantizations on AMD |
-| Windows agent tools | The browser tool, computer use (screenshot, displays, refused key chords) and the sandbox ran on one Windows 11 machine with three displays; clicking and typing there were not tried |
 | AMD ROCm (HIP) | Ran on one GPU, a Radeon 840M (`gfx1153`, ROCm 7.1 from Ubuntu 26.04): `linear` passes for every weight format; `selftest-gpu --device hip:0` of 2026-10-31: 0 failed in 976 (exact) and 1365 (fast) checks, 146 / 482 skipped (kernels that exist for NVIDIA only; the earlier run of this row had 13 failed, int8 W8A8 against an exact reference and one MoE case, which the newer tree no longer shows); dense models write the CPU's text (Llama-3.2-3B: 22 tok/s decode, 307 tok/s prompt for 546 tokens (226 before 2026-10-31; llama.cpp's ROCm 303), Llama-3.1-8B 129 tok/s prompt (llama.cpp 130); 8 simultaneous requests: 69 tok/s in total with 60-word prompts, 40 with 380-word prompts); MoE models and host-streamed layers fail in a host-to-device copy. Building needs rocWMMA headers that Ubuntu's package lacks (see the changelog). **Every other AMD family is untested**: the default build compiles for every gfx target of the ROCm compiler (Vega, CDNA, RDNA 1 to 4) and for its generic targets, each target compiles in CI, a GPU is used only after a check on the device and is otherwise reported as "present but not usable"; which family runs which kernels (matrix cores, dp4a or plain) and how to report a result: [docs/hip.md](docs/hip.md) |
 | Intel SYCL, TPU | Compile only (test level L0): not run on the hardware |
 | NPUs | Intel NPU (OpenVINO): ran on one Core Ultra 5 235U PC; `--device npu` puts the long prompt projections on the NPU (INT8, compiled programs cached on disk), which reads a 512-token prompt with Llama-3.2-1B Q4_K_M about twice as fast as the processor alone and about as fast as the integrated graphics (the graphics are 2 to 3 times faster with Qwen2.5-0.5B), decode unchanged, never chosen automatically, see [docs/user/intel-npu.md](docs/user/intel-npu.md). **AMD XDNA 2 (Ryzen AI)**: two routes, both tested on one Ryzen AI 5 PRO 435 laptop under Linux only. fLLM's **own kernels** (built with the open mlir-aie / Peano toolchain, run through XRT; no vendor library): the long-prompt projections of any GGUF model run on the NPU in bf16 (Llama-3.2-3B Q4_K_M, 1180-token prompt: 169-180 tok/s against 131-136 on the 6-thread processor and 211-216 on the iGPU; the same 60 greedy tokens as the processor; decode stays on the processor), see [docs/npu-xdna.md](docs/npu-xdna.md). And FastFlowLM, which fLLM finds, drives and lists as a provider (Llama-3.2-3B at 31 tok/s decode, 306 prompt), see [docs/user/amd-npu.md](docs/user/amd-npu.md). Qualcomm Hexagon and the Apple Neural Engine: detection only, no compute path |
@@ -423,7 +412,7 @@ The code and `--help` are authoritative where a page and the program disagree.
 - [docs/benchmarks.md](docs/benchmarks.md): fLLM against llama.cpp, Ollama, vLLM, SGLang and the AMD NPU on an RTX 2000 Ada and a Radeon 840M laptop
 - [deploy/](deploy): Kubernetes manifests and a Helm chart
 - [docs/quickstart-windows-linux.md](docs/quickstart-windows-linux.md): Docker with an NVIDIA GPU, step by step
-- [docs/user/studio.md](docs/user/studio.md): the Studio and desktop app: chat, the coding agent, browser, computer use, sandbox, skills, MCP, settings, where files are kept
+- [docs/user/studio.md](docs/user/studio.md): the Studio and desktop app: chat, skills, MCP, settings, where files are kept
 - [docs/user/commands.md](docs/user/commands.md): every `fllm-rs` subcommand
 - [docs/user/amd-npu.md](docs/user/amd-npu.md): the NPU of an AMD Ryzen AI processor through FastFlowLM
 - [docs/npu-xdna.md](docs/npu-xdna.md): the same NPU with fLLM's own kernels (built from open tools, run through XRT): how, measurements, limits, Windows notes

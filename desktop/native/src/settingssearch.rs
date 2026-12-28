@@ -51,7 +51,7 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "personalization",
         label_key: "Personalization", label: String::new(),
-        text: "about me instructions memory remember facts learn from this session lookback personal",
+        text: "about me instructions memory remember facts lookback personal",
     },
     Page {
         id: "engine",
@@ -106,22 +106,7 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "skills",
         label_key: "Skills", label: String::new(),
-        text: "skill improvements scheduled tasks new task library finder template workspace markdown learning consolidate",
-    },
-    Page {
-        id: "plugins",
-        label_key: "Plugins", label: String::new(),
-        text: "plugin folder install repository clone remove contributions skills agents commands hooks",
-    },
-    Page {
-        id: "hooks",
-        label_key: "Hooks", label: String::new(),
-        text: "hook shell commands before a tool call after a file edit prompt submit stop compact matcher timeout",
-    },
-    Page {
-        id: "agents",
-        label_key: "Sub-agents", label: String::new(),
-        text: "sub agent helper instructions tools model step limit scope built in explore general",
+        text: "skill scheduled tasks new task library finder template workspace markdown",
     },
     Page {
         id: "usage",
@@ -131,7 +116,7 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "runtime",
         label_key: "Runtime", label: String::new(),
-        text: "sandbox computer use turbo limits restricted agent commands runtime",
+        text: "turbo limits runtime questions permission",
     },
     Page {
         id: "providers",

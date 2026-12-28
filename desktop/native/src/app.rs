@@ -16,7 +16,6 @@ use crate::store::{self, Record, Role, Stats, Store};
 use crate::chatlist::{self, ChatList, ListMsg};
 use crate::md;
 use crate::prompts;
-use crate::code::{self, CodeState};
 use crate::create::{self, CreateState};
 use crate::engine_settings::{self, EngineState};
 use crate::sessions;
@@ -54,7 +53,6 @@ pub const CHAT_WINDOW: usize = 60;
 
 pub(crate) const ICON_MORE: &[u8] = include_bytes!("../icons/more.svg");
 pub(crate) const ICON_PIN: &[u8] = include_bytes!("../icons/pin.svg");
-const ICON_CODE: &[u8] = include_bytes!("../icons/code.svg");
 pub(crate) const ICON_CHEVRON: &[u8] = include_bytes!("../icons/chevron-down.svg");
 const ICON_LINES: &[u8] = include_bytes!("../icons/lines.svg");
 const ICON_GHOST: &[u8] = include_bytes!("../icons/ghost.svg");
@@ -151,7 +149,6 @@ pub enum View {
     Create,
     Models,
     Settings,
-    Code,
     /// The page of one project (the Studio's project window).
     Project,
 }
@@ -162,7 +159,6 @@ pub enum PaletteAction {
     NewChat,
     GoChat,
     GoCreate,
-    GoCode,
     GoModels,
     GoSettings,
     ToggleTheme,
@@ -184,7 +180,6 @@ impl PaletteAction {
             PaletteAction::NewChat => Message::NewChat,
             PaletteAction::GoChat => Message::Go(View::Chat),
             PaletteAction::GoCreate => Message::Go(View::Create),
-            PaletteAction::GoCode => Message::Go(View::Code),
             PaletteAction::GoModels => Message::Go(View::Models),
             PaletteAction::GoSettings => Message::Go(View::Settings),
             PaletteAction::FindSetting(text) => Message::SettingsSearch(text.clone()),
@@ -301,8 +296,6 @@ pub struct App {
     mem_clear: bool,
     /// The dialog *Delete all chats?* of Settings > General.
     chats_delete: bool,
-    /// The window is minimized: the browser panel does not poll.
-    minimized: bool,
     /// Where the window is and how big (kept in `desktop.json` when it stops changing and when it closes).
     win: Option<crate::desktop::WindowState>,
     win_seq: u64,
@@ -346,10 +339,6 @@ pub struct App {
     pub prices: Vec<crate::usage::Price>,
     /// What the last press of the usage pane said ("Prices saved." ...).
     pub usage_status: Option<String>,
-    /// The notes of the session mailbox that wait for this chat (`notes` of `inbox.js`).
-    pub inbox: Vec<models::Note>,
-    /// Whether the panel of the mailbox is open over the top bar.
-    pub inbox_open: bool,
     /// What this machine has (`GET /api/studio/hardware`): the devices, the automatic choice and
     /// the lines of the hardware card; `None` until the report came back.
     pub hardware: Option<tour::Hardware>,
@@ -366,20 +355,14 @@ pub struct App {
     /// The dialog before the OpenVINO runtime goes away (the `confirmDialog` the Studio puts in
     /// front of *Remove the runtime*).
     pub npu_remove: bool,
-    /// Settings > Runtime: what the server says about the sandbox, computer use and turbo
-    /// (`GET /api/studio/runtime`).
+    /// Settings > Runtime: the turbo switch the server holds (`GET /api/studio/runtime`).
     runtime: crate::runtime::Status,
     runtime_loaded: bool,
     /// The line of `rtStatus`: `Saved.` or what went wrong.
     runtime_say: String,
     /// The two limit boxes, as typed.
-    runtime_rate: String,
-    runtime_steps: String,
-    /// The question before computer use or turbo goes on.
+    /// The question before turbo goes on.
     pub runtime_confirm: Option<crate::runtime::Confirm>,
-    /// That the runtime was asked by a command of the Code page, which wants the answer as a
-    /// note there (`codeNotice` after `POST /api/studio/runtime`).
-    runtime_notice: Option<RuntimeNotice>,
     /// Settings > Providers: the list of the server, the templates and the form of the second
     /// card (`provState` of `providers.js`).
     pub providers: crate::providers::ProviderList,
@@ -457,39 +440,21 @@ pub struct App {
     search_loaded: bool,
     /// Settings > Skills: what the pane holds (`spane-skills` of the page — the list, the
     /// improvements, the form, the tasks, the task form and the two cards of `skilllibrary.js`).
-    pub sk_workspace: String,
     pub sk_skills: Vec<crate::skills::Skill>,
     pub sk_folder_info: String,
     pub sk_list_say: String,
     pub sk_name: String,
-    pub sk_scope: String,
     pub sk_text: iced::widget::text_editor::Content,
     /// The skill waiting for the answer of *Delete the skill "…"*, and the one that is open in
     /// the form (`skCurrent` of `skills.js`).
-    pub sk_remove: Option<(String, String)>,
-    pub sk_current: Option<(String, String)>,
-    /// The change of *Skill improvements* waiting for the answer of its dialog (the page's
-    /// `askDialog` before a rollback or an approval).
-    pub ln_confirm: Option<crate::skills::LnConfirm>,
-    /// What the three learning cards of Personalization hold and ask.
-    pub lp: crate::learncards::LearnPane,
-    /// Settings > Browser (`browser.js`).
-    pub bp: crate::browsercards::BrowserPane,
+    pub sk_remove: Option<String>,
+    pub sk_current: Option<String>,
     /// Settings > Desktop app (`desktop.js`).
     pub dk: crate::desktopcards::DesktopPane,
     /// The hotkey and the tray (made on the first tick of the clock, after the window exists; never in a test).
     shell: Option<crate::shell::Shell>,
     /// Whether this is the program itself (the clock for the shell runs only then).
     desktop_live: bool,
-    /// Every entry of the log (the Personalization card shows all, the Skills card only its own).
-    pub ln_all: Vec<crate::skills::LearnEntry>,
-    /// What waits for a decision, the last step, the feed and the rows of *Skills with a history*.
-    pub ln_pending: String,
-    pub ln_last: String,
-    pub ln_feed: Vec<crate::skills::LearnEntry>,
-    pub ln_revisions: Vec<crate::skills::LearnSkill>,
-    pub ln_revisions_say: String,
-    pub ln_versions: std::collections::HashMap<String, String>,
     /// The tasks, what their Results buttons read, and the form over them.
     pub sc_note: String,
     pub sc_tasks: Vec<crate::skills::Task>,
@@ -500,8 +465,6 @@ pub struct App {
     pub sc_when: String,
     pub sc_preview: String,
     pub sc_preview_err: bool,
-    pub sc_mode: String,
-    pub sc_folder: String,
     pub sc_deliver: String,
     pub sc_notify: bool,
     pub sc_enabled: bool,
@@ -515,35 +478,6 @@ pub struct App {
     pub lib_status: String,
     pub lib_url: String,
     pub lib_loaded: bool,
-    // Settings > Plugins (`pluginsSettings` of `plugins.js`): the list, the two install rows and
-    // the two status lines; the page reads the list once when its pane is built
-    pub plugins: Vec<crate::plugins::Plugin>,
-    pub plugins_folder: String,
-    pub plugins_status: String,
-    pub plugin_path: String,
-    pub plugin_url: String,
-    pub plugin_ref: String,
-    pub plugins_loaded: bool,
-    pub plugin_remove: Option<String>,
-    // Settings > Hooks (`hooksSettings` of `hooks.js`): one vector of rows per event of the
-    // loop, the file they live in, the status line and the hooks the plugins bring; the page
-    // reads the list when its pane is built and again on **Reload**
-    pub hooks_rows: Vec<Vec<crate::hooks::HookRow>>,
-    pub hooks_file: String,
-    pub hooks_status: String,
-    pub hooks_plugins: Vec<crate::hooks::PluginHook>,
-    pub hooks_loaded: bool,
-    // Settings > Sub-agents (`agentsSettings` of `agents.js`): the list, the folder it writes
-    // to, the note over it, the two tool groups of the form, the form while it is open and the
-    // question before a delete
-    pub agents: Vec<crate::agents::Agent>,
-    pub agents_folder: String,
-    pub agents_notice: String,
-    pub agent_groups: (Vec<crate::agents::Tool>, Vec<crate::agents::Tool>),
-    pub agent_editing: Option<crate::agents::AgentEdit>,
-    /// The edit that waits for the tools the form names (`startEdit` awaits `loadTools()`).
-    pub agent_pending: Option<(crate::agents::Agent, bool)>,
-    pub agent_delete: Option<(String, String)>,
     // Settings search (`settingssearch.js`): the question in the box over the column, and the
     // card Enter marked — the page leaves its class for 3200 ms, so does this window
     pub settings_query: String,
@@ -609,9 +543,6 @@ pub struct App {
     /// Whether the window is in front (the alerts of `voice.js` stay silent while it is: the
     /// `announce` of `voice.js` returns when the document has focus and is not hidden).
     pub window_focused: bool,
-    /// When the agent of Code mode began its run, so a long one can be announced when it ends
-    /// (the `watchRun('btnCodeSend')` of `voice.js`, five seconds there).
-    pub code_started: Option<std::time::Instant>,
     /// The voices of this computer, for the select of the settings (empty until it was asked for
     /// or when no speech program is installed).
     pub voice_names: Vec<String>,
@@ -620,8 +551,6 @@ pub struct App {
     /// The command palette (`searchModal` of `shell.html`): open, what was typed, which row is
     /// active and the rows in the order they are shown.
     pub palette_open: bool,
-    /// A repeat of a held Esc is being handled: it does not count for the three presses of computer use.
-    esc_held: bool,
     pub palette_query: String,
     pub palette_active: i32,
     pub palette_rows: Vec<(palette::PaletteItem, PaletteAction)>,
@@ -638,6 +567,16 @@ pub struct App {
     /// until it came), and which of them the server still has to answer.
     tool_hold: Vec<Option<(String, String, crate::memory::ToolCard)>>,
     tool_web_jobs: Vec<(usize, String, String, String)>,
+    /// The skill index text for the system prompt (the Studio's `fllmSkillIndex`): refreshed
+    /// when the app starts and whenever the Skills page reads its list.
+    skill_index: String,
+    /// The `schedule` calls of the running round that wait for the user (the Studio asks before
+    /// it saves), in the order of the calls: the first one is the question on the screen.
+    schedule_asks: std::collections::VecDeque<ScheduleAsk>,
+    /// The number of the last question, so that a late answer of the server finds its own one.
+    schedule_serial: u64,
+    /// Whether the server still works on calls of the running round.
+    tool_jobs_running: bool,
     /// The chip in the composer: the question becomes a research project (btnToggleResearch).
     research: bool,
     /// Whether the server refused the JSON schema of the plan (the run asks plainly then).
@@ -656,7 +595,6 @@ pub struct App {
     mem_syncing: bool,
     /// How many rounds of tool calls the answer of this question has already done.
     tool_round: u8,
-    code: CodeState,
     /// How many of the newest messages the conversation draws: laying out hundreds of messages on every frame of a stream would stall the window.
     window: usize,
     list: ChatList,
@@ -689,12 +627,6 @@ pub struct App {
     lang_first_start: bool,
 }
 
-/// What the Code page asked of the runtime, so its answer can be noted there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RuntimeNotice {
-    Turbo,
-    Sandbox,
-}
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -727,12 +659,6 @@ pub enum Message {
     /// The Esc key: it ends a running answer or a research run (the title of the Studio's send
     /// button says "Stop the answer (Esc)").
     Esc,
-    /// Esc held down: it repeats, and the repeats do not count as presses of computer use.
-    EscHeld,
-    /// A key the window did not use itself: the browser panel passes it on to the page when it has the focus.
-    BrKey(crate::browser::KeyPress),
-    /// Ctrl+Alt+Shift+Esc: stops computer use (`isPanicChord`).
-    Panic,
     /// The reasoning of a message is shown or folded away (the `details` box of the Studio).
     ReasoningToggle(usize),
     /// The import of chats beside the select mode (the btnImportThreads of the Studio).
@@ -952,8 +878,6 @@ pub enum Message {
     /// Settings > General: the refresh of the version line, *Delete all chats* (asked first) and
     /// *Name new chats automatically*.
     GeneralRefresh,
-    /// Whether the window is minimized (the page checks `document.hidden` before it polls the browser panel).
-    MinimizedProbe,
     /// Ctrl+V / Cmd+V: look whether a picture is on the clipboard.
     PasteKey,
     /// *Restart to update*: the unpacked version is put in place and the app starts again.
@@ -968,7 +892,6 @@ pub enum Message {
     WinResized(iced::Size),
     WinSave(u64),
     InstanceTick,
-    Minimized(bool),
     /// *Search of past chats* (`sessions.js`): the box, the hits, the copy on the computer.
     PastQuery(String),
     PastRun(u64),
@@ -1099,17 +1022,8 @@ pub enum Message {
     RuntimeLoad,
     /// The answer of that read.
     RuntimeLoaded(Result<crate::runtime::Status, String>),
-    /// One of the three sandbox modes was chosen (`rtSandbox`).
-    RuntimeSandbox(&'static str),
     /// Turbo goes on (the Studio asks first) or off (`rtTurbo`).
     RuntimeTurbo(bool),
-    /// Computer use goes on (the Studio asks first) or off (`rtComputer`).
-    RuntimeComputer(bool),
-    /// What is typed into one of the two limit boxes, and the box is left (`change`).
-    RuntimeRate(String),
-    RuntimeRateSave,
-    RuntimeSteps(String),
-    RuntimeStepsSave,
     /// The question before a switch goes on (`confirmDialog` of `runtime.js`).
     RuntimeConfirm(crate::runtime::Confirm),
     RuntimeConfirmOk,
@@ -1193,51 +1107,6 @@ pub enum Message {
     /// The engines: their list, the four fields over Add, and the two buttons (`seKind`, `seName`,
     /// `seUrl`, `seKey`, `seAdd`, `seSave`, `seTest`, and the Remove of every row).
     EngLoaded(Result<crate::search::EngineAnswer, String>),
-    PluginsLoaded(Result<crate::plugins::PluginsAnswer, String>),
-    PluginPath(String),
-    PluginUrl(String),
-    PluginRef(String),
-    PluginInstall,
-    PluginInstalled(Result<serde_json::Value, String>),
-    PluginClone,
-    PluginCloned(Result<serde_json::Value, String>),
-    PluginRemoveAsk(String),
-    PluginRemoveOk,
-    PluginRemoveCancel,
-    PluginRemoved(String, Result<serde_json::Value, String>),
-    HooksLoaded(Result<crate::hooks::HooksAnswer, String>),
-    HookField(usize, usize, crate::hooks::HookField, String),
-    HookEnabled(usize, usize, bool),
-    HookAdd(usize),
-    HookRemove(usize, usize),
-    HookTest(usize, usize),
-    HookTested(Result<serde_json::Value, String>),
-    HooksSave,
-    HooksSaved(Result<serde_json::Value, String>),
-    HooksReload,
-    AgentsLoaded(Result<crate::agents::AgentsAnswer, String>),
-    AgentNew,
-    AgentEdit(String, String),
-    AgentToolsLoaded(Result<Vec<crate::agents::Tool>, String>),
-    AgentName(String),
-    AgentDescription(String),
-    AgentBody(Action),
-    AgentModel(String),
-    AgentSteps(String),
-    AgentToolToggle(String, bool),
-    AgentScope(bool),
-    AgentTryOpen,
-    AgentTryJob(Action),
-    AgentTryRun,
-    AgentTried(Result<String, String>),
-    AgentCancel,
-    AgentSave,
-    AgentSaved(String, bool, Result<serde_json::Value, String>),
-    AgentDeleteAsk(String, String),
-    AgentDeleteOk,
-    AgentDeleteCancel,
-    AgentDeleted(String, Result<serde_json::Value, String>),
-    AgentPathCopy,
     SettingsQuery(String),
     SettingsEnter,
     SettingsHitClear(&'static str),
@@ -1252,41 +1121,27 @@ pub enum Message {
     EngSaved(Result<crate::search::EngineAnswer, String>),
     /// Settings > Skills: the workspace box, the list, the form of *Write a skill* and its
     /// buttons (`skWorkspace`, `skList`, `skName`, `skScope`, `skText`, `btnSkSave`, `btnSkNew`).
-    SkWorkspace(String),
     SkName(String),
-    SkScope(&'static str),
     SkText(iced::widget::text_editor::Action),
     SkNew,
     SkSave,
-    SkEdit(String, String),
-    SkRead(String, String, Result<String, String>),
-    SkDelete(String, String),
+    SkEdit(String),
+    SkRead(String, Result<String, String>),
+    SkDelete(String),
     SkDeleteOk,
     SkDeleteCancel,
     /// Deleting says which skill it was, so the form knows whether it held that one.
-    SkDeleted(String, String, Result<serde_json::Value, String>),
+    SkDeleted(String, Result<serde_json::Value, String>),
     SkWritten(Result<serde_json::Value, String>),
-    /// The dialog of *Skill improvements* (`askDialog` before a rollback or an approval).
-    LnConfirmOk,
-    LnConfirmCancel,
     SkLoaded(Result<crate::skills::SkillsAnswer, String>),
-    /// *Skill improvements*: its lists, its feed, the buttons of its rows and *Consolidate now*.
-    LnRevisionsLoaded(Result<crate::skills::LearnSkills, String>),
-    LnLogLoaded(Result<crate::skills::LearnLog, String>),
-    LnStatusLoaded(Result<crate::skills::LearnOverview, String>),
-    LnVersion(String, String),
-    /// The skills list again after the 20000 ms the page waits after *Improve now*.
-    LnImproveTick,
-    /// Improve now, Approve, Reject and Roll back — with what the page sends for them.
-    LnAction(String, String, String, String, Option<u64>),
-    LnActionDone(String, Result<serde_json::Value, String>),
-    LnUndo(String),
-    LnUndoDone(Result<serde_json::Value, String>),
-    LnConsolidate,
-    LnConsolidated(Result<serde_json::Value, String>),
-    /// The three learning cards of Settings > Personalization.
-    Lp(crate::learncards::LpMsg),
-    Bp(crate::browsercards::BpMsg),
+    /// The skill index for the chat, read at start-up (the Studio refreshes it in the background).
+    SkillsIndexLoaded(Result<crate::skills::SkillsAnswer, String>),
+    /// The user's answer to "Schedule this task?" for a call the model made.
+    ScheduleToolOk,
+    ScheduleToolCancel,
+    /// The when-check of a confirmed schedule call, and its save.
+    ScheduleToolChecked(u64, Result<crate::skills::CheckAnswer, String>),
+    ScheduleToolSaved(u64, Result<serde_json::Value, String>),
     Dk(crate::desktopcards::DkMsg),
     /// The clock the hotkey and the tray are looked at with.
     ShellTick,
@@ -1297,8 +1152,6 @@ pub enum Message {
     ScPrompt(iced::widget::text_editor::Action),
     ScWhen(String),
     ScPreset(&'static str),
-    ScMode(String),
-    ScFolder(String),
     ScDeliver(String),
     ScNotify(bool),
     ScEnabled(bool),
@@ -1435,20 +1288,7 @@ pub enum Message {
     /// The language of the interface (`selUiLang` of the Studio; empty follows the system).
     LookLang(String),
     /// The picker of the first start is done: the choice (or the system language) stands and the
-    /// first-start flow continues. The installer's page sends this when its own step ends.
     LangFirstStartDone,
-    /// Ask the server for the notes of this chat (`refresh` of `inbox.js`).
-    InboxRefresh,
-    /// The notes of this chat came back (`refresh` of `inbox.js`).
-    InboxLoaded(Result<Vec<models::Note>, String>),
-    /// The mailbox button was pressed (open, or shut when it is open).
-    InboxToggle,
-    /// The panel of the mailbox was left (Close, or a click beside it).
-    InboxClose,
-    /// A note goes into the message under the cursor (the composer of the Studio).
-    InboxInsert(u64),
-    /// A note was read (`Done` of the Studio).
-    InboxDone(u64),
     /// One step forward; the last step closes it (*Get started*).
     TourNext,
     /// One step back.
@@ -1510,7 +1350,6 @@ pub enum Message {
     /// The row `i` runs (`run` of `palette.js`: the window closes and the row does its work).
     PaletteRun(usize),
     Create(create::CreateMsg),
-    Code(code::CodeMsg),
 }
 
 /// What the web tools of one round gave back, in the order of the calls (the memory calls of the
@@ -1521,6 +1360,20 @@ pub struct ToolRoundResult {
     pub results: Vec<(usize, String, String, crate::memory::ToolCard)>,
     pub budget_left: usize,
     pub sources: Vec<tools::Source>,
+    /// A skill call went through and may have changed the list: the system prompt's copy is read again.
+    pub skills_changed: bool,
+}
+
+/// A `schedule` call of the model that waits for the user's yes.
+#[derive(Debug, Clone)]
+struct ScheduleAsk {
+    serial: u64,
+    /// The place of the call in `tool_hold`.
+    slot: usize,
+    call_id: String,
+    args: serde_json::Value,
+    /// The user said yes and the server is checking or saving: a second click does nothing.
+    busy: bool,
 }
 
 impl App {
@@ -1536,6 +1389,7 @@ impl App {
         app.desktop_live = true;
         app.win = app.dk.s.window;
         // the look for a newer version, when it was asked for
+        let task = Task::batch([task, Task::perform(models::fetch_skills(app.base.clone()), Message::SkillsIndexLoaded)]);
         let task = if app.dk.s.check_updates { Task::batch([task, Task::done(Message::Dk(crate::desktopcards::DkMsg::UpdateCheck { auto: true }))]) } else { task };
         (app, task)
     }
@@ -1568,26 +1422,6 @@ impl App {
         let dk = crate::desktopcards::DesktopPane::load(&data_file.with_file_name("desktop.json"));
         let system_dark = std::env::var("FLLM_THEME").map(|v| v == "dark").unwrap_or(false);
         let mut app = App {
-            plugins: Vec::new(),
-            plugins_folder: String::new(),
-            plugins_status: String::new(),
-            plugin_path: String::new(),
-            plugin_url: String::new(),
-            plugin_ref: String::new(),
-            plugins_loaded: false,
-            plugin_remove: None,
-            hooks_rows: vec![Vec::new(); crate::hooks::EVENTS.len()],
-            hooks_file: String::new(),
-            hooks_status: String::new(),
-            hooks_plugins: Vec::new(),
-            hooks_loaded: false,
-            agents: Vec::new(),
-            agents_folder: String::new(),
-            agents_notice: String::new(),
-            agent_groups: (Vec::new(), Vec::new()),
-            agent_editing: None,
-            agent_pending: None,
-            agent_delete: None,
             settings_query: String::new(),
             settings_hit: None,
             base: base.clone(),
@@ -1631,7 +1465,6 @@ impl App {
             mem_edit: None,
             mem_clear: false,
             chats_delete: false,
-            minimized: false,
             win: None,
             win_seq: 0,
             instance: INSTANCE.get().cloned(),
@@ -1659,8 +1492,6 @@ impl App {
             hero_hub_asked: false,
             prices: Vec::new(),
             usage_status: None,
-            inbox: Vec::new(),
-            inbox_open: false,
             hardware: None,
             gpu_busy: Vec::new(),
             gpu_results: Vec::new(),
@@ -1671,10 +1502,7 @@ impl App {
             runtime: crate::runtime::Status::default(),
             runtime_loaded: false,
             runtime_say: String::new(),
-            runtime_rate: String::new(),
-            runtime_steps: String::new(),
             runtime_confirm: None,
-            runtime_notice: None,
             providers: crate::providers::ProviderList::default(),
             prov_models: crate::providers::ModelList::default(),
             prov_form: crate::providers::Form::default(),
@@ -1739,28 +1567,16 @@ impl App {
             reg_status: String::new(),
             reg_found: Vec::new(),
             reg_next: None,
-            sk_workspace: String::new(),
             sk_skills: Vec::new(),
             sk_folder_info: String::new(),
             sk_list_say: String::new(),
             sk_name: String::new(),
-            sk_scope: "user".into(),
             sk_text: iced::widget::text_editor::Content::default(),
             sk_remove: None,
             sk_current: None,
-            ln_confirm: None,
-            lp: crate::learncards::LearnPane::default(),
-            bp: crate::browsercards::BrowserPane::default(),
             dk,
             shell: None,
             desktop_live: false,
-            ln_all: Vec::new(),
-            ln_pending: String::new(),
-            ln_last: String::new(),
-            ln_feed: Vec::new(),
-            ln_revisions: Vec::new(),
-            ln_revisions_say: String::new(),
-            ln_versions: std::collections::HashMap::new(),
             sc_note: String::new(),
             sc_tasks: Vec::new(),
             sc_tasks_say: String::new(),
@@ -1770,8 +1586,6 @@ impl App {
             sc_when: String::new(),
             sc_preview: String::new(),
             sc_preview_err: false,
-            sc_mode: "chat".into(),
-            sc_folder: String::new(),
             sc_deliver: String::new(),
             sc_notify: false,
             sc_enabled: true,
@@ -1800,11 +1614,9 @@ impl App {
             sc_capture: None,
             sc_message: String::new(),
             window_focused: false,
-            code_started: None,
             voice_names: Vec::new(),
             voice_can_notify: true,
             palette_open: false,
-            esc_held: false,
             palette_query: String::new(),
             palette_active: -1,
             palette_rows: Vec::new(),
@@ -1814,6 +1626,10 @@ impl App {
             answer_sources: Vec::new(),
             tool_hold: Vec::new(),
             tool_web_jobs: Vec::new(),
+            skill_index: String::new(),
+            schedule_asks: std::collections::VecDeque::new(),
+            schedule_serial: 0,
+            tool_jobs_running: false,
             research: false,
             research_no_schema: false,
             research_sources: None,
@@ -1824,7 +1640,6 @@ impl App {
             mem_sync_off: false,
             mem_syncing: false,
             tool_round: 0,
-            code: CodeState::default(),
             window: CHAT_WINDOW,
             list: ChatList::default(),
             toast: None,
@@ -1847,14 +1662,6 @@ impl App {
         app.personal_about = Content::with_text(&app.store.prefs.personal.about);
         app.sampling_text = settings::SamplingTexts::from(&app.store.prefs.sampling);
         app.max_tokens_text = if app.store.prefs.max_tokens > 0 { app.store.prefs.max_tokens.to_string() } else { String::new() };
-        // the switch of `/autoapprove` comes from the saved preference, as the page reads it
-        // from its localStorage when it builds the state
-        app.code.auto_approve = app.store.prefs.auto_approve;
-        app.code.auto_review = app.store.prefs.auto_review;
-        app.code.learn = app.store.prefs.learn;
-        app.code.auto_check = app.store.prefs.auto_check;
-        app.code.personality = app.store.prefs.code_personality.clone();
-        app.code.rich_answers = app.store.prefs.rich_answers;
         if let Some(first) = app.store.chats.first().map(|c| c.id) {
             app.open(first);
         }
@@ -2257,163 +2064,6 @@ impl App {
                 Task::none()
             }
             Message::Create(msg) => create::update(&mut self.create, &self.base, msg),
-            Message::Code(msg) => {
-                if let code::CodeMsg::Opened(Ok(w)) = &msg {
-                    self.store.prefs.remember_folder(&w.root);
-                    self.save();
-                }
-                let was_running = self.code.running;
-                let ends_session = matches!(msg, code::CodeMsg::NewSession);
-                let opened = if let code::CodeMsg::Opened(Ok(w)) = &msg { Some(w.root.clone()) } else { None };
-                let model = if let Server::Ready(m) = &self.server { Some(m.id.clone()) } else { None };
-                let extra = (self.store.prefs.custom_system && !self.store.prefs.system_prompt.trim().is_empty()).then(|| self.store.prefs.system_prompt.clone());
-                let base = self.base.clone();
-                let usage = crate::usage::summary_text(&self.store.usage, &self.prices);
-                let sandbox = (!self.runtime.sandbox.is_empty()).then(|| self.runtime.sandbox.clone());
-                let session_file = self.data_file.with_file_name("code-sessions.json");
-                let model_names: Vec<String> = self.models.overview.installed.iter().map(|m| m.name.clone()).collect();
-                let env = code::Env {
-                    models: &model_names,
-                    base: &base,
-                    model: model.as_deref(),
-                    params: self.chat_params(),
-                    extra: extra.as_deref(),
-                    turbo: self.runtime.turbo,
-                    sandbox: sandbox.as_deref(),
-                    sandbox_available: self.runtime.sandbox_available,
-                    usage: Some(usage.as_str()),
-                    session_file: &session_file,
-                    ctx_max: self.model_info().max_context as usize,
-                    vision: self.model_info().vision,
-                    visible: self.browser_visible(),
-                    hooks: code::HookGates {
-                        submit: self.code.hook_events.iter().any(|e| e == "user_prompt_submit"),
-                        stop: self.code.hook_events.iter().any(|e| e == "stop"),
-                        notification: self.code.hook_events.iter().any(|e| e == "notification"),
-                    },
-                };
-                let was_running_before = was_running;
-                let task = self.code.update(msg, &env);
-                // the switch of `/autoapprove` goes with the store, as the page keeps its own
-                // copy when the command sets it — read after the update, which is where the
-                // command leaves it
-                if let Some(on) = self.code.pending_auto_approve.take() {
-                    if self.store.prefs.auto_approve != on {
-                        self.store.prefs.auto_approve = on;
-                        self.save();
-                    }
-                }
-                // the two checkboxes of the side keep their copy the same way
-                if let Some(on) = self.code.pending_auto_review.take() {
-                    if self.store.prefs.auto_review != on {
-                        self.store.prefs.auto_review = on;
-                        self.save();
-                    }
-                }
-                if let Some(on) = self.code.pending_learn.take() {
-                    if self.store.prefs.learn != on {
-                        self.store.prefs.learn = on;
-                        self.save();
-                    }
-                }
-                if let Some(on) = self.code.pending_auto_check.take() {
-                    if self.store.prefs.auto_check != on {
-                        self.store.prefs.auto_check = on;
-                        self.save();
-                    }
-                }
-                // the same for the rules of the folder and the style (`saveCodeSettings` and the
-                // rules write of the page, which both go into its own storage at once)
-                if let Some(pending) = self.code.pending_prefs.take() {
-                    let mut wrote = false;
-                    if let Some(personality) = pending.personality {
-                        if self.store.prefs.code_personality != personality {
-                            self.store.prefs.code_personality = personality;
-                            wrote = true;
-                        }
-                    }
-                    if let Some(rules) = pending.rules {
-                        if let Some(w) = &self.code.workspace {
-                            if self.store.prefs.code_rules.get(&w.root) != Some(&rules) {
-                                self.store.prefs.code_rules.insert(w.root.clone(), rules);
-                                wrote = true;
-                            }
-                        }
-                    }
-                    if wrote {
-                        self.save();
-                    }
-                }
-                // `toast(...)` of the page: only `/agent` while it runs, and a memory that could
-                // not be saved
-                if let Some(text) = self.code.pending_toast.take() {
-                    self.toast = Some(text);
-                }
-                // `/turbo` and `/sandbox` are asked of the runtime here: the same post the
-                // switches of Settings > Runtime send, and the answer is noted on the Code page
-                let mut posts: Vec<Task<Message>> = Vec::new();
-                // a learning step ended or a thumb was noted: the lists of the Settings page are
-                // read again (`lnRefreshAll`)
-                if std::mem::take(&mut self.code.learn_refresh) {
-                    posts.push(self.ln_refresh());
-                    posts.push(self.sk_refresh());
-                }
-                if let Some(next) = self.code.pending_turbo.take() {
-                    self.runtime_notice = Some(RuntimeNotice::Turbo);
-                    if next {
-                        // the very question the switches ask (`confirmDialog` of runtime.js)
-                        self.runtime_confirm = Some(crate::runtime::Confirm::Turbo);
-                    } else {
-                        posts.push(Task::perform(
-                            models::post_runtime(self.base.clone(), serde_json::json!({ "turbo": false })),
-                            Message::RuntimeSaved,
-                        ));
-                    }
-                }
-                if let Some(mode) = self.code.pending_sandbox.take() {
-                    self.runtime_notice = Some(RuntimeNotice::Sandbox);
-                    posts.push(Task::perform(
-                        models::post_runtime(self.base.clone(), serde_json::json!({ "sandbox": mode })),
-                        Message::RuntimeSaved,
-                    ));
-                }
-                if !was_running_before && self.code.running {
-                    // the run began (the `started` of watchRun in voice.js)
-                    self.code_started = Some(std::time::Instant::now());
-                } else if was_running_before && !self.code.running {
-                    // the run ended: five seconds or more say so (watchRun of voice.js)
-                    if let Some(at) = self.code_started.take() {
-                        let ms = at.elapsed().as_millis() as u64;
-                        if ms >= 5_000 {
-                            self.announce(String::from("The agent has finished."));
-                        }
-                    }
-                }
-                // the conversation of a folder is kept: it comes back when the folder is opened again
-                let file = self.data_file.with_file_name("code-sessions.json");
-                if let Some(root) = opened {
-                    self.code.open_sessions(&file, &root);
-                    // the allow/deny rules of this folder (`loadRules` of `code.js` reads its own
-                    // storage per workspace root)
-                    self.code.rules = self.store.prefs.code_rules.get(&root).cloned().unwrap_or_default();
-                    self.code.sync_rule_editors();
-                } else if ends_session || (was_running && !self.code.running) || std::mem::take(&mut self.code.wants_save) {
-                    self.code.persist(&file);
-                }
-                // the model names the session after its first answer; `/model` picks the model of the agent
-                let title_task = if was_running && !self.code.running { self.code.title_task(&env) } else { Task::none() };
-                let model_task = match self.code.pending_model.take() {
-                    Some(name) => self.switch_model_of(&name),
-                    None => Task::none(),
-                };
-                let task = Task::batch([task, title_task, model_task]);
-                if posts.is_empty() {
-                    task
-                } else {
-                    posts.push(task);
-                    Task::batch(posts)
-                }
-            }
             Message::Regenerate(i) => {
                 if self.live.is_some() || !self.messages.get(i).is_some_and(|m| m.role == Role::Assistant) {
                     return Task::none();
@@ -3161,7 +2811,7 @@ impl App {
                         return Task::batch([a, b]);
                     }
                 }
-                self.toast = Some(if hit.from_copy { "This session is only in the copy on the computer; it is not in this app.".into() } else { "Open the Code page to continue this session.".into() });
+                self.toast = Some(if hit.from_copy { "This session is only in the copy on the computer; it is not in this app.".into() } else { "A saved session of the Code page: the page is removed, the file stays on disk.".into() });
                 Task::none()
             }
             Message::PastIndexOn(on) => {
@@ -3230,9 +2880,6 @@ impl App {
                 self.refresh_past_info();
                 Task::none()
             }
-            Message::MinimizedProbe => iced::window::oldest()
-                .and_then(iced::window::is_minimized)
-                .map(|m| Message::Minimized(m.unwrap_or(false))),
             Message::ChatPaste => iced::clipboard::read().map(Message::ChatPasted),
             Message::ChatPasted(text) => {
                 let Some(text) = text.filter(|t| !t.is_empty()) else { return Task::none() };
@@ -3319,15 +2966,6 @@ impl App {
                 }
                 Task::none()
             }
-            Message::Minimized(m) => {
-                let was = self.minimized;
-                self.minimized = m;
-                // the poll of the panel was waiting: look again as the window comes back
-                if was && !m && self.page == View::Code {
-                    return self.update(Message::Code(crate::code::CodeMsg::Br(crate::code::BrMsg::Poke)));
-                }
-                Task::none()
-            }
             Message::GeneralRefresh => {
                 self.toast = Some("Refreshed from the server".into());
                 self.update(Message::HeroPoll)
@@ -3357,7 +2995,6 @@ impl App {
             }
             Message::RichAnswers(on) => {
                 self.store.prefs.rich_answers = on;
-                self.code.rich_answers = on;
                 self.save();
                 Task::none()
             }
@@ -3521,8 +3158,10 @@ impl App {
                     }
                 }
                 // a call the server never answered gets an error line, so the round can close
-                for slot in self.tool_hold.iter_mut() {
-                    if slot.is_none() {
+                // (a call that waits for the user is not one of them)
+                let asked: Vec<usize> = self.schedule_asks.iter().map(|ask| ask.slot).collect();
+                for (index, slot) in self.tool_hold.iter_mut().enumerate() {
+                    if slot.is_none() && !asked.contains(&index) {
                         *slot = Some((
                             String::new(),
                             "Error: the web request failed.".to_string(),
@@ -3530,13 +3169,13 @@ impl App {
                         ));
                     }
                 }
-                match self.live.as_ref().map(|l| l.chat) {
-                    Some(chat) => self.tool_round_finalize(chat).unwrap_or_else(Task::none),
-                    None => {
-                        self.finish();
-                        Task::none()
-                    }
+                self.tool_jobs_running = false;
+                let next = self.tool_round_close();
+                if result.skills_changed {
+                    let index = Task::perform(models::fetch_skills(self.base.clone()), Message::SkillsIndexLoaded);
+                    return Task::batch([next, index]);
                 }
+                next
             }
             Message::ImportChats => {
                 let base = self.base.clone();
@@ -3703,28 +3342,7 @@ impl App {
                 }
                 Task::none()
             }
-            Message::BrKey(press) => {
-                // Ctrl+L / Cmd+L: into the address box, as in any browser
-                if self.page == View::Code && !self.code.br_focus && self.code.browser.open && (press.ctrl || press.meta) && !press.alt && press.key.to_lowercase() == "l" {
-                    return self.update(Message::Code(code::CodeMsg::Br(code::BrMsg::FocusAddress)));
-                }
-                if self.page == View::Code && self.code.br_focus {
-                    return self.update(Message::Code(code::CodeMsg::Br(code::BrMsg::Key(press))));
-                }
-                Task::none()
-            }
-            Message::EscHeld => {
-                self.esc_held = true;
-                let task = self.update(Message::Esc);
-                self.esc_held = false;
-                task
-            }
-            Message::Panic => self.update(Message::Code(code::CodeMsg::ComputerStop("You pressed Ctrl+Alt+Shift+Esc.".into()))),
             Message::Esc => {
-                // Esc three times stops computer use, wherever the window is (the capture listener of computer.js)
-                if self.page == View::Code && !self.esc_held && self.code.computer_esc(now_ms()) {
-                    return self.update(Message::Code(code::CodeMsg::ComputerStop("You pressed Esc three times.".into())));
-                }
                 // closeOverlays of boot.js: the windows go before anything else happens
                 if self.palette_open {
                     self.palette_open = false;
@@ -4195,10 +3813,6 @@ impl App {
                 self.runtime_say = crate::i18n::tr("Could not read the setting: {0}", std::slice::from_ref(&e));
                 Task::none()
             }
-            Message::RuntimeSandbox(mode) => Task::perform(
-                models::post_runtime(self.base.clone(), serde_json::json!({ "sandbox": mode })),
-                Message::RuntimeSaved,
-            ),
             Message::RuntimeTurbo(true) => {
                 // the question of `runtime.js` before the switch goes on
                 self.runtime_confirm = Some(crate::runtime::Confirm::Turbo);
@@ -4208,46 +3822,11 @@ impl App {
                 models::post_runtime(self.base.clone(), serde_json::json!({ "turbo": on })),
                 Message::RuntimeSaved,
             ),
-            Message::RuntimeComputer(true) => {
-                self.runtime_confirm = Some(crate::runtime::Confirm::Computer);
-                Task::none()
-            }
-            Message::RuntimeComputer(on) => Task::perform(
-                models::post_runtime(self.base.clone(), serde_json::json!({ "computer_use": on })),
-                Message::RuntimeSaved,
-            ),
-            Message::RuntimeRate(text) => {
-                self.runtime_rate = text;
-                Task::none()
-            }
-            Message::RuntimeRateSave => match crate::runtime::limit(&self.runtime_rate) {
-                Some(n) => Task::perform(
-                    models::post_runtime(self.base.clone(), serde_json::json!({ "computer_rate": n })),
-                    Message::RuntimeSaved,
-                ),
-                // a box that is not a number of at least one sends nothing (`if (n >= 1)`)
-                None => Task::none(),
-            },
-            Message::RuntimeSteps(text) => {
-                self.runtime_steps = text;
-                Task::none()
-            }
-            Message::RuntimeStepsSave => match crate::runtime::limit(&self.runtime_steps) {
-                Some(n) => Task::perform(
-                    models::post_runtime(self.base.clone(), serde_json::json!({ "computer_max_steps": n })),
-                    Message::RuntimeSaved,
-                ),
-                None => Task::none(),
-            },
             Message::RuntimeConfirm(kind) => {
                 self.runtime_confirm = Some(kind);
                 Task::none()
             }
             Message::RuntimeConfirmOk => match self.runtime_confirm.take() {
-                Some(crate::runtime::Confirm::Computer) => Task::perform(
-                    models::post_runtime(self.base.clone(), serde_json::json!({ "computer_use": true })),
-                    Message::RuntimeSaved,
-                ),
                 Some(crate::runtime::Confirm::Turbo) => Task::perform(
                     models::post_runtime(self.base.clone(), serde_json::json!({ "turbo": true })),
                     Message::RuntimeSaved,
@@ -4256,36 +3835,17 @@ impl App {
             },
             Message::RuntimeConfirmCancel => {
                 self.runtime_confirm = None;
-                // nothing was asked of the runtime after all
-                self.runtime_notice = None;
                 Task::none()
             }
             Message::RuntimeSaved(Ok(status)) => {
                 self.fill_runtime(status);
                 // `save()` of `runtime.js` says `Saved.` after the answer was drawn
                 self.runtime_say = "Saved.".into();
-                // the note the command of the Code page waits for (`codeNotice` after the post)
-                if let Some(kind) = self.runtime_notice.take() {
-                    let note = match kind {
-                        RuntimeNotice::Turbo => crate::commands::turbo_notice(self.runtime.turbo).to_string(),
-                        RuntimeNotice::Sandbox => {
-                            crate::commands::sandbox_saved_notice(&self.runtime.sandbox, self.runtime.sandbox_available)
-                        }
-                    };
-                    self.code.items.push(crate::code::Item::Note(note));
-                }
                 Task::none()
             }
             Message::RuntimeSaved(Err(e)) => {
                 // the message of the server, or `Could not save it.` when it sent none
                 self.runtime_say = e.clone();
-                if let Some(kind) = self.runtime_notice.take() {
-                    let note = match kind {
-                        RuntimeNotice::Turbo => crate::i18n::tr("The runtime could not be changed: {0}", std::slice::from_ref(&e)),
-                        RuntimeNotice::Sandbox => crate::i18n::tr("The sandbox mode could not be changed: {0}", std::slice::from_ref(&e)),
-                    };
-                    self.code.items.push(crate::code::Item::Note(note));
-                }
                 Task::none()
             }
             Message::RouteSelect(value) => {
@@ -4525,501 +4085,6 @@ impl App {
             Message::EngLoaded(Err(e)) => {
                 self.engine.error = Some(e);
                 Task::none()
-            }
-            Message::PluginsLoaded(Ok(answer)) => {
-                // the page leaves the status line as it stands when the list arrives —
-                // `refresh()` says nothing on success
-                self.plugins = answer.plugins;
-                self.plugins_folder = answer.folder;
-                Task::none()
-            }
-            Message::PluginsLoaded(Err(e)) => {
-                // the catch of `refresh()`
-                self.plugins_status = format!("Could not read the plugins: {e}");
-                Task::none()
-            }
-            Message::PluginPath(v) => {
-                self.plugin_path = v;
-                Task::none()
-            }
-            Message::PluginUrl(v) => {
-                self.plugin_url = v;
-                Task::none()
-            }
-            Message::PluginRef(v) => {
-                self.plugin_ref = v;
-                Task::none()
-            }
-            Message::PluginInstall => {
-                let path = self.plugin_path.trim().to_string();
-                if path.is_empty() {
-                    self.plugins_status = "Give the absolute path of the plugin folder.".into();
-                    return Task::none();
-                }
-                self.plugins_status = "Installing ...".into();
-                Task::perform(
-                    models::post_plugins(self.base.clone(), serde_json::json!({ "path": path }), "Could not install it."),
-                    Message::PluginInstalled,
-                )
-            }
-            Message::PluginInstalled(Ok(_)) => {
-                self.plugin_path.clear();
-                self.plugins_status =
-                    "Installed. Its skills, agents, commands and hooks are available now.".into();
-                Task::perform(models::fetch_plugins(self.base.clone()), Message::PluginsLoaded)
-            }
-            Message::PluginInstalled(Err(e)) => {
-                self.plugins_status = e;
-                Task::none()
-            }
-            Message::PluginClone => {
-                let url = self.plugin_url.trim().to_string();
-                if url.is_empty() {
-                    self.plugins_status = "Give the address of a repository with a plugin.json.".into();
-                    return Task::none();
-                }
-                self.plugins_status = "Cloning ...".into();
-                Task::perform(
-                    models::post_plugins(
-                        self.base.clone(),
-                        serde_json::json!({ "url": url, "ref": self.plugin_ref.trim() }),
-                        "Could not install it.",
-                    ),
-                    Message::PluginCloned,
-                )
-            }
-            Message::PluginCloned(Ok(_)) => {
-                self.plugin_url.clear();
-                self.plugin_ref.clear();
-                self.plugins_status =
-                    "Installed from the repository. Its skills, agents, commands and hooks are available now."
-                        .into();
-                Task::perform(models::fetch_plugins(self.base.clone()), Message::PluginsLoaded)
-            }
-            Message::PluginCloned(Err(e)) => {
-                self.plugins_status = e;
-                Task::none()
-            }
-            Message::PluginRemoveAsk(name) => {
-                self.plugin_remove = Some(name);
-                Task::none()
-            }
-            Message::PluginRemoveCancel => {
-                self.plugin_remove = None;
-                Task::none()
-            }
-            Message::PluginRemoveOk => {
-                let Some(name) = self.plugin_remove.take() else { return Task::none() };
-                Task::perform(models::delete_plugins(self.base.clone(), name.clone()), move |answer| {
-                    Message::PluginRemoved(name, answer)
-                })
-            }
-            Message::PluginRemoved(name, Ok(_)) => {
-                self.plugins_status = format!("Removed {name}.");
-                Task::perform(models::fetch_plugins(self.base.clone()), Message::PluginsLoaded)
-            }
-            Message::PluginRemoved(_, Err(e)) => {
-                self.plugins_status = e;
-                Task::none()
-            }
-            Message::HooksLoaded(Ok(answer)) => {
-                self.hooks_rows = crate::hooks::rows_of(&answer.hooks);
-                // the events of the hooks themselves and the ones the plugins bring: the Code
-                // page reads them off this list before it asks a hook for one event
-                self.code.hook_events = answer
-                    .hooks
-                    .keys()
-                    .cloned()
-                    .chain(answer.from_plugins.iter().map(|h| h.event.clone()))
-                    .collect();
-                // the map of the answer has no order of its own; the list stays readable
-                self.code.hook_events.sort();
-                self.hooks_file = answer.file;
-                self.hooks_plugins = answer.from_plugins;
-                // `say('')` of `load()`: the status line is empty after a load that worked
-                self.hooks_status.clear();
-                Task::none()
-            }
-            Message::HooksLoaded(Err(e)) => {
-                self.hooks_status = format!("Could not load the hooks: {e}");
-                Task::none()
-            }
-            Message::HookField(event, index, field, value) => {
-                if let Some(row) = self.hooks_rows.get_mut(event).and_then(|rows| rows.get_mut(index)) {
-                    match field {
-                        crate::hooks::HookField::Matcher => row.matcher = value,
-                        crate::hooks::HookField::Command => row.command = value,
-                        crate::hooks::HookField::Prompt => row.prompt = value,
-                        crate::hooks::HookField::On => row.on = value,
-                        crate::hooks::HookField::Timeout => row.timeout = value,
-                    }
-                }
-                Task::none()
-            }
-            Message::HookEnabled(event, index, on) => {
-                if let Some(row) = self.hooks_rows.get_mut(event).and_then(|rows| rows.get_mut(index)) {
-                    row.enabled = on;
-                }
-                Task::none()
-            }
-            Message::HookAdd(event) => {
-                // the page gathers the rows before it appends one (`collect()` first)
-                self.collect_hooks();
-                if let Some(rows) = self.hooks_rows.get_mut(event) {
-                    rows.push(crate::hooks::HookRow::new());
-                }
-                Task::none()
-            }
-            Message::HookRemove(event, index) => {
-                self.collect_hooks();
-                if let Some(rows) = self.hooks_rows.get_mut(event) {
-                    // the page splices at the index the rows stand at after `collect()`: a
-                    // splice past the end of the list does nothing there, and does not throw
-                    if index < rows.len() {
-                        rows.remove(index);
-                    }
-                }
-                self.hooks_status = "Removed. Press Save to write it.".into();
-                Task::none()
-            }
-            Message::HookTest(event, index) => {
-                self.collect_hooks();
-                let (name, arguments) = crate::hooks::sample_for(crate::hooks::EVENTS[event].0);
-                let Some(hook) = self
-                    .hooks_rows
-                    .get(event)
-                    .and_then(|rows| rows.get(index))
-                    .cloned()
-                else {
-                    // `if (!hook) return;`
-                    return Task::none();
-                };
-                let typed = if hook.command.trim().is_empty() {
-                    hook.prompt.trim().to_string()
-                } else {
-                    hook.command.trim().to_string()
-                };
-                self.hooks_status = format!("Running {typed} ...");
-                Task::perform(
-                    models::hooks_test(
-                        self.base.clone(),
-                        crate::hooks::payload(&self.hooks_rows),
-                        serde_json::json!({
-                            "event": crate::hooks::EVENTS[event].0,
-                            "tool": name,
-                            "arguments": arguments,
-                        }),
-                    ),
-                    Message::HookTested,
-                )
-            }
-            Message::HookTested(Ok(answer)) => {
-                self.hooks_status = crate::hooks::test_line(&answer);
-                Task::none()
-            }
-            Message::HookTested(Err(e)) => {
-                self.hooks_status = format!("The test failed: {e}");
-                Task::none()
-            }
-            Message::HooksSave => {
-                self.collect_hooks();
-                Task::perform(
-                    models::save_hooks(self.base.clone(), crate::hooks::payload(&self.hooks_rows)),
-                    Message::HooksSaved,
-                )
-            }
-            Message::HooksSaved(Ok(answer)) => {
-                // the page takes the list the server wrote (`draft = data.hooks || {}`) and says
-                // what it says
-                let map = answer
-                    .get("hooks")
-                    .filter(|value| value.is_object())
-                    .and_then(|value| serde_json::from_value::<std::collections::HashMap<String, Vec<crate::hooks::Hook>>>(value.clone()).ok())
-                    .unwrap_or_default();
-                self.hooks_rows = crate::hooks::rows_of(&map);
-                self.hooks_status = "Saved. The next tool call runs them.".into();
-                Task::none()
-            }
-            Message::HooksSaved(Err(e)) => {
-                self.hooks_status = e;
-                Task::none()
-            }
-            Message::HooksReload => Task::perform(models::fetch_hooks(self.base.clone()), Message::HooksLoaded),
-            Message::AgentsLoaded(Ok(answer)) => {
-                self.agents = answer.agents;
-                self.agents_folder = answer.folders.user;
-                Task::none()
-            }
-            Message::AgentsLoaded(Err(e)) => {
-                // the catch of `load()`
-                self.agents_notice = format!("The sub-agents could not be loaded: {e}");
-                Task::none()
-            }
-            Message::AgentNew => {
-                // `startEdit({}, true)`: the note over the list goes away, the form waits for
-                // the tools, then opens
-                self.agents_notice.clear();
-                self.agent_pending = Some((crate::agents::Agent::default(), true));
-                self.agent_tools_task()
-            }
-            Message::AgentEdit(name, scope) => {
-                self.agents_notice.clear();
-                // the list is read by name and scope, the two the buttons carry
-                let Some(agent) = self
-                    .agents
-                    .iter()
-                    .find(|agent| agent.name == name && agent.scope == scope)
-                    .cloned()
-                else {
-                    return Task::none();
-                };
-                self.agent_pending = Some((agent, false));
-                self.agent_tools_task()
-            }
-            Message::AgentToolsLoaded(Ok(tools)) => {
-                self.agent_groups = crate::agents::tool_groups(&tools);
-                if let Some((agent, is_new)) = self.agent_pending.take() {
-                    let edit = if is_new {
-                        let mut edit = crate::agents::AgentEdit::new();
-                        edit.checked = crate::agents::checked_tools(None, &self.agent_groups.0);
-                        edit
-                    } else {
-                        crate::agents::AgentEdit::open(&agent, &self.agent_groups)
-                    };
-                    self.agent_editing = Some(edit);
-                }
-                Task::none()
-            }
-            Message::AgentToolsLoaded(Err(_)) => {
-                // `loadTools` says nothing when its route could not be read — the form then
-                // lists no tools, and the agent keeps its saved list
-                if let Some((agent, is_new)) = self.agent_pending.take() {
-                    let edit = if is_new {
-                        let mut edit = crate::agents::AgentEdit::new();
-                        edit.checked = crate::agents::checked_tools(None, &self.agent_groups.0);
-                        edit
-                    } else {
-                        crate::agents::AgentEdit::open(&agent, &self.agent_groups)
-                    };
-                    self.agent_editing = Some(edit);
-                }
-                Task::none()
-            }
-            Message::AgentName(value) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.name = value;
-                }
-                Task::none()
-            }
-            Message::AgentDescription(value) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.description = value;
-                }
-                Task::none()
-            }
-            Message::AgentBody(action) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.body.perform(action);
-                }
-                Task::none()
-            }
-            Message::AgentModel(value) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.model = value;
-                }
-                Task::none()
-            }
-            Message::AgentSteps(value) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.max_steps = value;
-                }
-                Task::none()
-            }
-            Message::AgentToolToggle(name, on) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.toggle(&name, on);
-                }
-                Task::none()
-            }
-            Message::AgentScope(workspace) => {
-                // the radio of the page is disabled without a folder, so its click does nothing
-                if workspace && self.sk_workspace.is_empty() {
-                    return Task::none();
-                }
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.workspace_scope = workspace;
-                }
-                Task::none()
-            }
-            Message::AgentTryOpen => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.try_open = !edit.try_open;
-                }
-                Task::none()
-            }
-            Message::AgentTryJob(action) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.try_job.perform(action);
-                }
-                Task::none()
-            }
-            Message::AgentTryRun => {
-                let Some(edit) = self.agent_editing.as_mut() else { return Task::none() };
-                let system = edit.body.text();
-                let job = edit.try_job.text().trim().to_string();
-                if system.trim().is_empty() {
-                    edit.status = "Write the instructions first.".into();
-                    return Task::none();
-                }
-                if job.is_empty() {
-                    edit.status = "Describe a sample job to try.".into();
-                    return Task::none();
-                }
-                // the page asks whether a model is loaded first (`state.setup`); this window has
-                // no setup — without a model the request goes out and the answer says what the
-                // server said, as the page says it then too
-                let named = edit.model.trim().to_string();
-                let model = if named.is_empty() {
-                    match &self.server {
-                        Server::Ready(model) => model.detail.name.clone(),
-                        _ => String::new(),
-                    }
-                } else {
-                    named
-                };
-                let system = system.to_string();
-                edit.try_out = Some("Working ...".into());
-                Task::perform(
-                    models::agent_try(self.base.clone(), model, system, job),
-                    Message::AgentTried,
-                )
-            }
-            Message::AgentTried(Ok(answer)) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.try_out = Some(answer);
-                }
-                Task::none()
-            }
-            Message::AgentTried(Err(e)) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.try_out = Some(format!("The sample could not run: {e}"));
-                }
-                Task::none()
-            }
-            Message::AgentCancel => {
-                self.agent_editing = None;
-                Task::none()
-            }
-            Message::AgentSave => {
-                let Some(edit) = self.agent_editing.as_ref() else { return Task::none() };
-                // the box of the name is disabled for an agent that exists, so its name stands
-                let (name, is_new) = if edit.is_new {
-                    (edit.name.clone(), true)
-                } else {
-                    (edit.original.clone(), false)
-                };
-                let description = edit.description.clone();
-                let system = edit.body.text().to_string();
-                let model = edit.model.clone();
-                let max_steps = edit.max_steps.clone();
-                let workspace_scope = edit.workspace_scope;
-                // the tools are the boxes in the order they stand: what only reads, what
-                // changes things, then the ones this build does not list
-                let mut tools: Vec<String> = Vec::new();
-                for tool in self.agent_groups.0.iter().chain(self.agent_groups.1.iter()) {
-                    if edit.is_checked(&tool.name) {
-                        tools.push(tool.name.clone());
-                    }
-                }
-                let known: Vec<&str> = self
-                    .agent_groups
-                    .0
-                    .iter()
-                    .chain(self.agent_groups.1.iter())
-                    .map(|tool| tool.name.as_str())
-                    .collect();
-                for checked in &edit.checked {
-                    if !known.contains(&checked.as_str()) {
-                        tools.push(checked.clone());
-                    }
-                }
-                let existing: Vec<String> = self.agents.iter().map(|agent| agent.name.clone()).collect();
-                let workspace = if self.sk_workspace.is_empty() {
-                    None
-                } else {
-                    Some(self.sk_workspace.as_str())
-                };
-                match crate::agents::payload(
-                    &name,
-                    &description,
-                    &system,
-                    &tools,
-                    &model,
-                    &max_steps,
-                    workspace_scope,
-                    workspace,
-                    is_new,
-                    &existing,
-                ) {
-                    Ok(body) => Task::perform(
-                        models::post_agent(self.base.clone(), body),
-                        move |answer| Message::AgentSaved(name, is_new, answer),
-                    ),
-                    Err(message) => {
-                        if let Some(edit) = self.agent_editing.as_mut() {
-                            edit.status = message;
-                        }
-                        Task::none()
-                    }
-                }
-            }
-            Message::AgentSaved(name, is_new, Ok(_)) => {
-                self.agents_notice = if is_new {
-                    format!("Created \"{name}\". The coding agent can use it from its next run.")
-                } else {
-                    format!("Saved \"{name}\".")
-                };
-                self.agent_editing = None;
-                // `load()`, then `fllmReloadAgents()`: the Code page offers it at once
-                Task::batch([self.agents_refresh(), self.code.reload_agents(&self.base)])
-            }
-            Message::AgentSaved(_, _, Err(e)) => {
-                if let Some(edit) = self.agent_editing.as_mut() {
-                    edit.status = e;
-                }
-                Task::none()
-            }
-            Message::AgentDeleteAsk(name, scope) => {
-                self.agent_delete = Some((name, scope));
-                Task::none()
-            }
-            Message::AgentDeleteCancel => {
-                self.agent_delete = None;
-                Task::none()
-            }
-            Message::AgentDeleteOk => {
-                let Some((name, scope)) = self.agent_delete.take() else { return Task::none() };
-                // an agent whose file does not name a scope is a `user` one in the question
-                let scope = if scope.is_empty() { "user".to_string() } else { scope };
-                Task::perform(
-                    models::delete_agent(self.base.clone(), name.clone(), scope, self.sk_workspace.clone()),
-                    move |answer| Message::AgentDeleted(name, answer),
-                )
-            }
-            Message::AgentDeleted(name, Ok(_)) => {
-                self.agents_notice = format!("Deleted \"{name}\".");
-                if self.agent_editing.as_ref().is_some_and(|edit| edit.original == name) {
-                    self.agent_editing = None;
-                }
-                Task::batch([self.agents_refresh(), self.code.reload_agents(&self.base)])
-            }
-            Message::AgentDeleted(_, Err(e)) => {
-                self.agents_notice = e;
-                Task::none()
-            }
-            Message::AgentPathCopy => {
-                self.agents_notice = "Path copied.".into();
-                iced::clipboard::write(self.agents_folder.clone())
             }
             Message::SettingsQuery(value) => {
                 self.settings_query = value;
@@ -5411,17 +4476,8 @@ impl App {
             ),
             // the page never reads what the server answered for a link
             Message::McpOpened(_) => Task::none(),
-            Message::SkWorkspace(workspace) => {
-                // the list follows the box (`skWorkspace` of the page listens to `change`)
-                self.sk_workspace = workspace;
-                self.sk_refresh()
-            }
             Message::SkName(name) => {
                 self.sk_name = name;
-                Task::none()
-            }
-            Message::SkScope(scope) => {
-                self.sk_scope = scope.into();
                 Task::none()
             }
             Message::SkText(action) => {
@@ -5441,7 +4497,6 @@ impl App {
                 // template of the page
                 self.sk_current = None;
                 self.sk_name.clear();
-                self.sk_scope = "user".into();
                 self.sk_text = iced::widget::text_editor::Content::with_text(&crate::skills::template());
                 Task::none()
             }
@@ -5452,49 +4507,38 @@ impl App {
                         Some("The name uses lowercase letters, digits, - and _ (up to 64 characters).".into());
                     return Task::none();
                 }
-                let workspace = self.sk_workspace.trim().to_string();
                 Task::perform(
-                    models::write_skill(
-                        self.base.clone(),
-                        name,
-                        self.sk_scope.clone(),
-                        workspace,
-                        self.sk_text.text().to_string(),
-                    ),
+                    models::write_skill(self.base.clone(), name, self.sk_text.text().to_string()),
                     Message::SkWritten,
                 )
             }
             Message::SkWritten(Ok(_)) => {
                 // `skSave`: the toast, the skill that is open in the form, and the list again
                 self.toast = Some("Skill saved".into());
-                self.sk_current = Some((self.sk_name.clone(), self.sk_scope.clone()));
+                self.sk_current = Some(self.sk_name.clone());
                 self.sk_refresh()
             }
             Message::SkWritten(Err(e)) => {
                 self.toast = Some(e);
                 Task::none()
             }
-            Message::SkEdit(name, scope) => {
-                let workspace = self.sk_workspace.trim().to_string();
-                Task::perform(
-                    models::read_skill(self.base.clone(), name.clone(), scope.clone(), workspace),
-                    move |result| Message::SkRead(name, scope, result),
-                )
-            }
-            Message::SkRead(name, scope, Ok(content)) => {
-                // `skEdit`: the name, the scope and the text go into the form
+            Message::SkEdit(name) => Task::perform(
+                models::read_skill(self.base.clone(), name.clone()),
+                move |result| Message::SkRead(name, result),
+            ),
+            Message::SkRead(name, Ok(content)) => {
+                // `skEdit`: the name and the text go into the form
                 self.sk_name = name.clone();
-                self.sk_scope = scope;
                 self.sk_text = iced::widget::text_editor::Content::with_text(&content);
-                self.sk_current = Some((name, self.sk_scope.clone()));
+                self.sk_current = Some(name);
                 Task::none()
             }
-            Message::SkRead(_, _, Err(e)) => {
+            Message::SkRead(_, Err(e)) => {
                 self.toast = Some(e);
                 Task::none()
             }
-            Message::SkDelete(name, scope) => {
-                self.sk_remove = Some((name, scope));
+            Message::SkDelete(name) => {
+                self.sk_remove = Some(name);
                 Task::none()
             }
             Message::SkDeleteCancel => {
@@ -5502,31 +4546,29 @@ impl App {
                 Task::none()
             }
             Message::SkDeleteOk => match self.sk_remove.take() {
-                Some((name, scope)) => {
-                    let workspace = self.sk_workspace.trim().to_string();
-                    Task::perform(
-                        models::delete_skill(self.base.clone(), name.clone(), scope.clone(), workspace),
-                        move |result| Message::SkDeleted(name, scope, result),
-                    )
-                }
+                Some(name) => Task::perform(
+                    models::delete_skill(self.base.clone(), name.clone()),
+                    move |result| Message::SkDeleted(name, result),
+                ),
                 None => Task::none(),
             },
-            Message::SkDeleted(name, scope, Ok(_)) => {
+            Message::SkDeleted(name, Ok(_)) => {
                 // a skill that was open in the form leaves it when it is the one that went
                 // (`skDelete` of `skills.js`)
-                if self.sk_current.as_ref() == Some(&(name.clone(), scope.clone())) {
+                if self.sk_current.as_ref() == Some(&name) {
                     self.sk_current = None;
                     self.sk_name.clear();
                     self.sk_text = iced::widget::text_editor::Content::default();
                 }
                 self.sk_refresh()
             }
-            Message::SkDeleted(_, _, Err(e)) => {
+            Message::SkDeleted(_, Err(e)) => {
                 self.toast = Some(e);
                 Task::none()
             }
             Message::SkLoaded(Ok(answer)) => {
                 let info = crate::skills::folder_info(&answer);
+                self.skill_index = crate::skills::index_text(&answer.skills);
                 self.sk_skills = answer.skills;
                 self.sk_folder_info = info;
                 self.sk_list_say.clear();
@@ -5537,124 +4579,60 @@ impl App {
                 self.sk_list_say = e;
                 Task::none()
             }
-            Message::LnRevisionsLoaded(Ok(answer)) => {
-                self.ln_revisions = answer.skills;
-                self.ln_revisions_say.clear();
+            Message::SkillsIndexLoaded(Ok(answer)) => {
+                self.skill_index = crate::skills::index_text(&answer.skills);
                 Task::none()
             }
-            Message::LnRevisionsLoaded(Err(e)) => {
-                self.ln_revisions_say = e;
-                Task::none()
-            }
-            Message::LnLogLoaded(Ok(answer)) => {
-                // the card shows the changes that are about a skill (`kind.startsWith('skill')`)
-                self.ln_all = answer.log.clone();
-                self.ln_feed = answer
-                    .log
-                    .into_iter()
-                    .filter(|entry| entry.kind.starts_with("skill"))
-                    .collect();
-                Task::none()
-            }
-            // the page never writes this failure into this card, so nothing changes here
-            Message::LnLogLoaded(Err(_)) => Task::none(),
-            Message::LnStatusLoaded(Ok(overview)) => {
-                let pending = crate::skills::pending_text(&overview);
-                let last = crate::skills::last_run_text(&overview);
-                self.ln_pending = pending;
-                self.ln_last = last;
-                Task::none()
-            }
-            // `fllmLearnStatus` answers null for a failed read and the lines stay as they were
-            Message::LnStatusLoaded(Err(_)) => Task::none(),
-            Message::LnVersion(name, label) => {
-                self.ln_versions.insert(name, label);
-                Task::none()
-            }
-            Message::LnAction(action, name, scope, workspace, version) => {
-                let mut body = serde_json::json!({ "action": action, "name": name, "scope": scope, "workspace": workspace });
-                if let Some(version) = version {
-                    body["version"] = serde_json::json!(version);
-                }
-                // Roll back and Approve ask first, the way the page's dialogs do — what is sent
-                // is built from the answer of the dialog, not from this click
-                if action == "rollback" {
-                    self.ln_confirm = Some(crate::skills::LnConfirm::Rollback(
-                        name,
-                        scope,
-                        workspace,
-                        version.unwrap_or_default(),
-                    ));
-                    return Task::none();
-                }
-                if action == "approve" {
-                    self.ln_confirm = Some(crate::skills::LnConfirm::Approve(name, scope, workspace));
-                    return Task::none();
-                }
-                Task::perform(
-                    models::learn_skill_action(self.base.clone(), body),
-                    move |result| Message::LnActionDone(action, result),
-                )
-            }
-            Message::LnConfirmCancel => {
-                self.ln_confirm = None;
-                Task::none()
-            }
-            Message::LnConfirmOk => match self.ln_confirm.take() {
-                Some(confirm) => {
-                    let action = match &confirm {
-                        crate::skills::LnConfirm::Rollback(..) => "rollback".to_string(),
-                        crate::skills::LnConfirm::Approve(..) => "approve".to_string(),
-                    };
-                    Task::perform(
-                        models::learn_skill_action(self.base.clone(), confirm.body()),
-                        move |result| Message::LnActionDone(action, result),
-                    )
+            Message::SkillsIndexLoaded(Err(_)) => Task::none(),
+            Message::ScheduleToolCancel => match self.schedule_asks.front().filter(|ask| !ask.busy).map(|ask| ask.serial) {
+                Some(serial) => self.schedule_answered(serial, "The user declined to schedule the task.".into(), false),
+                None => Task::none(),
+            },
+            Message::ScheduleToolOk => match self.schedule_asks.front_mut().filter(|ask| !ask.busy) {
+                Some(ask) => {
+                    ask.busy = true;
+                    let serial = ask.serial;
+                    let when = ask.args.get("when").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+                    Task::perform(models::check_schedule(self.base.clone(), when), move |r| Message::ScheduleToolChecked(serial, r))
                 }
                 None => Task::none(),
             },
-            Message::LnActionDone(action, Ok(answer)) => {
-                self.toast = Some(match action.as_str() {
-                    "improve" => "Drafting a revision in the background. It appears here when it is ready."
-                        .into(),
-                    "approve" => "Revision applied.".into(),
-                    "reject" => "Revision dropped.".into(),
-                    "rollback" => format!(
-                        "Rolled back (the replaced text is version {}).",
-                        answer.get("version").and_then(serde_json::Value::as_u64).unwrap_or_default()
-                    ),
-                    other => format!("{other} done."),
+            Message::ScheduleToolChecked(serial, result) => {
+                // the answer was stopped in the meantime: nothing is saved any more
+                let Some(ask) = self.schedule_asks.iter().find(|ask| ask.serial == serial) else {
+                    return Task::none();
+                };
+                let problem = match result {
+                    Ok(check) if check.ok => None,
+                    Ok(check) => Some(check.error.unwrap_or_else(|| "the schedule does not work".into())),
+                    Err(e) => Some(e),
+                };
+                if let Some(problem) = problem {
+                    return self.schedule_answered(serial, format!("Error: {problem}"), false);
+                }
+                let text = |key: &str| ask.args.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
+                let body = serde_json::json!({
+                    "name": text("name"),
+                    "prompt": text("prompt"),
+                    "when": text("when"),
+                    "mode": "chat",
+                    "folder": "",
+                    "notify": ask.args.get("notify").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                    "deliver": text("deliver"),
                 });
-                if action == "improve" {
-                    // the page waits 20 seconds and reads the list again
-                    return Task::perform(
-                        async { tokio::time::sleep(std::time::Duration::from_millis(20000)).await; },
-                        |_| Message::LnImproveTick,
-                    );
-                }
-                // every answer of these buttons reads the lists again and tells the skills list
-                // to reload (`lnPost` and `fllmSkillsReload` of `learn.js`)
-                Task::batch([self.ln_refresh(), self.sk_refresh()])
+                Task::perform(models::save_schedule(self.base.clone(), body), move |r| Message::ScheduleToolSaved(serial, r))
             }
-            Message::LnActionDone(_, Err(e)) => {
-                self.toast = Some(e);
-                Task::batch([self.ln_refresh(), self.sk_refresh()])
-            }
-            Message::LnImproveTick => self.ln_refresh(),
-            Message::Lp(m) => {
-                let root = self.code.workspace.as_ref().map(|w| w.root.clone()).unwrap_or_default();
-                let posted = matches!(m, crate::learncards::LpMsg::Posted(..));
-                let mut toast = None;
-                let task = self.lp.update(m, &self.base, &root, &mut toast);
-                if toast.is_some() {
-                    self.toast = toast;
+            Message::ScheduleToolSaved(serial, Ok(_)) => {
+                let line = self.schedule_asks.iter().find(|ask| ask.serial == serial).map(|ask| {
+                    let text = |key: &str| ask.args.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
+                    crate::i18n::tr("Scheduled \"{0}\" ({1}).", &[text("name").to_string(), text("when").to_string()])
+                });
+                match line {
+                    Some(line) => self.schedule_answered(serial, line, true),
+                    None => Task::none(),
                 }
-                if posted {
-                    // `lnPost` reads every list again, the skills and the feed among them
-                    return Task::batch([task, self.ln_refresh(), self.sk_refresh()]);
-                }
-                task
             }
+            Message::ScheduleToolSaved(serial, Err(e)) => self.schedule_answered(serial, format!("Error: {e}"), false),
             Message::Dk(m) => self.dk.update(m, self.shell.as_mut()),
             Message::ShellTick => {
                 if self.shell.is_none() {
@@ -5691,44 +4669,6 @@ impl App {
                 } else {
                     iced::exit()
                 }
-            }
-            Message::Bp(m) => {
-                let saved = matches!(m, crate::browsercards::BpMsg::Saved(_));
-                let task = self.bp.update(m, &self.base);
-                if saved && std::mem::take(&mut self.bp.changed) {
-                    // `fllmBrowserChanged`: the panel reads its status again and the tools are asked for
-                    let changed = self.update(Message::Code(code::CodeMsg::BrowserChanged));
-                    return Task::batch([task, changed]);
-                }
-                task
-            }
-            Message::LnUndo(id) => {
-                Task::perform(models::learn_undo(self.base.clone(), id), Message::LnUndoDone)
-            }
-            Message::LnUndoDone(Ok(answer)) => {
-                if let Some(message) = answer.get("message").and_then(serde_json::Value::as_str) {
-                    self.toast = Some(format!("Undone: {message}"));
-                }
-                Task::batch([self.ln_refresh(), self.sk_refresh()])
-            }
-            Message::LnUndoDone(Err(e)) => {
-                self.toast = Some(e);
-                Task::batch([self.ln_refresh(), self.sk_refresh()])
-            }
-            Message::LnConsolidate => {
-                let workspace = self.sk_workspace.trim().to_string();
-                Task::perform(
-                    models::learn_consolidate(self.base.clone(), workspace),
-                    Message::LnConsolidated,
-                )
-            }
-            Message::LnConsolidated(Ok(_)) => {
-                self.toast = Some("Consolidating in the background: revisions that are due are drafted and repeated memory entries are proposed for removal.".into());
-                Task::none()
-            }
-            Message::LnConsolidated(Err(e)) => {
-                self.toast = Some(e);
-                Task::none()
             }
             Message::ScLoaded(Ok(answer)) => {
                 let note = crate::skills::schedule_note(&answer);
@@ -5798,19 +4738,6 @@ impl App {
                 self.sc_preview_err = true;
                 Task::none()
             }
-            Message::ScMode(mode) => {
-                self.sc_mode = mode;
-                // consolidating needs no prompt of its own; the field only has to hold something
-                if self.sc_mode == "learn" && self.sc_prompt.text().trim().is_empty() {
-                    self.sc_prompt =
-                        iced::widget::text_editor::Content::with_text(&crate::i18n::tr("Consolidate memory and skills", &[]));
-                }
-                Task::none()
-            }
-            Message::ScFolder(folder) => {
-                self.sc_folder = folder;
-                Task::none()
-            }
             Message::ScDeliver(deliver) => {
                 self.sc_deliver = deliver;
                 Task::none()
@@ -5832,8 +4759,7 @@ impl App {
                     "name": self.sc_name,
                     "prompt": self.sc_prompt.text(),
                     "when": self.sc_when,
-                    "mode": self.sc_mode,
-                    "folder": self.sc_folder,
+                    "mode": "chat",
                     "notify": self.sc_notify,
                     "enabled": self.sc_enabled,
                     "deliver": self.sc_deliver.trim(),
@@ -6633,75 +5559,6 @@ impl App {
                 }
                 Task::none()
             }
-            Message::InboxRefresh => {
-                // no chat is open yet, or no folder is chosen for the coding agent: the notes
-                // live in that folder, there is nothing to ask (refresh of inbox.js)
-                let Some(id) = self.current else {
-                    self.inbox = Vec::new();
-                    self.inbox_open = false;
-                    return Task::none();
-                };
-                if self.code.workspace.is_none() {
-                    self.inbox = Vec::new();
-                    self.inbox_open = false;
-                    return Task::none();
-                }
-                let base = self.base.clone();
-                Task::perform(
-                    async move { models::fetch_notes(base, id.to_string()).await },
-                    Message::InboxLoaded,
-                )
-            }
-            Message::InboxLoaded(Ok(notes)) => {
-                self.inbox = notes;
-                if self.inbox.is_empty() {
-                    self.inbox_open = false;
-                }
-                Task::none()
-            }
-            Message::InboxLoaded(Err(_)) => {
-                self.inbox = Vec::new();
-                self.inbox_open = false;
-                Task::none()
-            }
-            Message::InboxToggle => {
-                self.inbox_open = !self.inbox_open;
-                Task::none()
-            }
-            Message::InboxClose => {
-                self.inbox_open = false;
-                Task::none()
-            }
-            Message::InboxInsert(id) => {
-                // the composer takes the note the way the Studio puts it in: a blank line between
-                // what was written and what comes from another session
-                if let Some(note) = self.inbox.iter().find(|n| n.id == id) {
-                    let text = note.text.clone();
-                    let joined = {
-                        let now = self.editor.text();
-                        if now.trim().is_empty() {
-                            text
-                        } else {
-                            format!("{now}\n\n{text}")
-                        }
-                    };
-                    self.editor.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
-                    self.editor.perform(text_editor::Action::SelectAll);
-                    self.editor
-                        .perform(text_editor::Action::Edit(text_editor::Edit::Paste(joined.into())));
-                }
-                self.inbox_open = false;
-                Task::none()
-            }
-            Message::InboxDone(id) => {
-                let base = self.base.clone();
-                Task::perform(models::dismiss_notes(base, vec![id]), move |result| {
-                    match result {
-                        Ok(_) => Message::InboxRefresh,
-                        Err(_) => Message::InboxRefresh,
-                    }
-                })
-            }
             Message::HeroChoose => {
                 let base = self.base.clone();
                 Task::perform(api::pick_file_with_text(base), Message::HeroChosen)
@@ -6984,7 +5841,6 @@ impl App {
                     "newChat" => return self.update(Message::NewChat),
                     "stop" => return self.update(Message::Stop),
                     "surfaceChat" => return self.update(Message::Go(View::Chat)),
-                    "surfaceCode" => return self.update(Message::Go(View::Code)),
                     "openModels" => return self.update(Message::Go(View::Models)),
                     "openSettings" => return self.update(Message::Go(View::Settings)),
                     "regenerate" => return self.update(Message::Retry),
@@ -6992,7 +5848,7 @@ impl App {
                     "search" => return self.update(Message::PaletteOpen),
                     "nextChat" => return self.update(Message::ChatStep(1)),
                     "prevChat" => return self.update(Message::ChatStep(-1)),
-                    // search, focusComposer, toggleSidebar, codeAgent and codeSessions have no
+                    // search, focusComposer and toggleSidebar have no surface of their own here yet;
                     // surface of their own here yet; the list shows them like the Studio does
                     _ => {}
                 }
@@ -7296,13 +6152,6 @@ impl App {
                 if page == View::Models {
                     return self.refresh_models();
                 }
-                if page == View::Code && !self.hooks_loaded {
-                    // the hooks are read once before the page asks them for anything (`load()`
-                    // of hooks.js reads them when the pane is built; the Code page needs the
-                    // list first and shares the guard with it)
-                    self.hooks_loaded = true;
-                    return Task::perform(models::fetch_hooks(self.base.clone()), Message::HooksLoaded);
-                }
                 if page == View::Settings {
                     // the settings of voice.js fill their selects with what the machine has
                     // (fillVoices and notifyNote run once when the pane opens)
@@ -7329,8 +6178,8 @@ impl App {
                     let amd = Task::perform(models::fetch_amd_npu(self.base.clone()), Message::AmdNpuState);
                     // and the table of the slots comes with the report (`refreshHardware`)
                     let slots = Task::perform(models::fetch_slots(self.base.clone()), Message::SlotsLoaded);
-                    // the Runtime card reads what the server says about the sandbox (`load()` of
-                    // `runtime.js` runs when the pane is built): once, and again when that read failed
+                    // the Runtime card reads what the server says (`load()` of `runtime.js`
+                    // runs when the pane is built): once, and again when that read failed
                     let runtime = if self.runtime_loaded {
                         Task::none()
                     } else {
@@ -7371,13 +6220,9 @@ impl App {
                     // the list of the MCP servers is read again on every click of the menu
                     // entry, which is every time this page opens
                     let mcp = self.mcp_refresh();
-                    // the skills, the learning lists and the tasks are read on every click of
-                    // the menu entry (`skRefreshPane`, `lnRefreshAll` and `scRefreshPane`)
+                    // the skills and the tasks are read on every click of the menu entry
                     let sk = self.sk_refresh();
-                    let ln = self.ln_refresh();
                     let sc = self.sc_refresh();
-                    // the Browser pane reads its settings when its button is clicked
-                    let bp = crate::browsercards::BrowserPane::refresh(&self.base);
                     let dk = crate::desktopcards::DesktopPane::refresh();
                     // the skills that come with the app are read once, when the pane is built
                     // (`load()` at the end of `skilllibrary.js`)
@@ -7396,25 +6241,6 @@ impl App {
                             Task::perform(models::fetch_engines(self.base.clone()), Message::EngLoaded),
                         ])
                     };
-                    // the plugins are read once, when their pane is built (`refresh()` at the
-                    // end of `plugins.js`)
-                    let plugins = if self.plugins_loaded {
-                        Task::none()
-                    } else {
-                        self.plugins_loaded = true;
-                        Task::perform(models::fetch_plugins(self.base.clone()), Message::PluginsLoaded)
-                    };
-                    // the sub-agents are read on every click of the menu entry — the page
-                    // reads its list again whenever its pane becomes the one that is shown
-                    let agents = self.agents_refresh();
-                    // the hooks are read once as well (`load()` at the end of `hooks.js`); the
-                    // card has its own Reload button for the times after that
-                    let hooks = if self.hooks_loaded {
-                        Task::none()
-                    } else {
-                        self.hooks_loaded = true;
-                        Task::perform(models::fetch_hooks(self.base.clone()), Message::HooksLoaded)
-                    };
                     // the facts of the model come with the pane (`providerModelFacts` is filled by every status read)
                     let facts = Task::perform(modeldetails::fetch(self.base.clone()), |r| Message::Facts(modeldetails::FactsMsg::Loaded(r)));
                     if !matches!(self.server, Server::Down(_)) {
@@ -7430,14 +6256,9 @@ impl App {
                             prov,
                             connect,
                             search,
-                            plugins,
-                            hooks,
-                            agents,
                             mcp,
                             sk,
-                            ln,
                             sc,
-                            bp,
                             dk,
                             lib,
                             logs,
@@ -8108,10 +6929,47 @@ impl App {
 
     /// The calls of the answer run here (the window offers the memory tool only), the model is told
     /// what happened and the answer continues (the Studio's ctGenerate with `env.memory`).
+    /// A question about a schedule has its answer: the text goes into the slot of its call, and the
+    /// next round starts once no other question is open and the server owes nothing. A question
+    /// that is gone (the answer was stopped) changes nothing.
+    fn schedule_answered(&mut self, serial: u64, text: String, saved: bool) -> Task<Message> {
+        let Some(at) = self.schedule_asks.iter().position(|ask| ask.serial == serial) else {
+            return Task::none();
+        };
+        let Some(ask) = self.schedule_asks.remove(at) else {
+            return Task::none();
+        };
+        let card = crate::memory::ToolCard {
+            label: tools::label("schedule", &ask.args, saved),
+            status: if saved { "done".into() } else { "error".into() },
+            change: None,
+            undone: false,
+            quiet: false,
+        };
+        if let Some(entry) = self.tool_hold.get_mut(ask.slot) {
+            *entry = Some((ask.call_id, text, card));
+        }
+        self.tool_round_close()
+    }
+
+    /// Starts the next round when every call of this one has its answer.
+    fn tool_round_close(&mut self) -> Task<Message> {
+        if self.tool_jobs_running || !self.schedule_asks.is_empty() {
+            return Task::none();
+        }
+        match self.live.as_ref().map(|l| l.chat) {
+            Some(chat) => self.tool_round_finalize(chat).unwrap_or_else(Task::none),
+            None => {
+                self.finish();
+                Task::none()
+            }
+        }
+    }
+
     fn run_tool_round(&mut self) -> Option<Task<Message>> {
         let chat = self.live.as_ref().map(|l| l.chat)?;
         let flags = self.tool_flags();
-        if !flags.web && !flags.memory {
+        if !flags.web && !flags.memory && !flags.skills && !flags.schedule {
             // the switches went off while the answer ran: the calls are dropped, so no later
             // question ever carries them without their answers
             if let Some(last) = self.messages.last_mut() {
@@ -8148,11 +7006,35 @@ impl App {
         let now = store::now_millis();
         self.tool_hold = Vec::new();
         self.tool_web_jobs = Vec::new();
+        self.schedule_asks.clear();
+        self.tool_jobs_running = false;
         let fetcher = api::EngineFetcher { base: self.base.clone() };
         for (index, (id, name, raw_args)) in jobs.into_iter().enumerate() {
+            if (name == "schedule" && !flags.schedule) || (name == "skill" && !flags.skills) {
+                // this chat did not offer the tool (a private or temporary chat, a small model)
+                let card = crate::memory::ToolCard { label: name.clone(), status: "error".into(), change: None, undone: false, quiet: false };
+                self.tool_hold.push(Some((id, format!("Error: unknown tool '{name}'."), card)));
+                continue;
+            }
+            if name == "schedule" {
+                // the user confirms before anything is saved (fllmScheduleToolRun): park the
+                // call, show the question, and only then check and save (ScheduleToolOk)
+                let args = tools::parse_args(&raw_args).unwrap_or(serde_json::json!({}));
+                let problem = tools::schedule_check(&args);
+                if !problem.is_empty() {
+                    let card = crate::memory::ToolCard { label: tools::label("schedule", &args, false), status: "error".into(), change: None, undone: false, quiet: false };
+                    self.tool_hold.push(Some((id, format!("Error: {problem}"), card)));
+                } else {
+                    self.schedule_serial += 1;
+                    self.schedule_asks.push_back(ScheduleAsk { serial: self.schedule_serial, slot: index, call_id: id, args, busy: false });
+                    self.tool_hold.push(None);
+                }
+                continue;
+            }
             let memory_here = name == "memory" && flags.memory;
-            let web_here = name == "web_search" || name == "web_fetch";
-            if !web_here {
+            // these ask the server, so they run beside the window and never on its own thread
+            let server_here = matches!(name.as_str(), "web_search" | "web_fetch" | "skill");
+            if !server_here {
                 // the memory calls are answered in this window (they need no server); a call of a
                 // tool this chat does not have gets the Studio's line about it
                 let mem_list = std::sync::Arc::new(std::sync::Mutex::new(self.store.prefs.personal.memories.clone()));
@@ -8192,10 +7074,15 @@ impl App {
             }
         }
         if self.tool_web_jobs.is_empty() {
+            self.answer_sources = sources;
+            if !self.schedule_asks.is_empty() {
+                return None; // the question stands open; its answer closes the round
+            }
             // everything of the round is answered here: the next round starts at once
             return self.tool_round_finalize(chat);
         }
-        // the web calls go to the server, one after the other (the Studio awaits them in order)
+        // these calls go to the server, one after the other (the Studio awaits them in order)
+        self.tool_jobs_running = true;
         let jobs = std::mem::take(&mut self.tool_web_jobs);
         let base = self.base.clone();
         let task = Task::perform(
@@ -8203,8 +7090,10 @@ impl App {
                 let fetcher = api::EngineFetcher { base };
                 let mut env = tools::Env { budget, sources, memory: None };
                 let mut results = Vec::new();
+                let mut skills_changed = false;
                 for (index, id, name, raw_args) in jobs {
                     let outcome = tools::run(&name, &raw_args, &mut env, &fetcher).await;
+                    skills_changed |= name == "skill" && outcome.card.status == "done";
                     let card = crate::memory::ToolCard {
                         label: outcome.card.label,
                         status: outcome.card.status.to_string(),
@@ -8214,7 +7103,7 @@ impl App {
                     };
                     results.push((index, id, outcome.text, card));
                 }
-                ToolRoundResult { results, budget_left: env.budget.left, sources: env.sources }
+                ToolRoundResult { results, budget_left: env.budget.left, sources: env.sources, skills_changed }
             },
             Message::ToolRound,
         );
@@ -8280,6 +7169,9 @@ impl App {
 
     /// The reply is over (finished, stopped or failed): save it and free the composer.
     fn finish(&mut self) {
+        // an open question of a stopped answer goes with it, and nothing is saved for it later
+        self.schedule_asks.clear();
+        self.tool_jobs_running = false;
         if let Some(live) = self.live.take() {
             let ms = live.started.elapsed().as_millis() as u64;
             self.sync_current();
@@ -8296,8 +7188,7 @@ impl App {
     }
 
     /// What happens when a run ends: the answer may be read alone, and a long run says something
-    /// when the window is behind (`watchRun` of `voice.js` — twenty seconds for an answer, five
-    /// for an agent run).
+    /// when the window is behind (`watchRun` of `voice.js` — twenty seconds for an answer).
     pub fn after_run(&mut self, ms: u64) {
         let finished = self
             .messages
@@ -8344,12 +7235,6 @@ impl App {
         } else {
             Subscription::none()
         };
-        // the mailbox follows this chat: the badge has to show what waits in the workspace
-        let inbox = if self.current.is_some() && self.code.workspace.is_some() {
-            time::every(Duration::from_secs(4)).map(|_| Message::InboxRefresh)
-        } else {
-            Subscription::none()
-        };
         // the start screen keeps its line of tokens per second up to date (the Studio polls every 2000 ms)
         let hero = if !matches!(self.server, Server::Down(_)) {
             time::every(Duration::from_secs(2)).map(|_| Message::HeroPoll)
@@ -8365,18 +7250,6 @@ impl App {
         // running answer (the title of the Studio's send button promises it)
         let dropped = iced::event::listen_with(|event, _status, _id| match event {
             iced::Event::Window(iced::window::Event::FileDropped(path)) => Some(Message::FilesDropped(vec![path])),
-            // Ctrl+Alt+Shift+Esc, the same chord the server watches for
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                key: keyboard::Key::Named(keyboard::key::Named::Escape),
-                modifiers,
-                ..
-            }) if modifiers.control() && modifiers.alt() && modifiers.shift() => Some(Message::Panic),
-            // a held key repeats: only the first press counts for the three presses
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                key: keyboard::Key::Named(keyboard::key::Named::Escape),
-                repeat: true,
-                ..
-            }) => Some(Message::EscHeld),
             iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                 key: keyboard::Key::Named(keyboard::key::Named::Escape),
                 ..
@@ -8387,13 +7260,6 @@ impl App {
             iced::Event::Window(iced::window::Event::Focused) => Some(Message::WindowFocus(true)),
             iced::Event::Window(iced::window::Event::Unfocused) => {
                 Some(Message::WindowFocus(false))
-            }
-            _ => None,
-        });
-        // the keys nothing in the window used go to the page of the browser panel when it has the focus
-        let browser_keys = iced::event::listen_with(|event, status, _id| match event {
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modified_key, modifiers, .. }) if status == iced::event::Status::Ignored => {
-                crate::browser::key_press(&key, &modified_key, modifiers, false).map(Message::BrKey)
             }
             _ => None,
         });
@@ -8416,11 +7282,9 @@ impl App {
         let instance = if self.instance.is_some() { iced::time::every(std::time::Duration::from_millis(400)).map(|_| Message::InstanceTick) } else { Subscription::none() };
         // the hotkey and the tray are looked at four times a second
         let shell = if self.desktop_live { iced::time::every(std::time::Duration::from_millis(250)).map(|_| Message::ShellTick) } else { Subscription::none() };
-        // while the panel of the browser is open the window is asked whether it is minimized
-        let minimized = if self.page == View::Code && self.code.browser.open { iced::time::every(std::time::Duration::from_secs(2)).map(|_| Message::MinimizedProbe) } else { Subscription::none() };
         // the copy on the computer is brought up to date every twenty seconds (`ssPush`)
         let past = if self.store.prefs.session_index && !matches!(self.server, Server::Down(_)) { iced::time::every(std::time::Duration::from_secs(20)).map(|_| Message::PastPush) } else { Subscription::none() };
-        Subscription::batch([retry, poll, hero, inbox, dropped, browser_keys, closes, shell, past, minimized, place, instance, paste, video])
+        Subscription::batch([retry, poll, hero, dropped, closes, shell, past, place, instance, paste, video])
     }
 
     // ---- view ------------------------------------------------------------------------------------------------------------
@@ -8482,19 +7346,6 @@ impl App {
                 .push(backdrop(Message::ClosePicker))
                 .push(self.picker(t));
         }
-        if self.inbox_open && !self.inbox.is_empty() {
-            // a click beside the panel only takes the click (it closes, as in the Studio)
-            layers = layers
-                .push(mouse_area(Space::new().width(Length::Fill).height(Length::Fill)).on_press(Message::InboxClose))
-                .push(
-                    container(self.inbox_panel(t))
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .align_x(Alignment::End)
-                        .align_y(Alignment::Start)
-                        .padding(iced::Padding { top: 64.0, right: 16.0, bottom: 0.0, left: 0.0 }),
-                );
-        }
         if self.asst_menu {
             layers = layers
                 .push(mouse_area(Space::new().width(Length::Fill).height(Length::Fill)).on_press(Message::AsstMenuClose))
@@ -8517,9 +7368,6 @@ impl App {
             layers = layers
                 .push(backdrop(Message::PrjDeleteCancel))
                 .push(self.prj_delete_window(t));
-        }
-        if let Some(window) = self.code.skill_window(t) {
-            layers = layers.push(backdrop(Message::Code(crate::code::CodeMsg::Sess(crate::code::SessMsg::SkillDiscard)))).push(window);
         }
         if let Some(ask) = self.engine.ask {
             layers = layers.push(backdrop(Message::EngineAskCancel)).push(engine_settings::ask_window(t, ask));
@@ -8594,7 +7442,22 @@ impl App {
                 .push(backdrop(Message::McpRemoveCancel))
                 .push(crate::mcp::remove_window(t, name));
         }
-        if let Some((name, _)) = self.sk_remove.as_ref() {
+        if let Some(args) = self.schedule_asks.front().map(|ask| &ask.args) {
+            // `askDialog` of `fllmScheduleToolRun`: the summary over the running answer
+            let summary = format!(
+                "Name: {}\nWhen: {}\nMode: chat answer\nPrompt: {}\nIt runs only while the app is open.",
+                args.get("name").and_then(serde_json::Value::as_str).unwrap_or(""),
+                args.get("when").and_then(serde_json::Value::as_str).unwrap_or(""),
+                args.get("prompt").and_then(serde_json::Value::as_str).unwrap_or("").chars().take(400).collect::<String>(),
+            );
+            layers = layers.push(backdrop(Message::ScheduleToolCancel)).push(crate::skills::schedule_window(
+                t,
+                summary,
+                Message::ScheduleToolOk,
+                Message::ScheduleToolCancel,
+            ));
+        }
+        if let Some(name) = self.sk_remove.as_ref() {
             // the `askDialog` of `skills.js` before a skill is deleted
             layers = layers.push(backdrop(Message::SkDeleteCancel)).push(crate::skills::delete_window(
                 t,
@@ -8602,24 +7465,6 @@ impl App {
                 "The file is removed from disk.",
                 Message::SkDeleteOk,
                 Message::SkDeleteCancel,
-            ));
-        }
-        if let Some((name, _)) = self.agent_delete.as_ref() {
-            // `confirmDialog` of `agents.js`: Cancel left, OK right
-            layers = layers.push(backdrop(Message::AgentDeleteCancel)).push(models::confirm_window(
-                t,
-                format!("Delete the sub-agent \"{name}\"? Its file is removed."),
-                Message::AgentDeleteOk,
-                Message::AgentDeleteCancel,
-            ));
-        }
-        if let Some(name) = self.plugin_remove.as_ref() {
-            // `confirmDialog` of `plugins.js`: Cancel left, OK right
-            layers = layers.push(backdrop(Message::PluginRemoveCancel)).push(models::confirm_window(
-                t,
-                format!("Remove the plugin \"{name}\" and everything it contributes?"),
-                Message::PluginRemoveOk,
-                Message::PluginRemoveCancel,
             ));
         }
         if let Some((_, name)) = self.sc_remove.as_ref() {
@@ -8632,24 +7477,8 @@ impl App {
                 Message::ScDeleteCancel,
             ));
         }
-        if self.bp.confirming {
-            // the `confirmDialog` of `browser.js` before the browser is switched on
-            layers = layers.push(backdrop(Message::Bp(crate::browsercards::BpMsg::EnableCancel))).push(crate::browsercards::dialog_window(t));
-        }
-        if let Some(dialog) = self.lp.dialog.as_ref() {
-            // the `askDialog` of `learn.js` before a profile or a memory entry goes
-            layers = layers
-                .push(backdrop(Message::Lp(crate::learncards::LpMsg::DialogCancel)))
-                .push(crate::learncards::dialog_window(t, dialog));
-        }
-        if let Some(confirm) = self.ln_confirm.as_ref() {
-            // the `askDialog` of `learn.js` before a rollback or an approval
-            layers = layers
-                .push(backdrop(Message::LnConfirmCancel))
-                .push(crate::skills::confirm_window(t, confirm));
-        }
         if let Some(kind) = self.runtime_confirm {
-            // the `confirmDialog` of `runtime.js` before computer use or turbo goes on
+            // the `confirmDialog` of `runtime.js` before turbo goes on
             layers = layers
                 .push(backdrop(Message::RuntimeConfirmCancel))
                 .push(crate::runtime::confirm_window(t, kind));
@@ -8708,7 +7537,6 @@ impl App {
         let nav = column![
             nav_item(t, ICON_CHAT, crate::i18n::tr("Chat", &[]), self.page == View::Chat, Some(Message::Go(View::Chat))),
             nav_item(t, ICON_CREATE, crate::i18n::tr("Create", &[]), self.page == View::Create, online.then_some(Message::Go(View::Create))),
-            nav_item(t, ICON_CODE, crate::i18n::tr("Code", &[]), self.page == View::Code, online.then_some(Message::Go(View::Code))),
             nav_item(t, ICON_CUBE, crate::i18n::tr("Models", &[]), self.page == View::Models, online.then_some(Message::Go(View::Models))),
             nav_item(t, ICON_SETTINGS, crate::i18n::tr("Settings", &[]), self.page == View::Settings, Some(Message::Go(View::Settings))),
         ]
@@ -8751,17 +7579,6 @@ impl App {
         if self.page == View::Create && up_or_switching {
             return create::page(&self.create, t);
         }
-        if self.page == View::Code && up_or_switching {
-            return code::page(
-            &self.code,
-            t,
-            &self.theme(),
-            matches!(self.server, Server::Ready(_)),
-            &self.store.prefs.recent_folders,
-            self.store.colored_bubble,
-            self.runtime.turbo,
-        );
-        }
         let page: Element<'_, Message> = if self.page == View::Settings {
             // the dialogs of this page (forget everything) open over it: it joins the stack below
             settings::page(
@@ -8774,8 +7591,6 @@ impl App {
                 &self.sampling_text,
                 engine_settings::view(t, &self.engine, !matches!(self.server, Server::Down(_))),
                 self.personal_view(),
-                crate::learncards::view(t, &self.lp, &self.ln_pending, &self.ln_last, &self.ln_all),
-                crate::browsercards::view(t, &self.bp),
                 crate::desktopcards::view(t, &self.dk, crate::desktop::log_folder().display().to_string()),
                 crate::generalcards::view(
                     t,
@@ -8836,8 +7651,6 @@ impl App {
                     // `runtime.js` runs with the data of the pane)
                     status: self.runtime_loaded.then_some(&self.runtime),
                     say: &self.runtime_say,
-                    rate: &self.runtime_rate,
-                    steps: &self.runtime_steps,
                 },
                 crate::providers::ProvidersView {
                     list: &self.providers,
@@ -8925,17 +7738,10 @@ impl App {
                     reg_has_next: self.reg_next.is_some(),
                 },
                 crate::skills::SkillsView {
-                    workspace: &self.sk_workspace,
                     skills: &self.sk_skills,
                     folder_info: &self.sk_folder_info,
                     list_say: &self.sk_list_say,
-                    pending: &self.ln_pending,
-                    last_run: &self.ln_last,
-                    feed: &self.ln_feed,
-                    revisions: &self.ln_revisions,
-                    revisions_say: &self.ln_revisions_say,
                     name: &self.sk_name,
-                    scope: &self.sk_scope,
                     text: &self.sk_text,
                     schedule_note: &self.sc_note,
                     tasks: &self.sc_tasks,
@@ -8945,8 +7751,6 @@ impl App {
                     task_prompt: &self.sc_prompt,
                     task_when: &self.sc_when,
                     task_preview: &self.sc_preview,
-                    task_mode: &self.sc_mode,
-                    task_folder: &self.sc_folder,
                     task_deliver: &self.sc_deliver,
                     task_notify: self.sc_notify,
                     task_enabled: self.sc_enabled,
@@ -8962,28 +7766,6 @@ impl App {
                     directory_q: &self.dir_q,
                     dir_view: &self.dir_view,
                     dir_token: &self.dir_token,
-                },
-                crate::plugins::PluginsView {
-                    plugins: &self.plugins,
-                    folder: &self.plugins_folder,
-                    status: &self.plugins_status,
-                    path: &self.plugin_path,
-                    url: &self.plugin_url,
-                    ref_: &self.plugin_ref,
-                },
-                crate::hooks::HooksView {
-                    rows: &self.hooks_rows,
-                    file: &self.hooks_file,
-                    status: &self.hooks_status,
-                    from_plugins: &self.hooks_plugins,
-                },
-                crate::agents::AgentsView {
-                    agents: &self.agents,
-                    folders_user: &self.agents_folder,
-                    notice: &self.agents_notice,
-                    groups: (&self.agent_groups.0, &self.agent_groups.1),
-                    editing: self.agent_editing.as_ref(),
-                    workspace: &self.sk_workspace,
                 },
                 &self.settings_query,
                 crate::settingssearch::shows_empty(&self.settings_query),
@@ -10316,54 +9098,6 @@ impl App {
             .into()
     }
 
-    /// The panel of the session mailbox over the top bar (`render` of `inbox.js`): every note with
-    /// what it says about itself, the text, and the two things that can be done with it.
-    fn inbox_panel(&self, t: Tokens) -> Element<'_, Message> {
-        let mut body = column![].spacing(0);
-        body = body.push(
-            row![
-                text(crate::i18n::tr("Notes from other sessions", &[])).size(13).font(bold()),
-                Space::new().width(Length::Fill),
-                button(text(crate::i18n::tr("Close", &[])).size(12).color(t.fg_soft))
-                    .on_press(Message::InboxClose)
-                    .padding([4, 10])
-                    .style(crate::app::starter_style(t)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
-        for note in self.inbox.iter() {
-            let mut who = format!("#{} · {}", note.id, if note.from.is_empty() { "a session" } else { &note.from });
-            if !note.to.is_empty() {
-                who.push_str(&format!(" → {}", note.to));
-            }
-            body = body.push(
-                column![
-                    text(who).size(11).color(t.muted),
-                    text(note.text.clone()).size(13),
-                    row![
-                        button(text(crate::i18n::tr("Insert into the message", &[])).size(12))
-                            .on_press(Message::InboxInsert(note.id))
-                            .padding([5, 10])
-                            .style(crate::app::primary_style(t)),
-                        button(text(crate::i18n::tr("Done", &[])).size(12).color(t.fg_soft))
-                            .on_press(Message::InboxDone(note.id))
-                            .padding([5, 10])
-                            .style(crate::app::starter_style(t)),
-                    ]
-                    .spacing(8)
-                ]
-                .spacing(4)
-                .padding([8, 0]),
-            );
-        }
-        iced::widget::opaque(
-            container(container(scrollable(body)).max_height(460))
-                .width(420.0)
-                .padding(12)
-                .style(theme::card(t, theme::R_LG, true)),
-        )
-    }
 
     /// How wide the pill with the name of the model is: padding, cube, gaps, chevron and the name in the monospace font (0.6 em a letter).
     fn model_pill_width(&self) -> f32 {
@@ -10499,35 +9233,12 @@ impl App {
         .on_press(Message::TempToggle)
         .padding(6)
         .style(slash_button(t, temp_active));
-        // the mailbox of this session: how many notes wait in the workspace (the btnInbox of the Studio)
-        let inbox_button: Element<'_, Message> = if self.inbox.is_empty() {
-            Space::new().into()
-        } else {
-            let count = self.inbox.len();
-            button(text(format!("Inbox ({count})")).size(13).color(t.fg_soft))
-                .on_press(Message::InboxToggle)
-                .padding([5, 12])
-                .style(move |_, status| {
-                    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    button::Style {
-                        background: Some(iced::Background::Color(if hovered || self.inbox_open {
-                            t.fill_hover
-                        } else {
-                            t.fill
-                        })),
-                        text_color: t.fg,
-                        border: iced::border::rounded(999),
-                        ..Default::default()
-                    }
-                })
-                .into()
-        };
         let left_pills = row![pill, asst_pill, project_badge, chip]
             .spacing(10)
             .align_y(Alignment::Center)
             .wrap()
             .vertical_spacing(6);
-        let right_tools = row![inbox_button, meter, temp_button]
+        let right_tools = row![meter, temp_button]
             .spacing(10)
             .align_y(Alignment::Center);
         let inner = container(
@@ -11538,10 +10249,6 @@ impl App {
         self.win
     }
 
-    /// Whether the panel of the browser is looked at: the Code page is shown and the window is not minimized.
-    pub fn browser_visible(&self) -> bool {
-        self.page == View::Code && !self.minimized
-    }
 
     /// Every searchable document of this window: the chats that are not temporary and the saved code sessions.
     pub fn past_docs(&self) -> Vec<crate::pastsearch::Doc> {
@@ -11564,7 +10271,10 @@ impl App {
 
     /// The line under the search box (`fllmSessionIndexInfo`).
     fn refresh_past_info(&mut self) {
-        self.past_info = crate::pastsearch::info_line(self.past_docs().len(), self.store.prefs.session_sent.len(), self.store.prefs.session_index);
+        let chats = self.store.chats.iter().filter(|c| !c.temporary).count();
+        let sessions = sessions::Sessions::load(&self.data_file.with_file_name("code-sessions.json"));
+        let code_sessions: usize = sessions.0.values().map(Vec::len).sum();
+        self.past_info = crate::pastsearch::info_line(chats, code_sessions, self.store.prefs.session_sent.len(), self.store.prefs.session_index);
     }
 
     /// The facts of the model that runs, for the command of Settings > General.
@@ -11675,6 +10385,12 @@ impl App {
         if let Some(a) = active.as_ref().filter(|a| !a.system.trim().is_empty()) {
             choices.push((prompts::Mode::Append, a.system.as_str()));
         }
+        // the saved skills (prjComposeSystem of projects.js): names and when to use them, so
+        // that the model can read one with the skill tool; not for compact models or private chats
+        let temporary = chat.is_some_and(|c| c.temporary);
+        if facts.size != prompts::Size::Compact && !private && !temporary && !self.skill_index.trim().is_empty() {
+            choices.push((prompts::Mode::Append, self.skill_index.as_str()));
+        }
         // the response style of this chat rides at the very end (artifacts.js applies withStylePrompt
         // to the base that composeSystem appends last); without a chat yet the style staged for the
         // next one counts
@@ -11743,12 +10459,6 @@ impl App {
         items.push((
             PaletteItem::new("chat", Kind::Command, "Go to Chat").hint(hint("surfaceChat")),
             PaletteAction::GoChat,
-        ));
-        items.push((
-            PaletteItem::new("code", Kind::Command, "Go to Code")
-                .keywords("coding agent folder")
-                .hint(hint("surfaceCode")),
-            PaletteAction::GoCode,
         ));
         items.push((
             PaletteItem::new("models", Kind::Command, "Open Models")
@@ -11931,10 +10641,6 @@ impl App {
         self.toast.as_deref()
     }
 
-    /// The state of Code mode.
-    pub fn code(&self) -> &CodeState {
-        &self.code
-    }
 
     /// The engine and server settings as the page shows them.
     pub fn engine(&self) -> &EngineState {
@@ -11947,19 +10653,8 @@ impl App {
     }
 
     /// Whether a load, unload or restart is under way.
-    /// Takes a fresh answer of `GET /api/studio/runtime` and fills the boxes of the card with it
-    /// (`show()` of `runtime.js`).
+    /// Takes a fresh answer of `GET /api/studio/runtime` (`show()` of `runtime.js`).
     fn fill_runtime(&mut self, status: crate::runtime::Status) {
-        self.runtime_rate = status
-            .computer
-            .as_ref()
-            .map(|c| c.rate_per_minute.to_string())
-            .unwrap_or_default();
-        self.runtime_steps = status
-            .computer
-            .as_ref()
-            .map(|c| c.max_steps.to_string())
-            .unwrap_or_default();
         self.runtime = status;
         self.runtime_loaded = true;
     }
@@ -11968,52 +10663,13 @@ impl App {
     /// menu entry and after every change of the list).
     fn sk_refresh(&self) -> Task<Message> {
         Task::perform(
-            models::fetch_skills(self.base.clone(), self.sk_workspace.trim().to_string()),
+            models::fetch_skills(self.base.clone()),
             Message::SkLoaded,
         )
     }
 
-    /// The three reads of *Skill improvements* (`lnRefreshSkills`, `lnRefreshCounters` and
-    /// `lnRefreshFeed` of `learn.js`, which the page runs together).
-    fn ln_refresh(&self) -> Task<Message> {
-        let workspace = self.sk_workspace.trim().to_string();
-        let code_root = self.code.workspace.as_ref().map(|w| w.root.clone()).unwrap_or_default();
-        Task::batch([
-            self.lp.refresh(&self.base, &code_root),
-            Task::perform(models::learn_skills(self.base.clone(), workspace.clone()), Message::LnRevisionsLoaded),
-            Task::perform(models::learn_overview(self.base.clone(), workspace), Message::LnStatusLoaded),
-            Task::perform(models::learn_log(self.base.clone()), Message::LnLogLoaded),
-        ])
-    }
 
     /// The list of tasks again (`scRefreshPane` of `skills.js`).
-    /// The rows as the page gathers them before it changes or sends them (`collect()` of
-    /// `hooks.js`): a row that holds neither a command nor a prompt is not part of the list.
-    fn collect_hooks(&mut self) {
-        for rows in &mut self.hooks_rows {
-            rows.retain(crate::hooks::HookRow::is_kept);
-        }
-    }
-
-    /// The tools the form may name: the server names them when it has answered a status
-    /// (`agentRoutesUp` of `core.js` is a status and not the setup; without one the page uses
-    /// the list it keeps itself, which is `TOOL_DEFS` of `code.js` here).
-    fn agent_tools_task(&self) -> Task<Message> {
-        if matches!(self.server, Server::Down(_) | Server::Connecting) {
-            let tools = crate::agents::builtin_tools();
-            return Task::perform(async move { Ok(tools) }, Message::AgentToolsLoaded);
-        }
-        Task::perform(models::fetch_agent_tools(self.base.clone()), Message::AgentToolsLoaded)
-    }
-
-    /// The list read again, as the page reads it when its pane becomes the one that is shown.
-    fn agents_refresh(&self) -> Task<Message> {
-        Task::perform(
-            models::fetch_agents(self.base.clone(), self.sk_workspace.clone()),
-            Message::AgentsLoaded,
-        )
-    }
-
     fn sc_refresh(&self) -> Task<Message> {
         Task::perform(models::fetch_schedule(self.base.clone()), Message::ScLoaded)
     }
@@ -12026,8 +10682,6 @@ impl App {
         self.sc_when.clear();
         self.sc_preview.clear();
         self.sc_preview_err = false;
-        self.sc_mode = "chat".into();
-        self.sc_folder.clear();
         self.sc_notify = false;
         self.sc_deliver.clear();
         self.sc_enabled = true;
@@ -12042,8 +10696,6 @@ impl App {
                 self.sc_prompt =
                     iced::widget::text_editor::Content::with_text(&task.prompt);
                 self.sc_when = task.when.clone();
-                self.sc_mode = task.mode.clone();
-                self.sc_folder = task.folder.clone();
                 self.sc_notify = task.notify;
                 self.sc_deliver = task.deliver.clone();
                 self.sc_enabled = task.enabled;
@@ -12494,10 +11146,17 @@ impl App {
         }
         let chat = self.current.and_then(|id| self.store.chat(id));
         let private = chat.is_some_and(|c| c.temporary || c.no_personal);
+        // skills and schedules (ctOffered of tools.js): not for temporary or private chats,
+        // not for small models; the skill tool only when there is a skill to use, the
+        // schedule tool only when the last message sounds like a reminder (in tool_defs)
+        let extra = size != prompts::Size::Compact && !private;
+        let last_user = self.messages.iter().rev().find(|m| matches!(m.role, Role::User)).map(|m| m.content.as_str()).unwrap_or("");
         tools::Flags {
             web: self.use_web,
             memory: self.memory_tool_offered() && !private,
             chats: false,
+            skills: extra && !self.skill_index.trim().is_empty(),
+            schedule: extra && tools::sounds_like_a_schedule(last_user),
         }
     }
 
@@ -12506,7 +11165,19 @@ impl App {
     fn tool_defs(&self) -> Option<serde_json::Value> {
         let model = self.model_info();
         let size = prompts::size(model.max_context, model.detail.parameters, self.store.prefs.prompt_length, self.last_prompt_speed());
-        let defs = tools::defs(self.tool_flags(), size == prompts::Size::Compact);
+        let flags = self.tool_flags();
+        let mut defs = tools::defs(flags, size == prompts::Size::Compact);
+        // the skill and schedule tools are appended the way ctOffered appends them
+        if flags.skills {
+            if let Some(list) = defs.as_array_mut() {
+                list.push(crate::tools::skill_def());
+            }
+        }
+        if flags.schedule {
+            if let Some(list) = defs.as_array_mut() {
+                list.push(crate::tools::schedule_def());
+            }
+        }
         if defs.as_array().is_some_and(|a| a.is_empty()) {
             None
         } else {
@@ -13204,14 +11875,155 @@ async fn switch_probe(base: String) -> Result<models::Status, String> {
     }
 }
 
-/// The clock in milliseconds (`Date.now()`), for the presses of Esc.
-fn now_ms() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An app with one saved skill whose user just asked `question`, and the model answered with `calls`.
+    fn after_calls(dir: &std::path::Path, question: &str, calls: &[(&str, &str, &str)]) -> App {
+        let path = dir.join("chats.json");
+        crate::store::Store::default().save(&path).unwrap();
+        let (mut app, _task) = App::with("http://127.0.0.1:9".into(), path);
+        let _ = app.update(Message::Connected(Ok(crate::api::ModelInfo::new("qwen", 32768))));
+        let _ = app.update(Message::SkillsIndexLoaded(Ok(serde_json::from_value(serde_json::json!({
+            "skills": [{"name": "deploy", "description": "Ship it", "when": "", "scope": "user"}], "user_folder": "/m/skills"
+        })).unwrap())));
+        app.use_web = true;
+        let text = std::sync::Arc::new(question.to_string());
+        let _ = app.update(Message::Edit(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(text))));
+        let _ = app.update(Message::Send);
+        let chat = app.live.as_ref().expect("the answer runs").chat;
+        for (index, (id, name, args)) in calls.iter().enumerate() {
+            let _ = app.update(Message::Stream(
+                chat,
+                crate::api::StreamEvent::ToolCall { index, id: Some((*id).into()), name: Some((*name).into()), arguments: (*args).into() },
+            ));
+        }
+        let _ = app.update(Message::Stream(chat, crate::api::StreamEvent::Done));
+        app
+    }
+
+    fn tool_answers(app: &App) -> Vec<(String, String)> {
+        app.messages.iter().filter(|m| matches!(m.role, Role::Tool)).map(|m| (m.tool_call_id.clone().unwrap_or_default(), m.content.clone())).collect()
+    }
+
+    const TEA: &str = r#"{"name":"Tea","prompt":"Remind me of the tea","when":"daily 8:00"}"#;
+    const WALK: &str = r#"{"name":"Walk","prompt":"Remind me to walk","when":"daily 9:00"}"#;
+    const DECLINED: &str = "The user declined to schedule the task.";
+
+    #[test]
+    fn a_declined_schedule_lets_the_answer_go_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = after_calls(dir.path(), "remind me every day", &[("c1", "schedule", TEA)]);
+        assert!(tool_answers(&app).is_empty() && app.schedule_asks.len() == 1, "the question stands");
+        let next = app.update(Message::ScheduleToolCancel);
+        assert!(next.units() > 0, "the next round of the answer starts");
+        assert_eq!(tool_answers(&app), [("c1".to_string(), DECLINED.to_string())]);
+        assert!(app.live.is_some() && app.schedule_asks.is_empty());
+        let card = &app.messages.iter().find(|m| !m.tool_cards.is_empty()).expect("the card").tool_cards[0];
+        assert!(card.label.starts_with("Scheduling") && card.status == "error", "a declined task is not shown as scheduled: {card:?}");
+    }
+
+    #[test]
+    fn two_schedules_of_one_answer_are_asked_one_after_the_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = after_calls(dir.path(), "remind me every day", &[("c1", "schedule", TEA), ("c2", "schedule", WALK)]);
+        assert_eq!(app.schedule_asks.len(), 2);
+        let _ = app.update(Message::ScheduleToolCancel);
+        assert!(tool_answers(&app).is_empty(), "the second question is still open");
+        // a yes counts once: the second click and a cancel during the save do nothing
+        assert!(app.update(Message::ScheduleToolOk).units() > 0);
+        assert_eq!(app.update(Message::ScheduleToolOk).units(), 0, "no second save");
+        assert_eq!(app.update(Message::ScheduleToolCancel).units(), 0);
+        let serial = app.schedule_asks[0].serial;
+        let _ = app.update(Message::ScheduleToolSaved(serial, Ok(serde_json::json!({}))));
+        assert_eq!(tool_answers(&app), [
+            ("c1".to_string(), DECLINED.to_string()),
+            ("c2".to_string(), "Scheduled \"Walk\" (daily 9:00).".to_string()),
+        ]);
+    }
+
+    #[test]
+    fn a_schedule_beside_a_web_search_waits_for_both() {
+        let dir = tempfile::tempdir().unwrap();
+        for user_first in [false, true] {
+            let mut app = after_calls(dir.path(), "remind me every day", &[("w", "web_search", r#"{"query":"tea"}"#), ("c", "schedule", TEA)]);
+            let card = crate::memory::ToolCard { label: "Web".into(), status: "done".into(), change: None, undone: false, quiet: false };
+            let web = Message::ToolRound(ToolRoundResult {
+                results: vec![(0, "w".into(), "found".into(), card)], budget_left: 1000, sources: Vec::new(), skills_changed: false,
+            });
+            let (first, second) = if user_first { (Message::ScheduleToolCancel, web) } else { (web, Message::ScheduleToolCancel) };
+            let _ = app.update(first);
+            assert!(tool_answers(&app).is_empty(), "one of the two is still open");
+            let _ = app.update(second);
+            assert_eq!(tool_answers(&app), [("w".to_string(), "found".to_string()), ("c".to_string(), DECLINED.to_string())]);
+        }
+    }
+
+    #[test]
+    fn a_stopped_answer_takes_its_question_along_and_saves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = after_calls(dir.path(), "remind me every day", &[("c1", "schedule", TEA)]);
+        let _ = app.update(Message::ScheduleToolOk);
+        let serial = app.schedule_asks[0].serial;
+        let _ = app.update(Message::Stop);
+        assert!(app.schedule_asks.is_empty(), "the dialog is gone");
+        let check: crate::skills::CheckAnswer = serde_json::from_value(serde_json::json!({"ok": true, "next": []})).unwrap();
+        assert_eq!(app.update(Message::ScheduleToolChecked(serial, Ok(check))).units(), 0, "the late answer of the server saves nothing");
+    }
+
+    #[test]
+    fn a_skill_call_runs_beside_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        // the address of the server answers nothing: on the thread of the window the error would be here already
+        let app = after_calls(dir.path(), "ship it", &[("s", "skill", r#"{"action":"read","name":"deploy"}"#)]);
+        assert!(app.tool_jobs_running && app.tool_hold.len() == 1 && app.tool_hold[0].is_none(), "the call is under way");
+        // a schedule call of a chat that was not offered the tool is no question
+        let app = after_calls(dir.path(), "ship it", &[("c", "schedule", TEA)]);
+        assert_eq!(tool_answers(&app), [("c".to_string(), "Error: unknown tool 'schedule'.".to_string())]);
+    }
+
+    /// The chat offers the model the skill tool (when there is a skill) and the schedule
+    /// tool (when the message sounds like a reminder), and names the skills in the system
+    /// prompt — the Studio's conditions (ctOffered, prjComposeSystem): not for temporary
+    /// chats, not for small models.
+    #[test]
+    fn the_chat_offers_skill_and_schedule_the_way_the_studio_does() {
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chats.json");
+        crate::store::Store::default().save(&path).unwrap();
+        let (mut app, _task) = App::with("http://127.0.0.1:9".into(), path);
+        let _ = app.update(Message::Connected(Ok(crate::api::ModelInfo::new("qwen", 32768))));
+        let names = |defs: &Option<serde_json::Value>| -> Vec<String> {
+            defs.as_ref()
+                .and_then(|d| d.as_array())
+                .map(|a| a.iter().filter_map(|d| d.pointer("/function/name").and_then(serde_json::Value::as_str).map(str::to_string)).collect())
+                .unwrap_or_default()
+        };
+        // no skills read yet: no skill tool, no index in the prompt
+        assert!(!names(&app.tool_defs()).iter().any(|n| n == "skill"), "no skill tool without skills");
+        assert!(!app.system_prompt().contains("Available skills:"));
+        // the index arrives (start-up read): the prompt names the skill, the tool is offered
+        let _ = app.update(Message::SkillsIndexLoaded(Ok(serde_json::from_value(serde_json::json!({
+            "skills": [{"name": "deploy", "description": "Ship it", "when": "after a release", "scope": "user"}],
+            "user_folder": "/m/skills"
+        })).unwrap())));
+        assert!(app.system_prompt().contains("Available skills:") && app.system_prompt().contains("- deploy: Ship it"), "the prompt names the skill: {}", app.system_prompt());
+        assert!(names(&app.tool_defs()).iter().any(|n| n == "skill"), "the skill tool is offered");
+        // a reminder message offers the schedule tool too; an ordinary one does not
+        let _ = app.update(Message::Edit(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(Arc::new("remind me tomorrow at eight".into())))));
+        let _ = app.update(Message::Send);
+        assert!(names(&app.tool_defs()).iter().any(|n| n == "schedule"), "the schedule tool is offered for a reminder");
+        let id = app.store().chats.iter().map(|c| c.id).max().unwrap_or(0);
+        let _ = app.update(Message::Stream(id, crate::api::StreamEvent::Delta("ok".into())));
+        let _ = app.update(Message::Stream(id, crate::api::StreamEvent::Done));
+        let _ = app.update(Message::Edit(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(Arc::new("what is a compiler".into())))));
+        let _ = app.update(Message::Send);
+        assert!(!names(&app.tool_defs()).iter().any(|n| n == "schedule"), "no schedule tool for an ordinary question");
+        assert!(names(&app.tool_defs()).iter().any(|n| n == "skill"), "the skill tool stays offered");
+    }
 
     /// The window and the shortcuts have the picture of the app, not the system's default.
     #[test]
@@ -13303,3 +12115,4 @@ mod tests {
         assert_eq!(estimate_tokens(&[]), 0);
     }
 }
+

@@ -71,10 +71,6 @@ path = "tests/chatlist.rs"
 name = "rich_blocks"
 path = "tests/rich_blocks.rs"
 
-[[test]]
-name = "sessions_window"
-path = "tests/sessions_window.rs"
-
 # the app is built for the tests on every push: line numbers in a panic are enough, full debug information doubles the time of the linker
 [profile.dev]
 debug = "line-tables-only"

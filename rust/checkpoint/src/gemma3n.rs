@@ -336,6 +336,19 @@ mod tests {
         assert!(matches!(find("gemma3n.rope.freq_base_swa"), Some(Meta::F32(v)) if *v == 1.0e4));
     }
 
+    /// The published checkpoints name both bases beside each other, without `rope_parameters`.
+    #[test]
+    fn the_older_spelling_keeps_the_base_of_the_sliding_layers() {
+        let mut cfg = config();
+        cfg.as_object_mut().unwrap().remove("rope_parameters");
+        cfg["rope_theta"] = json!(1.0e6);
+        cfg["rope_local_base_freq"] = json!(1.0e4);
+        let plan = plan(&cfg).unwrap();
+        let find = |key: &str| plan.meta.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        assert!(matches!(find("gemma3n.rope.freq_base"), Some(Meta::F32(v)) if *v == 1.0e6));
+        assert!(matches!(find("gemma3n.rope.freq_base_swa"), Some(Meta::F32(v)) if *v == 1.0e4));
+    }
+
     #[test]
     fn tensor_names_follow_the_gguf_layout_and_shared_layers_drop_their_key_value_path() {
         let plan = plan(&config()).unwrap();

@@ -1069,7 +1069,7 @@ fn usage_card<'a>(t: Tokens, view: UsageView<'a>) -> Element<'a, Message> {
     // the table: model, answers, input, output, cost, and the row of everything together
     if view.data.by_model.is_empty() {
         body = body.push(
-            text(crate::i18n::tr("Nothing counted yet in this browser. Ask something in Chat or run the Code agent.", &[]))
+            text(crate::i18n::tr("Nothing counted yet in this browser. Ask something in Chat.", &[]))
                 .size(13)
                 .color(t.muted),
         );
@@ -1229,8 +1229,6 @@ pub fn page<'a>(
     sampling: &'a SamplingTexts,
     engine: Element<'a, Message>,
     personal: PersonalView<'a>,
-    learn_cards: Element<'a, Message>,
-    browser_cards: Element<'a, Message>,
     desktop_cards: Element<'a, Message>,
     general_cards: Vec<(&'static str, Element<'a, Message>)>,
     past_card: Element<'a, Message>,
@@ -1249,9 +1247,6 @@ pub fn page<'a>(
     search: crate::search::SearchView<'a>,
     mcp: crate::mcp::McpView<'a>,
     skills: crate::skills::SkillsView<'a>,
-    plugins: crate::plugins::PluginsView<'a>,
-    hooks: crate::hooks::HooksView<'a>,
-    agents: crate::agents::AgentsView<'a>,
     query: &'a str,
     showing_empty: bool,
     hit: Option<&'static str>,
@@ -1761,7 +1756,7 @@ pub fn page<'a>(
         setting(
             t,
             "System notification",
-            "When a long answer (over 20 seconds) or an agent run finishes while this window is not in front.",
+            "When a long answer (over 20 seconds) finishes while this window is not in front.",
             segmented(
                 t,
                 vec![
@@ -1822,8 +1817,6 @@ pub fn page<'a>(
             content = content.push(crate::settingssearch::marker(t));
         }
         content = content.push(card(t, "Personalization", pers.into()));
-        // the three cards of `learn.js` follow it in the same pane
-        content = content.push(learn_cards);
     }
     if crate::settingssearch::keep("engine", query) {
         if hit == Some("engine") {
@@ -1933,32 +1926,6 @@ pub fn page<'a>(
         }
         content = content.push(crate::skills::section(t, skills, past_card));
     }
-        // Settings > Plugins, where the table has this row
-    if crate::settingssearch::keep("plugins", query) {
-        if hit == Some("plugins") {
-            content = content.push(crate::settingssearch::marker(t));
-        }
-        content = content.push(crate::plugins::section(t, plugins));
-    }
-        // Settings > Hooks, where the table has this row
-    if crate::settingssearch::keep("hooks", query) {
-        if hit == Some("hooks") {
-            content = content.push(crate::settingssearch::marker(t));
-        }
-        content = content.push(crate::hooks::section(t, hooks));
-    }
-        // Settings > Sub-agents, where the table has this row
-    if crate::settingssearch::keep("agents", query) {
-        if hit == Some("agents") {
-            content = content.push(crate::settingssearch::marker(t));
-        }
-        content = content.push(crate::agents::section(t, agents));
-    }
-        // Settings > Browser: the three cards `browser.js` appends to the menu (the page's search has
-        // no entry for them, so they show only while nothing is searched)
-    if crate::settingssearch::keep("browser", query) {
-        content = content.push(browser_cards);
-    }
     if crate::settingssearch::keep("desktop", query) {
         content = content.push(desktop_cards);
     }
@@ -1968,7 +1935,7 @@ pub fn page<'a>(
         }
         content = content.push(card(t, "Usage and cost", usage_card(t, usage)));
     }
-        // Settings > Runtime: the three cards of `runtime.js` (the sandbox, computer use and
+        // Settings > Runtime: the two cards of `runtime.js` (the sandbox and
         // turbo), in the order the Studio's pane draws them
     if crate::settingssearch::keep("runtime", query) {
         if hit == Some("runtime") {

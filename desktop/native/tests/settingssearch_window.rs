@@ -50,9 +50,6 @@ fn the_column_starts_whole_with_the_box_over_it() {
         "Document search",
         "Tools (MCP)",
         "Skills",
-        "Plugins",
-        "Hooks",
-        "Sub-agents",
         "Dictation",
         "Reading aloud",
         "Alerts",
@@ -71,9 +68,9 @@ fn the_question_keeps_what_it_finds() {
     let (mut app, _dir) = app("dark");
     let _ = app.update(Message::Go(View::Settings));
 
-    let _ = app.update(Message::SettingsQuery("plugins".into()));
+    let _ = app.update(Message::SettingsQuery("mcp".into()));
     let mut ui = sim(&app);
-    ui.find("Plugins").expect("the card whose page has the word");
+    ui.find("Tools (MCP)").expect("the card whose page has the word");
     assert!(ui.find("Alerts").is_err(), "the card without it is not drawn");
     assert!(
         ui.find("Skills").is_err(),

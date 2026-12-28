@@ -97,7 +97,7 @@
               return `<tr><td class="mono">${escapeHtml(model)}</td><td>${entry.calls}</td><td>${fmtTokens(entry.prompt)}</td><td>${fmtTokens(entry.completion)}</td><td>${fmtMoney(c)}</td></tr>`;
             }).join('') +
             `</tbody><tfoot><tr><th>All</th><th>${t.calls}</th><th>${fmtTokens(t.prompt)}</th><th>${fmtTokens(t.completion)}</th><th>${fmtMoney(t.priced ? t.cost : null)}</th></tr></tfoot></table>`
-          : '<div class="app-item-desc">' + tr("Nothing counted yet in this browser. Ask something in Chat or run the Code agent.") + '</div>';
+          : '<div class="app-item-desc">' + tr("Nothing counted yet in this browser. Ask something in Chat.") + '</div>';
         renderPrices();
       }
 

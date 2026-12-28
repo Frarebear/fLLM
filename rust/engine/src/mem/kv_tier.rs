@@ -6,24 +6,26 @@
 //! memory, then on disk, and a block found on disk is put into memory again. Either tier can be off; the tier as a whole is off when both are.
 //!
 //! Disk: off unless `FLLM_KV_DISK_DIR` names a directory. `FLLM_KV_DISK_BYTES` sets the budget (default 8 GiB); the least
-//! recently used file goes first. Layout: one file per block, named after the block's chain hash, with a small header so a
-//! truncated or foreign file is recognised and ignored rather than read as garbage KV. Recurrent-state checkpoints live
+//! recently used file goes first. Layout: one file per block, named after the block's chain hash, with a small header and a
+//! checksum, so a truncated, damaged or foreign file is recognised and ignored rather than read as garbage KV. No write waits for
+//! the device (`fsync`): after a power cut the checksum finds what never got there, and a lost cache entry costs one computation.
+//! Recurrent-state checkpoints live
 //! beside them (`<hash>.state`), in a versioned format with the model identity inside, under their own budget
 //! (`FLLM_STATE_DISK_BYTES`, default 2 GiB): a conversation of a model with recurrent layers then survives a restart through
 //! its state, not only through its KV blocks.
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-const MAGIC: &[u8; 8] = b"FLLMKV02";
+const MAGIC: &[u8; 8] = b"FLLMKV03";
 /// Magic of a recurrent-state checkpoint file (`<chain hash>.state`), layout in `mem::state_disk`.
 pub const STATE_MAGIC: &[u8; 8] = b"FLLMST01";
 /// Format version of the state files: bump on any layout change; a file of another version is ignored.
 pub const STATE_FORMAT_VERSION: u32 = 1;
-const HEADER: usize = 8 + 8 + 8 + 8 + 4; // magic, payload length, hash, parent hash, token count
+const HEADER: usize = 8 + 4 + 8 + 8 + 8 + 4; // magic, checksum of everything behind it, payload length, hash, parent hash, token count
 
 /// Where spilled blocks live and how much room they may use.
 pub struct KvTier {
@@ -223,19 +225,13 @@ impl KvTier {
         let _guard = self.guard.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let evicted = self.make_room_state(payload.len() as u64);
         let temporary = path.with_extension("state.part");
-        let written = fs::File::create(&temporary).and_then(|mut file| {
-            file.write_all(payload)?;
-            file.sync_data()
-        });
-        if written.is_err() {
-            let _ = fs::remove_file(&temporary);
-            return evicted;
-        }
-        if fs::rename(&temporary, &path).is_err() {
+        let before = file_size(&path);
+        if fs::write(&temporary, payload).and_then(|()| fs::rename(&temporary, &path)).is_err() {
             let _ = fs::remove_file(&temporary);
             return evicted;
         }
         self.state_used.fetch_add(payload.len() as u64, Ordering::Relaxed);
+        release(&self.state_used, before);
         evicted
     }
 
@@ -311,9 +307,14 @@ impl KvTier {
     /// What a stored block carries besides its KV.
     pub fn peek(&self, hash: u64) -> Option<Stored> {
         let path = self.file(hash)?;
-        let mut buffer = Vec::new();
-        fs::File::open(&path).and_then(|mut file| file.read_to_end(&mut buffer)).ok()?;
-        parse(&buffer, hash).map(|stored| stored.0)
+        let mut file = fs::File::open(&path).ok()?;
+        let size = file.metadata().ok()?.len();
+        let mut buffer = vec![0; HEADER];
+        file.read_exact(&mut buffer).ok()?;
+        let (parent, tokens_end) = parse_header(&buffer, hash, size)?;
+        buffer.resize(tokens_end, 0);
+        file.read_exact(&mut buffer[HEADER..]).ok()?;
+        Some(Stored { hash, parent, tokens: tokens_of(&buffer[HEADER..]) })
     }
 
     /// Whether a prefetch thread has anything to work with: a memory tier to put blocks into and a folder to take them from.
@@ -425,6 +426,7 @@ impl KvTier {
         self.make_room(size);
         let mut buffer = Vec::with_capacity(size as usize);
         buffer.extend_from_slice(MAGIC);
+        buffer.extend_from_slice(&[0; 4]); // the checksum, once the rest is there
         buffer.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         buffer.extend_from_slice(&hash.to_le_bytes());
         buffer.extend_from_slice(&parent.to_le_bytes());
@@ -433,23 +435,18 @@ impl KvTier {
             buffer.extend_from_slice(&token.to_le_bytes());
         }
         buffer.extend_from_slice(payload);
-        // write to a temporary name and rename: a crash must not leave a half-written block under a valid name
+        let checksum = crc32fast::hash(&buffer[12..]);
+        buffer[8..12].copy_from_slice(&checksum.to_le_bytes());
+        // write to a temporary name and rename: a reader must not see a half-written block under a valid name
         let temporary = path.with_extension("kv.part");
-        let written = fs::File::create(&temporary).and_then(|mut file| {
-            file.write_all(&buffer)?;
-            file.sync_data()
-        });
-        if written.is_err() {
-            let _ = fs::remove_file(&temporary);
-            self.drops.fetch_add(1, Ordering::Relaxed);
-            return false;
-        }
-        if fs::rename(&temporary, &path).is_err() {
+        let before = file_size(&path);
+        if fs::write(&temporary, &buffer).and_then(|()| fs::rename(&temporary, &path)).is_err() {
             let _ = fs::remove_file(&temporary);
             self.drops.fetch_add(1, Ordering::Relaxed);
             return false;
         }
         self.used.fetch_add(size, Ordering::Relaxed);
+        release(&self.used, before);
         self.spills.fetch_add(1, Ordering::Relaxed);
         true
     }
@@ -472,7 +469,10 @@ impl KvTier {
         if fs::File::open(&path).and_then(|mut file| file.read_to_end(&mut buffer)).is_err() {
             return false;
         }
-        let Some((stored, payload)) = parse(&buffer, hash) else { return false };
+        let Some((stored, payload)) = parse(&buffer, hash) else {
+            self.discard(&path);
+            return false;
+        };
         self.ram_put(hash, stored.parent, &stored.tokens, payload)
     }
 
@@ -489,7 +489,7 @@ impl KvTier {
             return None;
         }
         let Some((stored, payload)) = parse(&buffer, hash) else {
-            let _ = fs::remove_file(&path);
+            self.discard(&path);
             self.misses.fetch_add(1, Ordering::Relaxed);
             return None;
         };
@@ -503,6 +503,14 @@ impl KvTier {
         // a block that had to come from the disk is wanted again soon: keep it in memory
         self.ram_put(hash, stored.parent, &stored.tokens, payload);
         Some(payload.to_vec())
+    }
+
+    /// Removes a block file that cannot be used and gives its room back.
+    fn discard(&self, path: &Path) {
+        let size = file_size(path);
+        if fs::remove_file(path).is_ok() {
+            release(&self.used, size);
+        }
     }
 
     pub fn has(&self, hash: u64) -> bool {
@@ -715,27 +723,36 @@ pub struct Stored {
 }
 
 /// Checks the header and returns the metadata plus the KV payload.
+/// Parent hash and the end of the tokens, when the header belongs to `hash` and to a file of `size` bytes.
+fn parse_header(header: &[u8], hash: u64, size: u64) -> Option<(u64, usize)> {
+    if header.len() < HEADER || &header[..8] != MAGIC {
+        return None;
+    }
+    let number = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
+    let count = u32::from_le_bytes(header[36..40].try_into().unwrap()) as usize;
+    let tokens_end = HEADER.checked_add(count.checked_mul(8)?)?;
+    (number(20) == hash && (tokens_end as u64).checked_add(number(12)) == Some(size)).then_some((number(28), tokens_end))
+}
+
+fn tokens_of(bytes: &[u8]) -> Vec<i64> {
+    bytes.as_chunks::<8>().0.iter().map(|b| i64::from_le_bytes(*b)).collect()
+}
+
 fn parse(buffer: &[u8], hash: u64) -> Option<(Stored, &[u8])> {
-    if buffer.len() < HEADER || &buffer[..8] != MAGIC {
+    let (parent, tokens_end) = parse_header(buffer, hash, buffer.len() as u64)?;
+    if crc32fast::hash(&buffer[12..]).to_le_bytes() != buffer[8..12] {
         return None;
     }
-    let length = u64::from_le_bytes(buffer[8..16].try_into().ok()?) as usize;
-    let stored_hash = u64::from_le_bytes(buffer[16..24].try_into().ok()?);
-    let parent = u64::from_le_bytes(buffer[24..32].try_into().ok()?);
-    let count = u32::from_le_bytes(buffer[32..36].try_into().ok()?) as usize;
-    if stored_hash != hash {
-        return None;
-    }
-    let tokens_end = HEADER.checked_add(count * 8)?;
-    if buffer.len() != tokens_end.checked_add(length)? {
-        return None;
-    }
-    let mut tokens = Vec::with_capacity(count);
-    for i in 0..count {
-        let start = HEADER + i * 8;
-        tokens.push(i64::from_le_bytes(buffer[start..start + 8].try_into().ok()?));
-    }
-    Some((Stored { hash, parent, tokens }, &buffer[tokens_end..]))
+    Some((Stored { hash, parent, tokens: tokens_of(&buffer[HEADER..tokens_end]) }, &buffer[tokens_end..]))
+}
+
+fn file_size(path: &Path) -> u64 {
+    fs::metadata(path).map_or(0, |meta| meta.len())
+}
+
+/// Takes `size` bytes off a room counter, never below zero.
+fn release(used: &AtomicU64, size: u64) {
+    used.fetch_sub(size.min(used.load(Ordering::Relaxed)), Ordering::Relaxed);
 }
 
 fn dir_size_ext(dir: &Path, ext: &str) -> u64 {
@@ -826,6 +843,36 @@ mod tests {
         data.truncate(data.len() - 3);
         fs::write(&path, &data).unwrap();
         assert!(tier.load(9).is_none(), "a short block is worthless KV");
+    }
+
+    #[test]
+    fn a_changed_or_unwritten_byte_is_a_miss_and_the_file_goes() {
+        let tier = KvTier::at(temporary("changed"), 1 << 20);
+        let payload: Vec<u8> = (0..9000u32).map(|i| (i % 251) as u8 + 1).collect();
+        // one flipped bit in the KV, one in the parent hash, one in a token, and a page that never reached the disk before the power went
+        let damages: [fn(&mut Vec<u8>); 4] = [|d| { let n = d.len(); d[n - 5] ^= 4 }, |d| d[29] ^= 1, |d| d[HEADER + 1] ^= 1, |d| d[4096..8192].fill(0)];
+        for (i, damage) in damages.iter().enumerate() {
+            assert!(tier.spill(9, 3, &[1, 2], &payload));
+            assert_eq!(tier.load(9).as_deref(), Some(&payload[..]));
+            let path = tier.file(9).unwrap();
+            let mut data = fs::read(&path).unwrap();
+            damage(&mut data);
+            fs::write(&path, &data).unwrap();
+            assert!(tier.load(9).is_none(), "damage {i} was read as KV");
+            assert!(!path.exists(), "damage {i}: the file is of no use to anyone");
+            assert_eq!(tier.used.load(Ordering::Relaxed), 0, "damage {i}: its bytes are free again");
+        }
+    }
+
+    #[test]
+    fn a_block_or_state_that_is_written_again_takes_its_room_once() {
+        let tier = KvTier::at(temporary("again"), 1 << 20);
+        for _ in 0..3 {
+            assert!(tier.spill(1, 0, &[1], b"aaaa"));
+            tier.spill_state(2, b"state bytes");
+        }
+        assert_eq!(tier.used.load(Ordering::Relaxed), (HEADER + 8 + 4) as u64);
+        assert_eq!(tier.state_used.load(Ordering::Relaxed), 11);
     }
 
     #[test]

@@ -93,7 +93,6 @@
         const out = [
           { id: 'new', kind: 'Command', title: 'New chat', hint: key('newChat'), keywords: 'start conversation', run: () => SHORTCUT_ACTIONS.newChat() },
           { id: 'chat', kind: 'Command', title: 'Go to Chat', hint: key('surfaceChat'), run: () => surfaceTab('chat') },
-          { id: 'code', kind: 'Command', title: 'Go to Code', hint: key('surfaceCode'), keywords: 'coding agent folder', run: () => surfaceTab('code') },
           { id: 'create', kind: 'Command', title: tr("Open Create Studio"), keywords: 'image video arena compare dataset recipe jsonl', run: () => switchSurface('create') },
           { id: 'models', kind: 'Command', title: 'Open Models', hint: key('openModels'), keywords: 'download hugging face gguf catalog load convert quantize', run: () => switchSurface('hub') },
           { id: 'settings', kind: 'Command', title: 'Open Settings', hint: key('openSettings'), run: () => switchSurface('settings') },
@@ -171,7 +170,7 @@
             if (mine !== stamp || !modal.classList.contains('open')) return;
             sessionHits = (hits || []).map((h, n) => ({
               id: `hit-${n}-${h.threadId || h.title}`, kind: h.kind === 'code' ? tr("Code session") : tr("Chat"), title: h.title || 'Untitled', sub: h.snippet || '',
-              run: () => { if (h.threadId && state.threads.some((t) => t.id === h.threadId)) openThread(h.threadId); else if (h.kind === 'code') switchSurface('code'); else toast('This chat is only in the search index of the app, not in this browser.'); },
+              run: () => { if (h.threadId && state.threads.some((t) => t.id === h.threadId)) openThread(h.threadId); else toast('This chat is only in the search index of the app, not in this browser.'); },
             }));
             const keep = active >= 0 && items[active] ? items[active].id : '';
             build();

@@ -216,8 +216,7 @@
         if (finished && settings.auto) window.fllmSpeak(last.content);
         if (finished && ms >= 20000) announce('Your answer is ready.');
       });
-      watchRun('btnCodeSend', (ms) => { if (ms >= 5000) announce('The agent has finished.'); });
-
+    
       // ---- settings page: Voice and alerts ----
       const nav = $('settingsMenuNav');
       const content = document.querySelector('.settings-content-scroll');
@@ -250,8 +249,8 @@
           row(tr("Try it"), tr("Code and Markdown marks are left out when reading."), '<button class="btn btn-sm btn-secondary" id="btnVoiceTest">' + tr("Read a sample") + '</button>') +
           '</div>' +
           '<div class="app-card"><div class="app-card-title">' + tr("Alerts") + '</div>' +
-          row(tr("System notification"), tr("When a long answer (over 20 seconds) or an agent run finishes while this window is not in front."), sw('chkNotify')) +
-          row(tr("Sound"), tr("A short tone at the same moment."), sw('chkNotifySound') + ' <button class="btn btn-sm btn-ghost" id="btnChimeTest">' + tr("Play") + '</button>') +
+          row(tr("System notification"), tr("When a long answer (over 20 seconds) finishes while this window is not in front."), sw('chkNotify')) +
+          row('Sound', 'A short tone at the same moment.', sw('chkNotifySound') + ' <button class="btn btn-sm btn-ghost" id="btnChimeTest">' + tr("Play") + '</button>') +
           '<div class="app-card-item"><div class="app-item-desc" id="notifyStatus"></div></div></div>';
         content.appendChild(pane);
         const $$ = (id) => pane.querySelector(`#${id}`);
@@ -302,7 +301,7 @@
       function tourBody() {
         if (tour.step === 0) {
           return '<p>' + tr('fLLM runs language models on your own computer, on the processor or on any graphics card. Your chats, files and models stay on this machine.') + '</p>' +
-            '<p>' + tr('It is a chat, a coding agent and a model manager in one program, and it speaks the same API as the big services, so other tools can use it too.') + '</p>';
+            '<p>' + tr('It is a chat and a model manager in one program, and it speaks the same API as the big services, so other tools can use it too.') + '</p>';
         }
         if (tour.step === 1) {
           if (state.hardware) {
@@ -354,7 +353,7 @@
       $('tourSkip').addEventListener('click', closeTour);
       $('tourModal').addEventListener('click', (e) => { if (e.target === $('tourModal')) closeTour(); });
       $('btnShowTour').addEventListener('click', () => { switchSurface('chat'); openTour(); });
-      $('btnShowShortcuts').addEventListener('click', openShortcuts);
+      $('btnShowShortcuts').addEventListener('click', () => openShortcuts());
       // first start only: wait until the hardware is known (the Models code fetches it), then show the tour once
       setTimeout(() => {
         if (localStorage.getItem(TOUR_KEY)) return;

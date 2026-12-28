@@ -1,6 +1,6 @@
     // ==========================================================================
     // The chat decides for itself: the model is offered tools and calls them when it needs them.
-    //   web_search, web_fetch  only with "Allow web access" (the routes of agent_net.rs, safe against private targets)
+    //   web_search, web_fetch  only with "Allow web access" (the routes of webnet.rs, safe against private targets)
     //   memory                 add / update / remove / list short facts about the user (projects.js keeps them)
     //   search_chats           looks through the user's earlier chats; the page asks once per chat
     // The loop: ask the model, run the calls it made, show a compact card for each, feed the results back, repeat

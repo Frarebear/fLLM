@@ -159,7 +159,6 @@ struct AppState {
     hidden_size: usize,
     admission: Arc<tokio::sync::Semaphore>,
     studio_config: std::sync::RwLock<api::studio::StudioRuntimeConfig>,
-    agent: api::agent::AgentSession,
     /// The loaded vision encoder, weakly: the worker runtime's tower slot is the only
     /// strong owner between requests, so clearing this mirror (or the slot) after an
     /// idle unload really frees the tower. `upgrade()` is the fast path of an encode;
@@ -894,7 +893,6 @@ fn build_state(
         hidden_size,
         // requests running plus requests waiting for a sequence slot; a request beyond that gets 429 with Retry-After
         admission: Arc::new(tokio::sync::Semaphore::new(max_sequences + queue)),
-        agent: api::agent::AgentSession::default(),
         studio_config: std::sync::RwLock::new(api::studio::StudioRuntimeConfig {
             sampling: config.sampling_defaults,
             override_temperature: config.default_temperature,
@@ -1043,33 +1041,9 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
         .route("/api/studio/providers/test", post(api::providers::test_connection))
         .route("/api/studio/providers/models", get(api::providers::models))
         .route("/api/studio/providers/chat", post(api::providers::chat).layer(DefaultBodyLimit::max(api::providers::MAX_CHAT_BODY)))
-        .route("/api/studio/agent/workspace", post(api::agent::workspace))
-        .route("/api/studio/agent/tool", post(api::agent::tool))
-        .route("/api/studio/agent/undo", post(api::agent::undo))
-        .route("/api/studio/agent/tools", get(api::agent::tools))
-        .route("/api/studio/agent/changes", get(api::agent::changes))
-        .route("/api/studio/agent/end", post(api::agent::end))
         .route("/api/studio/memory", get(api::memory::get_memory).put(api::memory::put_memory).layer(DefaultBodyLimit::max(api::memory::MAX_BODY)))
-        .route("/api/studio/agent/cancel", post(api::agent::cancel))
-        .route("/api/studio/agent/computer", get(api::agent_computer::route_status))
-        .route("/api/studio/agent/computer/stop", post(api::agent_computer::route_stop))
-        .route("/api/studio/agent/computer/begin", post(api::agent_computer::route_begin))
-        .route("/api/studio/agent/browser", get(api::agent_browser::status))
-        .route("/api/studio/agent/browser/settings", post(api::agent_browser::save_settings))
-        .route("/api/studio/agent/browser/frame", post(api::agent_browser::frame))
-        .route("/api/studio/agent/browser/input", post(api::agent_browser::input))
-        .route("/api/studio/agent/files", post(api::agent::files))
-        .route("/api/studio/agent/memory", post(api::agent_mem::memory))
-        .route("/api/studio/agent/instructions", post(api::agent_mem::instructions))
-        .route("/api/studio/agent/hook", post(api::hooks::fire))
-        .route("/api/studio/agent/specs", get(api::agent_specs::list).post(api::agent_specs::act))
-        .route("/api/studio/hooks", get(api::hooks::list).post(api::hooks::save_handler))
-        .route("/api/studio/hooks/test", post(api::hooks::test))
-        .route("/api/studio/agents", get(api::agents::list).post(api::agents::write).delete(api::agents::remove_route))
         .route("/api/studio/connect", get(api::connect::connect))
         .route("/api/studio/prices", get(api::prices::list).post(api::prices::save_handler))
-        .route("/api/studio/agent/sandbox", get(api::agent_sandbox::status))
-        .route("/api/studio/agent/worktree", post(api::agent_worktree::route))
         .route("/api/studio/embeddings", get(api::studio_embed::route_status).post(api::studio_embed::route_save))
         .route("/api/studio/embed", post(api::studio_embed::route_embed))
         .route("/api/studio/runtime", get(api::studio_mode::route_status).post(api::studio_mode::route_save))
@@ -1079,14 +1053,7 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
         .route("/api/studio/skills/directory", get(api::skills::directory_list))
         .route("/api/studio/skills/directory/install", post(api::skills::directory_install))
         .route("/api/studio/skills/directory/token", post(api::skills::directory_token_save))
-        .route(
-            "/api/studio/agent/messages",
-            get(api::agent_messages::route_list).post(api::agent_messages::route_add).delete(api::agent_messages::route_dismiss),
-        )
-        .route("/api/studio/plugins", get(api::plugins::list).post(api::plugins::install_route).delete(api::plugins::remove_route))
-        .route("/api/studio/plugins/commands", get(api::plugins::commands_route))
-        .route("/api/studio/plugins/command", get(api::plugins::command_route))
-        .route("/api/studio/web/fetch", post(api::agent_net::fetch_route))
+        .route("/api/studio/web/fetch", post(api::webnet::fetch_route))
         .route("/api/studio/web/search", post(api::websearch::search_route))
         .route("/api/studio/search", post(api::websearch::search_route))
         .route("/api/studio/search/engines", get(api::websearch::engines_route).post(api::websearch::engines_save))
@@ -1098,16 +1065,6 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
         .route("/api/studio/schedule/run", post(api::schedule::run_now))
         .route("/api/studio/schedule/results", get(api::schedule::results))
         .route("/api/studio/schedule/check", get(api::schedule::check))
-        .route("/api/studio/learn", get(api::learn::overview))
-        .route("/api/studio/learn/settings", post(api::learn::settings))
-        .route("/api/studio/learn/log", get(api::learn::log))
-        .route("/api/studio/learn/undo", post(api::learn::undo))
-        .route("/api/studio/learn/skills", get(api::learn::skills).post(api::learn::skills_action))
-        .route("/api/studio/learn/feedback", post(api::learn::feedback))
-        .route("/api/studio/learn/memory", get(api::learn::memory).post(api::learn::memory_action))
-        .route("/api/studio/learn/profile", get(api::learn::profile).post(api::learn::profile_action))
-        .route("/api/studio/learn/after-run", post(api::learn::after_run).layer(DefaultBodyLimit::max(1 << 20)))
-        .route("/api/studio/learn/consolidate", post(api::learn::consolidate))
         .route("/v1/models", get(models))
         .route("/v1/models/{id}", get(api::model_by_id))
         .route("/v1/messages", post(api::anthropic::messages))
@@ -1585,7 +1542,6 @@ async fn shutdown_signal(mut shutdown: tokio::sync::oneshot::Receiver<()>, exit:
     }
     api::mcp::shutdown();
     rt_state.begin_shutdown();
-    api::agent_browser::shutdown().await;
     crate::backend::npu::flm::shutdown();
     tracing::info!("shutdown requested; finishing requests in flight (press Ctrl-C again to stop immediately)");
     tokio::spawn(async {
@@ -2864,7 +2820,6 @@ async fn admin_config(State(state): State<Arc<AppState>>) -> Response {
         },
         "telemetry": state.tracer.stats(),
         "coalescing": state.coalesce.stats(),
-        "sandbox": crate::server::api::agent_sandbox::status_json(),
     }))
     .into_response()
 }
@@ -4064,6 +4019,8 @@ fn empty_completion_logprobs() -> Value {
 struct VisibleLogprobs {
     raw: Vec<u8>,
     records: Vec<(usize, usize, Value, bool)>,
+    /// Records of control tokens, which the decoder leaves out of the text (`<|endoftext|>` with `ignore_eos`).
+    hidden: std::collections::HashSet<usize>,
 }
 impl VisibleLogprobs {
     fn push(&mut self, state: &AppState, event: &crate::runtime::TokenEvent) {
@@ -4074,6 +4031,9 @@ impl VisibleLogprobs {
         let bytes = probability_token_bytes(trie, event.token_id as u32);
         let start = self.raw.len();
         self.raw.extend_from_slice(bytes);
+        if state.tokenizer.is_hidden(event.token_id as u32) {
+            self.hidden.insert(self.records.len());
+        }
         let top: Vec<Value> = lp.top.iter().map(|&(id, logprob)| {
             let bytes = probability_token_bytes(trie, id);
             json!({"token":String::from_utf8_lossy(bytes),"logprob":logprob.max(-9999.0),"bytes":bytes})
@@ -4084,15 +4044,28 @@ impl VisibleLogprobs {
         let mut content = Vec::new();
         let mut offsets = Vec::new();
         if !visible.is_empty() {
-            if let Some(start) = self
-                .raw
-                .windows(visible.len())
-                .rposition(|w| w == visible.as_bytes())
-            {
+            let find = |raw: &[u8]| raw.windows(visible.len()).rposition(|w| w == visible.as_bytes());
+            let mut raw = std::borrow::Cow::Borrowed(&self.raw);
+            let mut spans: Vec<(usize, usize)> = self.records.iter().map(|(a, b, ..)| (*a, *b)).collect();
+            let mut found = find(&raw);
+            if found.is_none() && !self.hidden.is_empty() {
+                // A control token inside the answer has no text there: look again without its bytes, or every token would lose its value.
+                let mut shown = Vec::with_capacity(self.raw.len());
+                for (i, span) in spans.iter_mut().enumerate() {
+                    let at = shown.len();
+                    if !self.hidden.contains(&i) {
+                        shown.extend_from_slice(&self.raw[span.0..span.1]);
+                    }
+                    *span = (at, shown.len());
+                }
+                found = find(&shown);
+                raw = std::borrow::Cow::Owned(shown);
+            }
+            if let Some(start) = found {
                 let end = start + visible.len();
-                for (a, b, lp, sent) in &mut self.records {
+                for ((a, b), (_, _, lp, sent)) in spans.iter().zip(&mut self.records) {
                     // The text drops the space of the first SentencePiece piece ("\u{2581}Once" is shown as "Once"); the token is still visible.
-                    let from_start = *a >= start || (*b > start && self.raw[*a..start].iter().all(|c| *c == b' '));
+                    let from_start = *a >= start || (*b > start && raw[*a..start].iter().all(|c| *c == b' '));
                     if !*sent && from_start && *b <= end && b > a {
                         content.push(lp.clone());
                         let mut offset = a.saturating_sub(start);
@@ -4248,6 +4221,15 @@ fn diffusion_request_of(body: &Value) -> Result<crate::diffusion_lm::DiffusionRe
     Ok(req)
 }
 
+/// The diffusion settings of a request; the start options stand in for what it does not name.
+fn diffusion_request_with_defaults(state: &AppState, body: &Value) -> Result<crate::diffusion_lm::DiffusionRequest, String> {
+    let mut req = diffusion_request_of(body)?;
+    req.mode = req.mode.or(state.diffusion_mode);
+    req.max_passes = req.max_passes.or(state.diffusion_max_passes);
+    req.threshold = req.threshold.or(state.diffusion_threshold);
+    Ok(req)
+}
+
 /// Resolve the diffusion admission of one request from its body (the request fields win over the
 /// start defaults). `None` for an ordinary model. Callers on every generation route use this so the
 /// decision is made identically everywhere; `submit_request_admitted` then runs or refuses it.
@@ -4266,16 +4248,7 @@ fn resolve_diffusion_admission(
     if has_images {
         return Err(cfg.refuses_images().to_string());
     }
-    let mut req = diffusion_request_of(body)?;
-    if req.mode.is_none() {
-        req.mode = state.diffusion_mode;
-    }
-    if req.max_passes.is_none() {
-        req.max_passes = state.diffusion_max_passes;
-    }
-    if req.threshold.is_none() {
-        req.threshold = state.diffusion_threshold;
-    }
+    let req = diffusion_request_with_defaults(state, body)?;
     crate::diffusion_lm::generate::refuse_unsupported(cfg, &req, &[])?;
     let (mode, _, _) = req.resolved(cfg);
     if mode == crate::diffusion_lm::DiffusionMode::Autoregressive {
@@ -4772,15 +4745,46 @@ async fn openai_generate_pp(
     // would be the placeholder tokens alone, and two different pictures of the same size
     // share those. (The hash now rides in MediaInputs for the prefix cache only.)
     let cache_eligible = n == 1 && best_of == 1 && images.is_empty() && !reasoning_budgeted;
+    // The cache key is built once, here, from the resolved inputs (final sampling parameters,
+    // clamped ceiling, stop strings, final grammar) and then used for the lookup, the stream
+    // replay, the coalescer and the store alike: one value, computed once.
+    let grammar_text = match (&native_grammar, crate::structured::grammar_key(&body)) {
+        (Some(grammar), _) => serde_json::to_string(grammar).unwrap_or_default(),
+        (None, Ok(text)) => text,
+        (None, Err(error)) => return api_error(StatusCode::BAD_REQUEST, &error),
+    };
+    // a block-diffusion model reads three settings of its own, which are not sampling parameters
+    let diffusion = match state.diffusion.as_ref().map(|cfg| diffusion_request_with_defaults(&state, &body).map(|req| req.resolved(cfg))).transpose() {
+        Ok(diffusion) => diffusion,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, &error),
+    };
+    let cache_key = if cache_eligible {
+        cache_gate::key_of(
+            &state,
+            &body,
+            &prompt,
+            &cache_gate::Resolved {
+                sampling: &sampling,
+                max_tokens,
+                stop_strings: &stop_strings,
+                grammar: grammar_text,
+                is_chat,
+                reasoning_budget: reasoning.as_ref().and_then(|spec| spec.budget),
+                diffusion,
+            },
+        )
+    } else {
+        None
+    };
     // a streamed request is answered from the cache too: the stored tokens are replayed through the stream code below
-    let replay = if stream && cache_eligible && !logprobs_requested { cache_gate::replay(&state, &body, &prompt) } else { None };
+    let replay = if stream && cache_eligible && !logprobs_requested { cache_gate::replay(&state, cache_key) } else { None };
     if !stream && cache_eligible {
-        if let Some(cached) = cache_gate::lookup(&state, &body, &prompt, is_chat, &request_id, created, &model) {
+        if let Some(cached) = cache_gate::lookup(&state, cache_key, is_chat, &request_id, created, &model) {
             let hit = cached.get("usage").and_then(|u| u.get("completion_tokens")).and_then(Value::as_i64).unwrap_or(0);
             state.tracer.record(span.text("cache", "hit").int("completion_tokens", hit).finish());
             return Json(cached).into_response();
         }
-        if let Some(key) = cache_gate::key_of(&state, &body, &prompt, is_chat) {
+        if let Some(key) = cache_key {
             match state.coalesce.join(key) {
                 crate::cache::coalescer::Role::Follower(mut rx) => {
                     // somebody is already computing exactly this: wait for the answer instead of a second model run
@@ -5038,7 +5042,7 @@ async fn openai_generate_pp(
                                     let text: String = choice_states.iter().map(|c| c.filter.text()).collect();
                                     let tokens: Vec<u32> = choice_states.iter().flat_map(|c| c.ids.iter().copied()).collect();
                                     let finish = choice_states.first().map(|c| c.reason).unwrap_or("stop");
-                                    cache_gate::store(&state2, &body, &prompt, is_chat, cache_gate::Stored { text: &text, tokens, finish_reason: finish, logprobs: None });
+                                    cache_gate::store(&state2, cache_key, cache_gate::Stored { text: &text, tokens, finish_reason: finish, logprobs: None, prompt_tokens: prompt.len() });
                                 }
                                 if include_usage {
                                     let completion = choice_states.iter().map(|c| c.ids.len()).sum();
@@ -5224,10 +5228,8 @@ async fn openai_generate_pp(
             let logprobs = choices.first().and_then(|choice| choice.get("logprobs")).cloned().filter(|v| !v.is_null());
             cache_gate::store(
                 &state,
-                &body,
-                &prompt,
-                is_chat,
-                cache_gate::Stored { text: &text, tokens, finish_reason: finish, logprobs },
+                cache_key,
+                cache_gate::Stored { text: &text, tokens, finish_reason: finish, logprobs, prompt_tokens: prompt.len() },
             );
         }
         // wake everyone who joined this request
@@ -6902,11 +6904,30 @@ mod openai_field_tests {
                     false,
                 ),
             ],
+            hidden: std::collections::HashSet::new(),
         };
         let lp = p.take("OK", true, 0);
         assert_eq!(lp["content"].as_array().unwrap().len(), 1);
         assert_eq!(lp["content"][0]["token"], "OK");
         assert_eq!(p.take("OK", true, 0)["content"], json!([]));
+    }
+    /// `ignore_eos` lets a model write `<|endoftext|>` and go on; the text leaves it out.
+    #[test]
+    fn a_control_token_inside_the_answer_keeps_the_logprobs_of_the_others() {
+        let entry = |t: &str| json!({"token": t, "logprob": -1.0, "top_logprobs": []});
+        let answer = || VisibleLogprobs {
+            raw: b"one<eos> two".to_vec(),
+            records: vec![(0, 3, entry("one"), false), (3, 8, entry("<eos>"), false), (8, 12, entry(" two"), false)],
+            hidden: std::collections::HashSet::from([1]),
+        };
+        let lp = answer().take("one two", false, 0);
+        assert_eq!((&lp["tokens"], &lp["text_offset"]), (&json!(["one", " two"]), &json!([0, 3])));
+        // streamed: each piece on its own, nothing twice
+        let mut p = answer();
+        assert_eq!(p.take("one", false, 0)["tokens"], json!(["one"]));
+        assert_eq!(p.take("one two", false, 0)["tokens"], json!([" two"]));
+        // a control token kept in the text (a reasoning or call marker) is found as it stands
+        assert_eq!(answer().take("one<eos> two", false, 0)["tokens"], json!(["one", "<eos>", " two"]));
     }
     #[test]
     fn logprobs_keep_the_first_token_when_its_leading_space_is_not_shown() {
@@ -6914,12 +6935,13 @@ mod openai_field_tests {
         let mut p = VisibleLogprobs {
             raw: b" Once upon".to_vec(),
             records: vec![(0, 5, entry(" Once"), false), (5, 10, entry(" upon"), false)],
+            hidden: std::collections::HashSet::new(),
         };
         assert_eq!(p.take("Once", false, 0)["text_offset"], json!([0]));
         let rest = p.take("Once upon", false, 0);
         assert_eq!((&rest["tokens"], &rest["text_offset"]), (&json!([" upon"]), &json!([4])));
         // hidden text that shares a token with the answer stays hidden
-        let mut p = VisibleLogprobs { raw: b"xOK".to_vec(), records: vec![(0, 3, entry("xOK"), false)] };
+        let mut p = VisibleLogprobs { raw: b"xOK".to_vec(), records: vec![(0, 3, entry("xOK"), false)], hidden: std::collections::HashSet::new() };
         assert_eq!(p.take("OK", false, 0)["tokens"], json!([]));
         // the same token in a completion, where the leading space IS shown: the records
         // carry the literal SentencePiece bytes and the visible text keeps the space, so
@@ -6927,6 +6949,7 @@ mod openai_field_tests {
         let mut p = VisibleLogprobs {
             raw: b" Once upon".to_vec(),
             records: vec![(0, 5, entry(" Once"), false), (5, 10, entry(" upon"), false)],
+            hidden: std::collections::HashSet::new(),
         };
         let first = p.take(" Once", false, 0);
         assert_eq!((&first["tokens"], &first["text_offset"]), (&json!([" Once"]), &json!([0])));
@@ -6957,6 +6980,7 @@ mod openai_field_tests {
                     false,
                 ),
             ],
+            hidden: std::collections::HashSet::new(),
         };
         let lp = p.take("\u{e9}x", false, 4);
         assert_eq!(lp["text_offset"], json!([4, 4, 5]));
@@ -6974,11 +6998,6 @@ mod openai_field_tests {
 }
 
 
-/// `fllm-rs sandbox-exec ...` (hidden): the launcher of the Windows command sandbox. It runs one command line under a
-/// restricted, low-integrity token inside a job object and returns the exit code of that command.
-pub fn run_sandbox_launcher(args: &[String]) -> i32 {
-    api::run_sandbox_launcher(args)
-}
 
 /// `fllm-rs amd-npu serve --register`: lists the FastFlowLM server of the command line in the Studio as the provider "AMD NPU (FastFlowLM)".
 pub fn amd_npu_register(tag: &str, base_url: &str) -> Result<(), String> {

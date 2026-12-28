@@ -464,7 +464,7 @@ fn model_prompt_is_byte_identical_in_every_interface_language() {
     let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/prompts.rs")).unwrap();
     assert!(!src.contains("i18n::tr"), "prompts.rs must not call the lookup");
     // Tool definitions (names, descriptions, schemas) are model text too.
-    let flags = fllm_app::tools::Flags { web: true, memory: true, chats: true };
+    let flags = fllm_app::tools::Flags { web: true, memory: true, chats: true, skills: true, schedule: true };
     fllm_app::i18n::set_language("en");
     let en_defs = fllm_app::tools::defs(flags, false).to_string();
     let en_defs_small = fllm_app::tools::defs(flags, true).to_string();

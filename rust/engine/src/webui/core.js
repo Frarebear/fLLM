@@ -25,8 +25,8 @@
     };
 
     const state = {
-      surface: 'chat', // 'chat' | 'code' | 'hub' | 'settings'
-      tab: 'chat', // the tab of the rail: 'chat' | 'code'
+      surface: 'chat', // 'chat' | 'create' | 'hub' | 'settings'
+      tab: 'chat', // the tab of the rail
       thinkingEnabled: false,
       preset: null,
       autoTitle: localStorage.getItem('fllm.studio.autoTitle.v1') !== 'false',
@@ -50,7 +50,7 @@
 
     const $ = (id) => document.getElementById(id);
 
-    /** The coding-agent routes (tools, browser, computer use) exist only while a model is loaded; without one they answer 404, so the page does not ask. */
+    /** The coding-agent routes exist only while a model is loaded; without one they answer 404, so the page does not ask. */
     const agentRoutesUp = () => Boolean(state.status) && !state.setup;
 
     function escapeHtml(str) {
@@ -156,19 +156,17 @@
     // --- Surface Navigation (Chat / Create / Hub / Settings) ---
     function switchSurface(surfaceName, settingsPane) {
       state.surface = surfaceName;
-      if (surfaceName === 'chat' || surfaceName === 'code') state.tab = surfaceName;
-      ['chat', 'code', 'create', 'hub', 'settings'].forEach((s) => {
+      if (surfaceName === 'chat') state.tab = surfaceName;
+      ['chat', 'create', 'hub', 'settings'].forEach((s) => {
         $(`surface-${s}`).classList.toggle('active', s === surfaceName);
       });
       document.querySelectorAll('#sidebarModeTabs .nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
       $('navCreate').classList.toggle('active', surfaceName === 'create');
       $('navHub').classList.toggle('active', surfaceName === 'hub');
       $('navSettings').classList.toggle('active', surfaceName === 'settings');
-      $('appShell').classList.toggle('tab-code', state.tab === 'code');
-      $('threadGroupTitle').textContent = state.tab === 'code' ? 'Folders' : 'Chats';
+      $('threadGroupTitle').textContent = 'Chats';
       renderThreadList();
 
-      if (surfaceName === 'code') { loadWorkspace(); setTimeout(() => $('codeTextarea').focus(), 30); }
       if (surfaceName === 'chat') setTimeout(() => $('chatTextarea').focus(), 30);
       if (surfaceName === 'create' && typeof refreshCreateGallery === 'function') refreshCreateGallery();
       if (surfaceName === 'hub') refreshHub();
