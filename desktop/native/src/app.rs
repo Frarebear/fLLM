@@ -642,9 +642,6 @@ pub struct App {
     fs_offer_done: bool,
     /// Whether the engine page tasks of this start are on their way.
     fs_offer_pending: bool,
-    /// Debug flow driver (`FLLM_TEST_ENGINE_FLOW`) already sent its Download.
-    #[cfg(debug_assertions)]
-    fs_flow_started: bool,
     /// The language picker of the first start is still open (no data file existed at the start and
     /// nothing was chosen yet). The installer's first-start flow draws its page over this; nothing
     /// downloads while it is open.
@@ -1724,8 +1721,6 @@ impl App {
             fs_pending: Vec::new(),
             fs_offer_done: false,
             fs_offer_pending: false,
-            #[cfg(debug_assertions)]
-            fs_flow_started: false,
         };
         // an interrupted engine swap is repaired first (the previous engine
         // back); each unconfirmed swap waits for its decision
@@ -10340,100 +10335,6 @@ impl App {
         crate::selfupdate::Variant::detect(beside.as_deref(), &self.dk.build_info) == *best
     }
 
-    /// Test hook (`FLLM_TEST_ENGINE_PAGE`): puts the pane into the named state
-    /// on a made-up NVIDIA machine, for window pictures under Xvfb.
-    pub fn fs_test_state(&mut self, state: &str) -> Task<Message> {
-        use crate::firststart::FsEvent as E;
-        let machine = crate::gpudetect::Machine {
-            cards: vec![crate::gpudetect::Card { name: "NVIDIA GeForce RTX 4070".into(), kind: crate::gpudetect::CardKind::Nvidia, vendor: "10de".into(), device: "2684".into(), target: None, compute: Some((8, 9)), driver: Some((580, 1, 0)), driver_text: "580.1.0".into(), hip_runtime: None }],
-            os: "linux".into(),
-            arch: "x86_64".into(),
-            gui: true,
-        };
-        let names = ["fllm-desktop-linux-x86_64.tar.gz", "fllm-desktop-linux-x86_64.tar.gz.sha256", "fllm-desktop-linux-x86_64-cuda.tar.gz", "fllm-desktop-linux-x86_64-cuda.tar.gz.sha256", "fllm-desktop-linux-x86_64-rocm.tar.gz", "fllm-desktop-linux-x86_64-rocm.tar.gz.sha256"];
-        let release = crate::updates::Release {
-            tag: "v0.3.0".into(),
-            url: "https://example.invalid/release".into(),
-            version: (0, 3, 0),
-            assets: names.iter().map(|n| crate::updates::Asset { name: n.to_string(), url: format!("https://example.invalid/{n}"), size: 240_000_000 }).collect(),
-        };
-        self.fs_offer_pending = false;
-        self.tour_pending = false;
-        self.tour = None;
-        if state == "looking" {
-            self.fs.state = crate::firststart::FsState::Looking;
-            return Task::none();
-        }
-        self.fs.on(E::Looked(Ok(machine)));
-        self.fs.on(E::ReleaseRead(Ok(Some(release))));
-        self.fs.on(E::Build);
-        match state {
-            "offer" => {}
-            "download" => {
-                self.fs.on(E::Download(crate::selfupdate::Variant::Cuda));
-            }
-            "paused" => {
-                self.fs.on(E::Download(crate::selfupdate::Variant::Cuda));
-                let r = self.fs.run;
-                self.fs.on(E::Phase(r, crate::selfupdate::Phase::Download { written: 96_000_000, total: 240_000_000 }));
-                self.fs.on(E::Pause);
-            }
-            "failed" => {
-                self.fs.on(E::Download(crate::selfupdate::Variant::Cuda));
-                let r = self.fs.run;
-                self.fs.on(E::Done(r, Err(crate::firststart_strings::broken_download())));
-            }
-            "ready" => {
-                self.fs.state = crate::firststart::FsState::Ready;
-            }
-            "nospace" => {
-                if let Some(o) = &mut self.fs.offer {
-                    o.free_bytes = Some(1_000_000);
-                }
-            }
-            "more" => {
-                self.fs.on(E::ToggleMore);
-            }
-            "filechoice" => {
-                self.fs.on(E::HaveFile);
-                self.fs.file_path = "/home/user/Downloads/fllm-desktop-linux-x86_64-cuda.tar.gz".into();
-            }
-            "verifying" => {
-                self.fs.on(E::Download(crate::selfupdate::Variant::Cuda));
-                let r = self.fs.run;
-                self.fs.on(E::Phase(r, crate::selfupdate::Phase::Verify));
-            }
-            "testing" => {
-                self.fs.on(E::Download(crate::selfupdate::Variant::Cuda));
-                let r = self.fs.run;
-                self.fs.on(E::Done(r, Ok(())));
-            }
-            "unchecked" => {
-                self.fs.on(E::HaveFile);
-                self.fs.file_path = "/home/user/Downloads/fllm-desktop-linux-x86_64-cuda.tar.gz".into();
-                let r = self.fs.run;
-                self.fs.on(E::Done(r, Err(crate::firststart_strings::origin_unchecked())));
-            }
-            "swap" => {
-                self.fs.state = crate::firststart::FsState::SwapPending { from_version: "0.2.5".into(), to_version: "0.2.6".into(), variant: crate::selfupdate::Variant::Cuda };
-                self.fs_pending = vec![crate::firststart::EnginePending {
-                    from_version: "0.2.5".into(),
-                    to_version: "0.2.6".into(),
-                    variant: crate::selfupdate::Variant::Cuda,
-                    exe_existed: true,
-                    added: Vec::new(),
-                    replaced: vec!["fllm-rs".into()],
-                    state: "installed".into(),
-                }];
-            }
-            "offline" => {
-                self.fs.state = crate::firststart::FsState::Offline { detail: "Could not look for updates: offline".into() };
-            }
-            _ => {}
-        }
-        Task::none()
-    }
-
     /// Starts the engine exactly once per call and records the binary it
     /// ran, so an answer can be told apart from a foreign server.
     pub(crate) fn start_engine_with(&mut self, explicit_url: Option<String>, eighty_answers: bool) {
@@ -10673,10 +10574,6 @@ impl App {
     /// fresh installation has no model yet -- exactly the user of the page.
     /// The card probe runs in its task, never on the drawing thread.
     pub fn server_first_answer(&mut self) -> Task<Message> {
-        #[cfg(debug_assertions)]
-        if let Ok(state) = std::env::var("FLLM_TEST_ENGINE_PAGE") {
-            return self.fs_test_state(&state);
-        }
         let was_first_start = self.first_start;
         if !self.fs_offer_done && !crate::firststart::offer_snoozed(&self.data_file, env!("CARGO_PKG_VERSION")) {
             self.fs_offer_done = true;
@@ -10737,27 +10634,8 @@ impl App {
         // the offer decision of this start is made; the tour waits only while
         // the page itself is open (fs_open), not for the pending flag any more
         self.fs_offer_pending = false;
-        self.fs_flow_kick()
-    }
-
-    /// Debug flow driver: sends the real Download button message once the
-    /// offer stands (synthetic X clicks do not reach this window under bare
-    /// Xvfb without a window manager). Debug builds only.
-    #[cfg(debug_assertions)]
-    pub fn fs_flow_kick(&mut self) -> Task<Message> {
-        if std::env::var_os("FLLM_TEST_ENGINE_FLOW").is_some() && !self.fs_flow_started && matches!(self.fs.state, crate::firststart::FsState::Offer) {
-            self.fs_flow_started = true;
-            let recommended = self.fs.offer.as_ref().map(|o| o.decision.recommended).unwrap_or(crate::selfupdate::Variant::Cuda);
-            return Task::perform(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                Message::Fs(crate::firststart::FsEvent::Download(recommended))
-            }, |m| m);
-        }
         Task::none()
     }
-
-    #[cfg(not(debug_assertions))]
-    pub fn fs_flow_kick(&mut self) -> Task<Message> { Task::none() }
 
     /// Opens the tour that waited behind the engine page (or behind its
     /// decision), if this start armed it.
@@ -10829,7 +10707,7 @@ impl App {
                 if matches!(self.fs.state, crate::firststart::FsState::Offer | crate::firststart::FsState::NothingNeeded) {
                     self.fs_offer_pending = false;
                 }
-                self.fs_flow_kick()
+                Task::none()
             }
             Some("download") => self.fs_download(),
             Some("pause") => {
