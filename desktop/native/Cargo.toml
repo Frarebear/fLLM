@@ -63,6 +63,14 @@ iced_test = "0.14"
 tempfile = "3"
 png = "0.18"
 
+# the stand-in engine of the window tests: a real program on every system
+# (a script is none on Windows). Built only for the tests, never packaged.
+[[bin]]
+name = "fllm-fake-engine"
+path = "tests/fake_engine.rs"
+test = false
+bench = false
+
 [[test]]
 name = "all"
 path = "tests/all.rs"

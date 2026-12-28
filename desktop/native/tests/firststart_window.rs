@@ -355,12 +355,9 @@ fn an_answer_from_the_started_engine_confirms_the_swap_and_closes_the_page() {
 /// file (elsewhere): the real `start` picks it from the variant folder.
 fn answering_swap(dir: &tempfile::TempDir) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
     let (path, exe, old_exe) = stored_swap(dir);
-    #[cfg(unix)]
-    {
-        let vdir = exe.parent().unwrap().to_path_buf();
-        fake_engine(&vdir, exe.file_name().unwrap().to_str().unwrap(), true);
-        std::fs::write(vdir.join("version.txt"), env!("CARGO_PKG_VERSION")).unwrap();
-    }
+    let vdir = exe.parent().unwrap().to_path_buf();
+    fake_engine(&vdir, exe.file_name().unwrap().to_str().unwrap(), true);
+    std::fs::write(vdir.join("version.txt"), env!("CARGO_PKG_VERSION")).unwrap();
     (path, exe, old_exe)
 }
 
@@ -441,7 +438,7 @@ fn every_pending_variant_is_kept_and_a_recovery_error_is_shown() {
         let old_exe = std::path::PathBuf::from(format!("{}{}", exe.display(), fllm_app::selfupdate::OLD));
         std::fs::write(&exe, b"new-engine").unwrap();
         std::fs::write(&old_exe, b"old-engine").unwrap();
-        let label = match variant { Variant::Cuda => "CUDA", Variant::Amd => "AMD", Variant::Base => "standard" };
+        let label = variant.marker();
         let journal = format!(r#"{{"from_version":"0.2.5","to_version":"0.2.6","variant":"{label}","exe_existed":true,"added":[],"replaced":["{exe_name}"],"state":"installed"}}"#);
         std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), journal).unwrap();
         pendings.push(variant);
@@ -485,40 +482,44 @@ fn an_install_in_this_session_leaves_the_settings_card_the_way_back() {
     assert_eq!(app.dk.engine_pending.as_ref().map(|p| p.variant), Some(Variant::Cuda));
 }
 
-#[cfg(unix)]
+/// Copies the real fake-engine test binary to `dir/name` (the engine file of
+/// a swap) and returns that path. With `answered` false the copy never
+/// answers (the `<exe>.never` marker the binary reads).
 fn fake_engine(dir: &std::path::Path, name: &str, answered: bool) -> std::path::PathBuf {
-    // a stand-in engine: answers /v1/models (Connected Ok) when `answered`,
-    // otherwise never answers; writes its pid next to itself
+    let src = std::path::PathBuf::from(env!("CARGO_BIN_EXE_fllm-fake-engine"));
     let p = dir.join(name);
-    let pidfile = dir.join(format!("{name}.pid"));
-    let sleep_line = if answered { "pass" } else { "import time; time.sleep(60)" };
-    let mut script = String::new();
-    script.push_str("#!/usr/bin/env python3\n");
-    script.push_str("import sys, json, os\n");
-    script.push_str(&format!("open({:?}, 'w').write(str(os.getpid()))\n", pidfile.display().to_string()));
-    script.push_str("if '--help' in sys.argv: print('fllm-rs fake'); sys.exit(0)\n");
-    script.push_str("from http.server import BaseHTTPRequestHandler, HTTPServer\n");
-    script.push_str("class H(BaseHTTPRequestHandler):\n");
-    script.push_str(" def log_message(self, *a): pass\n");
-    script.push_str(" def do_GET(self):\n");
-    script.push_str(&format!("  {sleep_line}\n"));
-    script.push_str("  body = json.dumps({\"object\": \"list\", \"data\": [{\"id\": \"m\", \"max_model_len\": 8192}]}).encode() if '/v1/models' in self.path else b'{}'\n");
-    script.push_str("  self.send_response(200); self.send_header('Content-Type','application/json'); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)\n");
-    script.push_str(" def do_POST(self):\n");
-    script.push_str("  n = int(self.headers.get('Content-Length','0'))\n");
-    script.push_str("  if n: self.rfile.read(n)\n");
-    script.push_str("  self.send_response(200); self.send_header('Content-Length','2'); self.end_headers(); self.wfile.write(b'{}')\n");
-    script.push_str("port = 8080\n");
-    script.push_str("for i, a in enumerate(sys.argv):\n");
-    script.push_str(" if a == '--port' and i+1 < len(sys.argv): port = int(sys.argv[i+1])\n");
-    script.push_str("HTTPServer(('127.0.0.1', port), H).serve_forever()\n");
-    std::fs::write(&p, &script).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::copy(&src, &p).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    if !answered {
+        std::fs::write(format!("{}.never", p.display()), "").unwrap();
+    }
     p
 }
 
-#[cfg(unix)]
+/// Whether a started process still runs: `kill -0` on unix (macOS has no
+/// /proc), `tasklist` on Windows.
+fn pid_alive(pid: &str) -> bool {
+    #[cfg(unix)]
+    {
+        let killed = std::process::Command::new("kill").args(["-0", pid]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        match killed {
+            Ok(s) => s.success(),
+            Err(_) => std::process::Command::new("ps").args(["-p", pid]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().map(|o| {
+            let s = String::from_utf8_lossy(&o.stdout);
+            o.status.success() && s.contains(pid)
+        }).unwrap_or(false)
+    }
+}
+
 #[test]
 fn go_back_stops_the_started_engine_rolls_back_and_starts_the_previous_one() {
     // The page's *Go back*: the engine this app started is stopped, the
@@ -537,8 +538,11 @@ fn go_back_stops_the_started_engine_rolls_back_and_starts_the_previous_one() {
     let new_bin = fake_engine(&vdir, &exe_name, false);
     let old_bin = fake_engine(&vdir, &format!("{exe_name}.prev"), true);
     std::fs::copy(&old_bin, &old_exe).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&old_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&old_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let journal = format!(r#"{{"from_version":"0.2.5","to_version":"0.2.6","variant":"CUDA","exe_existed":true,"added":[],"replaced":["{exe_name}"],"state":"installed"}}"#);
     std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), journal).unwrap();
     // the app started the new engine through the real start (the folder's
@@ -556,11 +560,14 @@ fn go_back_stops_the_started_engine_rolls_back_and_starts_the_previous_one() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert!(!pid_before.is_empty(), "the started engine is running");
+    // the never-marker belongs to the harness copy of the new engine, not to
+    // the product files: the restored previous engine must answer again
+    let _ = std::fs::remove_file(format!("{}.never", exe.display()));
     let _task = app.update(Message::Fs(FsEvent::SwapBack));
     // previous engine file restored
     assert_eq!(std::fs::read(&exe).unwrap(), std::fs::read(&old_bin).unwrap(), "previous engine back in place");
     // the started engine was stopped (its pid is gone)
-    let gone = std::process::Command::new("kill").args(["-0", &pid_before]).status().map(|s| !s.success()).unwrap_or(true);
+    let gone = !pid_alive(&pid_before);
     assert!(gone, "the started engine was stopped before the exchange (pid {pid_before})");
     // connecting state, page closed
     assert!(!app.fs_open(), "the page closes after Go back");
@@ -583,7 +590,6 @@ fn go_back_stops_the_started_engine_rolls_back_and_starts_the_previous_one() {
     assert_eq!(app.owned_binary(), Some(exe.clone()), "the app now runs the previous engine binary");
 }
 
-#[cfg(unix)]
 #[test]
 fn two_waiting_swaps_end_with_a_running_engine() {
     // Two variants pending at once: Back on the first page, Keep on the
@@ -604,10 +610,13 @@ fn two_waiting_swaps_end_with_a_running_engine() {
         let new_bin = fake_engine(&vdir, &exe_name, true);
         let old_bin = fake_engine(&vdir, &format!("{exe_name}.prev"), true);
         std::fs::copy(&old_bin, &old_exe).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&old_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&old_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         std::fs::write(vdir.join("version.txt"), env!("CARGO_PKG_VERSION")).unwrap();
-        let label = match variant { Variant::Cuda => "CUDA", Variant::Amd => "AMD", Variant::Base => "standard" };
+        let label = variant.marker();
         let journal = format!(r#"{{"from_version":"0.2.5","to_version":"0.2.6","variant":"{label}","exe_existed":true,"added":[],"replaced":["{exe_name}"],"state":"installed"}}"#);
         std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), journal).unwrap();
         let _ = new_bin;
@@ -637,7 +646,6 @@ fn two_waiting_swaps_end_with_a_running_engine() {
     assert!(ans.is_some(), "an engine answers after Back then Keep (base {base}, last error: {last_err}; owned: {:?})", app.owned_binary());
 }
 
-#[cfg(unix)]
 #[test]
 fn an_answer_confirms_the_swap_of_the_started_variant_not_only_the_last_one() {
     // Two swaps wait; the app started the CUDA engine (not the newest
@@ -656,7 +664,7 @@ fn an_answer_confirms_the_swap_of_the_started_variant_not_only_the_last_one() {
         std::fs::write(&exe, b"new-engine").unwrap();
         std::fs::write(&old_exe, b"old-engine").unwrap();
         std::fs::write(vdir.join("version.txt"), env!("CARGO_PKG_VERSION")).unwrap();
-        let label = match variant { Variant::Cuda => "CUDA", Variant::Amd => "AMD", Variant::Base => "standard" };
+        let label = variant.marker();
         let journal = format!(r#"{{"from_version":"0.2.5","to_version":"0.2.6","variant":"{label}","exe_existed":true,"added":[],"replaced":["{exe_name}"],"state":"installed"}}"#);
         std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), journal).unwrap();
         dirs.push((variant, vdir, exe, old_exe));
@@ -664,7 +672,6 @@ fn an_answer_confirms_the_swap_of_the_started_variant_not_only_the_last_one() {
     // the app started the CUDA engine through the real start (its folder
     // holds a fake that answers; AMD has a plain file and is not chosen
     // because the fitting build for this machine-free decision is CUDA)
-    #[cfg(unix)]
     {
         let vdir = dirs[0].1.clone();
         fake_engine(&vdir, dirs[0].2.file_name().unwrap().to_str().unwrap(), true);
@@ -683,7 +690,6 @@ fn an_answer_confirms_the_swap_of_the_started_variant_not_only_the_last_one() {
     assert_eq!(app.fs_pending_count(), 1, "exactly the answered swap was confirmed");
 }
 
-#[cfg(unix)]
 #[test]
 fn go_back_with_a_foreign_server_changes_only_the_files() {
     // The app did not start the server it uses (a foreign one answers on

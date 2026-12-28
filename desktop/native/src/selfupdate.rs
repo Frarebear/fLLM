@@ -39,6 +39,16 @@ pub enum Variant {
 }
 
 impl Variant {
+    /// The word the swap journal writes for this variant (read back by
+    /// `from_marker`): `standard` for the base build, the maker words else.
+    pub fn marker(self) -> &'static str {
+        match self {
+            Variant::Base => "standard",
+            Variant::Cuda => "CUDA",
+            Variant::Amd => "AMD",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Variant::Base => "standard",
