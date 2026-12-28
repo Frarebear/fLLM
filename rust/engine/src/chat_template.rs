@@ -19,6 +19,14 @@ pub(crate) static TEST_NOW: std::sync::atomic::AtomicI64 = std::sync::atomic::At
 /// (training-mask markers). They do not change the rendered text and minijinja does not know them,
 /// so they become `{% if true %}` ... `{% endif %}` with the whitespace-control markers preserved.
 pub fn normalize(template: &str) -> String {
+    // Files written before the converter carried a real template (and llama.cpp's own fallback
+    // when its template file is missing from the checkout) hold the bare name as the template:
+    // resolve it the way llama.cpp does (`llama-chat.cpp`: "rwkv-world" is a builtin name), or
+    // every chat prompt becomes the literal name text. Other names llama.cpp accepts keep
+    // rendering as literal text here — only rwkv-world is written by a converter in the wild.
+    if template.trim() == "rwkv-world" {
+        return fllm_checkpoint::WORLD_TEMPLATE.to_owned();
+    }
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(start) = rest.find("{%") {
@@ -448,6 +456,31 @@ mod tests {
 
     fn read_json(path: &std::path::Path) -> Json {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))).unwrap()
+    }
+
+    #[test]
+    fn rwkv_world_name_resolves_to_the_world_template() {
+        // Files written before the converter carried a real template (and llama.cpp's fallback
+        // when its template file is missing) hold the bare name "rwkv-world": at load it must
+        // become the world template, or every chat prompt is the literal name text.
+        let resolved = normalize("rwkv-world");
+        assert_ne!(resolved, "rwkv-world");
+        assert!(resolved.contains("Assistant:"), "world template labels the assistant turn");
+        let rendered = render(
+            &resolved,
+            &json!({"messages": [
+                {"role": "system", "content": "Be brief.\n\nReally brief."},
+                {"role": "user", "content": "First paragraph.\n\nSecond paragraph."},
+                {"role": "assistant", "content": "One\n\nTwo"},
+            ], "add_generation_prompt": true}),
+        )
+        .unwrap();
+        assert_eq!(
+            rendered,
+            "System: Be brief.\nReally brief.\n\nUser: First paragraph.\nSecond paragraph.\n\nAssistant: One\n\nTwo\n\nAssistant:",
+            "blank lines collapse in user/system content (the authors replace \\n\\n by \\n there),\n\
+             assistant content keeps its paragraphs"
+        );
     }
 
     #[test]

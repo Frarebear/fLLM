@@ -63,7 +63,7 @@ impl Inspection {
 /// implemented for the DeepSeek and GLM families.
 pub const STATEFUL_ARCHITECTURES: &[&str] = &[
     "qwen3next", "qwen35", "qwen35moe", "qwen4exp", "olmo_hybrid", "mamba", "mamba2", "jamba", "granitehybrid", "bamba", "nemotron_h",
-    "nemotron_h_moe", "falcon-h1", "zamba2", "lfm2", "lfm2moe", "rwkv6", "rwkv7",
+    "nemotron_h_moe", "falcon-h1", "zamba2", "lfm2", "lfm2moe", "rwkv6", "rwkv6qwen2", "rwkv7",
 ];
 
 fn blocked_text(architecture: &str) -> Option<String> {

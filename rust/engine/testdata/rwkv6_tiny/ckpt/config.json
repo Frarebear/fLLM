@@ -1,0 +1,20 @@
+{
+  "architectures": [
+    "Rwkv6ForCausalLM"
+  ],
+  "model_type": "rwkv6",
+  "hidden_size": 32,
+  "attention_hidden_size": 32,
+  "num_hidden_layers": 2,
+  "head_size": 16,
+  "head_size_divisor": 8,
+  "num_attention_heads": 4,
+  "intermediate_size": 112,
+  "layer_norm_epsilon": 1e-05,
+  "rescale_every": 0,
+  "vocab_size": 266,
+  "bos_token_id": 1,
+  "eos_token_id": 2,
+  "tie_word_embeddings": false,
+  "torch_dtype": "float32"
+}

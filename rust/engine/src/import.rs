@@ -349,7 +349,7 @@ pub(crate) fn has_tokenizer_source(names: &[&str]) -> bool {
         matches!(
             *n,
             "tokenizer.json" | "tekken.json" | "tiktoken.model" | "qwen.tiktoken" | "tokenizer.model" | "spiece.model" | "sentencepiece.bpe.model"
-                | "vocab.json"
+                | "vocab.json" | "rwkv_vocab_v20230424.txt"
         ) || n.ends_with(".tiktoken")
     })
 }
@@ -359,7 +359,7 @@ fn require_tokenizer(has_tokenizer: bool, what: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{what} has no tokenizer the conversion can use to build the GGUF vocabulary: expected tokenizer.json, tekken.json, a tiktoken rank file (tiktoken.model, qwen.tiktoken, *.tiktoken) or a SentencePiece model (tokenizer.model, spiece.model, sentencepiece.bpe.model)"
+            "{what} has no tokenizer the conversion can use to build the GGUF vocabulary: expected tokenizer.json, tekken.json, a tiktoken rank file (tiktoken.model, qwen.tiktoken, *.tiktoken), a SentencePiece model (tokenizer.model, spiece.model, sentencepiece.bpe.model) or the RWKV world vocabulary (rwkv_vocab_v20230424.txt)"
         ))
     }
 }
@@ -814,7 +814,8 @@ fn is_checkpoint_file(path: &Path) -> bool {
 fn local_checkpoint_root(path: &Path) -> Option<(PathBuf, PathBuf)> {
     if path.is_file() && is_checkpoint_file(path) {
         let root = path.parent()?.to_path_buf();
-        return (root.join("config.json").is_file() || root.join("params.json").is_file()).then(|| (root, path.to_path_buf()));
+        let rwkv_ok = fllm_checkpoint::read_checkpoint_config(&root).map(|c| c.get("model_type").and_then(|v| v.as_str()).is_some_and(|m| m == "rwkv6" || m == "rwkv7" || m == "rwkv6qwen2")).unwrap_or(false);
+        return (root.join("config.json").is_file() || root.join("params.json").is_file() || rwkv_ok).then(|| (root, path.to_path_buf()));
     }
     if !path.is_dir() {
         return None;
@@ -825,9 +826,11 @@ fn local_checkpoint_root(path: &Path) -> Option<(PathBuf, PathBuf)> {
     });
     let has_weights = entries.iter().any(|e| {
         let n = e.file_name().to_string_lossy().into_owned();
-        n.ends_with(".safetensors") || n.ends_with(".safetensors.index.json") || n == "pytorch_model.bin" || n == "pytorch_model.bin.index.json"
+        n.ends_with(".safetensors") || n.ends_with(".safetensors.index.json") || n == "pytorch_model.bin" || n == "pytorch_model.bin.index.json" || n.ends_with(".pth")
     });
-    (!has_gguf && has_weights && (path.join("config.json").is_file() || path.join("params.json").is_file())).then(|| (path.to_path_buf(), path.to_path_buf()))
+    // Original-layout RWKV weights (.pth without config.json) derive their configuration from the tensors.
+    let rwkv_ok = has_weights && fllm_checkpoint::read_checkpoint_config(path).map(|c| c.get("model_type").and_then(|v| v.as_str()).is_some_and(|m| m == "rwkv6" || m == "rwkv7" || m == "rwkv6qwen2")).unwrap_or(false);
+    (!has_gguf && has_weights && (path.join("config.json").is_file() || path.join("params.json").is_file() || rwkv_ok)).then(|| (path.to_path_buf(), path.to_path_buf()))
 }
 
 /// Size and modification time of the files that decide what a local conversion contains.
@@ -844,7 +847,7 @@ fn local_fingerprint(root: &Path) -> Result<(Vec<String>, u64), String> {
     for path in names {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let weight = is_weight_name(&name);
-        let relevant = weight || matches!(name.as_str(), "config.json" | "hf_quant_config.json" | "tokenizer.json" | "tokenizer_config.json" | "generation_config.json" | "chat_template.jinja" | "chat_template.json" | "params.json" | "tekken.json" | "tokenizer.model" | "tiktoken.model" | "qwen.tiktoken" | "spiece.model" | "sentencepiece.bpe.model" | "vocab.json" | "merges.txt")
+        let relevant = weight || matches!(name.as_str(), "config.json" | "hf_quant_config.json" | "tokenizer.json" | "tokenizer_config.json" | "generation_config.json" | "chat_template.jinja" | "chat_template.json" | "params.json" | "tekken.json" | "tokenizer.model" | "tiktoken.model" | "qwen.tiktoken" | "spiece.model" | "sentencepiece.bpe.model" | "vocab.json" | "merges.txt" | "rwkv_vocab_v20230424.txt")
             || name.ends_with(".tiktoken")
             || name.ends_with(".index.json");
         if !relevant {

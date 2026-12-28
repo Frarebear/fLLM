@@ -1202,38 +1202,6 @@ pub(in crate::server) async fn resource(Json(body): Json<Value>) -> Response {
     }
 }
 
-/// The `mcp_resource` tool: list the resources of a server, or read one by uri.
-pub(super) fn read_tool(body: &Value) -> Result<String, String> {
-    let server = body.get("server").and_then(Value::as_str).unwrap_or("").trim();
-    if server.is_empty() {
-        return Err("server is missing".to_owned());
-    }
-    let uri = body.get("uri").and_then(Value::as_str).unwrap_or("").trim();
-    let entry = entry_named(server)?;
-    if uri.is_empty() {
-        let items = entry.resources()?;
-        if items.is_empty() {
-            return Ok(format!("The MCP server `{server}` publishes no resources."));
-        }
-        let mut out = format!("{} resource(s) of `{server}`:\n", items.len());
-        for item in items.iter().take(100) {
-            out.push_str(&format!(
-                "- {} ({}){}: {}\n",
-                item.get("uri").and_then(Value::as_str).unwrap_or(""),
-                item.get("name").and_then(Value::as_str).unwrap_or(""),
-                {
-                    let kind = item.get("mime_type").and_then(Value::as_str).unwrap_or("");
-                    if kind.is_empty() { String::new() } else { format!(" [{kind}]") }
-                },
-                item.get("description").and_then(Value::as_str).unwrap_or("")
-            ));
-        }
-        return Ok(out);
-    }
-    let text = entry.read_resource(uri)?;
-    let shown: String = text.chars().take(60_000).collect();
-    Ok(format!("Resource {uri} of `{server}`:\n\n{shown}"))
-}
 
 #[cfg(test)]
 mod tests {

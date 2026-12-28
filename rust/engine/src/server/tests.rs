@@ -2862,141 +2862,14 @@ async fn studio_npu_state_is_readable_and_its_setup_needs_this_machine() {
 }
 
 #[tokio::test]
-async fn studio_agent_tools_work_inside_one_workspace_and_only_on_this_machine() {
+async fn studio_web_routes_refuse_private_targets() {
     let h = start(Settings::default());
-    let dir = std::env::temp_dir().join(format!("fllm-agent-http-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let dir_text = dir.to_str().unwrap().to_owned();
-
-    // no folder chosen yet
-    let early = h.post("/api/studio/agent/tool", json!({"name": "list_dir", "args": {}})).await;
-    assert_eq!(early.json()["ok"], false);
-    assert!(early.json()["error"].as_str().unwrap().contains("workspace"));
-
-    let chosen = h.post("/api/studio/agent/workspace", json!({"path": dir_text})).await;
-    assert_eq!(chosen.status, StatusCode::OK, "{}", chosen.text());
-    assert!(chosen.json()["root"].as_str().is_some());
-    let bad = h.post("/api/studio/agent/workspace", json!({"path": "relative"})).await;
-    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
-
-    let written = h
-        .post("/api/studio/agent/tool", json!({"name": "write_file", "args": {"path": "hello.txt", "content": "hi\n"}}))
-        .await;
-    assert_eq!(written.json()["ok"], true, "{}", written.text());
-    assert_eq!(std::fs::read_to_string(dir.join("hello.txt")).unwrap(), "hi\n");
-    let escape = h
-        .post("/api/studio/agent/tool", json!({"name": "read_file", "args": {"path": "../secret.txt"}}))
-        .await;
-    assert_eq!(escape.json()["ok"], false);
-
-    // the tool catalog, the change log and undo by steps or id
-    let catalog = h.get("/api/studio/agent/tools").await;
-    assert_eq!(catalog.status, StatusCode::OK);
-    let names: Vec<String> = catalog.json()["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| format!("{}:{}", t["function"]["name"].as_str().unwrap(), t["permission"].as_str().unwrap()))
-        .collect();
-    for expected in ["multi_edit:edit", "bash:command", "bash_output:read", "web_fetch:network", "web_search:network", "read_file:read"] {
-        assert!(names.contains(&expected.to_owned()), "{expected} missing in {names:?}");
-    }
-    h.post("/api/studio/agent/tool", json!({"name": "write_file", "args": {"path": "two.txt", "content": "2"}})).await;
-    let changes = h.get("/api/studio/agent/changes").await.json();
-    let list = changes["changes"].as_array().unwrap();
-    assert_eq!(list.len(), 2);
-    assert_eq!(list[1]["path"], "two.txt");
-    assert_eq!(list[1]["kind"], "create");
-    let both = h.post("/api/studio/agent/undo", json!({"to": list[0]["id"]})).await.json();
-    assert_eq!(both["ok"], true, "{both}");
-    assert_eq!(both["restored"].as_array().unwrap().len(), 2);
-    assert_eq!(both["restored"][0]["path"], "two.txt");
-    assert_eq!(both["restored"][0]["action"], "removed");
-    assert!(!dir.join("hello.txt").exists() && !dir.join("two.txt").exists());
-    assert_eq!(h.post("/api/studio/agent/undo", json!({})).await.json()["ok"], false);
-    h.post("/api/studio/agent/tool", json!({"name": "write_file", "args": {"path": "hello.txt", "content": "hi\n"}})).await;
-    let undone = h.post("/api/studio/agent/undo", json!({"steps": 1})).await;
-    assert_eq!(undone.json()["ok"], true);
-    assert!(!dir.join("hello.txt").exists());
-
     // the web routes refuse private targets by default and need a url / query
     let private = h.post("/api/studio/web/fetch", json!({"url": "http://127.0.0.1:9/"})).await.json();
     assert_eq!(private["ok"], false);
     assert!(private["error"].as_str().unwrap().contains("refused"), "{private}");
     assert_eq!(h.post("/api/studio/web/fetch", json!({})).await.status, StatusCode::BAD_REQUEST);
     assert_eq!(h.post("/api/studio/web/search", json!({})).await.status, StatusCode::BAD_REQUEST);
-    let net_tool = h.post("/api/studio/agent/tool", json!({"name": "web_fetch", "args": {"url": "ftp://example.com/x"}})).await.json();
-    assert_eq!(net_tool["ok"], false);
-
-    // the same call from another machine is refused, whether or not a key exists
-    let remote = Request::builder()
-        .method(Method::POST)
-        .uri("/api/studio/agent/tool")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::HOST, "192.168.1.5:8000")
-        .extension(crate::server::http::ClientAddr("192.168.1.20:50000".parse().unwrap()))
-        .body(Body::from(r#"{"name":"bash","args":{"command":"echo no"}}"#))
-        .unwrap();
-    assert_eq!(h.send(remote).await.status, StatusCode::FORBIDDEN);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[tokio::test]
-async fn studio_specs_steering_and_extra_hook_events_work_on_this_machine() {
-    let h = start(Settings::default());
-    let dir = std::env::temp_dir().join(format!("fllm-agent-spec-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join(".fllm").join("steering")).unwrap();
-    std::fs::create_dir_all(dir.join(".fllm").join("specs").join("export")).unwrap();
-    std::fs::write(dir.join(".fllm").join("steering").join("style.md"), "Always use tabs.").unwrap();
-    std::fs::write(dir.join(".fllm").join("steering").join("ts.md"), "---
-inclusion: fileMatch
-fileMatchPattern: \"**/*.ts\"
----
-Use strict mode.").unwrap();
-    std::fs::write(dir.join(".fllm").join("steering").join("rel.md"), "---
-inclusion: manual
-description: release steps
----
-Tag first.").unwrap();
-    std::fs::write(dir.join(".fllm").join("specs").join("export").join("tasks.md"), "# Tasks
-- [ ] 1. Parser
-- [ ] 2. CLI
-").unwrap();
-    std::fs::write(dir.join("a.ts"), "let x = 1;
-").unwrap();
-    let chosen = h.post("/api/studio/agent/workspace", json!({"path": dir.to_str().unwrap()})).await;
-    assert_eq!(chosen.status, StatusCode::OK, "{}", chosen.text());
-
-    // steering: the always file is an instruction, the others are listed; a matching file brings its steering once
-    let instructions = h.post("/api/studio/agent/instructions", json!({})).await.json();
-    let files = instructions["files"].as_array().unwrap();
-    assert!(files.iter().any(|f| f["text"] == "Always use tabs."), "{instructions}");
-    assert!(files.iter().any(|f| f["file"] == "steering index" && f["text"].as_str().unwrap().contains("rel.md")), "{instructions}");
-    assert!(!files.iter().any(|f| f["text"] == "Use strict mode."));
-    let first = h.post("/api/studio/agent/tool", json!({"name": "read_file", "args": {"path": "a.ts"}})).await.json();
-    assert!(first["output"].as_str().unwrap().contains("[steering]") && first["output"].as_str().unwrap().contains("Use strict mode."), "{first}");
-    let second = h.post("/api/studio/agent/tool", json!({"name": "read_file", "args": {"path": "a.ts"}})).await.json();
-    assert!(!second["output"].as_str().unwrap().contains("[steering]"), "{second}");
-
-    // specs: listed with their tasks, ticked by hand, prompts for the page
-    let list = h.get("/api/studio/agent/specs").await.json();
-    assert_eq!((list["specs"][0]["name"].as_str(), list["specs"][0]["total"].as_u64(), list["specs"][0]["done"].as_u64()), (Some("export"), Some(2), Some(0)));
-    let ticked = h.post("/api/studio/agent/specs", json!({"action": "tick", "name": "export", "index": 2})).await.json();
-    assert_eq!(ticked["specs"][0]["done"], 1);
-    assert!(std::fs::read_to_string(dir.join(".fllm/specs/export/tasks.md")).unwrap().contains("- [x] 2. CLI"));
-    assert_eq!(h.post("/api/studio/agent/specs", json!({"action": "tick", "name": "export", "index": 9})).await.status, StatusCode::BAD_REQUEST);
-    let prompt = h.post("/api/studio/agent/specs", json!({"action": "task_prompt", "name": "export", "index": 1})).await.json();
-    assert!(prompt["prompt"].as_str().unwrap().contains("Parser"));
-    let new = h.post("/api/studio/agent/specs", json!({"action": "new_prompt", "name": "CSV Export", "description": "export as csv"})).await.json();
-    assert_eq!(new["name"], "csv-export");
-    assert_eq!(h.post("/api/studio/agent/specs", json!({"action": "new_prompt", "name": "x"})).await.status, StatusCode::BAD_REQUEST);
-
-    // the event route knows the new events and refuses others
-    let stop = h.post("/api/studio/agent/hook", json!({"event": "Stop"})).await;
-    assert_eq!(stop.status, StatusCode::OK, "{}", stop.text());
-    assert!(stop.json()["blocked"].is_boolean());
-    assert_eq!(h.post("/api/studio/agent/hook", json!({"event": "whatever"})).await.status, StatusCode::BAD_REQUEST);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]

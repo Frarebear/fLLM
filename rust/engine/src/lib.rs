@@ -3,32 +3,10 @@
 #![cfg_attr(target_arch = "aarch64", allow(clippy::incompatible_msrv))]
 // With the GPU features the server state holds the wgpu device types; proving that a request future is `Send` goes deeper than the default 128.
 #![recursion_limit = "256"]
-pub mod acp;
 pub mod video_gen;
-pub mod agent_auto;
-pub mod agent_cli;
-pub mod agent_extras;
-pub mod agent_import;
-pub mod agent_ops;
-pub mod mcp_server;
-pub mod mcp_engine;
 pub mod skills_cli;
-pub mod learn;
-pub mod learn_cli;
-pub mod learn_flow;
-pub mod agent_rules;
-pub mod agent_rpc;
-pub mod agent_watch;
-pub mod plugins_cli;
-pub mod review_cli;
-pub mod spec;
-pub mod steering;
+pub mod server_client;
 pub mod connect_cli;
-pub mod gateway;
-pub mod gateway_chat;
-pub mod gateway_heartbeat;
-pub mod gateway_pair;
-pub mod gateway_route;
 pub mod autotune;
 pub mod calibrate;
 pub mod beam;
@@ -137,13 +115,13 @@ mod gemma_tests;
 #[cfg(test)]
 mod spec_tests;
 #[cfg(test)]
-mod dspine_tests;
-#[cfg(test)]
 mod spec_state_tests;
 #[cfg(test)]
-mod state_checkpoint_tests;
-#[cfg(test)]
 mod spec_exact_tests;
+#[cfg(test)]
+mod dspine_tests;
+#[cfg(test)]
+mod state_checkpoint_tests;
 
 pub mod hybrid_config;
 
@@ -266,6 +244,7 @@ pub mod plan;
 pub mod launch;
 pub mod monitor;
 pub mod diagnostics;
+pub mod doctor;
 pub mod live_telemetry;
 pub mod model_inspect;
 pub mod model_scan;
