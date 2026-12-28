@@ -3345,6 +3345,22 @@ async fn a_changed_sampling_field_never_hits_the_warm_answer() {
     }
 }
 
+/// Mode, passes and threshold of a block-diffusion model are no sampling parameters, and they change the text.
+#[tokio::test]
+async fn a_changed_diffusion_setting_never_hits_the_warm_answer() {
+    let h = diffusion_harness();
+    let base = json!({"model": "tiny", "prompt": "hello", "max_tokens": 8, "temperature": 0});
+    let ask = |patch: Value| h.post("/v1/completions", merge_into(base.clone(), patch));
+    let hits = || h.state.cache.stats()["hits"].as_u64().unwrap();
+    let first = ask(json!({})).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    for (patch, expected) in [(json!({"diffusion_max_passes": 1}), 0), (json!({"diffusion_threshold": 0.123}), 0), (json!({}), 1)] {
+        let reply = ask(patch.clone()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{patch}: {}", reply.text());
+        assert_eq!(hits(), expected, "{patch}");
+    }
+}
+
 #[tokio::test]
 async fn a_studio_sampling_change_never_hits_the_warm_answer() {
     // The body does not name the Studio's repetition penalty, so a key built from the body alone

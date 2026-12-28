@@ -82,6 +82,9 @@ pub(crate) struct Resolved<'a> {
     pub is_chat: bool,
     /// The thinking budget, when the request carries one: such answers are never cached.
     pub reasoning_budget: Option<usize>,
+    /// Block diffusion only: decoding mode, passes per block and confidence threshold after the
+    /// request, the start options and the defaults of the model.
+    pub diffusion: Option<(crate::diffusion_lm::DiffusionMode, usize, Option<f32>)>,
 }
 
 /// The fingerprint of a resolved request, or `None` when it takes no part in the cache.
@@ -191,6 +194,9 @@ pub(crate) fn resolved_fingerprint(cache_identity: &str, body: &Value, r: &Resol
         ("max_tokens".into(), r.max_tokens.to_string()),
         ("is_chat".into(), r.is_chat.to_string()),
     ];
+    if let Some((mode, passes, threshold)) = r.diffusion {
+        sampling.push(("diffusion".into(), format!("{}:{passes}:{}", mode.as_str(), threshold.map(f32_bits).unwrap_or_default())));
+    }
     if *temperature > 0.0 {
         sampling.push(("seed".into(), seed.map(|s| s.to_string()).unwrap_or_default()));
     }
@@ -396,7 +402,7 @@ mod tests {
             resolved_fingerprint(
                 "identity",
                 &body,
-                &Resolved { sampling, max_tokens: 6, stop_strings: &[], grammar: String::new(), is_chat, reasoning_budget: None },
+                &Resolved { sampling, max_tokens: 6, stop_strings: &[], grammar: String::new(), is_chat, reasoning_budget: None, diffusion: None },
             )
             .unwrap()
             .key(&[1, 2, 3], "")

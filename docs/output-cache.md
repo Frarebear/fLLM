@@ -16,6 +16,7 @@ recommendations and the stop ids the server adds itself), not from the fields na
   windows, DRY, mirostat, logit bias, allowed and banned tokens, minimum length, `ignore_eos`, stop token ids,
   timeout), the clamped `max_tokens`, the stop strings, whether the request is a chat or a raw completion, and
   the seed only where it can change the answer (temperature above zero; greedy requests are seed-independent)
+- mode, passes and threshold of a block-diffusion model
 - the grammar / `response_format` in its final form, when one is used
 - the prompt **token ids** (not the text: the same text can tokenize differently)
 - the tenant salt (see below)

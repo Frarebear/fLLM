@@ -4261,6 +4261,15 @@ fn diffusion_request_of(body: &Value) -> Result<crate::diffusion_lm::DiffusionRe
     Ok(req)
 }
 
+/// The diffusion settings of a request; the start options stand in for what it does not name.
+fn diffusion_request_with_defaults(state: &AppState, body: &Value) -> Result<crate::diffusion_lm::DiffusionRequest, String> {
+    let mut req = diffusion_request_of(body)?;
+    req.mode = req.mode.or(state.diffusion_mode);
+    req.max_passes = req.max_passes.or(state.diffusion_max_passes);
+    req.threshold = req.threshold.or(state.diffusion_threshold);
+    Ok(req)
+}
+
 /// Resolve the diffusion admission of one request from its body (the request fields win over the
 /// start defaults). `None` for an ordinary model. Callers on every generation route use this so the
 /// decision is made identically everywhere; `submit_request_admitted` then runs or refuses it.
@@ -4279,16 +4288,7 @@ fn resolve_diffusion_admission(
     if has_images {
         return Err(cfg.refuses_images().to_string());
     }
-    let mut req = diffusion_request_of(body)?;
-    if req.mode.is_none() {
-        req.mode = state.diffusion_mode;
-    }
-    if req.max_passes.is_none() {
-        req.max_passes = state.diffusion_max_passes;
-    }
-    if req.threshold.is_none() {
-        req.threshold = state.diffusion_threshold;
-    }
+    let req = diffusion_request_with_defaults(state, body)?;
     crate::diffusion_lm::generate::refuse_unsupported(cfg, &req, &[])?;
     let (mode, _, _) = req.resolved(cfg);
     if mode == crate::diffusion_lm::DiffusionMode::Autoregressive {
@@ -4793,6 +4793,11 @@ async fn openai_generate_pp(
         (None, Ok(text)) => text,
         (None, Err(error)) => return api_error(StatusCode::BAD_REQUEST, &error),
     };
+    // a block-diffusion model reads three settings of its own, which are not sampling parameters
+    let diffusion = match state.diffusion.as_ref().map(|cfg| diffusion_request_with_defaults(&state, &body).map(|req| req.resolved(cfg))).transpose() {
+        Ok(diffusion) => diffusion,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, &error),
+    };
     let cache_key = if cache_eligible {
         cache_gate::key_of(
             &state,
@@ -4805,6 +4810,7 @@ async fn openai_generate_pp(
                 grammar: grammar_text,
                 is_chat,
                 reasoning_budget: reasoning.as_ref().and_then(|spec| spec.budget),
+                diffusion,
             },
         )
     } else {
