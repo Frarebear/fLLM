@@ -189,6 +189,14 @@ behaviour between versions).
 - **`logprobs` of a completion are no longer empty when a hidden token sits inside the answer,** for example `<|endoftext|>` with
   `ignore_eos`. All tokens of such an answer lost their values.
 - **Seven mixture-of-experts families give the same tokens as transformers and llama.cpp.** GGUF files of dots1, ERNIE 4.5 MoE, EXAONE MoE, Hunyuan MoE, Llama 4, PhiMoE and XVERSE-MoE previously differed because missing keys were read with this converter's own defaults instead of the file writer's graph. They now match by token id, at 1e-6 on tiny checkpoints, with the K-EXAONE per-layer windows, Llama 4 chunk and temperature, ERNIE tied embeddings and the Phi/XVERSE tokenizers repaired.
+- **GGUF files written by llama.cpp's converter give llama.cpp's logits.** 44 text architectures were measured on tiny checkpoints
+  against llama.cpp (its file) and transformers (the file of `fllm-rs convert`), by token id over the full row, prompt pass and token
+  by token. 39 stay within 1e-4; Gemma, Gemma 2, Falcon, GPT-2 and Phi differ by up to 4.3e-4 through the F16 GELU table of llama.cpp's
+  CPU kernel. Repaired on the way, for files that leave the key out because llama.cpp's graph knows it: expert weights of Qwen3.5-MoE,
+  MiniMax-M2 and DBRX, the group ranking of DeepSeek-V2, the sliding pattern of Cohere2, Laguna and gpt-oss, the parallel residual of
+  Phi and Falcon, the norms of OLMo 1, OLMoE and Hunyuan, the trunk length of GLM-4-MoE, the ALiBi slopes of BLOOM and MPT (any head
+  count), YaRN of Ministral 3. Twelve converted fixtures check this in CI; [docs/model-coverage.md](docs/model-coverage.md) has the table
+  and names the families without a measurement.
 - **Mamba-2, Bamba and Granite hybrid:** the gated norm runs over the groups of the mixer, as in the reference. Files converted earlier
   named one group; they are read correctly now and need no new conversion.
 - **`/v1/completions` keeps the leading space** of an answer from a SentencePiece model, whole and streamed, as llama.cpp and vLLM do.
