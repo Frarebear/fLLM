@@ -10430,6 +10430,15 @@ impl App {
         let root = crate::firststart::engine_root(&self.data_file);
         let mut errors: Vec<String> = Vec::new();
         for v in [crate::selfupdate::Variant::Base, crate::selfupdate::Variant::Cuda, crate::selfupdate::Variant::Amd] {
+            // A variant this system never starts has no page: no answer can
+            // ever confirm it here (there is one build on macOS). Its journal
+            // is read and repaired like any other, but the swap does not wait
+            // for a decision on this system; it waits in its folder until a
+            // system that starts it reads it (or the settings card offers it).
+            if crate::selfupdate::asset_name(std::env::consts::OS, std::env::consts::ARCH, v).is_none() {
+                let _ = crate::firststart::recover_engine(&root, v);
+                continue;
+            }
             match crate::firststart::recover_engine(&root, v) {
                 Ok(Some(p)) => {
                     self.fs_pending.push(p);
@@ -10448,6 +10457,13 @@ impl App {
         if let Some(p) = self.fs_pending.last() {
             self.fs.state = crate::firststart::FsState::SwapPending { from_version: p.from_version.clone(), to_version: p.to_version.clone(), variant: p.variant };
             self.dk.engine_pending = Some(p.clone());
+        }
+        // The settings card's way back follows the same rule: a variant this
+        // system never starts is not offered here (its files stay untouched).
+        if let Some(p) = &self.dk.engine_pending {
+            if crate::selfupdate::asset_name(std::env::consts::OS, std::env::consts::ARCH, p.variant).is_none() {
+                self.dk.engine_pending = None;
+            }
         }
         if !errors.is_empty() {
             self.toast = Some(errors.join(" "));
