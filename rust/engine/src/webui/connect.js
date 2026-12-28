@@ -14,8 +14,7 @@
       card.style.marginTop = '12px';
       card.innerHTML =
         '<div class="app-card-title">' + tr("Connect a coding tool") + '</div>' +
-        '<p class="app-item-desc" style="margin-bottom:10px;">' + tr("Pick your tool: you get the exact settings for this server and the model that is loaded now. ") +
-        tr("The same text comes from ") + '<span class="mono">' + tr("fllm-rs connect TOOL") + '</span>' + tr(" in a terminal, which can also write the files for you (") + '<span class="mono">' + tr("--write") + '</span>).</p>' +
+        '<p class="app-item-desc" style="margin-bottom:10px;">' + tr("Pick your tool: you get the exact settings for this server and the model that is loaded now. The same text comes from {0} in a terminal, which can also write the files for you ({1}).", '<span class="mono">' + tr("fllm-rs connect TOOL") + '</span>', '<span class="mono">' + tr("--write") + '</span>') + '</p>' +
         '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">' +
         '  <select class="ui-select" id="ctTool" style="width:auto;"></select>' +
         '  <select class="ui-select" id="ctShell" style="width:auto;"><option value="powershell">' + tr("PowerShell") + '</option><option value="sh">' + tr("bash / zsh") + '</option><option value="cmd">' + tr("cmd") + '</option></select>' +
@@ -91,7 +90,7 @@
           }
           render();
         } catch (e) {
-          status.textContent = tr("Could not read the settings: ") + ((e && e.message) || e);
+          status.textContent = tr("Could not read the settings: {0}", ((e && e.message) || e));
         }
       }
 

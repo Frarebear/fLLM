@@ -84,7 +84,7 @@
       const out = [];
       for (const p of presets) {
         const m = meta[p.id] || {};
-        // name and starters of the six built-ins are interface text (point 8); system stays as is
+        // name and starters of the six built-ins are interface text; the system stays as is
         const a = asstSanitize({ ...p, ...m }, () => p.id);
         if (a) out.push({ ...a, builtin: true });
       }
@@ -1083,7 +1083,7 @@
       const remote = Boolean(window.fllmRemoteSelected && window.fllmRemoteSelected());
       $('spSizeInfo').textContent = remote ? tr("An external provider reads the prompt on its own servers: the full prompt is used.")
         : pf.rate > 0
-          ? tr("This computer read the last prompt of {0} at {1} tokens/s. {2}{3}", model.name || tr("this model"), uiFormatNumber(pf.rate), spSize(model) === 'full' ? tr("The full prompt is used.") : tr("The short prompt is used, so the wait before the first word is shorter."), spSlowestReader(model) ? tr(" Memory and chat search are not offered to the model at this speed.") : '')
+          ? tr("This computer read the last prompt of {0} at {1} tokens/s. {2}", model.name || tr("this model"), uiFormatNumber(pf.rate), (spSize(model) === 'full' ? tr("The full prompt is used. {0}", spSlowestReader(model) ? tr("Memory and chat search are not offered to the model at this speed.") : '') : tr("The short prompt is used, so the wait before the first word is shorter. {0}", spSlowestReader(model) ? tr("Memory and chat search are not offered to the model at this speed.") : '')))
           : tr("The speed is measured at the first reply and remembered for this model.");
     }
     $('spSize').addEventListener('change', () => {

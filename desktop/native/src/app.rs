@@ -5966,7 +5966,7 @@ impl App {
                 self.lib_status = if e.starts_with("Request failed (") {
                     "Could not install it.".into()
                 } else if e.starts_with("no server at") {
-                    format!("Could not install it: {e}")
+                    crate::i18n::tr("Could not install it: {0}", std::slice::from_ref(&e))
                 } else {
                     e
                 };
@@ -5995,7 +5995,7 @@ impl App {
                 self.lib_status = if e.starts_with("Request failed (") {
                     "Could not import it.".into()
                 } else if e.starts_with("no server at") {
-                    format!("Could not import it: {e}")
+                    crate::i18n::tr("Could not import it: {0}", std::slice::from_ref(&e))
                 } else {
                     e
                 };
@@ -6062,7 +6062,7 @@ impl App {
                 self.repo_say = if e.starts_with("Request failed (") {
                     "Could not install it.".into()
                 } else if e.starts_with("no server at") {
-                    format!("Could not install it: {e}")
+                    crate::i18n::tr("Could not install it: {0}", std::slice::from_ref(&e))
                 } else {
                     e
                 };
@@ -6188,7 +6188,7 @@ impl App {
                 self.repo_say = if e.starts_with("Request failed (") {
                     "Could not install it.".into()
                 } else if e.starts_with("no server at") {
-                    format!("Could not install it: {e}")
+                    crate::i18n::tr("Could not install it: {0}", std::slice::from_ref(&e))
                 } else {
                     e
                 };
@@ -9491,12 +9491,11 @@ impl App {
                 open_models,
             } => {
                 if let Some(loaded) = loaded {
-                    // `A model is already loaded: <strong>name</strong> You can start ...`
+                    // `A model is already loaded: <strong>name</strong> You can start ...` — one
+                    // sentence through the lookup, the name filled in ({0}) and set bold outside it
                     parts.push(
                         row![
-                            text(crate::i18n::tr("A model is already loaded: ", &[])).size(13).color(t.fg),
-                            text(loaded).size(13).font(bold()),
-                            text(hint).size(13).color(t.fg),
+                            text(crate::i18n::tr("A model is already loaded: {0}. You can start chatting, or look for another one.", &[loaded.clone()])).size(13).color(t.fg),
                         ]
                         .spacing(0)
                         .into(),
@@ -9507,7 +9506,7 @@ impl App {
                 if !suggested.is_empty() {
                     parts.push(
                         container(
-                            text(format!("Suggested: {}", suggested.join(", ")))
+                            text(crate::i18n::tr("Suggested: {0}", &[suggested.join(", ")]))
                                 .size(13)
                                 .color(t.fg),
                         )

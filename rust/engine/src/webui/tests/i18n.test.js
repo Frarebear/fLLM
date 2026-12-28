@@ -160,7 +160,7 @@ test('the source scan finds every bypass (allow list is the only exception)', ()
   assert.deepStrictEqual(web, [], 'web bypass');
 });
 
-test('shell.html annotates leaves only and keeps main\'s ids (point 1)', () => {
+test('shell.html annotates leaves only and keeps main\'s ids', () => {
   const parse = require(path.join(__dirname, 'i18n-shellparse.js'));
   const html = fs.readFileSync(parse.shellPath, 'utf8');
   const bad = parse.annotatedWithChildren(html);
@@ -175,7 +175,7 @@ test('shell.html annotates leaves only and keeps main\'s ids (point 1)', () => {
   }
 });
 
-test('every catalogue key is used and every used key exists (point 2)', () => {
+test('every catalogue key is used and every used key exists', () => {
   const scan = require(path.join(__dirname, 'i18n-scan.js'));
   const used = scan.usedKeys();
   const have = new Set(enKeys);
@@ -185,7 +185,7 @@ test('every catalogue key is used and every used key exists (point 2)', () => {
   assert.deepStrictEqual(missing, [], `keys used in code/page but missing: ${missing.slice(0, 5).join('; ')}`);
 });
 
-test('english maps every key to itself (the shifted-block guard, point 4)', () => {
+test('english maps every key to itself (the shifted-block guard)', () => {
   // A batch once inserted keys into the sorted value list of en.json without their values, so
   // every following value shifted by one and the app showed 'Stop the answer (Esc)' for the
   // key 'Start'. Comparing languages against English cannot see that (all agree on the wrong
@@ -193,7 +193,7 @@ test('english maps every key to itself (the shifted-block guard, point 4)', () =
   // and the encoder example is stored decoded while the key keeps the &lt; entity. The
   // one fragment key ends in 'by pressing' and its English value adds the trailing space the
   // following <span> needs, so it is allow-listed by its shape instead of by name.
-  const IGNORE = new Set(['catalogue.help', 'fllm-rs serve --encoder &lt;model&gt;']);
+  const IGNORE = new Set(['catalogue.help']);
   const bad = enKeys.filter((k) => typeof en[k] === 'string' && !IGNORE.has(k) && en[k] !== k && !(k.startsWith(' ') && en[k] === k + ' '));
   assert.deepStrictEqual(bad, [], `en.json: ${bad.length} keys do not map to themselves, e.g. ${bad.slice(0, 3).join('; ')}`);
 });
@@ -260,6 +260,24 @@ test('the end punctuation of a translation matches its key (the shifted-block gu
   assert.deepStrictEqual(bad, [], `end punctuation differs:\n${bad.slice(0, 8).join('\n')}`);
 });
 
+test('no catalogue key is a glued fragment (one key per sentence)', () => {
+  // A key that begins or ends with a space is glued to its neighbour in code, so the word
+  // order of the sentence is fixed in the source and wrong in languages that order words
+  // differently (Japanese, Korean, Hebrew, German). One key per sentence, {0} for the
+  // inserted part. Reviewed exceptions keep their reason here.
+  const KEEP = {
+    ' · sees images': 'a trailing tag on a model name, not a sentence',
+    ' · key set': 'a trailing tag on a search row, not a sentence',
+    ' (token from the environment)': 'a parenthetical tag appended to Signed in as {0}{1}.',
+    ' · saved to {0}': 'a trailing tag on the built-records line',
+    ' (cannot be created here)': 'a parenthetical tag on a file name',
+    'Rules.\n': 'a test fixture line in assistants.rs, not interface text',
+    'one\ntwo\nthree\nfour\nfive': 'a test fixture in assistants.rs, not interface text',
+  };
+  const bad = enKeys.filter((k) => !KEEP[k] && (k !== k.trim() || k.endsWith('\n')));
+  assert.deepStrictEqual(bad, [], `fragment keys (leading/trailing space or newline):\n${bad.slice(0, 10).join('\n')}`);
+});
+
 test('the visible buttons of the repaired block read as themselves in every language', () => {
   // Fixed pairs for the buttons a person presses most; a shifted value shows another key's
   // text here (Show read 'Kleiner', Sound read 'Tempo') even when every other test is green.
@@ -287,7 +305,7 @@ test('the visible buttons of the repaired block read as themselves in every lang
   assert.deepStrictEqual(bad, [], `button pairs differ:\n${bad.slice(0, 8).join('\n')}`);
 });
 
-test('no multiword entry equals English unless allow-listed with a reason (point 3)', () => {
+test('no multiword entry equals English unless allow-listed with a reason', () => {
   // Short reviewed list: product names, formats, units and terms that are the same word in the target.
   const SAME = new Set([
     'API keys', 'APNG (browser playback)', 'Arena', 'BF16', 'ChatML (messages)', 'Alpaca (instruction/output)',
@@ -307,7 +325,7 @@ test('no multiword entry equals English unless allow-listed with a reason (point
     'mxfp4 (MXFP4)', 'nvfp4 (NVFP4)', 'f16 (unquantized GGUF)', 'q2_k (ultra-small)', 'q3_k (compact)',
     'q4_0 (quarter of the size)', 'q4_k_m (balanced, recommended)', 'q5_k_m (higher quality)',
     'q8_0 (half the size)', 'q8_0 (near lossless)', 'name (lowercase, dashes)',
-    'text_encoder (optional: Qwen3-4B / clip_l path or owner/repo:file)', 'fllm-rs serve --encoder &lt;model&gt;', 'fllm-rs serve --encoder <model>', 'vercel env pull', // shell commands shown as examples, identical by definition
+    'text_encoder (optional: Qwen3-4B / clip_l path or owner/repo:file)', 'fllm-rs serve --encoder <model>', 'vercel env pull', 'Inbox', 'Inbox ({0})', // shell commands and the mailbox name, identical by definition in German
     'text_encoder_2 (optional: T5-XXL fp16 / fp8 / GGUF for FLUX)',
     'vae (optional: ae.safetensors path or owner/repo:file)',
     'webhook:https://... | ntfy:https://ntfy.host/topic | telegram:CHAT_ID',
@@ -344,7 +362,7 @@ test('no multiword entry equals English unless allow-listed with a reason (point
 });
 
 
-test('the embedded page carries English and the active language only (point 6)', () => {
+test('the embedded page carries English and the active language only', () => {
   const rs = fs.readFileSync(path.join(__dirname, '..', '..', 'webui.rs'), 'utf8');
   assert(/fn catalogue_script\(lang: &str\)/.test(rs), 'catalogue_script(lang) not found in webui.rs');
   assert(!/for \(index, \(lang, json\)\) in CATALOGUES\.iter/.test(rs), 'catalogue_script must not embed every language');

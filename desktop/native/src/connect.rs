@@ -26,9 +26,9 @@ pub const SDK_LANG: &str = "bash";
 /// The description of the first card (its `<p class="app-item-desc">`).
 pub const SDK_HELP: &str = "fLLM speaks the same languages as the big AI services, so coding tools such as Claude Code, Cursor or Continue, and the official libraries, can use your model. Copy one of these examples.";
 
-/// The description of the second card (the `<p class="app-item-desc">` of `spane-claude-code`,
-/// with its `<span class="mono">` words set like the rest of the sentence).
-pub const CONNECT_HELP: &str = "Pick your tool: you get the exact settings for this server and the model that is loaded now. The same text comes from fllm-rs connect TOOL in a terminal, which can also write the files for you (--write).";
+/// The description of the second card (the `<p class="app-item-desc">` of `spane-claude-code`):
+/// one sentence through the lookup, the mono words of the page filled in at {0} and {1}.
+pub const CONNECT_HELP: &str = "Pick your tool: you get the exact settings for this server and the model that is loaded now. The same text comes from {0} in a terminal, which can also write the files for you ({1}).";
 
 /// What the header of the second card says about the key (`statusLine` of `connect.js`): a
 /// placeholder is always fine here, and a server that wants a real key is said so.
@@ -308,7 +308,7 @@ pub fn section<'a>(t: Tokens, v: ConnectView<'a>, copied: &Option<String>) -> El
     let mut second = column![].spacing(10);
     // one sentence, as every description of these cards is drawn (`app-item-desc` is one
     // paragraph: its `mono` words are set like the rest of it, not put beside it)
-    second = second.push(text(crate::i18n::tr(CONNECT_HELP, &[])).size(13).color(t.fg_soft));
+    second = second.push(text(crate::i18n::tr(CONNECT_HELP, &["fllm-rs connect TOOL".into(), "--write".into()])).size(13).color(t.fg_soft));
 
     // the two selects: the tool comes from the answer of the server, and the select shows what
     // it is called there — the id comes back out of the label, the way `AmdNpuChosen` reads it

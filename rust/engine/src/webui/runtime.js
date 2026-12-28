@@ -21,29 +21,29 @@
       pane.id = 'spane-runtime';
       pane.innerHTML =
         '<div class="app-card"><div class="app-card-title">' + tr("Sandbox for agent commands") + '</div>' +
-        '<div class="app-item-desc" style="margin-bottom:10px;">' + tr("Approvals decide whether a command may run; the sandbox decides what it can reach once it runs.") + ' <span class="mono">' + tr("workspace") + '</span>' + tr(": the system is read-only, the workspace writable, private /tmp, own PID namespace.") + ' <span class="mono">' + tr("strict") + '</span>' + tr(": also no network.") + ' <span class="mono">' + tr("off") + '</span>' + tr(": a plain shell. How it is done depends on the system: bubblewrap on Linux, a restricted low-integrity token in a job object on Windows (") + '<span class="mono">' + tr("strict") + '</span>' + tr(" is unavailable there), Seatbelt on macOS. Windows and macOS are implemented but not yet verified on real machines, so they stay") + ' <span class="mono">' + tr("off") + '</span>' + tr(" until you choose a mode. When the mechanism does not work, the command runs unwrapped and the status below says so.") + '</div>' +
+        '<div class="app-item-desc" style="margin-bottom:10px;">' + tr("Approvals decide whether a command may run; the sandbox decides what it can reach once it runs. {0}: the system is read-only, the workspace writable, private /tmp, own PID namespace. {1}: also no network. {2}: a plain shell. How it is done depends on the system: bubblewrap on Linux, a restricted low-integrity token in a job object on Windows ({3} is unavailable there), Seatbelt on macOS. Windows and macOS are implemented but not yet verified on real machines, so they stay {4} until you choose a mode. When the mechanism does not work, the command runs unwrapped and the status below says so.", '<span class="mono">' + tr("workspace") + '</span>', '<span class="mono">' + tr("strict") + '</span>', '<span class="mono">' + tr("off") + '</span>', '<span class="mono">' + tr("strict") + '</span>', '<span class="mono">' + tr("off") + '</span>') + '</div>' +
         '<div id="rtSandboxRow" style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">' +
-        '  <label style="display:flex;gap:6px;align-items:center;"><input type="radio" name="rtSandbox" value="off">' + tr(" off") + '</label>' +
-        '  <label style="display:flex;gap:6px;align-items:center;"><input type="radio" name="rtSandbox" value="workspace">' + tr(" workspace") + '</label>' +
-        '  <label style="display:flex;gap:6px;align-items:center;"><input type="radio" name="rtSandbox" value="strict">' + tr(" strict") + '</label>' +
+        '  <label style="display:flex;gap:6px;align-items:center;"><input type="radio" name="rtSandbox" value="off"> ' + tr("off") + '</label>' +
+        '  <label style="display:flex;gap:6px;align-items:center;"><input type="radio" name="rtSandbox" value="workspace"> ' + tr("workspace") + '</label>' +
+        '  <label style="display:flex;gap:6px;align-items:center;"><input type="radio" name="rtSandbox" value="strict"> ' + tr("strict") + '</label>' +
         '</div>' +
         '<div class="app-item-desc mono" id="rtSandboxState" style="margin-top:8px;font-size:11px;"></div>' +
         '<div class="app-item-desc" id="rtSandboxDetails" style="margin-top:6px;font-size:11px;"></div>' +
         '</div>' +
         '<div class="app-card" id="rtComputerCard" style="margin-top:12px;border:1px solid var(--destructive,#d33);">' +
         '<div class="app-card-title" style="color:var(--destructive,#d33);">' + tr("Computer use") + '</div>' +
-        '<div class="app-item-desc" style="margin-bottom:10px;"><b>' + tr("Warning.") + '</b>' + tr(" When this is on, the coding agent can look at your whole screen (everything that is open on it, including private messages, other windows and passwords you can see) and can move the mouse, click and type on this computer as if you did it. It can do anything you can do in the programs that are open. A mistake of the model can send a message, delete a file or pay for something. Every action asks you first, a red banner shows while it is on, and you can stop it at any time with the STOP button, by pressing") + ' <span class="mono">' + tr("Esc") + '</span>' + tr(" three times, or with") + ' <span class="mono">' + tr("Ctrl+Alt+Shift+Esc") + '</span>' + tr(" anywhere. It is meant for programs that have no command line and no API; for web pages use the browser tool. It only works with a model that can see pictures and find things on them, and most small local models are bad at that. It is off until you switch it on here, and it can only be used from this computer.") + '</div>' +
-        '<label style="display:flex;gap:8px;align-items:center;font-size:13px;"><input type="checkbox" id="rtComputer">' + tr(" Let the agent see the screen and use mouse and keyboard") + '</label>' +
+        '<div class="app-item-desc" style="margin-bottom:10px;"><b>' + tr("Warning.") + '</b> ' + tr("When this is on, the coding agent can look at your whole screen (everything that is open on it, including private messages, other windows and passwords you can see) and can move the mouse, click and type on this computer as if you did it. It can do anything you can do in the programs that are open. A mistake of the model can send a message, delete a file or pay for something. Every action asks you first, a red banner shows while it is on, and you can stop it at any time with the STOP button, by pressing {0} three times, or with {1} anywhere. It is meant for programs that have no command line and no API; for web pages use the browser tool. It only works with a model that can see pictures and find things on them, and most small local models are bad at that. It is off until you switch it on here, and it can only be used from this computer.", '<span class="mono">' + tr("Esc") + '</span>', '<span class="mono">' + tr("Ctrl+Alt+Shift+Esc") + '</span>') + '</div>' +
+        '<label style="display:flex;gap:8px;align-items:center;font-size:13px;"><input type="checkbox" id="rtComputer">' + tr("Let the agent see the screen and use mouse and keyboard") + '</label>' +
         '<div id="rtComputerLimits" style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin-top:10px;font-size:12px;">' +
-        '  <label style="display:flex;gap:6px;align-items:center;">' + tr("At most") + ' <input type="number" class="ui-input" id="rtComputerRate" min="1" max="600" style="width:76px;">' + tr(" actions per minute") + '</label>' +
-        '  <label style="display:flex;gap:6px;align-items:center;">' + tr("At most") + ' <input type="number" class="ui-input" id="rtComputerSteps" min="1" max="5000" style="width:76px;">' + tr(" actions per task") + '</label>' +
+        '  <label style="display:flex;gap:6px;align-items:center;">' + tr("At most") + ' <input type="number" class="ui-input" id="rtComputerRate" min="1" max="600" style="width:76px;"> ' + tr("actions per minute") + '</label>' +
+        '  <label style="display:flex;gap:6px;align-items:center;">' + tr("At most") + ' <input type="number" class="ui-input" id="rtComputerSteps" min="1" max="5000" style="width:76px;"> ' + tr("actions per task") + '</label>' +
         '</div>' +
         '<div class="app-item-desc mono" id="rtComputerState" style="margin-top:8px;font-size:11px;white-space:pre-wrap;"></div>' +
         '</div>' +
         '<div class="app-card" style="margin-top:12px;border:1px solid var(--destructive,#d33);">' +
         '<div class="app-card-title" style="color:var(--destructive,#d33);">' + tr("Turbo") + '</div>' +
         '<div class="app-item-desc" style="margin-bottom:10px;">' + tr("No permission questions at all: every tool call runs, the sandbox is off, and the agent does not stop to ask. Meant for a machine you trust and work you can throw away. Deny rules are ignored too, because that is what “no restrictions” means — turn it off again when the job is done.") + '</div>' +
-        '<label style="display:flex;gap:8px;align-items:center;font-size:13px;"><input type="checkbox" id="rtTurbo">' + tr(" Enable turbo") + '</label>' +
+        '<label style="display:flex;gap:8px;align-items:center;font-size:13px;"><input type="checkbox" id="rtTurbo">' + tr("Enable turbo") + '</label>' +
         '<div class="app-item-desc mono" id="rtStatus" style="margin-top:8px;font-size:11px;"></div>' +
         '</div>';
       content.appendChild(pane);
@@ -100,7 +100,7 @@
           const res = await apiFetch('/api/studio/runtime');
           show(await res.json());
         } catch (e) {
-          say(tr("Could not read the setting: ") + ((e && e.message) || e));
+          say(tr("Could not read the setting: {0}", ((e && e.message) || e)));
         }
       }
 
@@ -113,7 +113,7 @@
           if (typeof window.fllmRuntimeChanged === 'function') window.fllmRuntimeChanged(data);
           say(tr("Saved."));
         } catch (e) {
-          say(tr("Could not save it: ") + ((e && e.message) || e));
+          say(tr("Could not save it: {0}", ((e && e.message) || e)));
         }
       }
 

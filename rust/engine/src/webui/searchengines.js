@@ -56,7 +56,7 @@
           render();
           say(`${engines.length} engine(s) · saved in ${data.file}`);
         } catch (e) {
-          say(tr("Could not read the engines: ") + ((e && e.message) || e));
+          say(tr("Could not read the engines: {0}", ((e && e.message) || e)));
         }
       }
 
@@ -90,7 +90,7 @@
           render();
           say(tr("Saved. The next search uses these engines."));
         } catch (e) {
-          say(tr("Could not save the engines: ") + ((e && e.message) || e));
+          say(tr("Could not save the engines: {0}", ((e && e.message) || e)));
         }
       });
 
@@ -103,7 +103,7 @@
           const hits = (data.results || []).slice(0, 3).map((h, i) => `${i + 1}. ${h.title}`);
           say([...lines, '', ...hits].join('\n') || (data.error && data.error.message) || 'No answer.');
         } catch (e) {
-          say(tr("The search failed: ") + ((e && e.message) || e));
+          say(tr("The search failed: {0}", ((e && e.message) || e)));
         }
       });
 

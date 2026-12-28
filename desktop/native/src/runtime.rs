@@ -326,12 +326,13 @@ fn limit_box<'a>(t: Tokens, value: &'a str, typed: fn(String) -> Message, sent: 
         .into()
 }
 
-/// The description of the first card (the `<div class="app-item-desc">` of `runtime.js`, with
-/// its `<span class="mono">` words set like the rest of the sentence).
-pub const SANDBOX_HELP: &str = "Approvals decide whether a command may run; the sandbox decides what it can reach once it runs. workspace: the system is read-only, the workspace writable, private /tmp, own PID namespace. strict: also no network. off: a plain shell. How it is done depends on the system: bubblewrap on Linux, a restricted low-integrity token in a job object on Windows (strict is unavailable there), Seatbelt on macOS. Windows and macOS are implemented but not yet verified on real machines, so they stay off until you choose a mode. When the mechanism does not work, the command runs unwrapped and the status below says so.";
+/// The description of the first card (the `<div class="app-item-desc">` of `runtime.js`): one
+/// sentence through the lookup, the mono words of the page filled in at {0}..{4}.
+pub const SANDBOX_HELP: &str = "Approvals decide whether a command may run; the sandbox decides what it can reach once it runs. {0}: the system is read-only, the workspace writable, private /tmp, own PID namespace. {1}: also no network. {2}: a plain shell. How it is done depends on the system: bubblewrap on Linux, a restricted low-integrity token in a job object on Windows ({3} is unavailable there), Seatbelt on macOS. Windows and macOS are implemented but not yet verified on real machines, so they stay {4} until you choose a mode. When the mechanism does not work, the command runs unwrapped and the status below says so.";
 
-/// The warning of the computer-use card.
-pub const COMPUTER_HELP: &str = "Warning. When this is on, the coding agent can look at your whole screen (everything that is open on it, including private messages, other windows and passwords you can see) and can move the mouse, click and type on this computer as if you did it. It can do anything you can do in the programs that are open. A mistake of the model can send a message, delete a file or pay for something. Every action asks you first, a red banner shows while it is on, and you can stop it at any time with the STOP button, by pressing Esc three times, or with Ctrl+Alt+Shift+Esc anywhere. It is meant for programs that have no command line and no API; for web pages use the browser tool. It only works with a model that can see pictures and find things on them, and most small local models are bad at that. It is off until you switch it on here, and it can only be used from this computer.";
+/// The warning of the computer-use card: one sentence through the lookup, the two key
+/// names of the page filled in at {0} and {1}.
+pub const COMPUTER_HELP: &str = "When this is on, the coding agent can look at your whole screen (everything that is open on it, including private messages, other windows and passwords you can see) and can move the mouse, click and type on this computer as if you did it. It can do anything you can do in the programs that are open. A mistake of the model can send a message, delete a file or pay for something. Every action asks you first, a red banner shows while it is on, and you can stop it at any time with the STOP button, by pressing {0} three times, or with {1} anywhere. It is meant for programs that have no command line and no API; for web pages use the browser tool. It only works with a model that can see pictures and find things on them, and most small local models are bad at that. It is off until you switch it on here, and it can only be used from this computer.";
 
 /// The description of the turbo card.
 pub const TURBO_HELP: &str = "No permission questions at all: every tool call runs, the sandbox is off, and the agent does not stop to ask. Meant for a machine you trust and work you can throw away. Deny rules are ignored too, because that is what \u{201c}no restrictions\u{201d} means \u{2014} turn it off again when the job is done.";
@@ -345,7 +346,7 @@ fn sandbox_card<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
         String::new()
     };
     let body = column![
-        text(crate::i18n::tr(SANDBOX_HELP, &[])).size(13).color(t.fg_soft),
+        text(crate::i18n::tr(SANDBOX_HELP, &["workspace".into(), "strict".into(), "off".into(), "strict".into(), "off".into()])).size(13).color(t.fg_soft),
         modes(t, &d, v.status.is_some()),
         text(state).size(11).font(Font::MONOSPACE).color(t.muted),
         text(details).size(11).font(Font::MONOSPACE).color(t.muted),
@@ -359,7 +360,7 @@ fn computer_card<'a>(t: Tokens, v: RuntimeView<'a>) -> Element<'a, Message> {
     let can = !computer_disabled(&c);
     let state = if v.status.is_some() { computer_state(&c) } else { String::new() };
     let body = column![
-        text(crate::i18n::tr(COMPUTER_HELP, &[])).size(13).color(t.fg_soft),
+        text(format!("{} {}", crate::i18n::tr("Warning.", &[]), crate::i18n::tr(COMPUTER_HELP, &["Esc".into(), "Ctrl+Alt+Shift+Esc".into()]))).size(13).color(t.fg_soft),
         row![
             text(crate::i18n::tr("Let the agent see the screen and use mouse and keyboard", &[])).size(13).width(Length::Fill),
             switch(t, c.enabled, can, Message::RuntimeComputer(true), Message::RuntimeComputer(false)),

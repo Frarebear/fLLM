@@ -151,7 +151,7 @@
           renderUsage();
           say(tr("Prices saved."));
         } catch (e) {
-          say(tr("Could not save: ") + ((e && e.message) || e));
+          say(tr("Could not save: {0}", ((e && e.message) || e)));
         }
       }
 
@@ -175,12 +175,12 @@
         pane.id = 'spane-usage';
         pane.innerHTML =
           '<div class="app-card"><div class="app-card-title">' + tr("Usage and cost") + '</div>' +
-          '<div class="app-item-desc" style="margin-bottom:10px;">' + tr("Tokens are counted in this browser from the usage block of every answer. A local model costs nothing; for a model behind a provider, add its price below and the cost appears here and in ") + '<span class="mono">/cost</span>.</div>' +
+          '<div class="app-item-desc" style="margin-bottom:10px;">' + tr("Tokens are counted in this browser from the usage block of every answer. A local model costs nothing; for a model behind a provider, add its price below and the cost appears here and in {0}.", '<span class="mono">/cost</span>') + '</div>' +
           '<div class="app-item-desc" id="usageTotals" style="margin-bottom:10px;"></div>' +
           '<div id="usageTable" style="margin-bottom:10px;"></div>' +
           '<button class="btn btn-sm btn-ghost" id="btnUsageReset">' + tr("Reset counters") + '</button>' +
           '<div class="app-card-title" style="margin-top:18px;">' + tr("Prices (dollars per million tokens)") + '</div>' +
-          '<div class="app-item-desc" style="margin-bottom:8px;">' + tr("A pattern is matched against the model name; the longest match wins, ") + '<span class="mono">*</span>' + tr(" matches any tail (for example ") + '<span class="mono">gpt-6*</span>' + tr("). Models without a row show tokens only.") + '</div>' +
+          '<div class="app-item-desc" style="margin-bottom:8px;">' + tr("A pattern is matched against the model name; the longest match wins, {0} matches any tail (for example {1}). Models without a row show tokens only.", '<span class="mono">*</span>', '<span class="mono">gpt-6*</span>') + '</div>' +
           '<div id="priceRows"></div>' +
           '<div style="display:flex;gap:8px;align-items:center;margin-top:8px;">' +
           '  <button class="btn btn-sm btn-ghost" id="btnPriceAdd">' + tr("+ Add price") + '</button>' +

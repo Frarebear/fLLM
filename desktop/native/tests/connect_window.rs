@@ -41,7 +41,7 @@ fn the_pane_starts_the_way_the_page_starts_it() {
     // both descriptions are one paragraph, the way `app-item-desc` of the page is drawn — the
     // sentence is found whole, so it is not put together out of pieces beside each other
     ui.find(SDK_HELP).expect("the description of the first card as one sentence");
-    ui.find(CONNECT_HELP).expect("the description of the second card as one sentence");
+    ui.find("Pick your tool: you get the exact settings for this server and the model that is loaded now. The same text comes from fllm-rs connect TOOL in a terminal, which can also write the files for you (--write).").expect("the description of the second card as one sentence");
     ui.find("Connect a coding tool").expect("the title of the second card");
     for tab in ["Claude Code CLI", "OpenAI Python", "OpenAI TypeScript", "cURL"] {
         ui.find(tab).expect("one of the four tabs");

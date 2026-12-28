@@ -1098,7 +1098,7 @@
     function rewindNotice(t, hidden) {
       const el = document.createElement('div');
       el.className = 'toast-card';
-      el.textContent = tr("Rewound: {0} message(s) after this one are hidden. ", hidden);
+      el.textContent = tr("Rewound: {0} message(s) after this one are hidden.", hidden);
       const undo = document.createElement('button');
       undo.className = 'btn btn-xs btn-ghost';
       undo.textContent = tr("Undo");

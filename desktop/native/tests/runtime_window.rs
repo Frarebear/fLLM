@@ -98,7 +98,7 @@ fn the_three_cards_say_what_the_server_said() {
 
     let mut ui = sim(&app);
     ui.find("Sandbox for agent commands").expect("the first card");
-    ui.find(fllm_app::runtime::SANDBOX_HELP).expect("its description");
+    ui.find("Approvals decide whether a command may run; the sandbox decides what it can reach once it runs. workspace: the system is read-only, the workspace writable, private /tmp, own PID namespace. strict: also no network. off: a plain shell. How it is done depends on the system: bubblewrap on Linux, a restricted low-integrity token in a job object on Windows (strict is unavailable there), Seatbelt on macOS. Windows and macOS are implemented but not yet verified on real machines, so they stay off until you choose a mode. When the mechanism does not work, the command runs unwrapped and the status below says so.").expect("its description");
     ui.find("sandbox: workspace · bubblewrap is active").expect("the line under the radios");
     let status = answer(false, false);
     let details = fllm_app::runtime::sandbox_details(status.sandbox_status.as_ref().expect("the status"));

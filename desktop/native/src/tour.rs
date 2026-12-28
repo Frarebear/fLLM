@@ -545,7 +545,7 @@ crate::i18n::tr("This is the memory a model can use. Bigger models are smarter b
         2 => Body::Model {
             loaded: loaded.map(str::to_string),
             hint: if loaded.is_some() {
-crate::i18n::tr(". You can start chatting, or look for another one.", &[])
+                String::new()
             } else {
 crate::i18n::tr("You need a model before the first answer. The Models page suggests ones that run well on this computer and downloads them with one click.", &[])
             },

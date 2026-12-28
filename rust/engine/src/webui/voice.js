@@ -317,9 +317,9 @@
           const loaded = state.status?.model?.name;
           const byId = new Map((state.modelsHub?.catalog || []).map((e) => [e.id, e]));
           const names = (state.modelsHub?.recommended || []).map((id) => byId.get(id)?.display_name).filter(Boolean).slice(0, 4);
-          return (loaded ? `<p>${escapeHtml(tr('A model is already loaded: '))}<strong>${escapeHtml(loaded)}</strong>${escapeHtml(tr('. You can start chatting, or look for another one.'))}</p>`
+          return (loaded ? `<p>${escapeHtml(tr('A model is already loaded: {0}. You can start chatting, or look for another one.', loaded))}</p>`
             : '<p>' + tr('You need a model before the first answer. The Models page suggests ones that run well on this computer and downloads them with one click.') + '</p>') +
-            (names.length ? `<p class="tour-box">${escapeHtml(tr('Suggested: '))}${names.map(escapeHtml).join(', ')}</p>` : '') +
+            (names.length ? `<p class="tour-box">${escapeHtml(tr('Suggested: {0}', names.map(escapeHtml).join(', ')))}</p>` : '') +
             '<p><button class="btn btn-secondary" id="tourOpenModels">' + tr('Open Models') + '</button></p>';
         }
         return '<ul class="tour-tips">' +

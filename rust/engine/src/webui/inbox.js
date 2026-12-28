@@ -14,7 +14,7 @@
       button.id = 'btnInbox';
       button.title = tr("Notes from other sessions");
       button.style.cssText = 'display:none;margin-left:6px;';
-      button.textContent = 'Inbox';
+      button.textContent = tr("Inbox");
       headerRight.insertBefore(button, headerRight.firstChild);
 
       let panel = null;
@@ -73,7 +73,7 @@
           notes = [];
         }
         button.style.display = notes.length ? '' : 'none';
-        button.textContent = notes.length ? `Inbox (${notes.length})` : 'Inbox';
+        button.textContent = notes.length ? tr("Inbox ({0})", notes.length) : tr("Inbox");
         if (!notes.length) hide();
       }
 

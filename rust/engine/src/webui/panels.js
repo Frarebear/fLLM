@@ -412,7 +412,7 @@
         const data = await res.json();
         $('jinjaOutputPre').textContent = data.prompt || JSON.stringify(data, null, 2);
       } catch (e) {
-        $('jinjaOutputPre').textContent = tr("Invalid JSON: ") + e.message;
+        $('jinjaOutputPre').textContent = tr("Invalid JSON: {0}", e.message);
       }
     }
 

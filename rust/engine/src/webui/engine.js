@@ -56,7 +56,7 @@
         '<div class="app-item-desc mono" id="engOtelStats" style="padding:8px 4px 0;font-size:11px;"></div>' +
         '</div>' +
         '<div class="app-card" style="margin-top:12px;"><div class="app-card-title">' + tr("Administration") + '</div>' +
-        row('', tr("Who may administer"), tr("This computer always may. Another computer needs an API key with the ") + '<b>' + tr("Admin") + '</b>' + tr(" right (Settings > Server and API). A key made for chatting never opens these controls."), '<span class="app-item-desc">' + tr("Keys: Server and API") + '</span>') +
+        row('', tr("Who may administer"), tr("This computer always may. Another computer needs an API key with the {0} right (Settings > Server and API). A key made for chatting never opens these controls.", '<b>' + tr("Admin") + '</b>'), '<span class="app-item-desc">' + tr("Keys: Server and API") + '</span>') +
         row('', tr("Stop taking new requests"), tr("The server finishes what it is doing and answers new requests with “busy”. Used before a restart or an update, so nobody loses an answer. Takes effect at once."), toggle('engDrain')) +
         '</div>' +
         '<div style="display:flex;gap:10px;align-items:center;margin-top:14px;flex-wrap:wrap;">' +
@@ -142,7 +142,7 @@
           const env = data.set_by_environment || [];
           say(env.length ? `Set by the environment of the server and not changeable here: ${env.join(', ')}.` : '');
         } catch (e) {
-          say(tr("Could not read the settings: ") + ((e && e.message) || e));
+          say(tr("Could not read the settings: {0}", ((e && e.message) || e)));
         }
         live();
         liveKv();
@@ -158,7 +158,7 @@
           say(message || 'Saved. The changes take effect when the server restarts.');
           return true;
         } catch (e) {
-          say(tr("Could not save it: ") + ((e && e.message) || e));
+          say(tr("Could not save it: {0}", ((e && e.message) || e)));
           return false;
         }
       }

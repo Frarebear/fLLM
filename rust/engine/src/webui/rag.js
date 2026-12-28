@@ -429,7 +429,7 @@
       pane.id = 'spane-search';
       pane.innerHTML =
         '<div class="app-card"><div class="app-card-title">' + tr("Document search") + '</div>' +
-        '<div class="app-item-desc" style="margin-bottom:10px;">' + tr("Documents are cut into passages and ranked by keyword (BM25) in this browser. With an embeddings server the ranking becomes hybrid: half keyword, half meaning, so a passage is found even when the question uses another word for the same thing. Nothing to install: run") + ' <span class="mono">' + tr("fllm-rs serve --encoder &lt;model&gt;") + '</span>' + tr(" or point it at any OpenAI-compatible") + ' <span class="mono">' + tr("/v1/embeddings") + '</span>' + tr(". Leave the field empty to keep keyword-only search.") + '</div>' +
+        '<div class="app-item-desc" style="margin-bottom:10px;">' + tr("Documents are cut into passages and ranked by keyword (BM25) in this browser. With an embeddings server the ranking becomes hybrid: half keyword, half meaning, so a passage is found even when the question uses another word for the same thing. Nothing to install: run {0} or point it at any OpenAI-compatible {1}. Leave the field empty to keep keyword-only search.", '<span class="mono">' + tr("fllm-rs serve --encoder <model>") + '</span>', '<span class="mono">' + tr("/v1/embeddings") + '</span>') + '</div>' +
         '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">' +
         '  <input class="ui-input mono" id="embedUrl" placeholder="http://127.0.0.1:8100" style="flex:1;min-width:260px;" autocomplete="off">' +
         '  <button class="btn btn-sm" id="btnEmbedSave">' + tr("Save") + '</button>' +
@@ -450,7 +450,7 @@
           input.value = data.url || '';
           say(data.configured ? tr("Hybrid search is on.") : tr("Keyword search only."));
         } catch (e) {
-          say(tr("Could not read the setting: ") + ((e && e.message) || e));
+          say(tr("Could not read the setting: {0}", ((e && e.message) || e)));
         }
       }
 
@@ -464,7 +464,7 @@
           for (const entry of ragIndexCache.values()) { entry.index.vecs = null; entry.index.vecsFailed = null; }
           say(data.configured ? 'Saved. The next question searches hybrid.' : 'Saved. Keyword search only.');
         } catch (e) {
-          say(tr("Could not save it: ") + ((e && e.message) || e));
+          say(tr("Could not save it: {0}", ((e && e.message) || e)));
         }
       });
 
@@ -478,7 +478,7 @@
           const close = vectors.length === 2 ? ragCosine(vectors[0], vectors[1]) : 0;
           say(`${vectors.length} vector(s), ${data.dims || 0} numbers each${data.model ? ', model ' + data.model : ''}. Similarity of two similar sentences: ${close.toFixed(3)}.`);
         } catch (e) {
-          say(tr("The server did not answer: ") + ((e && e.message) || e));
+          say(tr("The server did not answer: {0}", ((e && e.message) || e)));
         }
       });
 

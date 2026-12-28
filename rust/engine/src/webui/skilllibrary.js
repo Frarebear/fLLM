@@ -28,8 +28,8 @@
       finder.style.marginTop = '12px';
       finder.innerHTML =
         '<div class="app-card-title">' + tr("Find skills on GitHub") + '</div>' +
-        '<div class="app-item-desc" style="margin-bottom:8px;">' + tr("Skills are folders with a SKILL.md in a GitHub repository, for example") + ' <span class="mono">' + tr("anthropics/skills") + '</span>' + tr(" or") + ' <span class="mono">' + tr("vercel-labs/skills") + '</span>. ' +
-        'Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it. ' +
+        '<div class="app-item-desc" style="margin-bottom:8px;">' + tr("Skills are folders with a SKILL.md in a GitHub repository, for example {0} or {1}.", '<span class="mono">' + tr("anthropics/skills") + '</span>', '<span class="mono">' + tr("vercel-labs/skills") + '</span>') + ' ' +
+        tr("Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it.") + ' ' +
         '<a href="#" id="skFindWeb">' + tr("Browse the directory at skills.sh") + '</a></div>' +
         '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">' +
         '  <input class="ui-input mono" id="skRepo" placeholder="' + 'owner/repo' + '" style="flex:1;min-width:220px;" autocomplete="off">' +
@@ -37,7 +37,7 @@
         '</div>' +
         '<div id="skRepoList" style="margin-top:8px;"></div>' +
         '<details id="skDir" style="margin-top:12px;"><summary class="app-item-desc" style="cursor:pointer;">' + tr("Search the skills.sh directory from here (needs a Vercel token)") + '</summary>' +
-        '<div class="app-item-desc" style="margin:8px 0;">' + tr("skills.sh lets you search and see the most installed skills when you send a token of a Vercel project with OIDC Federation turned on (") + '<span class="mono">' + tr("vercel env pull") + '</span>' + tr(" writes it as VERCEL_OIDC_TOKEN). The token is saved on this computer only, never shown again, and expires after about 12 hours. Without it, the GitHub search above does the same job for a repository you name.") + '</div>' +
+        '<div class="app-item-desc" style="margin:8px 0;">' + tr("skills.sh lets you search and see the most installed skills when you send a token of a Vercel project with OIDC Federation turned on ({0} writes it as VERCEL_OIDC_TOKEN). The token is saved on this computer only, never shown again, and expires after about 12 hours. Without it, the GitHub search above does the same job for a repository you name.", '<span class="mono">' + tr("vercel env pull") + '</span>') + '</div>' +
         '<div style="display:flex;gap:6px;flex-wrap:wrap;"><input class="ui-input mono" id="skTok" type="password" placeholder="' + tr("Vercel token") + '" style="flex:1;min-width:220px;" autocomplete="new-password"><button class="btn btn-sm" id="skTokSave">' + tr("Save token") + '</button><button class="btn btn-sm btn-ghost" id="skTokClear">' + tr("Remove it") + '</button></div>' +
         '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;"><input class="ui-input" id="skDirQ" placeholder="' + tr("Search skills (empty: the most installed)") + '" style="flex:1;min-width:220px;" autocomplete="off"><select id="skDirView" class="ui-select"><option value="all-time">' + tr("Most installed") + '</option><option value="trending">' + tr("Trending") + '</option><option value="hot">' + tr("Hot") + '</option></select><button class="btn btn-sm" id="skDirGo">' + tr("Search") + '</button></div>' +
         '<div id="skDirList" style="margin-top:8px;"></div></details>' +
@@ -70,7 +70,7 @@
             '  <button class="btn btn-xs ' + (k.installed ? 'btn-ghost' : 'btn-secondary') + '" data-gh-install="' + escapeHtml(k.url) + '" data-gh-name="' + escapeHtml(k.name) + '"' + (k.installed ? ' disabled' : '') + '>' + (k.installed ? 'installed' : 'Install') + '</button>' +
             '</div>').join('');
         } catch (err) {
-          fsay(tr("Could not read the repository: ") + ((err && err.message) || err));
+          fsay(tr("Could not read the repository: {0}", ((err && err.message) || err)));
         }
       }
       const dsay = fsay;
@@ -94,7 +94,7 @@
             '  <button class="btn btn-xs ' + (k.installed ? 'btn-ghost' : 'btn-secondary') + '" data-dir-install="' + escapeHtml(k.id) + '"' + (k.installed ? ' disabled' : '') + '>' + (k.installed ? 'installed' : 'Install') + '</button>' +
             '</div>').join('');
         } catch (err) {
-          dsay(tr("The directory did not answer: ") + ((err && err.message) || err));
+          dsay(tr("The directory did not answer: {0}", ((err && err.message) || err)));
         }
       }
       finder.querySelector('#skDirGo').addEventListener('click', searchDirectory);
@@ -124,7 +124,7 @@
           await load();
           if (typeof window.fllmSkillsReload === 'function') window.fllmSkillsReload();
         } catch (err) {
-          dsay(tr("Could not install it: ") + ((err && err.message) || err));
+          dsay(tr("Could not install it: {0}", ((err && err.message) || err)));
         }
       });
 
@@ -144,7 +144,7 @@
           await load();
           if (typeof window.fllmSkillsReload === 'function') window.fllmSkillsReload();
         } catch (err) {
-          fsay(tr("Could not install it: ") + ((err && err.message) || err));
+          fsay(tr("Could not install it: {0}", ((err && err.message) || err)));
         }
       });
 
@@ -185,7 +185,7 @@
           await load();
           if (typeof window.fllmSkillsReload === 'function') window.fllmSkillsReload();
         } catch (err) {
-          say(tr("Could not install it: ") + ((err && err.message) || err));
+          say(tr("Could not install it: {0}", ((err && err.message) || err)));
         }
       });
 
@@ -202,7 +202,7 @@
           await load();
           if (typeof window.fllmSkillsReload === 'function') window.fllmSkillsReload();
         } catch (err) {
-          say(tr("Could not import it: ") + ((err && err.message) || err));
+          say(tr("Could not import it: {0}", ((err && err.message) || err)));
         }
       });
 

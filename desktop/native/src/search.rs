@@ -8,9 +8,9 @@ use crate::theme::{self, Tokens};
 use iced::widget::{button, column, container, pick_list, row, text, text_input, Space};
 use iced::{Alignment, Element, Font, Length};
 
-/// The description of the *Document search* card (its `<div class="app-item-desc">`, with the
-/// `mono` words set like the rest of the sentence).
-pub const DOC_HELP: &str = "Documents are cut into passages and ranked by keyword (BM25) in this browser. With an embeddings server the ranking becomes hybrid: half keyword, half meaning, so a passage is found even when the question uses another word for the same thing. Nothing to install: run fllm-rs serve --encoder <model> or point it at any OpenAI-compatible /v1/embeddings. Leave the field empty to keep keyword-only search.";
+/// The description of the *Document search* card (its `<div class="app-item-desc">`): one
+/// sentence through the lookup, the mono words of the page filled in at {0} and {1}.
+pub const DOC_HELP: &str = "Documents are cut into passages and ranked by keyword (BM25) in this browser. With an embeddings server the ranking becomes hybrid: half keyword, half meaning, so a passage is found even when the question uses another word for the same thing. Nothing to install: run {0} or point it at any OpenAI-compatible {1}. Leave the field empty to keep keyword-only search.";
 
 /// The description of the *Web search engines* card.
 pub const ENGINES_HELP: &str = "DuckDuckGo and Wikipedia need no key and no server, so search works the moment the app starts. Add your own engine if you run SearXNG or have a Brave key: every engine is asked, the results are merged, and the tool reports which engine failed.";
@@ -462,7 +462,7 @@ fn engine_row<'a>(t: Tokens, e: &Engine, index: usize) -> Element<'a, Message> {
 pub fn section<'a>(t: Tokens, v: SearchView<'a>) -> Element<'a, Message> {
     // ---- Document search (`searchSettings` of `rag.js`) --------------------------------
     let mut doc = column![].spacing(10);
-    doc = doc.push(text(crate::i18n::tr(DOC_HELP, &[])).size(13).color(t.fg_soft));
+    doc = doc.push(text(crate::i18n::tr(DOC_HELP, &["fllm-rs serve --encoder <model>".into(), "/v1/embeddings".into()])).size(13).color(t.fg_soft));
     doc = doc.push(
         row![
             input(t, "http://127.0.0.1:8100", v.embed_url, Message::EmbedUrl),

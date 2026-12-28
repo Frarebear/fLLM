@@ -5,7 +5,7 @@
 
 use crate::app::Message;
 use crate::models::{card, rule};
-use crate::settings::{segmented, setting};
+use crate::settings::{segmented, setting, setting_owned};
 use crate::theme::Tokens;
 use iced::widget::{button, column, container, row, text, text_input, toggler, Space};
 use iced::{Alignment, Element, Length};
@@ -507,7 +507,7 @@ pub fn view<'a>(t: Tokens, s: &'a EngineState, connected: bool) -> Element<'a, M
     .spacing(8);
     let telemetry = column![group(t, TELEMETRY, s), stats(t, &live.otel)].spacing(8);
     let admin = column![
-        setting(t, ADMIN.0, ADMIN.1, text(crate::i18n::tr("Keys: Server and API", &[])).size(12).color(t.muted).into()),
+        setting_owned(t, crate::i18n::tr(ADMIN.0, &[]), crate::i18n::tr("This computer always may. Another computer needs an API key with the {0} right (Settings > Server and API). A key made for chatting never opens these controls.", &["Admin".into()]), text(crate::i18n::tr("Keys: Server and API", &[])).size(12).color(t.muted).into()),
         rule(t),
         setting(
             t,
