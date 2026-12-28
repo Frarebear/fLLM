@@ -1068,7 +1068,7 @@ pub(crate) fn resolve_with_session(
 }
 
 /// Config, tokenizer and template files that accompany a checkpoint.
-pub(crate) const CHECKPOINT_SUPPORT_FILES: [&str; 20] = [
+pub(crate) const CHECKPOINT_SUPPORT_FILES: [&str; 21] = [
     "config.json",
     "hf_quant_config.json",
     "tokenizer.json",
@@ -1089,6 +1089,7 @@ pub(crate) const CHECKPOINT_SUPPORT_FILES: [&str; 20] = [
     "tekken.json",
     "params.json",
     "1_Pooling/config.json",
+    "rwkv_vocab_v20230424.txt",
 ];
 
 /// Weight files of a checkpoint repository: the shards listed by the index (the index is downloaded to read it), or the

@@ -3900,6 +3900,26 @@ fn safe_stop_prefix_end(text: &str, stops: &[String]) -> usize {
     text.len()
 }
 
+/// Adds the tokenizer's chat-only end-of-turn tokens to a chat request's stop ids, unless the
+/// request asked to ignore stops (`ignore_eos`): bench-serve/bench-agent/calibrate send it and
+/// measure full-length answers, so the server's own added id must obey it too (user-named stop
+/// ids still survive `ignore_eos`, see `sampling.rs`).
+fn add_chat_eot_stops(
+    sampling: &mut crate::sampling::SamplingParams,
+    eot_ids: &[u32],
+    ignore_eos: bool,
+) {
+    if ignore_eos {
+        return;
+    }
+    for &id in eot_ids {
+        let id = i64::from(id);
+        if !sampling.stop_token_ids.contains(&id) {
+            sampling.stop_token_ids.push(id);
+        }
+    }
+}
+
 fn openai_sampling_controls(
     body: &Value,
     chat: bool,
@@ -4644,6 +4664,12 @@ async fn openai_generate_pp(
     {
         return api_error(StatusCode::BAD_REQUEST, &error);
     }
+    // End-of-turn tokens end a chat answer (the model's own turn format); a raw completion does not
+    // stop on them, so base models can write blank lines and further paragraphs.
+    if is_chat {
+        let ignore_eos = sampling.ignore_eos;
+        add_chat_eot_stops(&mut sampling, state.tokenizer.eot_ids(), ignore_eos);
+    }
     if use_beam_search {
         // a beam search scores plain log-probabilities: what the model recommends for sampling (a repetition penalty ...) is not applied to
         // it; a penalty the request itself asks for is still refused by the runtime
@@ -5372,6 +5398,19 @@ fn decode_chat_text(
     decode_reply_text(tokenizer, ids, spec, false)
 }
 
+/// The ids of a chat reply without its trailing chat-only end-of-turn tokens: such a token ends
+/// the answer without becoming part of its text, like an EOS. Only the tail is cut — with
+/// `ignore_eos` a chat answer that ran past several blank lines keeps the inner ones and loses
+/// only a trailing one if generation happened to end on it. Raw completions never call this.
+fn strip_trailing_eot<'a>(tokenizer: &TokenizerBundle, ids: &'a [u32]) -> &'a [u32] {
+    let eot = tokenizer.eot_ids();
+    let mut end = ids.len();
+    while end > 0 && eot.contains(&ids[end - 1]) {
+        end -= 1;
+    }
+    &ids[..end]
+}
+
 /// Completion variant of [`decode_chat_text`]: a plain completion keeps the leading space of a
 /// SentencePiece answer (see `TokenizerBundle::decode_completion`); chat replies pass `false`.
 fn decode_reply_text(
@@ -5380,6 +5419,7 @@ fn decode_reply_text(
     spec: Option<&ReasoningSpec>,
     completion: bool,
 ) -> Result<String, String> {
+    let ids: &[u32] = if completion { ids } else { strip_trailing_eot(tokenizer, ids) };
     match spec {
         Some(spec) if !spec.keep.is_empty() => tokenizer.decode_keeping(ids, &spec.keep),
         _ if completion => tokenizer.decode_completion(ids),
@@ -5898,7 +5938,7 @@ async fn ollama_generate_inner(
         repetition_penalty,
         ..Default::default()
     };
-    let sampling = match request_sampling(
+    let mut sampling = match request_sampling(
         &state,
         &Value::Object(options.cloned().unwrap_or_default()),
         sampling,
@@ -5906,6 +5946,11 @@ async fn ollama_generate_inner(
         Ok(params) => params,
         Err(error) => return api::ollama_extra::error(StatusCode::BAD_REQUEST, &error),
     };
+    // Chat-shaped Ollama requests stop at the chat-only end-of-turn token too (see openai_generate_pp).
+    if is_chat {
+        let ignore_eos = sampling.ignore_eos;
+        add_chat_eot_stops(&mut sampling, state.tokenizer.eot_ids(), ignore_eos);
+    }
     // Ollama: num_predict -1 (the default) generates until the model stops or the context is full, -2 fills the context
     let remaining = state.max_context.saturating_sub(prompt.len());
     let max_tokens = match options.and_then(|o| o.get("num_predict")).and_then(Value::as_i64) {
@@ -6001,7 +6046,8 @@ async fn ollama_generate_inner(
                         }
                         ids.push(event.token_id as u32);
                         state2.metrics.generated_tokens.fetch_add(1, Ordering::Relaxed);
-                        let full = match state2.tokenizer.decode_keeping(&ids, &tool_keep) {
+                        let visible_ids: &[u32] = if is_chat { strip_trailing_eot(&state2.tokenizer, &ids) } else { &ids };
+                        let full = match state2.tokenizer.decode_keeping(visible_ids, &tool_keep) {
                             Ok(full) => full,
                             Err(error) => {
                                 yield Ok::<Bytes, Infallible>(Bytes::from(format!("{}\n", json!({"error":error}))));
@@ -6074,7 +6120,8 @@ async fn ollama_generate_inner(
                         .metrics
                         .generated_tokens
                         .fetch_add(1, Ordering::Relaxed);
-                    let full = match state.tokenizer.decode_keeping(&ids, &tool_keep) {
+                    let visible_ids: &[u32] = if is_chat { strip_trailing_eot(&state.tokenizer, &ids) } else { &ids };
+                    let full = match state.tokenizer.decode_keeping(visible_ids, &tool_keep) {
                         Ok(full) => full,
                         Err(error) => return api::ollama_extra::error(StatusCode::INTERNAL_SERVER_ERROR, &error),
                     };
@@ -7014,6 +7061,48 @@ mod openai_field_tests {
         let u = openai_usage(4, 3, 99, 10);
         assert_eq!(u["prompt_tokens_details"]["cached_tokens"], 4);
         assert_eq!(u["completion_tokens_details"]["reasoning_tokens"], 3);
+    }
+
+    #[test]
+    fn chat_text_drops_the_trailing_end_of_turn_token() {
+        // RWKV chat: the blank-line token ends the answer and must not appear in its text;
+        // a raw completion keeps it.
+        let mut tokens: Vec<String> = (0..300).map(|i| format!("t{i}")).collect();
+        tokens[0] = "<s>".into();
+        tokens[261] = "\n\n".into();
+        tokens[262] = " Green".into();
+        tokens[263] = ".".into();
+        let metadata = serde_json::from_value(json!({
+            "tokenizer.ggml.model": "rwkv",
+            "tokenizer.ggml.tokens": tokens,
+            "tokenizer.ggml.token_type": tokens.iter().enumerate().map(|(i, _)| if i == 0 { 3 } else { 1 }).collect::<Vec<i32>>(),
+            "tokenizer.ggml.eos_token_id": 0,
+            "tokenizer.ggml.eot_token_id": 261,
+            "tokenizer.ggml.add_bos_token": false,
+        })).unwrap();
+        let bundle = TokenizerBundle::from_metadata_for_test(&metadata).unwrap();
+        let ids = [262u32, 263, 261];
+        assert_eq!(decode_reply_text(&bundle, &ids, None, false).unwrap(), " Green.", "chat text drops the end-of-turn token");
+        assert_eq!(decode_reply_text(&bundle, &ids, None, true).unwrap(), " Green.\n\n", "completion text keeps it");
+    }
+
+    #[test]
+    fn chat_eot_stop_obeys_ignore_eos_on_both_routes() {
+        // Both the OpenAI path (openai_generate_pp) and the Ollama path (ollama_generate_inner) add
+        // the chat-only end-of-turn token through add_chat_eot_stops; ignore_eos must switch it off
+        // on both, or bench-serve/bench-agent/calibrate would measure short answers on RWKV.
+        let mut sampling = crate::sampling::SamplingParams::default();
+        add_chat_eot_stops(&mut sampling, &[261], false);
+        assert_eq!(sampling.stop_token_ids, vec![261], "chat stops at the end-of-turn token");
+        let mut sampling = crate::sampling::SamplingParams { ignore_eos: true, ..Default::default() };
+        let ignore_eos = sampling.ignore_eos;
+        add_chat_eot_stops(&mut sampling, &[261], ignore_eos);
+        assert!(sampling.stop_token_ids.is_empty(), "ignore_eos switches the chat stop off");
+        // a user-named stop id still survives ignore_eos (sampling.rs rule, unchanged)
+        let mut sampling = crate::sampling::SamplingParams { ignore_eos: true, stop_token_ids: vec![42], ..Default::default() };
+        let ignore_eos = sampling.ignore_eos;
+        add_chat_eot_stops(&mut sampling, &[261], ignore_eos);
+        assert_eq!(sampling.stop_token_ids, vec![42]);
     }
 }
 
