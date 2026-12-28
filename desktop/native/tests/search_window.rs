@@ -33,8 +33,7 @@ fn sim(app: &App) -> Simulator<'_, Message> {
 /// sentence each, and an empty list.
 #[test]
 fn the_pane_starts_the_way_the_page_builds_it() {
-    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    fllm_app::i18n::set_language("en");
+    fllm_app::i18n::set_language_here("en");
     let (mut app, _dir) = app("dark");
     let _ = app.update(Message::Go(View::Settings));
 
@@ -57,8 +56,7 @@ fn the_pane_starts_the_way_the_page_builds_it() {
 /// The list follows its answer, Add takes what the checks allow, and Remove takes one out.
 #[test]
 fn the_list_follows_its_answer_and_the_buttons_work_on_it() {
-    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    fllm_app::i18n::set_language("en");
+    fllm_app::i18n::set_language_here("en");
     let (mut app, _dir) = app("light");
     let _ = app.update(Message::Go(View::Settings));
 
@@ -126,8 +124,7 @@ fn the_list_follows_its_answer_and_the_buttons_work_on_it() {
 /// The embeddings card reads its setting, saves what is in the box and tests the server.
 #[test]
 fn the_embeddings_card_reads_saves_and_tests() {
-    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    fllm_app::i18n::set_language("en");
+    fllm_app::i18n::set_language_here("en");
     let (mut app, _dir) = app("light");
     let _ = app.update(Message::Go(View::Settings));
 

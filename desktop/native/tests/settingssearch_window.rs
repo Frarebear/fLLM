@@ -104,8 +104,7 @@ fn the_question_keeps_what_it_finds() {
 /// asks the same question of the same box.
 #[test]
 fn enter_marks_the_best_page_and_the_palette_asks_the_box() {
-    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    fllm_app::i18n::set_language("en");
+    fllm_app::i18n::set_language_here("en");
     let (mut app, _dir) = app("dark");
     let _ = app.update(Message::Go(View::Settings));
 

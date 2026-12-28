@@ -259,11 +259,10 @@ fn settings_pane_ids() -> Vec<String> {
 #[test]
 fn every_visible_text_reaches_the_lookup() {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    fllm_app::i18n::set_language("pseudo");
+    fllm_app::i18n::set_language_here("pseudo");
     let mut leaks: Vec<String> = Vec::new();
     let check = |label: &str, app: &App, leaks: &mut Vec<String>| {
-        fllm_app::i18n::set_language("pseudo");
+        fllm_app::i18n::set_language_here("pseudo");
         for t in unmarked(&collect(app)) {
             leaks.push(format!("{label}: {t}"));
         }
@@ -348,6 +347,6 @@ fn every_visible_text_reaches_the_lookup() {
             seen.insert(text.to_string())
         });
     }
-    fllm_app::i18n::set_language("en");
+    fllm_app::i18n::set_language_here("en");
     assert!(leaks.is_empty(), "texts that never reached tr():\n{}", leaks.iter().take(400).cloned().collect::<Vec<_>>().join("\n"));
 }

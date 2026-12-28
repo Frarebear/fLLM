@@ -60,8 +60,7 @@ fn the_pane_starts_the_way_the_page_starts_it() {
 /// environment is shown (`render()` of `connect.js`).
 #[test]
 fn a_plan_is_drawn_in_the_order_of_the_page_and_by_the_shell() {
-    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    fllm_app::i18n::set_language("en");
+    fllm_app::i18n::set_language_here("en");
     let (mut app, _dir) = app("light");
     let _ = app.update(Message::Go(View::Settings));
 

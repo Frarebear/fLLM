@@ -62,19 +62,18 @@ fn app_with() -> (App, tempfile::TempDir) {
 
 #[test]
 fn point10_native_snapshots() {
-    let _guard = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let out = std::env::var("FLLM_SNAPSHOT_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ui-snapshots"));
     std::fs::create_dir_all(&out).unwrap();
     for lang in ["en", "de", "ru", "ja", "he"] {
-        fllm_app::i18n::set_language(lang);
+        fllm_app::i18n::set_language_here(lang);
         let (mut app, _dir) = app_with();
         // App::with reads the saved/system language; set ours again so the draw is in it.
-        fllm_app::i18n::set_language(lang);
+        fllm_app::i18n::set_language_here(lang);
         for (view_name, view) in [("chat", View::Chat), ("models", View::Models), ("create", View::Create), ("settings", View::Settings)] {
             let _ = app.update(Message::Go(view));
-            fllm_app::i18n::set_language(lang);
+            fllm_app::i18n::set_language_here(lang);
             let mut ui = Simulator::with_size(settings(), iced::Size::new(1280.0, 1800.0), app.view());
             let shot = ui.snapshot(&app.theme()).expect("snapshot renders");
             let file = out.join(format!("native-{lang}-{view_name}.png"));
@@ -91,5 +90,5 @@ fn point10_native_snapshots() {
             assert!(file.exists() && std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0) > 1000, "a real png for {lang}/{view_name}");
         }
     }
-    fllm_app::i18n::set_language("en");
+    fllm_app::i18n::set_language_here("en");
 }

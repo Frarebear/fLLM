@@ -54,8 +54,7 @@ fn list(with_keys: bool) -> KeyList {
 /// The card says where the server listens, and the chip is only there when it answers.
 #[test]
 fn the_server_card_says_where_it_listens_and_what_it_accepts() {
-    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    fllm_app::i18n::set_language("en");
+    fllm_app::i18n::set_language_here("en");
     let (mut app, _dir) = app("dark");
     let _ = app.update(Message::Go(View::Settings));
 
@@ -95,8 +94,7 @@ fn the_server_card_says_where_it_listens_and_what_it_accepts() {
 /// The keys card: the sentence without keys, the table with them, and the secret that was made.
 #[test]
 fn the_keys_card_says_what_the_server_has() {
-    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    fllm_app::i18n::set_language("en");
+    fllm_app::i18n::set_language_here("en");
     let (mut app, _dir) = app("light");
     let _ = app.update(Message::Go(View::Settings));
 

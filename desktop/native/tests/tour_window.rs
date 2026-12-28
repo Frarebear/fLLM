@@ -113,8 +113,7 @@ fn a_first_start_opens_the_tour_once_with_its_welcome() {
 /// model is there, the last one has the tips and says *Get started* without *Skip*.
 #[test]
 fn the_steps_walk_forward_and_back() {
-    let _lang = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    fllm_app::i18n::set_language("en");
+    fllm_app::i18n::set_language_here("en");
     let (mut app, _dir) = app_with(Store::default());
     let _ = app.update(tour_loaded());
 

@@ -209,28 +209,35 @@ fn catalogues() -> &'static BTreeMap<&'static str, BTreeMap<String, Entry>> {
     CATALOGUES.get_or_init(load_all)
 }
 
+thread_local! {
+    /// The language of this thread, when it set one. In the program only the window thread does, always together with
+    /// `CURRENT`; the threads beside it read `CURRENT`. The tests run side by side in one process, each on a thread of its own.
+    static HERE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
 /// The language every `tr` answers in right now.
 pub fn current() -> &'static str {
+    if let Some(lang) = HERE.get() {
+        return lang;
+    }
     *CURRENT.read().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Serializes the tests that switch the process language (the suite runs side by side in one process,
-/// so a test that reads the language takes this lock too, not only those that set it).
-pub static LANG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Sets the language `tr` answers in. Unknown codes are ignored (English stays).
+/// Sets the language `tr` answers in. Unknown codes are ignored (the language stays).
 pub fn set_language(code: &str) {
-    // Accepted so tests can switch to the pseudo catalogue; the picker and system_language()
-    // only ever produce codes from LANGUAGES, so production never lands here.
-    if code == "pseudo" {
-        let mut guard = CURRENT.write().unwrap_or_else(|e| e.into_inner());
-        *guard = "pseudo";
-        return;
+    if let Some(lang) = set_language_here(code) {
+        *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = lang;
     }
-    if let Some(l) = LANGUAGES.iter().find(|l| **l == code) {
-        let mut guard = CURRENT.write().unwrap_or_else(|e| e.into_inner());
-        *guard = l;
+}
+
+/// Sets the language of this thread only: a test that switches it does not disturb the tests beside it. `pseudo` (every text
+/// marked) is accepted here and nowhere else; the picker and `system_language()` only produce codes from `LANGUAGES`.
+pub fn set_language_here(code: &str) -> Option<&'static str> {
+    let lang = if code == "pseudo" { Some("pseudo") } else { LANGUAGES.iter().copied().find(|l| *l == code) };
+    if lang.is_some() {
+        HERE.set(lang);
     }
+    lang
 }
 
 /// The catalogue of one language (empty when the code is unknown).
@@ -557,10 +564,20 @@ mod tests {
     }
 
     #[test]
+    fn a_language_set_on_one_thread_leaves_the_others_alone() {
+        let before = std::thread::spawn(current).join().unwrap();
+        set_language_here("ja");
+        assert_eq!(current(), "ja");
+        assert_eq!(std::thread::spawn(current).join().unwrap(), before);
+        assert_eq!(set_language_here("xx"), None);
+        assert_eq!(current(), "ja", "an unknown code changes nothing");
+    }
+
+    #[test]
     fn a_missing_key_falls_back_to_the_key() {
-        set_language("de");
+        set_language_here("de");
         assert_eq!(tr("No such key anywhere", &[]), "No such key anywhere");
-        set_language("en");
+        set_language_here("en");
     }
 
     #[test]

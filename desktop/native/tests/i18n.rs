@@ -113,18 +113,17 @@ fn hebrew_is_the_only_right_to_left_language() {
 
 #[test]
 fn the_lookup_falls_back_and_fills() {
-    use fllm_app::i18n::{set_language, tr, tr_plural, LANG_LOCK};
-    let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    use fllm_app::i18n::{set_language_here, tr, tr_plural};
     // the tests run side by side in one process, so the language is set and read in one test
-    set_language("de");
+    set_language_here("de");
     let got = tr("Rewound: {0} message(s) after this one are hidden.", &["3".into()]);
     assert_eq!(got, "Zurückgespult: 3 Nachricht(en) danach sind ausgeblendet.");
     assert_eq!(tr("Cancel", &[]), "Abbrechen");
     assert_eq!(tr("No such key anywhere", &[]), "No such key anywhere");
-    set_language("ru");
+    set_language_here("ru");
     assert_eq!(tr_plural("sessions.count", 5, &[]), "5 сессий скопировано");
     assert_eq!(tr_plural("sessions.count", 2, &[]), "2 сессии скопированы");
-    set_language("en");
+    set_language_here("en");
     assert_eq!(plural_category("ru", 21), "one");
 }
 
@@ -144,9 +143,8 @@ fn numbers_and_sizes_follow_the_language() {
 /// the command line does the same for a whole run.)
 #[test]
 fn the_tests_run_in_english() {
-    use fllm_app::i18n::{current, set_language, system_language, LANG_LOCK};
-    let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    set_language("en");
+    use fllm_app::i18n::{current, set_language_here, system_language};
+    set_language_here("en");
     assert_eq!(current(), "en");
     let _ = system_language();
 }
@@ -433,7 +431,6 @@ fn system_language_order_env_before_system_list() {
 fn model_prompt_is_byte_identical_in_every_interface_language() {
     // prompts::build is the native mirror of the Studio's spBuild: the model prompt, family
     // notes and tool texts must not change with the interface language.
-    let _guard = fllm_app::i18n::LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let now = chrono::DateTime::from_timestamp(1_792_512_300, 0).unwrap().fixed_offset();
     let facts = |size| fllm_app::prompts::Facts {
         size,
@@ -446,30 +443,30 @@ fn model_prompt_is_byte_identical_in_every_interface_language() {
         tools: fllm_app::prompts::Tools { web: true, memory: true, chats: true },
     };
     let _ = fllm_app::prompts::build(&facts(fllm_app::prompts::Size::Full));
-    fllm_app::i18n::set_language("en");
+    fllm_app::i18n::set_language_here("en");
     let en: Vec<String> = [fllm_app::prompts::Size::Full, fllm_app::prompts::Size::Compact, fllm_app::prompts::Size::Tiny]
         .iter().map(|s| fllm_app::prompts::build(&facts(*s))).collect();
     for lang in ["de", "fr", "es", "pt", "ru", "zh", "ja", "ko", "he"] {
-        fllm_app::i18n::set_language(lang);
+        fllm_app::i18n::set_language_here(lang);
         let got: Vec<String> = [fllm_app::prompts::Size::Full, fllm_app::prompts::Size::Compact, fllm_app::prompts::Size::Tiny]
             .iter().map(|s| fllm_app::prompts::build(&facts(*s))).collect();
         assert_eq!(got, en, "native prompt differs in {lang}");
     }
-    fllm_app::i18n::set_language("en");
+    fllm_app::i18n::set_language_here("en");
     // The prompt builders reach for no catalogue: the source gate mirrors the web one.
     let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/prompts.rs")).unwrap();
     assert!(!src.contains("i18n::tr"), "prompts.rs must not call the lookup");
     // Tool definitions (names, descriptions, schemas) are model text too.
     let flags = fllm_app::tools::Flags { web: true, memory: true, chats: true, skills: true, schedule: true };
-    fllm_app::i18n::set_language("en");
+    fllm_app::i18n::set_language_here("en");
     let en_defs = fllm_app::tools::defs(flags, false).to_string();
     let en_defs_small = fllm_app::tools::defs(flags, true).to_string();
     for lang in ["de", "fr", "es", "pt", "ru", "zh", "ja", "ko", "he"] {
-        fllm_app::i18n::set_language(lang);
+        fllm_app::i18n::set_language_here(lang);
         assert_eq!(fllm_app::tools::defs(flags, false).to_string(), en_defs, "tool schemas differ in {lang}");
         assert_eq!(fllm_app::tools::defs(flags, true).to_string(), en_defs_small, "compact tool schemas differ in {lang}");
     }
-    fllm_app::i18n::set_language("en");
+    fllm_app::i18n::set_language_here("en");
     let tsrc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/tools.rs")).unwrap();
     assert!(!tsrc.contains("i18n::tr"), "tools.rs must not call the lookup");
 }
