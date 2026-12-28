@@ -1,7 +1,7 @@
 //! Starting a parallel group: one worker thread per rank (rank 0 is the caller's thread and owns the scheduler), the communicators,
 //! and the loop the workers run: wait for rank 0's step descriptor, run the same step on their share of the model.
 use super::config::{self, ParallelConfig};
-use super::ctx::{ParCtx, StepDesc, COMM_ERROR};
+use super::ctx::{ParCtx, StepDesc};
 use super::plan;
 use crate::comm::fabric::{Fabric, LocalFabric};
 use crate::comm::mesh::MeshComm;
@@ -143,6 +143,36 @@ pub(crate) fn worker_loop(decoder: &RustDecoder, ctx: &ParCtx) {
             ctx.control.abort();
             return;
         }
+        // state operations ride the same control channel between steps (A2)
+        if let Some(op) = match crate::parallel::ctx::StateOp::decode(&message) {
+            Ok(op) => op,
+            Err(e) => {
+                eprintln!("[fllm-rs] rank {}: unreadable state operation: {e}", ctx.rank);
+                ctx.control.abort();
+                return;
+            }
+        } {
+            let is_checkpoint_restore = matches!(op, crate::parallel::ctx::StateOp::RestoreCheckpoint { .. });
+            match decoder.apply_state_op(&op) {
+                Ok(restored) => {
+                    if is_checkpoint_restore {
+                        // the leader decides from every rank's answer (2b)
+                        let reply = [f32::from(restored)];
+                        if let Err(e) = ctx.control.send(&reply, 0) {
+                            eprintln!("[fllm-rs] rank {}: checkpoint reply failed: {e}", ctx.rank);
+                            ctx.control.abort();
+                            return;
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[fllm-rs] rank {}: state operation failed: {e}", ctx.rank);
+                    ctx.control.abort();
+                    return;
+                }
+            }
+            continue;
+        }
         let desc = match StepDesc::decode(&message) {
             Ok(Some(desc)) => desc,
             Ok(None) => return,
@@ -175,11 +205,10 @@ pub(crate) fn worker_loop(decoder: &RustDecoder, ctx: &ParCtx) {
         );
         if let Err(e) = result {
             eprintln!("[fllm-rs] rank {}: step failed: {e}", ctx.rank);
-            if e.starts_with(COMM_ERROR) {
-                // the group is out of step: nobody can continue
-                ctx.control.abort();
-                return;
-            }
+            // any failed step desynchronises the group: abort so the leader's
+            // receives fail at once instead of waiting for a rank that looped on
+            ctx.control.abort();
+            return;
         }
     }
 }

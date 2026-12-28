@@ -220,6 +220,118 @@ pub struct StepDesc {
 
 const TAG_STEP: u8 = 1;
 const TAG_STOP: u8 = 0;
+const TAG_SNAPSHOT: u8 = 3;
+const TAG_RESTORE: u8 = 4;
+const TAG_CHECKPOINTS: u8 = 5;
+const TAG_RELEASE: u8 = 6;
+
+/// A state operation every rank performs on its own decoder (A2): snapshot,
+/// restore and release of one sequence's recurrent state, and its step
+/// checkpoints. The state itself never travels: each rank keeps its snapshot
+/// locally and the message only names the sequence (first KV block).
+#[derive(Clone, Debug, PartialEq)]
+pub enum StateOp {
+    /// Snapshot before a verify pass (kept per rank until restore/release).
+    Snapshot { first: i64 },
+    /// Put the snapshot back (after a rejection). A rank whose snapshot was
+    /// `None` (the sequence held no state yet) has nothing to put back and
+    /// accepts silently — that is the only right `None` case.
+    Restore { first: i64 },
+    /// Release the held snapshot without restoring (accepted whole).
+    Release { first: i64 },
+    /// Keep per-token copies at `points` during the next pass.
+    WantCheckpoints { first: i64, points: Vec<usize> },
+    /// Restore the checkpoint copy at `tokens` (the accepted length). Every
+    /// non-leader rank replies with one float (1.0 = copy restored); a rank
+    /// without the copy aborts the group instead of keeping a wrong state.
+    RestoreCheckpoint { first: i64, tokens: usize },
+    /// Drop the checkpoint request of the sequence.
+    ClearCheckpoints { first: i64 },
+}
+
+impl StateOp {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        match self {
+            StateOp::Snapshot { first } => {
+                out.push(TAG_SNAPSHOT);
+                out.extend_from_slice(&first.to_le_bytes());
+            }
+            StateOp::Restore { first } => {
+                out.push(TAG_RESTORE);
+                out.extend_from_slice(&first.to_le_bytes());
+            }
+            StateOp::Release { first } => {
+                out.push(TAG_RELEASE);
+                out.extend_from_slice(&first.to_le_bytes());
+            }
+            StateOp::WantCheckpoints { first, points } => {
+                out.push(TAG_CHECKPOINTS);
+                out.push(0);
+                out.extend_from_slice(&first.to_le_bytes());
+                out.extend_from_slice(&(points.len() as u64).to_le_bytes());
+                for point in points {
+                    out.extend_from_slice(&(*point as u64).to_le_bytes());
+                }
+            }
+            StateOp::RestoreCheckpoint { first, tokens } => {
+                out.push(TAG_CHECKPOINTS);
+                out.push(1);
+                out.extend_from_slice(&first.to_le_bytes());
+                out.extend_from_slice(&(*tokens as u64).to_le_bytes());
+            }
+            StateOp::ClearCheckpoints { first } => {
+                out.push(TAG_CHECKPOINTS);
+                out.push(2);
+                out.extend_from_slice(&first.to_le_bytes());
+            }
+        }
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Option<StateOp>, String> {
+        let bad = || "truncated state operation".to_owned();
+        match bytes.first() {
+            Some(&TAG_SNAPSHOT) => {
+                let raw = bytes.get(1..9).ok_or_else(bad)?;
+                Ok(Some(StateOp::Snapshot { first: i64::from_le_bytes(raw.try_into().unwrap()) }))
+            }
+            Some(&TAG_RESTORE) => {
+                let raw = bytes.get(1..9).ok_or_else(bad)?;
+                Ok(Some(StateOp::Restore { first: i64::from_le_bytes(raw.try_into().unwrap()) }))
+            }
+            Some(&TAG_RELEASE) => {
+                let raw = bytes.get(1..9).ok_or_else(bad)?;
+                Ok(Some(StateOp::Release { first: i64::from_le_bytes(raw.try_into().unwrap()) }))
+            }
+            Some(&TAG_CHECKPOINTS) => {
+                let sub = *bytes.get(1).ok_or_else(bad)?;
+                let raw = bytes.get(2..10).ok_or_else(bad)?;
+                let first = i64::from_le_bytes(raw.try_into().unwrap());
+                Ok(Some(match sub {
+                    0 => {
+                        let nraw = bytes.get(10..18).ok_or_else(bad)?;
+                        let n = u64::from_le_bytes(nraw.try_into().unwrap()) as usize;
+                        let mut points = Vec::with_capacity(n);
+                        for i in 0..n {
+                            let at = 18 + i * 8;
+                            let raw = bytes.get(at..at + 8).ok_or_else(bad)?;
+                            points.push(u64::from_le_bytes(raw.try_into().unwrap()) as usize);
+                        }
+                        StateOp::WantCheckpoints { first, points }
+                    }
+                    1 => {
+                        let raw = bytes.get(10..18).ok_or_else(bad)?;
+                        StateOp::RestoreCheckpoint { first, tokens: u64::from_le_bytes(raw.try_into().unwrap()) as usize }
+                    }
+                    2 => StateOp::ClearCheckpoints { first },
+                    other => return Err(format!("unknown checkpoint operation {other}")),
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+}
 
 fn put_u64(out: &mut Vec<u8>, v: u64) {
     out.extend_from_slice(&v.to_le_bytes());

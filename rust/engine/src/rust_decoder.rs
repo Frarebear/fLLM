@@ -2065,6 +2065,10 @@ impl AheadStep {
 struct AheadState {
     step: Option<AheadStep>,
     conv_pool: Vec<crate::backend::DeviceBuffer>,
+    /// Recurrent snapshots held for the group state operations (A2), by first KV
+    /// block. Only worker ranks hold one; the leader keeps its copy in the returned
+    /// `VerifySnapshot` and restores/releases from there.
+    held_snaps: std::collections::HashMap<i64, Option<VerifySnapshot>>,
 }
 /// The token embedding on the device: the next step reads it with the ids the sampler just produced.
 struct AheadEmbed {
@@ -5646,6 +5650,11 @@ impl RustDecoder {
     }
 
     /// Whether this decoder is one rank of a parallel group (the other ranks hold the rest of the model).
+    /// The parallel context of a sharded decoder (`None` on a single decoder).
+    pub fn par_ctx(&self) -> Option<std::sync::Arc<crate::parallel::ParCtx>> {
+        self.par.clone()
+    }
+
     pub fn is_parallel(&self) -> bool {
         self.par.is_some()
     }
@@ -9288,6 +9297,15 @@ impl RustDecoder {
         let kda_shape = self.kda_shape();
         // RWKV-7: the values of layer 0 of this pass, read by the value residual of every later layer
         let mut rwkv_v_first: Option<crate::backend::DeviceBuffer> = None;
+        if !first_stage && self.wants_rwkv7_handoff() {
+            // later stages: the values travelled with the hand-off (A2)
+            let seeded = self.par_take_v_first()?;
+            if !seeded.is_empty() {
+                let mut buf = scratch.acquire(seeded.len() * 4).map_err(err)?;
+                stream.upload(&mut buf, cast_f32_to_u8(&seeded)).map_err(err)?;
+                rwkv_v_first = Some(buf);
+            }
+        }
         let mut delta_plan: Option<Vec<DeltaPlanRun>> = None;
         // the norm of the next layer (or the final norm), when the residual add of this layer's feed-forward block already computed it
         let mut carried_norm: Option<crate::backend::DeviceBuffer> = None;
@@ -9349,7 +9367,10 @@ impl RustDecoder {
                 let mut host_x = vec![0.0f32; rows * hidden];
                 stream.download(cast_f32_to_u8_mut(&mut host_x), &x_buf).map_err(err)?;
                 let mut trace = crate::cpu_profile::Trace::new(false, rows);
-                self.host_layers(i..i + 1, kv_offset, &mut host_x, &positions, tables, lengths, key, value, &mut trace, ple_host.as_deref(), &mut Vec::new())?;
+                {
+                    let mut host_v_first: Vec<f32> = Vec::new();
+                    self.host_layers(i..i + 1, kv_offset, &mut host_x, &positions, tables, lengths, key, value, &mut trace, ple_host.as_deref(), &mut Vec::new(), &mut host_v_first)?;
+                }
                 if !recording {
                     self.record_layer_tap_host(i, &host_x, rows);
                 }
@@ -10966,6 +10987,17 @@ impl RustDecoder {
             stream.download(cast_f32_to_u8_mut(&mut handover), &x_buf).map_err(err)?;
             scratch.recycle(x_buf);
             self.par_send_activations(&handover)?;
+            if self.wants_rwkv7_handoff() {
+                let v_first_host = match &rwkv_v_first {
+                    Some(buf) => {
+                        let mut host = vec![0.0f32; buf.size / 4];
+                        stream.download(cast_f32_to_u8_mut(&mut host), buf).map_err(err)?;
+                        host
+                    }
+                    None => Vec::new(),
+                };
+                self.par_send_v_first(&v_first_host)?;
+            }
             return Ok(Vec::new());
         }
 
@@ -11639,7 +11671,8 @@ impl RustDecoder {
             // the host pass of this model has its own layer loop (and keeps its own per-sequence state, which the check feeds step by step like a host run would)
             host_x = self.minimax3_layers(&host_x, positions, tables, lengths, first..i + 1)?;
         } else {
-            self.host_layers(first..i + 1, kv_offset, &mut host_x, positions, tables, lengths, key, value, &mut trace, None, &mut Vec::new())?;
+            let mut host_v_first: Vec<f32> = Vec::new();
+            self.host_layers(first..i + 1, kv_offset, &mut host_x, positions, tables, lengths, key, value, &mut trace, None, &mut Vec::new(), &mut host_v_first)?;
         }
         let mut dev = vec![0.0f32; host_x.len()];
         stream.download(cast_f32_to_u8_mut(&mut dev), x).map_err(|e| e.to_string())?;
@@ -15111,9 +15144,16 @@ impl RustDecoder {
             let first_stage = self.par.as_ref().is_none_or(|p| p.is_first_stage());
             let last_stage = self.par.as_ref().is_none_or(|p| p.is_last_stage());
             let mut x = Vec::with_capacity(rows * cfg.hidden);
+            // RWKV-7 value residual across stages: seeded from the hand-off on later
+            // stages, sent with it by the first stage (only when the group has
+            // RWKV-7 layers — every other model keeps the plain hand-off, 2e)
+            let mut rwkv_v_first: Vec<f32> = Vec::new();
             if !first_stage {
                 // the embedding and the position tables belong to the first stage: continue from its activations
                 x = self.par_recv_activations(rows)?;
+                if self.wants_rwkv7_handoff() {
+                    rwkv_v_first = self.par_take_v_first()?;
+                }
             }
             let embed_span = crate::cpu_profile::ops::span(crate::cpu_profile::ops::EMBED);
             if first_stage && self.ngram.is_some() {
@@ -15185,7 +15225,7 @@ impl RustDecoder {
                 x = self.hc_layers(&x, &positions, tables, lengths, key, value)?;
             } else {
                 for loop_idx in 0..loop_count {
-                    self.host_layers(stage_layers.clone(), loop_idx * self.layers.len(), &mut x, &positions, tables, lengths, key, value, &mut trace, ple_inputs.as_deref(), &mut streams)?;
+                    self.host_layers(stage_layers.clone(), loop_idx * self.layers.len(), &mut x, &positions, tables, lengths, key, value, &mut trace, ple_inputs.as_deref(), &mut streams, &mut rwkv_v_first)?;
                     if loop_idx + 1 < loop_count && !cfg.skip_loop_final_norm {
                         self.norm(&mut x, &self.final_norm);
                     }
@@ -15193,6 +15233,9 @@ impl RustDecoder {
             }
             if !last_stage {
                 self.par_send_activations(&x)?;
+                if self.wants_rwkv7_handoff() {
+                    self.par_send_v_first(&rwkv_v_first)?;
+                }
                 return Ok(Vec::new());
             }
             if self.altup.is_some() {
@@ -15251,6 +15294,7 @@ impl RustDecoder {
         trace: &mut crate::cpu_profile::Trace,
         ple: Option<&[f32]>,
         streams: &mut Vec<f32>,
+        rwkv_v_first: &mut Vec<f32>,
     ) -> Result<(), String> {
         let cfg = &self.cfg;
         let rows = positions.len();
@@ -15264,8 +15308,10 @@ impl RustDecoder {
             let mut qkv_workspace = compute::ProjectionGroupWorkspace::default();
             let mut ffn_workspace = compute::ProjectionGroupWorkspace::default();
             let residual = cfg.residual_scale;
-            // RWKV-7: the values of layer 0 of this pass, read by the value residual of every later layer
-            let mut rwkv_v_first: Vec<f32> = Vec::new();
+            // RWKV-7: the values of layer 0 of this pass, read by the value residual of every later layer.
+            // In a layer split the first stage sends them with the hand-off and later
+            // stages seed this buffer from the wire (see `forward_batch`); the buffer
+            // arrives from the caller, who owns it across the pool closure.
             // LongCat-Flash: the shortcut experts of a layer join the stream after the layer that follows
             let mut pending_shortcut: Option<Vec<f32>> = None;
             let mut zaya_router: Vec<f32> = Vec::new();
@@ -15311,7 +15357,7 @@ impl RustDecoder {
                 };
                 dump_layer("normed", i, &normed);
                 if let Attn::Rwkv(rw) = &layer.attn {
-                    self.rwkv_layer(rw, layer, i, &mut x, &normed, tables, lengths, &mut rwkv_v_first)?;
+                    self.rwkv_layer(rw, layer, i, &mut x, &normed, tables, lengths, &mut *rwkv_v_first)?;
                     self.record_layer_tap_host(i, &x, rows);
                     continue;
                 }

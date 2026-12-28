@@ -716,6 +716,175 @@ impl RustDecoder {
         Ok(x)
     }
 
+    /// Perform one group state operation on this rank's decoder (A2): snapshot,
+    /// restore, release and step checkpoints of one sequence's recurrent state.
+    /// `RestoreCheckpoint` returns whether this rank had the copy; the caller
+    /// (`worker_loop`) reports it to the leader.
+    pub(crate) fn apply_state_op(&self, op: &crate::parallel::ctx::StateOp) -> Result<bool, String> {
+        use crate::parallel::ctx::StateOp;
+        match op {
+            StateOp::Snapshot { first } => {
+                let snap = self.snapshot_verify_state(*first)?;
+                let mut ahead = self.ahead.lock().map_err(|_| "ahead lock poisoned".to_owned())?;
+                ahead.held_snaps.insert(*first, snap);
+                Ok(true)
+            }
+            StateOp::Restore { first } => {
+                let snap = {
+                    let mut ahead = self.ahead.lock().map_err(|_| "ahead lock poisoned".to_owned())?;
+                    ahead.held_snaps.remove(first)
+                };
+                match snap {
+                    Some(Some(snap)) => {
+                        self.restore_verify_state(*first, &snap)?;
+                        self.release_verify_state(snap);
+                    }
+                    // snapshot was `None`: the sequence held no state, nothing to put back
+                    Some(None) => {}
+                    None => return Err(format!("no held snapshot for sequence at block {first}")),
+                }
+                Ok(true)
+            }
+            StateOp::Release { first } => {
+                let snap = {
+                    let mut ahead = self.ahead.lock().map_err(|_| "ahead lock poisoned".to_owned())?;
+                    ahead.held_snaps.remove(first)
+                };
+                if let Some(Some(snap)) = snap {
+                    self.release_verify_state(snap);
+                }
+                Ok(true)
+            }
+            StateOp::WantCheckpoints { first, points } => {
+                self.want_step_checkpoints(*first, points.clone())?;
+                Ok(true)
+            }
+            StateOp::RestoreCheckpoint { first, tokens } => self.restore_step_checkpoint(*first, *tokens),
+            StateOp::ClearCheckpoints { first } => {
+                self.clear_step_checkpoints(*first);
+                Ok(true)
+            }
+        }
+    }
+
+    /// Broadcast one state operation to every rank (leader only; the operation runs
+    /// between steps, so all ranks are receive-ready).
+    pub(crate) fn par_broadcast_state_op(&self, op: &crate::parallel::ctx::StateOp) -> Result<(), String> {
+        let par = self.par.clone().ok_or("state operation needs a parallel decoder")?;
+        if !par.is_leader() {
+            return Err("state operations are broadcast by the leader".into());
+        }
+        let mut bytes = op.encode();
+        comm(par.control.broadcast_bytes(&mut bytes, 0))
+    }
+
+    /// Snapshot one sequence's recurrent state on every rank (A2): the leader takes
+    /// its copy (returned), the workers take and hold theirs from the broadcast.
+    pub(crate) fn snapshot_verify_group(&self, first: i64) -> Result<Option<crate::rust_decoder::VerifySnapshot>, String> {
+        use crate::parallel::ctx::StateOp;
+        let local = self.snapshot_verify_state(first)?;
+        if self.is_parallel() {
+            self.par_broadcast_state_op(&StateOp::Snapshot { first })?;
+        }
+        Ok(local)
+    }
+
+    /// Restore a verify snapshot on every rank (A2): the leader restores its copy
+    /// from `snap` when it has one (a stage without recurrent layers has none —
+    /// the workers still restore theirs from the broadcast).
+    pub(crate) fn restore_verify_group(&self, first: i64, snap: Option<&crate::rust_decoder::VerifySnapshot>) -> Result<(), String> {
+        use crate::parallel::ctx::StateOp;
+        if let Some(snap) = snap {
+            self.restore_verify_state(first, snap)?;
+        }
+        if self.is_parallel() {
+            self.par_broadcast_state_op(&StateOp::Restore { first })?;
+        }
+        Ok(())
+    }
+
+    /// Release a verify snapshot on every rank (A2).
+    pub(crate) fn release_verify_group(&self, first: i64, snap: Option<crate::rust_decoder::VerifySnapshot>) {
+        use crate::parallel::ctx::StateOp;
+        if let Some(snap) = snap {
+            self.release_verify_state(snap);
+        }
+        if self.is_parallel() {
+            let _ = self.par_broadcast_state_op(&StateOp::Release { first });
+        }
+    }
+
+    /// Release a sequence's held snapshot on every rank without a snapshot value
+    /// (cancel, finish, preemption: no rollback will ever name it again).
+    pub(crate) fn release_sequence_state_group(&self, first: i64) {
+        use crate::parallel::ctx::StateOp;
+        if self.is_parallel() {
+            let _ = self.par_broadcast_state_op(&StateOp::Release { first });
+        }
+        if let Ok(mut ahead) = self.ahead.lock() {
+            if let Some(Some(snap)) = ahead.held_snaps.remove(&first) {
+                self.release_verify_state(snap);
+            }
+        }
+    }
+
+    /// Step checkpoints on every rank (A2): want / restore-at / clear fan out the
+    /// same way. A restore every rank must answer: any `false` (a rank without the
+    /// copy) aborts the group and errors here — a partial rollback is a wrong state.
+    pub(crate) fn restore_checkpoint_group(&self, first: i64, tokens: usize) -> Result<bool, String> {
+        use crate::parallel::ctx::StateOp;
+        let local = self.restore_step_checkpoint(first, tokens)?;
+        if !self.is_parallel() {
+            return Ok(local);
+        }
+        let par = self.par.clone().expect("parallel decoder");
+        self.par_broadcast_state_op(&StateOp::RestoreCheckpoint { first, tokens })?;
+        let world = par.control.size();
+        let mut every = local;
+        for r in 1..world {
+            let mut reply = [0.0f32; 1];
+            comm(par.control.recv(&mut reply, r))?;
+            every = every && reply[0] != 0.0;
+        }
+        if !every {
+            par.control.abort();
+            return Err(format!("a rank has no step checkpoint copy at {tokens} tokens for the sequence at block {first}: the group cannot roll back"));
+        }
+        Ok(true)
+    }
+
+    /// Whether the RWKV-7 layer-0 values travel with the hand-off in this group
+    /// (2e: decided from the exchanged capabilities — for every other model the
+    /// hand-off stays exactly the activations, no extra message per pass).
+    pub(crate) fn wants_rwkv7_handoff(&self) -> bool {
+        self.par.as_ref().and_then(|par| par.caps()).is_some_and(|caps| caps.any_rwkv7)
+    }
+
+    /// Send the RWKV-7 values of layer 0 with the hand-off: a one-float header with
+    /// the count, then the values. Only called when `wants_rwkv7_handoff`.
+    pub(super) fn par_send_v_first(&self, v_first: &[f32]) -> Result<(), String> {
+        let Some(par) = &self.par else { return Err("not a pipeline stage".into()) };
+        let header = [v_first.len() as f32];
+        comm(par.pp.send(&header, par.stage + 1))?;
+        if !v_first.is_empty() {
+            comm(par.pp.send(v_first, par.stage + 1))?;
+        }
+        Ok(())
+    }
+
+    /// Receive the RWKV-7 values of layer 0 sent with this stage's hand-off.
+    pub(super) fn par_take_v_first(&self) -> Result<Vec<f32>, String> {
+        let Some(par) = &self.par else { return Err("not a pipeline stage".into()) };
+        let mut header = [0.0f32; 1];
+        comm(par.pp.recv(&mut header, par.stage - 1))?;
+        let count = header[0] as usize;
+        let mut buf = vec![0.0f32; count];
+        if count > 0 {
+            comm(par.pp.recv(&mut buf, par.stage - 1))?;
+        }
+        Ok(buf)
+    }
+
     pub(super) fn par_send_activations(&self, x: &[f32]) -> Result<(), String> {
         let Some(par) = &self.par else { return Err("not a pipeline stage".into()) };
         comm(par.pp.send(x, par.stage + 1))

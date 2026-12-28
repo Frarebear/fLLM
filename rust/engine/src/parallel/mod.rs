@@ -10,6 +10,8 @@
 //! * `selftest`: the CPU simulation that proves multi-rank runs equal the single-device run (`fllm-rs selftest-parallel`).
 #[cfg(test)]
 pub mod a1_tests;
+#[cfg(test)]
+pub mod a2_tests;
 pub mod cluster_plan;
 pub mod config;
 pub mod eplb;

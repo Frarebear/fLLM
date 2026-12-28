@@ -163,6 +163,10 @@ pub struct InferenceRuntime {
     dspine: Option<crate::dspine::DSpineEngine>,
     /// Distributions the draft model drew this step's draft tokens from (only for sequences with a draft model proposal).
     draft_q: std::collections::HashMap<i64, Vec<Option<crate::speculative::Dist>>>,
+    /// First KV blocks with an outstanding group snapshot (A2/2g): taken at candidate
+    /// build, released after the verdict; anything left at round start belongs to a
+    /// sequence that ended, was cancelled or was preempted and is released then.
+    held_firsts: std::collections::HashSet<i64>,
     /// Beam searches in flight, by request id (see `submit_beam`).
     beams: std::collections::HashMap<String, BeamRun>,
     /// The request a beam sequence belongs to.
@@ -423,6 +427,7 @@ impl InferenceRuntime {
             spec_head: None,
             dspine: None,
             draft_q: Default::default(),
+            held_firsts: Default::default(),
             beams: Default::default(),
             beam_seq: Default::default(),
             beam_outbox: Default::default(),
@@ -1054,7 +1059,39 @@ impl InferenceRuntime {
         self.beam_outbox.insert(request.to_owned(), queue);
     }
 
+    /// Group-wide recurrent decision (A2/2a): the leader's own layers say nothing
+    /// about later stages. From the capabilities exchanged at start-up; a single
+    /// decoder (or a group that has not exchanged, in tests) falls back to its own.
+    fn group_recurrent(&self, decoder: &crate::rust_decoder::RustDecoder) -> bool {
+        match decoder.par_ctx().and_then(|par| par.caps()) {
+            Some(caps) => caps.any_recurrent,
+            None => decoder.has_recurrent_state(),
+        }
+    }
+
+    fn group_checkpoints(&self, decoder: &crate::rust_decoder::RustDecoder) -> bool {
+        match decoder.par_ctx().and_then(|par| par.caps()) {
+            Some(caps) => caps.all_checkpoints && decoder.step_checkpoints_supported(),
+            None => decoder.step_checkpoints_supported(),
+        }
+    }
+
+    /// Release a finished/cancelled/preempted sequence's held snapshot on every
+    /// rank (2g): no rollback will ever name it again, workers must not keep it.
+    fn release_sequence_state(&mut self, first: i64) {
+        self.held_firsts.remove(&first);
+        if let Some(decoder) = &self.decoder {
+            if decoder.is_parallel() {
+                decoder.release_sequence_state_group(first);
+                decoder.clear_step_checkpoints(first);
+            }
+        }
+    }
+
     fn finish_choice(&mut self, request: &str, sid: i64) -> Result<(), String> {
+        if let Some(first) = self.scheduler.sequences.get(&sid).and_then(|s| s.blocks.first()).map(|b| *b as i64) {
+            self.release_sequence_state(first);
+        }
         self.record_slot(sid);
         self.scheduler.release(sid).map_err(|e| e.to_string())?;
         self.scheduler.sequences.remove(&sid);
@@ -1906,6 +1943,9 @@ impl InferenceRuntime {
             .free_request(request_id)
             .map_err(|e| e.to_string())?;
         for sequence_id in sequence_ids {
+            if let Some(first) = self.scheduler.sequences.get(&sequence_id).and_then(|s| s.blocks.first()).map(|b| *b as i64) {
+                self.release_sequence_state(first);
+            }
             self.scheduler.sequences.remove(&sequence_id);
             self.swap_store.remove(&sequence_id);
             self.pending_logits.remove(&sequence_id);
@@ -3519,6 +3559,22 @@ impl InferenceRuntime {
             .retain(|sid, _| self.scheduler.sequences.contains_key(sid));
         self.visible_lengths
             .retain(|sid, _| self.scheduler.sequences.contains_key(sid));
+        // 2g: held group snapshots whose sequence ended, was cancelled or was
+        // preempted since (its first block changed or is gone) are released on
+        // every rank before this round snapshots anything new
+        if !self.held_firsts.is_empty() {
+            let live: std::collections::HashSet<i64> = self
+                .scheduler
+                .sequences
+                .values()
+                .filter_map(|s| s.blocks.first().map(|b| *b as i64))
+                .collect();
+            let stale: Vec<i64> = self.held_firsts.difference(&live).copied().collect();
+            for first in stale {
+                self.held_firsts.remove(&first);
+                self.release_sequence_state(first);
+            }
+        }
         self.spec_pending.clear();
         if self.spec_policy.is_some() && self.spec_head.is_none() && self.dspine.is_none() {
             // One arbitration for every combinable source: prompt lookup (the suffix cache) against the model source
@@ -3858,7 +3914,7 @@ impl InferenceRuntime {
             token_id: i64,
             position: usize,
             table: std::sync::Arc<Vec<i64>>,
-            state_snapshot: Option<crate::rust_decoder::VerifySnapshot>,
+            state_snapshot: Option<Option<crate::rust_decoder::VerifySnapshot>>,
             /// the pass copies the recurrent state at every possible accepted length (`RustDecoder::want_step_checkpoints`)
             step_ckpt: bool,
             first_block: Option<i64>,
@@ -3981,20 +4037,29 @@ impl InferenceRuntime {
             // the rejected draft tokens can be undone (restore, then run the accepted prefix again) after the verification pass.
             // Skipping the copy would leave the state ahead of the sequence after a rejection, so a missing copy is an error.
             let step_ckpt = match (&self.decoder, first_block) {
-                (Some(decoder), Some(first)) if decoder.has_recurrent_state() && decoder.step_checkpoints_supported() && !draft.is_empty() => {
+                (Some(decoder), Some(first)) if self.group_recurrent(decoder) && self.group_checkpoints(decoder) && !draft.is_empty() => {
                     decoder.want_step_checkpoints(first, (1..=draft.len()).map(|k| position + k).collect())?;
+                    if decoder.is_parallel() {
+                        decoder.par_broadcast_state_op(&crate::parallel::ctx::StateOp::WantCheckpoints { first, points: (1..=draft.len()).map(|k| position + k).collect() })?;
+                    }
                     true
                 }
                 _ => false,
             };
             let state_snapshot = match (&self.decoder, first_block) {
-                (Some(decoder), Some(first)) if decoder.has_recurrent_state() && !step_ckpt => Some(
-                    decoder
-                        .snapshot_verify_state(first)?
-                        .ok_or_else(|| format!("sequence {sid} has no recurrent state to roll back to"))?,
+                // `Some(None)`: group recurrent but leader's stage holds no state
+                // (recurrent layers only on a later stage, 2a) — every rank still
+                // snapshots via the broadcast; only the leader's copy is absent.
+                (Some(decoder), Some(first)) if self.group_recurrent(decoder) && !step_ckpt => Some(
+                    decoder.snapshot_verify_group(first)?,
                 ),
                 _ => None,
             };
+            if state_snapshot.is_some() {
+                if let Some(first) = first_block {
+                    self.held_firsts.insert(first);
+                }
+            }
             let mut q = self.draft_q.remove(sid).unwrap_or_default();
             q.resize(draft.len(), None);
             verify_candidates.push(VerifyCandidate {
@@ -4721,14 +4786,14 @@ impl InferenceRuntime {
             if accepted < cand.draft.len() && cand.step_ckpt {
                 if let (Some(decoder), Some(first)) = (&self.decoder, cand.first_block) {
                     // the state the pass left after the verified token and the accepted draft tokens
-                    if !decoder.restore_step_checkpoint(first, cand.position + 1 + accepted)? {
+                    if !decoder.restore_checkpoint_group(first, cand.position + 1 + accepted)? {
                         return Err(format!("sequence {sid}: the verification pass left no state copy at {} tokens", cand.position + 1 + accepted));
                     }
                 }
             } else if accepted < cand.draft.len() {
                 if let (Some(snap), Some(first)) = (&cand.state_snapshot, cand.first_block) {
                     if let Some(decoder) = &self.decoder {
-                        decoder.restore_verify_state(first, snap)?;
+                        decoder.restore_verify_group(first, snap.as_ref())?;
                         let exact_replay = if decoder.uses_accelerator() {
                             crate::speculative::exact_verification_explicit()
                         } else {
@@ -4761,11 +4826,21 @@ impl InferenceRuntime {
             } else if cand.step_ckpt {
                 if let (Some(decoder), Some(first)) = (&self.decoder, cand.first_block) {
                     decoder.clear_step_checkpoints(first);
+                    if decoder.is_parallel() {
+                        let _ = decoder.par_broadcast_state_op(&crate::parallel::ctx::StateOp::ClearCheckpoints { first });
+                    }
                 }
             }
             if let Some(snap) = cand.state_snapshot.take() {
+                if let Some(first) = cand.first_block {
+                    self.held_firsts.remove(&first);
+                }
                 if let Some(decoder) = &self.decoder {
-                    decoder.release_verify_state(snap);
+                    if let Some(first) = cand.first_block {
+                        decoder.release_verify_group(first, snap);
+                    } else if let Some(snap) = snap {
+                        decoder.release_verify_state(snap);
+                    }
                 }
             }
             self.scheduler
@@ -4774,6 +4849,9 @@ impl InferenceRuntime {
             if cand.step_ckpt {
                 if let (Some(decoder), Some(first)) = (&self.decoder, cand.first_block) {
                     decoder.clear_step_checkpoints(first);
+                    if decoder.is_parallel() {
+                        let _ = decoder.par_broadcast_state_op(&crate::parallel::ctx::StateOp::ClearCheckpoints { first });
+                    }
                 }
             }
             if finished {
