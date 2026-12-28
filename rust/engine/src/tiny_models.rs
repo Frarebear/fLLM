@@ -4047,7 +4047,6 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
         std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
         std::env::set_var("FLLM_MOE_EXPERT_HELPER_GATE", "off");
         use crate::backend::cpu::CpuBackend;
-        use crate::backend::Backend;
         let dir = scratch("moe-helper-gateon");
         let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();

@@ -1247,7 +1247,7 @@ fn a_failed_exchange_half_keeps_ownership_unique() {
     }
     let (promos, exchange) = pair.expect("an exchange pair was never named");
     let exchange = exchange.expect("the swap was named without its exchange");
-    let swap = promos.iter().find(|pr| pr.incoming == key(0, 4) && pr.from_helper_slot.is_some()).unwrap().clone();
+    let swap = *promos.iter().find(|pr| pr.incoming == key(0, 4) && pr.from_helper_slot.is_some()).unwrap();
     // Exchange upload fails: apply the swap, cancel the exchange.
     p.apply(std::slice::from_ref(&swap));
     p.cancel_staged(std::slice::from_ref(&exchange));
