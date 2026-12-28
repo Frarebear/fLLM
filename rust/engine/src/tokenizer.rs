@@ -215,16 +215,25 @@ impl TokenizerBundle {
         let preserved = ["<tool_call>", "</tool_call>"]
             .into_iter()
             .collect::<HashSet<_>>();
-        // User-defined tokens that are plain whitespace (Gemma has newline, double newline, tab and space runs) are
-        // ordinary text:
-        // llama.cpp renders every user-defined token and hides only control and unused ones.
-        let skipped_special_ids = special
+        let (eos_ids, eot_ids, bos_ids, add_eos) = resolve_eos_bos(metadata, &tokens, &special_ids)?;
+        // User-defined tokens are ordinary text (Gemma has line breaks, space runs, `<table>`, `<code>`): transformers
+        // hides only tokens marked `special`, llama.cpp only control and unused ones. Some files type their control
+        // tokens as user-defined, so an end or start token and everything written `<|...|>` stays hidden.
+        let types = metadata.get("tokenizer.ggml.token_type").and_then(Value::as_array);
+        let is_text = |token: &str, id: u32| {
+            types.and_then(|t| t.get(id as usize)).and_then(Value::as_i64) == Some(4)
+                && !token.starts_with("<|")
+                && !token.starts_with("<\u{ff5c}")
+                && !eos_ids.contains(&id)
+                && !bos_ids.contains(&id)
+        };
+        let skipped_special_ids: HashSet<u32> = special
             .iter()
             .filter(|(token, _)| !preserved.contains(token.as_str()))
             .filter(|(token, _)| !token.chars().all(char::is_whitespace))
+            .filter(|(token, id)| !is_text(token, *id))
             .map(|(_, id)| *id)
             .collect();
-        let (eos_ids, eot_ids, bos_ids, add_eos) = resolve_eos_bos(metadata, &tokens, &special_ids)?;
         let add_bos = metadata
             .get("tokenizer.ggml.add_bos_token")
             .and_then(Value::as_bool)
@@ -240,12 +249,15 @@ impl TokenizerBundle {
             .iter()
             .enumerate()
             .map(|(id, token)| {
-                if special_ids.contains(&(id as u32)) {
+                if special_ids.contains(&(id as u32)) && skipped_special_ids.contains(&(id as u32)) {
                     let mut bytes = vec![0xff];
                     bytes.extend_from_slice(token.as_bytes());
                     bytes
                 } else if let Some(vocab) = &rwkv {
                     vocab.token_bytes(id as u32).to_vec()
+                } else if special_ids.contains(&(id as u32)) {
+                    // a user-defined token is the text the decoder writes for it, never spelled in the byte alphabet
+                    if byte_level { token.as_bytes().to_vec() } else { token.replace('\u{2581}', " ").into_bytes() }
                 } else if grammar_byte_fallback {
                     byte_fallback_token(token)
                         .map(|byte| vec![byte])
@@ -319,6 +331,11 @@ impl TokenizerBundle {
     }
     pub fn bos_ids(&self) -> &[u32] {
         &self.bos_ids
+    }
+
+    /// Whether the decoder leaves this token out of an answer (control tokens).
+    pub fn is_hidden(&self, id: u32) -> bool {
+        self.skipped_special_ids.contains(&id)
     }
 
     /// The bytes one token stands for (the text of a special token), empty for an id outside the vocabulary.
@@ -1757,6 +1774,46 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 0);
+    }
+
+    /// Gemma has space runs (`▁▁▁▁`) and HTML tags as user-defined tokens: they are text of the answer, as in
+    /// transformers (`special: false`) and llama.cpp. Control tokens stay hidden, also where a file types them wrongly.
+    #[test]
+    fn user_defined_tokens_are_text_and_control_tokens_stay_hidden() {
+        let tokens = ["a", "b", "\u{2581}", "\u{2581}\u{2581}\u{2581}\u{2581}", "<table>", "<|tool|>", "<end_of_turn>", "<unused0>", "<start_of_turn>"];
+        let types = [1, 1, 1, 4, 4, 4, 4, 5, 3];
+        let vocab: serde_json::Map<String, Value> = tokens.iter().enumerate().map(|(i, t)| ((*t).to_owned(), json!(i))).collect();
+        let added: Vec<Value> = (3..tokens.len())
+            .map(|i| json!({"id": i, "content": tokens[i], "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": types[i] == 3}))
+            .collect();
+        let text = json!({
+            "version": "1.0", "truncation": null, "padding": null, "added_tokens": added,
+            "normalizer": {"type": "Replace", "pattern": {"String": " "}, "content": "\u{2581}"},
+            "pre_tokenizer": null, "post_processor": null,
+            "decoder": {"type": "Sequence", "decoders": [{"type": "Replace", "pattern": {"String": "\u{2581}"}, "content": " "}, {"type": "Fuse"}]},
+            "model": {"type": "BPE", "vocab": vocab, "merges": []}
+        })
+        .to_string();
+        let metadata = serde_json::from_value(json!({
+            "tokenizer.huggingface.json": text,
+            "tokenizer.ggml.model": "gpt2",
+            "tokenizer.ggml.tokens": tokens,
+            "tokenizer.ggml.token_type": types,
+            "tokenizer.ggml.eos_token_id": 6,
+        }))
+        .unwrap();
+        let tokenizer = TokenizerBundle::from_metadata(&metadata).unwrap();
+        let ids = [0, 3, 1, 4, 5, 7, 8, 0, 6];
+        assert_eq!(tokenizer.decode(&ids, true).unwrap(), "a    b<table>a");
+        // streamed piece by piece the text is the same
+        let mut stream = tokenizer.new_stream();
+        let pieces: String = ids.iter().map(|&id| stream.push(id).unwrap()).collect();
+        assert_eq!(pieces, "a    b<table>a");
+        // grammars and logprobs see the same text, so a JSON answer may be indented with these tokens
+        let bytes: Vec<u8> = ids.iter().filter(|&&id| !tokenizer.is_hidden(id)).flat_map(|&id| tokenizer.token_bytes(id).to_vec()).collect();
+        assert_eq!(String::from_utf8(bytes).unwrap(), "a    b<table>a");
+        assert_eq!(tokenizer.grammar_bytes[3], b"    ");
+        assert_eq!(tokenizer.grammar_bytes[8][0], 0xff, "a grammar cannot spell a control token");
     }
 
     #[test]

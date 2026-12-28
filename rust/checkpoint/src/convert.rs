@@ -1281,7 +1281,10 @@ pub fn prepare_checkpoint(
                 return Err(format!("missing required tensor {required}").into());
             }
         }
-        if !tie && !seen.contains("output.weight") {
+        // A config that says nothing (every Gemma 2 and Gemma 3) follows the default of its class,
+        // and that is "tied" for each file without a head: only a named `false` misses a tensor.
+        let untied = cfg.get("tie_word_embeddings").and_then(Value::as_bool) == Some(false);
+        if untied && !seen.contains("output.weight") {
             return Err("missing lm_head.weight while tie_word_embeddings is false".into());
         }
     }
@@ -3500,6 +3503,16 @@ pub(crate) fn tokenizer(
     for (i, s) in pieces.iter().enumerate() {
         ids.insert(s.clone(), i as u32);
     }
+    // A model without the matching row of the embedding cannot read an added token behind its
+    // vocabulary: the text sizes of Gemma 3 come with the tokenizer of the vision models, whose
+    // `<image_soft_token>` is id 262144 of 262144 rows. Such a token is left out, so its text is
+    // encoded like any other text. A vocabulary that is itself too large stays an error below, and
+    // so does a missing row in a model that reads pictures or sound.
+    let text_only = !["vision_config", "audio_config"].iter().any(|k| model_config.get(k).is_some_and(|v| !v.is_null()));
+    let pieces_fit = text_only && u64::try_from(pieces.len()).is_ok_and(|n| n <= model_vocab);
+    let rows = usize::try_from(model_vocab).map_err(|_| "config vocab_size does not fit usize")?;
+    let behind_rows = |id: usize| id >= rows && pieces_fit;
+    let mut left_out: Vec<String> = Vec::new();
     if let Some(added) = t.get("added_tokens").and_then(Value::as_array) {
         for a in added {
             let id = usize::try_from(
@@ -3515,6 +3528,10 @@ pub(crate) fn tokenizer(
                 .get("content")
                 .and_then(Value::as_str)
                 .ok_or("invalid added token content")?;
+            if behind_rows(id) {
+                left_out.push(format!("{content} ({id})"));
+                continue;
+            }
             if id >= pieces.len() {
                 pieces.resize(id + 1, String::new());
                 occupied.resize(id + 1, false);
@@ -3553,6 +3570,9 @@ pub(crate) fn tokenizer(
                 return Err("tokenizer vocabulary exceeds safety limit".into());
             }
             let Some(content) = entry.get("content").and_then(Value::as_str) else { continue };
+            if behind_rows(id) {
+                continue;
+            }
             if id < pieces.len() && occupied[id] {
                 if pieces[id] != content {
                     decoder_differs = true;
@@ -3586,7 +3606,19 @@ pub(crate) fn tokenizer(
     if decoder_differs {
         eprintln!("tokenizer: added_tokens_decoder differs from tokenizer.json for some ids; tokenizer.json wins");
     }
-    let raw_text = if decoder_added.is_empty() {
+    if !left_out.is_empty() {
+        for key in ["bos_token", "eos_token", "unk_token"] {
+            let text = tc.get(key).and_then(|v| v.as_str().or_else(|| v.get("content").and_then(Value::as_str)));
+            if let Some(text) = text.filter(|text| !ids.contains_key(*text)) {
+                return Err(format!("{key} {text:?} has no row in the model (vocab_size {model_vocab})"));
+            }
+        }
+        eprintln!("tokenizer: the model has {rows} token rows, so these added tokens are left out: {}", left_out.join(", "));
+        if let Some(added) = t.get_mut("added_tokens").and_then(Value::as_array_mut) {
+            added.retain(|a| a.get("id").and_then(Value::as_u64).is_none_or(|id| id < model_vocab));
+        }
+    }
+    let raw_text = if decoder_added.is_empty() && left_out.is_empty() {
         raw_text
     } else {
         if let Some(added) = t.get_mut("added_tokens").and_then(Value::as_array_mut) {
@@ -4401,6 +4433,34 @@ mod tokenizer_decoder_tests {
         let (_, out) = r.expect("a differing entry is a warning, not an error");
         assert_eq!(tokens(&out)[1], "b", "the tokenizer.json token stays");
         assert_eq!(hf_json(&out), text, "nothing was added, so the stored text is untouched");
+    }
+
+    /// The text sizes of Gemma 3: the tokenizer of the vision models, one row less in the model.
+    #[test]
+    fn an_added_token_without_a_row_in_a_text_model_is_left_out() {
+        let mut tj = base();
+        tj["added_tokens"] = json!([
+            {"id": 2, "content": "<|endoftext|>", "special": true},
+            {"id": 3, "content": "<image_soft_token>", "special": true}
+        ]);
+        let cfg = json!({"eos_token": "<|endoftext|>", "added_tokens_decoder": {"3": {"content": "<image_soft_token>", "special": true}}});
+        let (dir, text) = fixture(&tj, &cfg);
+        let (_, out) = tokenizer(dir.path(), 3, &json!({})).unwrap();
+        assert_eq!(tokens(&out), ["a", "b", "<|endoftext|>"]);
+        let stored: Value = serde_json::from_str(&hf_json(&out)).unwrap();
+        assert_eq!(stored["added_tokens"].as_array().unwrap().len(), 1, "the stored tokenizer cannot give the id either");
+        // with a row for it nothing changes
+        let (_, out) = tokenizer(dir.path(), 4, &json!({})).unwrap();
+        assert_eq!(tokens(&out)[3], "<image_soft_token>");
+        assert_eq!(hf_json(&out), text);
+        // a model that reads pictures needs the token
+        let err = tokenizer(dir.path(), 3, &json!({"vision_config": {"hidden_size": 8}})).err().unwrap();
+        assert!(err.contains("exceeding config vocab_size"), "{err}");
+        // an end token without a row is no text model that could stop
+        let cfg = json!({"eos_token": {"content": "<image_soft_token>"}});
+        let (dir, _) = fixture(&tj, &cfg);
+        let err = tokenizer(dir.path(), 3, &json!({})).err().unwrap();
+        assert!(err.contains("eos_token") && err.contains("no row"), "{err}");
     }
 
     #[test]
