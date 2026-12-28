@@ -230,7 +230,21 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, engine_starting: bool) -> Element
     }
     let card = container(column![body.spacing(10), actions.spacing(8).wrap()].spacing(14).padding(24).width(560))
         .style(move |_| container::Style { background: Some(iced::Background::Color(t.surface)), border: iced::Border { width: 1.0, color: t.separator, radius: 12.0.into() }, ..Default::default() });
-    container(card).width(Length::Fill).height(Length::Fill).align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Center).into()
+    // One layer for the whole page: the dim and the card are painted together
+    // (the `opaque` wrapper keeps the touches of this layer inside it). Two
+    // stacked layers (dim behind, card above) leave stepped blocks on the
+    // software renderer: its damage repaint of a changed layer does not
+    // re-read what stands behind it. The click beside the card still belongs
+    // to the backdrop layer under this one.
+    iced::widget::opaque(
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .style(move |_| container::Style { background: Some(iced::Background::Color(crate::app::backdrop_colour())), ..Default::default() }),
+    )
+    .into()
 }
 
 fn details<'a>(t: Tokens, detail: &str) -> Element<'a, Message> {

@@ -8043,7 +8043,18 @@ impl App {
         )
         .padding(16)
         .style(theme::card(t, theme::R_LG, false));
-        container(card).width(Length::Fill).height(Length::Fill).center_x(Length::Fill).center_y(Length::Fill).padding(24).into()
+        // one layer with its dim (see firststart_view::view): two stacked
+        // layers leave stepped blocks on the software renderer
+        iced::widget::opaque(
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .padding(24)
+                .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
+        )
+        .into()
     }
 
     /// The list of models that opens under the name in the top bar: the ones on this computer, the loaded one marked.
@@ -8329,7 +8340,16 @@ impl App {
         .padding(16)
         .width(460)
         .style(theme::card(t, theme::R_LG, false));
-        container(iced::widget::opaque(window)).center_x(Length::Fill).center_y(Length::Fill).width(Length::Fill).height(Length::Fill).padding(24).into()
+        iced::widget::opaque(
+            container(window)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(24)
+                .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
+        )
+        .into()
     }
 
     /// The welcome tour of the Studio (`tourModal` of `shell.html`, the steps and buttons of
@@ -8798,7 +8818,16 @@ impl App {
         .padding(16)
         .width(400)
         .style(theme::card(t, theme::R_LG, false));
-        container(iced::widget::opaque(window)).center_x(Length::Fill).center_y(Length::Fill).width(Length::Fill).height(Length::Fill).padding(24).into()
+        iced::widget::opaque(
+            container(window)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(24)
+                .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
+        )
+        .into()
     }
 
     /// The dialog that asks before a project goes away (the Studio's askDialog for `prjDelete`).
@@ -8837,7 +8866,16 @@ impl App {
         .padding(16)
         .width(420)
         .style(theme::card(t, theme::R_LG, false));
-        container(iced::widget::opaque(window)).center_x(Length::Fill).center_y(Length::Fill).width(Length::Fill).height(Length::Fill).padding(24).into()
+        iced::widget::opaque(
+            container(window)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(24)
+                .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
+        )
+        .into()
     }
 
     /// The dialog before a temporary chat with messages is gone for good (the Studio's
@@ -8866,7 +8904,16 @@ impl App {
         .padding(16)
         .width(420)
         .style(theme::card(t, theme::R_LG, false));
-        container(iced::widget::opaque(window)).center_x(Length::Fill).center_y(Length::Fill).width(Length::Fill).height(Length::Fill).padding(24).into()
+        iced::widget::opaque(
+            container(window)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(24)
+                .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
+        )
+        .into()
     }
 
     /// The dialog in front of *Remove the runtime* (the `confirmDialog` of `npu.js`: the sentence
@@ -8895,7 +8942,16 @@ impl App {
         .padding(16)
         .width(420)
         .style(theme::card(t, theme::R_LG, false));
-        container(iced::widget::opaque(window)).center_x(Length::Fill).center_y(Length::Fill).width(Length::Fill).height(Length::Fill).padding(24).into()
+        iced::widget::opaque(
+            container(window)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(24)
+                .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
+        )
+        .into()
     }
 
     /// The diagnostics preview (`Save diagnostics`): the bundle exactly as it would be written,
@@ -8924,7 +8980,16 @@ impl App {
         .padding(16)
         .width(720)
         .style(theme::card(t, theme::R_LG, false));
-        container(iced::widget::opaque(window)).center_x(Length::Fill).center_y(Length::Fill).width(Length::Fill).height(Length::Fill).padding(24).into()
+        iced::widget::opaque(
+            container(window)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(24)
+                .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
+        )
+        .into()
     }
 
     /// The small window to choose the project of a move (the Studio's pickModal).
@@ -8966,7 +9031,16 @@ impl App {
         .padding(16)
         .width(380)
         .style(theme::card(t, theme::R_LG, false));
-        container(iced::widget::opaque(window)).center_x(Length::Fill).center_y(Length::Fill).width(Length::Fill).height(Length::Fill).padding(24).into()
+        iced::widget::opaque(
+            container(window)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(24)
+                .style(move |_| container::Style { background: Some(iced::Background::Color(backdrop_colour())), ..Default::default() }),
+        )
+        .into()
     }
 
     /// The assistant menu under the name in the top bar (the Studio's presetMenu): every assistant with
