@@ -11582,6 +11582,10 @@ impl App {
         self.fs_offer_pending = false;
         self.tour_pending = false;
         self.tour = None;
+        if state == "looking" {
+            self.fs.state = crate::firststart::FsState::Looking;
+            return Task::none();
+        }
         self.fs.on(E::Looked(Ok(machine)));
         self.fs.on(E::ReleaseRead(Ok(Some(release))));
         self.fs.on(E::Build);
@@ -11603,6 +11607,45 @@ impl App {
             }
             "ready" => {
                 self.fs.state = crate::firststart::FsState::Ready;
+            }
+            "nospace" => {
+                if let Some(o) = &mut self.fs.offer {
+                    o.free_bytes = Some(1_000_000);
+                }
+            }
+            "more" => {
+                self.fs.on(E::ToggleMore);
+            }
+            "filechoice" => {
+                self.fs.on(E::HaveFile);
+                self.fs.file_path = "/home/user/Downloads/fllm-desktop-linux-x86_64-cuda.tar.gz".into();
+            }
+            "verifying" => {
+                self.fs.on(E::Download(crate::selfupdate::Variant::Cuda));
+                let r = self.fs.run;
+                self.fs.on(E::Phase(r, crate::selfupdate::Phase::Verify));
+            }
+            "testing" => {
+                self.fs.on(E::Download(crate::selfupdate::Variant::Cuda));
+                let r = self.fs.run;
+                self.fs.on(E::Done(r, Ok(())));
+            }
+            "unchecked" => {
+                self.fs.on(E::HaveFile);
+                self.fs.file_path = "/home/user/Downloads/fllm-desktop-linux-x86_64-cuda.tar.gz".into();
+                let r = self.fs.run;
+                self.fs.on(E::Done(r, Err(crate::firststart_strings::origin_unchecked().into())));
+            }
+            "swap" => {
+                self.fs_pending = Some(crate::firststart::EnginePending {
+                    from_version: "0.2.5".into(),
+                    to_version: "0.2.6".into(),
+                    variant: crate::selfupdate::Variant::Cuda,
+                    exe_existed: true,
+                    added: Vec::new(),
+                    replaced: vec!["fllm-rs".into()],
+                    state: "installed".into(),
+                });
             }
             "offline" => {
                 self.fs.state = crate::firststart::FsState::Offline { detail: "Could not look for updates: offline".into() };
