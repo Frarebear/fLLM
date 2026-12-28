@@ -491,6 +491,68 @@ pub fn delete_window<'a>(
         .into()
 }
 
+/// The part of the system prompt that names the skills (`skIndexText` of `skills.js`):
+/// one line each, capped; empty when there are none.
+pub fn index_text(skills: &[Skill]) -> String {
+    let list: Vec<&Skill> = skills.iter().filter(|s| valid_name(&s.name)).collect();
+    if list.is_empty() {
+        return String::new();
+    }
+    let head = "Skills are saved step-by-step procedures. When the task matches one, call the skill tool with action \"read\" and its name first, then follow it. Available skills:";
+    let mut out = head.to_string();
+    let mut shown = 0;
+    for s in list.iter() {
+        let desc: String = s.description.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect();
+        let when = if s.when.is_empty() { String::new() } else { format!(" (use when: {})", s.when.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect::<String>()) };
+        let line = format!("\n- {}: {}{}", s.name, desc, when);
+        if shown >= 40 || out.len() + line.len() > 1800 {
+            break;
+        }
+        out.push_str(&line);
+        shown += 1;
+    }
+    if shown < list.len() {
+        out.push_str("\n(");
+        out.push_str(&(list.len() - shown).to_string());
+        out.push_str(" more: call the skill tool with action \"list\")");
+    }
+    out
+}
+
+/// The dialog before a task the model asked for is saved (`askDialog` of
+/// `fllmScheduleToolRun`): the summary, and **Schedule** / **Cancel**.
+pub fn schedule_window<'a>(t: Tokens, summary: String, ok: Message, cancel: Message) -> Element<'a, Message> {
+    let window = container(
+        column![
+            text("Schedule this task?").size(16).font(crate::models::bold()),
+            text(summary).size(13).color(t.fg_soft),
+            row![
+                Space::new().width(Length::Fill),
+                button(text("Cancel").size(13))
+                    .on_press(cancel)
+                    .padding([6, 12])
+                    .style(theme::ghost_button(t)),
+                button(text("Schedule").size(13))
+                    .on_press(ok)
+                    .padding([6, 12])
+                    .style(theme::primary_button(t)),
+            ]
+            .spacing(8),
+        ]
+        .spacing(14),
+    )
+    .padding(16)
+    .width(520)
+    .style(theme::card(t, theme::R_LG, false));
+    container(iced::widget::opaque(window))
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(24)
+        .into()
+}
+
 /// The data the seven cards need (`spane-skills` of the page; the *Search of past chats* card in
 /// the middle of the Studio's pane is not ported, see the top of this file).
 #[derive(Clone, Copy)]

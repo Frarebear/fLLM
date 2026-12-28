@@ -568,6 +568,12 @@ pub struct App {
     /// until it came), and which of them the server still has to answer.
     tool_hold: Vec<Option<(String, String, crate::memory::ToolCard)>>,
     tool_web_jobs: Vec<(usize, String, String, String)>,
+    /// The skill index text for the system prompt (the Studio's `fllmSkillIndex`): refreshed
+    /// when the app starts and whenever the Skills page reads its list.
+    skill_index: String,
+    /// A `schedule` call of the running round, waiting for the user's confirmation
+    /// (the Studio asks before it saves): its slot in `tool_hold`, the call id and the arguments.
+    pending_schedule: Option<(usize, String, serde_json::Value)>,
     /// The chip in the composer: the question becomes a research project (btnToggleResearch).
     research: bool,
     /// Whether the server refused the JSON schema of the plan (the run asks plainly then).
@@ -1121,6 +1127,14 @@ pub enum Message {
     SkDeleted(String, Result<serde_json::Value, String>),
     SkWritten(Result<serde_json::Value, String>),
     SkLoaded(Result<crate::skills::SkillsAnswer, String>),
+    /// The skill index for the chat, read at start-up (the Studio refreshes it in the background).
+    SkillsIndexLoaded(Result<crate::skills::SkillsAnswer, String>),
+    /// The user's answer to "Schedule this task?" for a call the model made.
+    ScheduleToolOk,
+    ScheduleToolCancel,
+    /// The when-check of a confirmed schedule call, and its save.
+    ScheduleToolChecked(serde_json::Value, Result<crate::skills::CheckAnswer, String>),
+    ScheduleToolSaved(serde_json::Value, Result<serde_json::Value, String>),
     Dk(crate::desktopcards::DkMsg),
     /// The clock the hotkey and the tray are looked at with.
     ShellTick,
@@ -1351,6 +1365,7 @@ impl App {
         app.desktop_live = true;
         app.win = app.dk.s.window;
         // the look for a newer version, when it was asked for
+        let task = Task::batch([task, Task::perform(models::fetch_skills(app.base.clone()), Message::SkillsIndexLoaded)]);
         let task = if app.dk.s.check_updates { Task::batch([task, Task::done(Message::Dk(crate::desktopcards::DkMsg::UpdateCheck { auto: true }))]) } else { task };
         (app, task)
     }
@@ -1579,6 +1594,8 @@ impl App {
             answer_sources: Vec::new(),
             tool_hold: Vec::new(),
             tool_web_jobs: Vec::new(),
+            skill_index: String::new(),
+            pending_schedule: None,
             research: false,
             research_no_schema: false,
             research_sources: None,
@@ -4514,6 +4531,7 @@ impl App {
             }
             Message::SkLoaded(Ok(answer)) => {
                 let info = crate::skills::folder_info(&answer);
+                self.skill_index = crate::skills::index_text(&answer.skills);
                 self.sk_skills = answer.skills;
                 self.sk_folder_info = info;
                 self.sk_list_say.clear();
@@ -4524,6 +4542,58 @@ impl App {
                 self.sk_list_say = e;
                 Task::none()
             }
+            Message::SkillsIndexLoaded(Ok(answer)) => {
+                self.skill_index = crate::skills::index_text(&answer.skills);
+                Task::none()
+            }
+            Message::SkillsIndexLoaded(Err(_)) => Task::none(),
+            Message::ScheduleToolCancel => {
+                let _ = self.schedule_tool_finish("The user declined to schedule the task.".into(), false);
+                Task::none()
+            }
+            Message::ScheduleToolOk => match self.pending_schedule.take() {
+                Some((slot, call_id, args)) => {
+                    let when = args.get("when").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+                    self.pending_schedule = Some((slot, call_id, args.clone()));
+                    Task::perform(models::check_schedule(self.base.clone(), when), move |r| Message::ScheduleToolChecked(args.clone(), r))
+                }
+                None => Task::none(),
+            },
+            Message::ScheduleToolChecked(args, Ok(check)) if check.ok => {
+                let body = serde_json::json!({
+                    "name": args.get("name").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "prompt": args.get("prompt").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "when": args.get("when").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "mode": "chat",
+                    "folder": "",
+                    "notify": args.get("notify").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                    "deliver": args.get("deliver").and_then(serde_json::Value::as_str).unwrap_or(""),
+                });
+                Task::perform(models::save_schedule(self.base.clone(), body), move |r| Message::ScheduleToolSaved(args.clone(), r))
+            }
+            Message::ScheduleToolChecked(_, Ok(check)) => {
+                let error = check.error.unwrap_or_else(|| "the schedule does not work".into());
+                match self.schedule_tool_finish(format!("Error: {error}"), true) {
+                    Some(task) => task,
+                    None => Task::none(),
+                }
+            }
+            Message::ScheduleToolChecked(_, Err(e)) => match self.schedule_tool_finish(format!("Error: {e}"), true) {
+                Some(task) => task,
+                None => Task::none(),
+            },
+            Message::ScheduleToolSaved(args, Ok(_)) => {
+                let name = args.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
+                let when = args.get("when").and_then(serde_json::Value::as_str).unwrap_or("");
+                match self.schedule_tool_finish(format!("Scheduled \"{name}\" ({when})."), true) {
+                    Some(task) => task,
+                    None => Task::none(),
+                }
+            }
+            Message::ScheduleToolSaved(_, Err(e)) => match self.schedule_tool_finish(format!("Error: {e}"), true) {
+                Some(task) => task,
+                None => Task::none(),
+            },
             Message::Dk(m) => self.dk.update(m, self.shell.as_mut()),
             Message::ShellTick => {
                 if self.shell.is_none() {
@@ -6807,10 +6877,28 @@ impl App {
 
     /// The calls of the answer run here (the window offers the memory tool only), the model is told
     /// what happened and the answer continues (the Studio's ctGenerate with `env.memory`).
+    /// Fills the parked schedule call's slot with its answer text and closes the round
+    /// (the next model round starts). None when no call is parked.
+    fn schedule_tool_finish(&mut self, text: String, done: bool) -> Option<Task<Message>> {
+        let (slot, id, args) = self.pending_schedule.take()?;
+        let card = crate::memory::ToolCard {
+            label: tools::label("schedule", &args, done),
+            status: if done { "done".into() } else { "error".into() },
+            change: None,
+            undone: false,
+            quiet: false,
+        };
+        if let Some(entry) = self.tool_hold.get_mut(slot) {
+            *entry = Some((id, text, card));
+        }
+        let chat = self.live.as_ref().map(|l| l.chat)?;
+        self.tool_round_finalize(chat)
+    }
+
     fn run_tool_round(&mut self) -> Option<Task<Message>> {
         let chat = self.live.as_ref().map(|l| l.chat)?;
         let flags = self.tool_flags();
-        if !flags.web && !flags.memory {
+        if !flags.web && !flags.memory && !flags.skills && !flags.schedule {
             // the switches went off while the answer ran: the calls are dropped, so no later
             // question ever carries them without their answers
             if let Some(last) = self.messages.last_mut() {
@@ -6849,6 +6937,20 @@ impl App {
         self.tool_web_jobs = Vec::new();
         let fetcher = api::EngineFetcher { base: self.base.clone() };
         for (index, (id, name, raw_args)) in jobs.into_iter().enumerate() {
+            if name == "schedule" {
+                // the user confirms before anything is saved (fllmScheduleToolRun): park the
+                // call, show the question, and only then check and save (ScheduleToolOk)
+                let args = tools::parse_args(&raw_args).unwrap_or(serde_json::json!({}));
+                let problem = tools::schedule_check(&args);
+                if !problem.is_empty() {
+                    let card = crate::memory::ToolCard { label: tools::label("schedule", &args, true), status: "error".into(), change: None, undone: false, quiet: false };
+                    self.tool_hold.push(Some((id, format!("Error: {problem}"), card)));
+                } else {
+                    self.pending_schedule = Some((index, id, args));
+                    self.tool_hold.push(None);
+                }
+                continue;
+            }
             let memory_here = name == "memory" && flags.memory;
             let web_here = name == "web_search" || name == "web_fetch";
             if !web_here {
@@ -6891,6 +6993,9 @@ impl App {
             }
         }
         if self.tool_web_jobs.is_empty() {
+            if self.pending_schedule.is_some() {
+                return None; // the question stands open; ScheduleToolOk/Cancel finishes the round
+            }
             // everything of the round is answered here: the next round starts at once
             return self.tool_round_finalize(chat);
         }
@@ -7242,6 +7347,21 @@ impl App {
             layers = layers
                 .push(backdrop(Message::McpRemoveCancel))
                 .push(crate::mcp::remove_window(t, name));
+        }
+        if let Some((_, _, args)) = self.pending_schedule.as_ref() {
+            // `askDialog` of `fllmScheduleToolRun`: the summary over the running answer
+            let summary = format!(
+                "Name: {}\nWhen: {}\nMode: chat answer\nPrompt: {}\nIt runs only while the app is open.",
+                args.get("name").and_then(serde_json::Value::as_str).unwrap_or(""),
+                args.get("when").and_then(serde_json::Value::as_str).unwrap_or(""),
+                args.get("prompt").and_then(serde_json::Value::as_str).unwrap_or("").chars().take(400).collect::<String>(),
+            );
+            layers = layers.push(backdrop(Message::ScheduleToolCancel)).push(crate::skills::schedule_window(
+                t,
+                summary,
+                Message::ScheduleToolOk,
+                Message::ScheduleToolCancel,
+            ));
         }
         if let Some(name) = self.sk_remove.as_ref() {
             // the `askDialog` of `skills.js` before a skill is deleted
@@ -10170,6 +10290,12 @@ impl App {
         if let Some(a) = active.as_ref().filter(|a| !a.system.trim().is_empty()) {
             choices.push((prompts::Mode::Append, a.system.as_str()));
         }
+        // the saved skills (prjComposeSystem of projects.js): names and when to use them, so
+        // that the model can read one with the skill tool; not for compact models or private chats
+        let temporary = chat.is_some_and(|c| c.temporary);
+        if facts.size != prompts::Size::Compact && !private && !temporary && !self.skill_index.trim().is_empty() {
+            choices.push((prompts::Mode::Append, self.skill_index.as_str()));
+        }
         // the response style of this chat rides at the very end (artifacts.js applies withStylePrompt
         // to the base that composeSystem appends last); without a chat yet the style staged for the
         // next one counts
@@ -10927,10 +11053,17 @@ impl App {
         }
         let chat = self.current.and_then(|id| self.store.chat(id));
         let private = chat.is_some_and(|c| c.temporary || c.no_personal);
+        // skills and schedules (ctOffered of tools.js): not for temporary or private chats,
+        // not for small models; the skill tool only when there is a skill to use, the
+        // schedule tool only when the last message sounds like a reminder (in tool_defs)
+        let extra = size != prompts::Size::Compact && !private;
+        let last_user = self.messages.iter().rev().find(|m| matches!(m.role, Role::User)).map(|m| m.content.as_str()).unwrap_or("");
         tools::Flags {
             web: self.use_web,
             memory: self.memory_tool_offered() && !private,
             chats: false,
+            skills: extra && !self.skill_index.trim().is_empty(),
+            schedule: extra && tools::sounds_like_a_schedule(last_user),
         }
     }
 
@@ -10939,7 +11072,19 @@ impl App {
     fn tool_defs(&self) -> Option<serde_json::Value> {
         let model = self.model_info();
         let size = prompts::size(model.max_context, model.detail.parameters, self.store.prefs.prompt_length, self.last_prompt_speed());
-        let defs = tools::defs(self.tool_flags(), size == prompts::Size::Compact);
+        let flags = self.tool_flags();
+        let mut defs = tools::defs(flags, size == prompts::Size::Compact);
+        // the skill and schedule tools are appended the way ctOffered appends them
+        if flags.skills {
+            if let Some(list) = defs.as_array_mut() {
+                list.push(crate::tools::skill_def());
+            }
+        }
+        if flags.schedule {
+            if let Some(list) = defs.as_array_mut() {
+                list.push(crate::tools::schedule_def());
+            }
+        }
         if defs.as_array().is_some_and(|a| a.is_empty()) {
             None
         } else {
@@ -11599,6 +11744,47 @@ async fn switch_probe(base: String) -> Result<models::Status, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The chat offers the model the skill tool (when there is a skill) and the schedule
+    /// tool (when the message sounds like a reminder), and names the skills in the system
+    /// prompt — the Studio's conditions (ctOffered, prjComposeSystem): not for temporary
+    /// chats, not for small models.
+    #[test]
+    fn the_chat_offers_skill_and_schedule_the_way_the_studio_does() {
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chats.json");
+        crate::store::Store::default().save(&path).unwrap();
+        let (mut app, _task) = App::with("http://127.0.0.1:9".into(), path);
+        let _ = app.update(Message::Connected(Ok(crate::api::ModelInfo::new("qwen", 32768))));
+        let names = |defs: &Option<serde_json::Value>| -> Vec<String> {
+            defs.as_ref()
+                .and_then(|d| d.as_array())
+                .map(|a| a.iter().filter_map(|d| d.pointer("/function/name").and_then(serde_json::Value::as_str).map(str::to_string)).collect())
+                .unwrap_or_default()
+        };
+        // no skills read yet: no skill tool, no index in the prompt
+        assert!(!names(&app.tool_defs()).iter().any(|n| n == "skill"), "no skill tool without skills");
+        assert!(!app.system_prompt().contains("Available skills:"));
+        // the index arrives (start-up read): the prompt names the skill, the tool is offered
+        let _ = app.update(Message::SkillsIndexLoaded(Ok(serde_json::from_value(serde_json::json!({
+            "skills": [{"name": "deploy", "description": "Ship it", "when": "after a release", "scope": "user"}],
+            "user_folder": "/m/skills"
+        })).unwrap())));
+        assert!(app.system_prompt().contains("Available skills:") && app.system_prompt().contains("- deploy: Ship it"), "the prompt names the skill: {}", app.system_prompt());
+        assert!(names(&app.tool_defs()).iter().any(|n| n == "skill"), "the skill tool is offered");
+        // a reminder message offers the schedule tool too; an ordinary one does not
+        let _ = app.update(Message::Edit(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(Arc::new("remind me tomorrow at eight".into())))));
+        let _ = app.update(Message::Send);
+        assert!(names(&app.tool_defs()).iter().any(|n| n == "schedule"), "the schedule tool is offered for a reminder");
+        let id = app.store().chats.iter().map(|c| c.id).max().unwrap_or(0);
+        let _ = app.update(Message::Stream(id, crate::api::StreamEvent::Delta("ok".into())));
+        let _ = app.update(Message::Stream(id, crate::api::StreamEvent::Done));
+        let _ = app.update(Message::Edit(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(Arc::new("what is a compiler".into())))));
+        let _ = app.update(Message::Send);
+        assert!(!names(&app.tool_defs()).iter().any(|n| n == "schedule"), "no schedule tool for an ordinary question");
+        assert!(names(&app.tool_defs()).iter().any(|n| n == "skill"), "the skill tool stays offered");
+    }
 
     /// The window and the shortcuts have the picture of the app, not the system's default.
     #[test]
