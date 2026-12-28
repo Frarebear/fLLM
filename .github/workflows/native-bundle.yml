@@ -254,7 +254,36 @@ jobs:
                 done
                 echo 0
               }
-              stop_app_and_engine() { # $1 = the timeout wrapper pid (own group thanks to setsid below)
+              # End ONLY the app process (found by exact name, never the harness
+              # own group): the engine must follow by itself, through the stdin
+              # pipe the app holds open for it (FLLM_EXIT_ON_STDIN_EOF). Run
+              # twice per format: TERM (a clean end) and KILL (a crash; the
+              # pipe still closes). An engine that survives either is a fault
+              # of the app, and the step fails here naming it.
+              check_engine_follows() { # $1 = signal (TERM|KILL), $2 = the binary to start
+                echo "engine-follows check ($1): starting $2"
+                setsid timeout 60 "$2" >/tmp/follows-run.log 2>&1 & wrap_pid=$!
+                sleep 1
+                app_pid=$(pgrep -x fllm-app | head -n 1 || true)
+                [ -n "$app_pid" ] || { echo "FAULT: no fllm-app process after starting $2"; cat /tmp/follows-run.log; exit 1; }
+                answered=0
+                for i in $(seq 1 20); do curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1 && { answered=1; break; }; kill -0 "$app_pid" 2>/dev/null || break; sleep 1; done
+                [ "$answered" = 1 ] || { echo "FAULT: engine never answered for $2 ($1 check)"; cat /tmp/follows-run.log; exit 1; }
+                kill -"$1" "$app_pid" 2>/dev/null || true
+                gone=0
+                for i in $(seq 1 15); do
+                  if ! curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1 && ! pgrep -x fllm-rs >/dev/null 2>&1; then gone=1; break; fi
+                  sleep 1
+                done
+                if [ "$gone" != 1 ]; then
+                  echo "FAULT: the engine survived the app killed with $1 (started: $2):"
+                  ps aux 2>/dev/null | grep -E "fllm-app|fllm-rs" | grep -v grep || true
+                  exit 1
+                fi
+                echo "engine-follows check ($1) OK for $2"
+                kill -TERM -"$wrap_pid" 2>/dev/null || true
+              }
+              stop_app_and_engine() { # cleanup between the two formats: the whole group may go now
                 kill -TERM -"$1" 2>/dev/null || kill "$1" 2>/dev/null || true
                 for i in $(seq 1 15); do
                   app_gone=0; kill -0 "$1" 2>/dev/null || app_gone=1
@@ -262,7 +291,7 @@ jobs:
                   if [ "$app_gone" = 1 ] && [ "$eng_gone" = 1 ]; then return 0; fi
                   sleep 1
                 done
-                echo "FAULT: app $1 and/or its engine did not end after the app was stopped (an engine surviving the app is an app fault):"
+                echo "FAULT: app $1 and/or its engine did not end during cleanup:"
                 ps aux 2>/dev/null | grep -E "fllm-app|fllm-rs" | grep -v grep || true
                 return 1
               }
@@ -272,6 +301,8 @@ jobs:
               if [ "$started" != 1 ]; then echo "AppImage engine never answered:"; cat /tmp/appimage-run.log; exit 1; fi
               echo "AppImage app up, engine answers"
               stop_app_and_engine "$app_pid" || exit 1
+              check_engine_follows TERM /app/AppRun
+              check_engine_follows KILL /app/AppRun
               curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1 && { echo "port 8080 still answers after the AppImage app ended (its engine survived)"; exit 1; } || true
               echo "== deb (its Depends must carry startup in a clean system)"
               apt-get install -y ./pkg/fllm_'"$deb_version"'_amd64.deb
@@ -283,6 +314,8 @@ jobs:
               if [ "$started" != 1 ]; then echo "deb engine never answered:"; cat /tmp/deb-run.log; exit 1; fi
               echo "deb app up, engine answers"
               stop_app_and_engine "$app_pid" || exit 1
+              check_engine_follows TERM /opt/fllm/fllm-app
+              check_engine_follows KILL /opt/fllm/fllm-app
               kill "$xvfb_pid" 2>/dev/null || true
               echo "clean $image start OK"
             '
@@ -399,6 +432,29 @@ jobs:
           if [ "$answered" != 1 ]; then echo "the dmg app's engine never answered:"; cat /tmp/fllm-macos-run.log; exit 1; fi
           if ! kill -0 "$app_pid" 2>/dev/null; then echo "the dmg app did not stay up from /"; cat /tmp/fllm-macos-run.log; exit 1; fi
           echo "the dmg app starts from / and its engine answers"
+          # the engine must follow the APP alone (stdin pipe), with TERM and
+          # with KILL: end only the app process and watch the engine go by
+          # itself; an engine that survives is a fault of the app
+          for sig in TERM KILL; do
+            live_pid=$(pgrep -x fllm-app | head -n 1 || true)
+            [ -n "$live_pid" ] || live_pid="$app_pid"
+            kill -"$sig" "$live_pid" 2>/dev/null || true
+            gone=0
+            for i in $(seq 1 15); do
+              if ! curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1; then gone=1; break; fi
+              sleep 1
+            done
+            if [ "$gone" != 1 ]; then echo "FAULT: the dmg engine survived the app killed with $sig:"; pgrep -af "fLLM.app" || true; exit 1; fi
+            echo "dmg engine follows the app ($sig) OK"
+            if [ "$sig" = TERM ]; then
+              # restart for the KILL round
+              (cd / && "$mount_dir/fLLM.app/Contents/MacOS/fllm-app" >/tmp/fllm-macos-run.log 2>&1 & echo $! > /tmp/fllm-macos.pid)
+              app_pid=$(cat /tmp/fllm-macos.pid)
+              answered=0
+              for i in $(seq 1 20); do curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1 && { answered=1; break; }; kill -0 "$app_pid" 2>/dev/null || break; sleep 1; done
+              [ "$answered" = 1 ] || { echo "dmg engine did not answer again for the KILL round"; exit 1; }
+            fi
+          done
           # stop app and engine and WAIT until both are really gone before
           # unmounting (an immediate detach fails with "Resource busy" while
           # they still run from the image). If the engine survives the app,
