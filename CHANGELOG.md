@@ -172,6 +172,19 @@ behaviour between versions).
   `docs/speculative-decoding.md`.
 - **Recurrent-state checkpoints at better places, kept across a restart, and slot files.** A chat whose last message is edited now resumes at the last block boundary before it (the server passes it as a hint that never changes a result, computed only for models with recurrent layers), a long prompt also keeps spread checkpoints and one a chunk before its end, and eviction bounds each prompt's share of the budget (a quarter) before touching other chats' newest checkpoints. Checkpoints of unsalted requests join the KV disk tier through the spill thread (versioned file with a payload checksum, model identity inside, own budget `FLLM_STATE_DISK_BYTES`, headers only at startup); a gone, broken or foreign file falls back to a full read. `POST /slots/{id}?action=save|restore|erase` (llama.cpp shape, `--slot-save-path`, off without it) saves a slot prompt cache with its state; completion answers name their `id_slot` and an `id_slot` in the request pins the slot; salted prompts are refused by name. A slot is assigned at admission (the hinted `id_slot` when free, otherwise a free slot; a busy hinted slot waits behind the running request, as in llama.cpp), `id_slot` outside `0..max_seqs` is refused, and beam/cache answers name no slot; a lost or broken state file no longer loses a KV block, the spill queue is bounded in bytes with drops counted, a failed state write corrects the disk index at once, and a normal stop flushes the queued state writes (30 s limit, logged). Measured on LFM2-350M Q8_0 (release, CPU, three alternating rounds against origin/main): a short edited last message 0.14-0.23 s against 3.7-3.9 s, a long one (220 words) 0.79-1.02 s against 4.2-4.7 s (5248 against 2864 tokens skipped); a cold 6000-word prompt takes 22.7 s on both, so the extra checkpoint targets do not slow a prompt down; after a restart with a disk tier the same edited prompt skips 2384 tokens in 0.90 s.
 ### Fixed
+- **A model split over several cards (or stages) by layers answered differently with
+  prompt lookup speculation on than off.** It now gives the same text either way, and
+  cards running different builds refuse each other at start with one clear sentence
+  instead of going out of step mid-run.
+- **A recurrent model on two stages could hang forever under prompt lookup
+  speculation** (no answer, and stopping the server did not end it), and a hybrid
+  whose recurrent layers sit on a later card could answer wrongly after a rejected
+  draft. Both are fixed; if a card fails mid-run the requests fail with an error,
+  `/health` and `/ready` turn red and the process ends so a supervisor restarts it.
+- **A model split over several cards stopped answering after ten minutes without
+  a request** (the waiting cards gave up, the server stayed "ok" and every later
+  request failed). It now waits as long as it takes; stopping it while idle still
+  ends it at once.
 - **A repeated request with another setting no longer gets the old answer.** At temperature 0 the answer cache ignored
   `min_tokens`, `stop_token_ids`, `ignore_eos`, `logit_bias`, the DRY settings and changes made in the Studio, and it mixed
   up chat and plain completions. The key now covers everything the engine receives. See

@@ -1,7 +1,7 @@
 //! Starting a parallel group: one worker thread per rank (rank 0 is the caller's thread and owns the scheduler), the communicators,
 //! and the loop the workers run: wait for rank 0's step descriptor, run the same step on their share of the model.
 use super::config::{self, ParallelConfig};
-use super::ctx::{ParCtx, StepDesc, COMM_ERROR};
+use super::ctx::{ParCtx, StepDesc};
 use super::plan;
 use crate::comm::fabric::{Fabric, LocalFabric};
 use crate::comm::mesh::MeshComm;
@@ -136,12 +136,54 @@ pub(crate) fn worker_loop(decoder: &RustDecoder, ctx: &ParCtx) {
     let (key_len, value_len) = decoder.kv_buffer_lens();
     let mut key = vec![0u16; key_len];
     let mut value = vec![0u16; value_len];
+    // Test hook for the kill test: FLLM_FAIL_WORKER_STEP_AFTER=N makes this worker
+    // fail its Nth step with its own error, exactly once. Only in builds with the
+    // `test-hooks` feature — a release binary must not carry a way to fail a step.
+    #[cfg(feature = "test-hooks")]
+    let fail_after: Option<u64> = std::env::var("FLLM_FAIL_WORKER_STEP_AFTER").ok().and_then(|v| v.parse().ok());
+    #[cfg(not(feature = "test-hooks"))]
+    let fail_after: Option<u64> = None;
+    let mut steps_done: u64 = 0;
     loop {
         let mut message = Vec::new();
-        if let Err(e) = ctx.control.broadcast_bytes(&mut message, 0) {
+        // between steps there is no deadline: the next step or state operation may
+        // be hours away (idle server, paused stream, unload). Only the stop
+        // message, an abort or a disconnect ends this wait; inside a step the
+        // ordinary receive deadline still applies.
+        if let Err(e) = ctx.control.broadcast_bytes_wait(&mut message, 0) {
             eprintln!("[fllm-rs] rank {}: lost the group: {e}", ctx.rank);
             ctx.control.abort();
             return;
+        }
+        // state operations ride the same control channel between steps
+        if let Some(op) = match crate::parallel::ctx::StateOp::decode(&message) {
+            Ok(op) => op,
+            Err(e) => {
+                eprintln!("[fllm-rs] rank {}: unreadable state operation: {e}", ctx.rank);
+                ctx.control.abort();
+                return;
+            }
+        } {
+            let is_checkpoint_restore = matches!(op, crate::parallel::ctx::StateOp::RestoreCheckpoint { .. });
+            match decoder.apply_state_op(&op) {
+                Ok(restored) => {
+                    if is_checkpoint_restore {
+                        // the leader decides from every rank's answer
+                        let reply = [f32::from(restored)];
+                        if let Err(e) = ctx.control.send(&reply, 0) {
+                            eprintln!("[fllm-rs] rank {}: checkpoint reply failed: {e}", ctx.rank);
+                            ctx.control.abort();
+                            return;
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[fllm-rs] rank {}: state operation failed: {e}", ctx.rank);
+                    ctx.control.abort();
+                    return;
+                }
+            }
+            continue;
         }
         let desc = match StepDesc::decode(&message) {
             Ok(Some(desc)) => desc,
@@ -152,6 +194,22 @@ pub(crate) fn worker_loop(decoder: &RustDecoder, ctx: &ParCtx) {
                 return;
             }
         };
+        // the leader's per-pass choices travel in the descriptor: the invariant
+        // guard is thread-local, the row settings live on each rank's own decoder
+        let _invariant = desc.batch_invariant.then(crate::cpu_kernels::BatchInvariant::enter);
+        decoder.set_row_positions3(desc.row_positions3.clone());
+        decoder.set_row_deepstack(desc.row_deepstack.clone());
+        decoder.set_row_visible_lengths(desc.row_visible_lengths.clone());
+        match &desc.layer_tap {
+            Some(layers) => decoder.set_layer_tap(layers),
+            None => decoder.clear_layer_tap(),
+        }
+        steps_done += 1;
+        if fail_after == Some(steps_done) {
+            eprintln!("[fllm-rs] rank {}: step failed (test hook FLLM_FAIL_WORKER_STEP_AFTER): injected worker failure", ctx.rank);
+            ctx.control.abort();
+            return;
+        }
         let result = decoder.forward_with_hidden(
             &desc.ids,
             &desc.lengths,
@@ -165,11 +223,10 @@ pub(crate) fn worker_loop(decoder: &RustDecoder, ctx: &ParCtx) {
         );
         if let Err(e) = result {
             eprintln!("[fllm-rs] rank {}: step failed: {e}", ctx.rank);
-            if e.starts_with(COMM_ERROR) {
-                // the group is out of step: nobody can continue
-                ctx.control.abort();
-                return;
-            }
+            // any failed step desynchronises the group: abort so the leader's
+            // receives fail at once instead of waiting for a rank that looped on
+            ctx.control.abort();
+            return;
         }
     }
 }

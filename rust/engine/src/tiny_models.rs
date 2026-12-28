@@ -41,6 +41,9 @@ pub(crate) enum Arch {
     Qwen2Moe,
     /// Qwen3.5 style hybrid: layer 0 gated DeltaNet, layer 1 full attention with an output gate, dense feed-forward
     Qwen35,
+    /// Same hybrid reversed (attention layer 0, gated DeltaNet layer 1): a split puts
+    /// the recurrent layer only on a later stage.
+    Qwen35Rev,
     K2Horizon,
     Deepseek,
     Exaone,
@@ -380,11 +383,15 @@ fn config_json(arch: Arch) -> Value {
             cfg["num_local_experts"] = EXPERTS.into();
             cfg["num_experts_per_tok"] = TOP_K.into();
         }
-        Arch::Qwen35 => {
+        Arch::Qwen35 | Arch::Qwen35Rev => {
             cfg["model_type"] = "qwen3_5".into();
             cfg["architectures"] = json!(["Qwen3_5ForCausalLM"]);
             cfg["head_dim"] = HEAD_DIM.into();
-            cfg["layer_types"] = json!(["linear_attention", "full_attention"]);
+            cfg["layer_types"] = if arch == Arch::Qwen35Rev {
+                json!(["full_attention", "linear_attention"])
+            } else {
+                json!(["linear_attention", "full_attention"])
+            };
             cfg["full_attention_interval"] = 2.into();
             cfg["attn_output_gate"] = true.into();
             cfg["partial_rotary_factor"] = 0.25.into();
@@ -651,8 +658,8 @@ pub(crate) fn write_checkpoint(dir: &Path, arch: Arch, seed: u64) {
     entries.push(linear(&mut rng, head_name, VOCAB, HIDDEN, 1.5));
     let norm_name = match arch { Arch::Exaone | Arch::ExaoneWindowed | Arch::Qwen => "transformer.ln_f.weight", Arch::ChatGLM => "transformer.encoder.final_layernorm.weight", _ => "model.norm.weight" };
     entries.push(norm(&mut rng, norm_name, HIDDEN));
-    let qwen_style = matches!(arch, Arch::Qwen3 | Arch::Qwen3Moe | Arch::Qwen35);
-    if arch == Arch::Qwen35 || arch == Arch::VaultGemma {
+    let qwen_style = matches!(arch, Arch::Qwen3 | Arch::Qwen3Moe | Arch::Qwen35 | Arch::Qwen35Rev);
+    if matches!(arch, Arch::Qwen35 | Arch::Qwen35Rev) || arch == Arch::VaultGemma {
         // zero-centred norm weights (the model computes x * (1 + w))
         entries.pop();
         entries.push(zero_norm(&mut rng, "model.norm.weight", HIDDEN));
@@ -732,6 +739,10 @@ pub(crate) fn write_checkpoint(dir: &Path, arch: Arch, seed: u64) {
             qwen35_layer(&mut rng, &mut entries, &p, layer == 0);
             continue;
         }
+        if arch == Arch::Qwen35Rev {
+            qwen35_layer(&mut rng, &mut entries, &p, layer == 1);
+            continue;
+        }
         entries.push(norm(&mut rng, &format!("{p}.input_layernorm.weight"), HIDDEN));
         if arch != Arch::Cohere2Moe {
             entries.push(norm(&mut rng, &format!("{p}.post_attention_layernorm.weight"), HIDDEN));
@@ -748,7 +759,7 @@ pub(crate) fn write_checkpoint(dir: &Path, arch: Arch, seed: u64) {
             entries.push(linear(&mut rng, &format!("{p}.self_attn.g_proj.weight"), HEADS, HIDDEN, 1.0));
         }
         match arch {
-            Arch::Qwen35 => unreachable!("handled by qwen35_layer"),
+            Arch::Qwen35 | Arch::Qwen35Rev => unreachable!("handled by qwen35_layer"),
             Arch::Exaone | Arch::ExaoneWindowed | Arch::ChatGLM | Arch::VaultGemma | Arch::Qwen | Arch::Baichuan | Arch::Rwkv7 | Arch::Rwkv6 | Arch::Qwen4 => unreachable!("handled above"),
             Arch::Mellum => {
                 if layer < 1 {
