@@ -113,6 +113,7 @@ fn a_first_start_opens_the_tour_once_with_its_welcome() {
 /// model is there, the last one has the tips and says *Get started* without *Skip*.
 #[test]
 fn the_steps_walk_forward_and_back() {
+    fllm_app::i18n::set_language_here("en");
     let (mut app, _dir) = app_with(Store::default());
     let _ = app.update(tour_loaded());
 
@@ -138,9 +139,8 @@ fn the_steps_walk_forward_and_back() {
     {
         let mut ui = sim(&app);
         ui.find("Pick a model").expect("the title of the third step");
-        // the sentence runs over three spans, so the selector is the first of them with its space
-        ui.find("A model is already loaded: ").expect("the loaded model is named");
-        ui.find("Qwen3-4B").expect("the name itself, in bold");
+        // one sentence through the lookup, the name filled in
+        ui.find("A model is already loaded: Qwen3-4B. You can start chatting, or look for another one.").expect("the loaded model is named");
         ui.find("Open Models").expect("the button of the step");
         save_png(&app, "tour-model");
     }

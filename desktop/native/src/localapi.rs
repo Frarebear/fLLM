@@ -117,18 +117,18 @@ pub const LOGS_HELP: &str = "The latest messages of the server. Useful when some
 /// and it wraps the lines the way `white-space: pre-wrap` does.
 pub fn logs_card<'a>(t: Tokens, body: &'a str) -> Element<'a, Message> {
     let mut b = column![].spacing(10);
-    b = b.push(text(LOGS_HELP).size(13).color(t.fg_soft));
+    b = b.push(text(crate::i18n::tr(LOGS_HELP, &[])).size(13).color(t.fg_soft));
     b = b.push(
         row![
-            button(text("Refresh").size(12))
+            button(text(crate::i18n::tr("Refresh", &[])).size(12))
                 .on_press(Message::LogsRefresh)
                 .padding([5, 10])
                 .style(crate::app::starter_style(t)),
-            button(text("Copy").size(12))
+            button(text(crate::i18n::tr("Copy", &[])).size(12))
                 .on_press(Message::CopyText(body.to_string()))
                 .padding([5, 10])
                 .style(crate::app::starter_style(t)),
-            button(text("Save diagnostics").size(12))
+            button(text(crate::i18n::tr("Save diagnostics", &[])).size(12))
                 .on_press(Message::SaveDiagnostics)
                 .padding([5, 10])
                 .style(crate::app::starter_style(t)),
@@ -486,7 +486,7 @@ pub struct ServerView<'a> {
 pub fn server_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
     let url = format!("{}/v1", v.base);
     let mut body = column![].spacing(14);
-    let mut head = column![text(SERVER_HELP).size(13).color(t.fg_soft)].spacing(8);
+    let mut head = column![text(crate::i18n::tr(SERVER_HELP, &[])).size(13).color(t.fg_soft)].spacing(8);
     if v.running {
         head = head.push(
             row![
@@ -497,7 +497,7 @@ pub fn server_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
                             border: iced::border::rounded(99),
                             ..Default::default()
                         }),
-                        text("Running").size(12).color(t.fg_soft),
+                        text(crate::i18n::tr("Running", &[])).size(12).color(t.fg_soft),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -509,7 +509,7 @@ pub fn server_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
                     ..Default::default()
                 }),
                 Space::new().width(Length::Fill),
-                button(text("Unload model now").size(12))
+                button(text(crate::i18n::tr("Unload model now", &[])).size(12))
                     .on_press(Message::UnloadModel)
                     .padding([4, 10])
                     .style(crate::app::starter_style(t)),
@@ -523,11 +523,11 @@ pub fn server_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
     // Address: the line of the Studio, in the monospace font it gives it
     body = body.push(
         row![
-            column![text("Address").size(14), text(url.clone()).size(12).font(Font::MONOSPACE).color(t.muted)]
+            column![text(crate::i18n::tr("Address", &[])).size(14), text(url.clone()).size(12).font(Font::MONOSPACE).color(t.muted)]
                 .spacing(3)
                 .width(Length::Fill),
             container(
-                button(text("Copy URL").size(12))
+                button(text(crate::i18n::tr("Copy URL", &[])).size(12))
                     .on_press(Message::CopyText(url.clone()))
                     .padding([5, 10])
                     .style(crate::app::starter_style(t)),
@@ -543,7 +543,7 @@ pub fn server_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
     let control = row![
         number_box(t, v.rpm, Message::RateRpm, "RPM"),
         number_box(t, v.tpm, Message::RateTpm, "TPM"),
-        button(text("Apply").size(12))
+        button(text(crate::i18n::tr("Apply", &[])).size(12))
             .on_press(Message::RateApply)
             .padding([5, 10])
             .style(crate::app::starter_style(t)),
@@ -551,7 +551,7 @@ pub fn server_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
     .spacing(6);
     body = body.push(
         row![
-            column![text("Request limits").size(14), text(RATE_HELP).size(12).color(t.muted)]
+            column![text(crate::i18n::tr("Request limits", &[])).size(14), text(crate::i18n::tr(RATE_HELP, &[])).size(12).color(t.muted)]
                 .spacing(3)
                 .width(Length::Fill),
             container(control).width(320).align_x(iced::alignment::Horizontal::Right),
@@ -564,7 +564,7 @@ pub fn server_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
 
 /// One of the two boxes of the limits (`inpGlobalRpm` and `inpGlobalTpm`).
 fn number_box<'a>(t: Tokens, value: &'a str, typed: fn(String) -> Message, hint: &'a str) -> Element<'a, Message> {
-    text_input(hint, value)
+    text_input(Box::leak(crate::i18n::tr(hint, &[]).into_boxed_str()), value)
         .on_input(typed)
         .on_submit(Message::RateApply)
         .size(13)
@@ -599,11 +599,11 @@ pub const KEYS_HELP: &str = "fLLM makes the key for you; you never type one. Mak
 /// made (shown once) and the table of the keys the server knows (`refreshApiKeys` of `panels.js`).
 pub fn keys_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
     let mut body = column![].spacing(12);
-    body = body.push(text(KEYS_HELP).size(13).color(t.fg_soft));
+    body = body.push(text(crate::i18n::tr(KEYS_HELP, &[])).size(13).color(t.fg_soft));
 
     // the row above the table: name, the two limits, admin rights, and the button
     let form = row![
-        text_input("Name, for example Cursor or Claude Code", v.label)
+        text_input(Box::leak(crate::i18n::tr("Name, for example Cursor or Claude Code", &[]).into_boxed_str()), v.label)
             .on_input(Message::KeyLabel)
             .size(13)
             .padding([6, 10])
@@ -615,7 +615,7 @@ pub fn keys_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
             t,
             vec![("Admin rights", v.admin, Message::KeyAdmin(true)), ("Off", !v.admin, Message::KeyAdmin(false))],
         ),
-        button(text("Create key").size(13))
+        button(text(crate::i18n::tr("Create key", &[])).size(13))
             .on_press(Message::KeyCreate)
             .padding([6, 14])
             .style(theme::primary_button(t)),
@@ -630,7 +630,7 @@ pub fn keys_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
             container(
                 row![
                     column![
-                        text("Your new key. Copy it now; it is shown only once and cannot be looked up later:")
+                        text(crate::i18n::tr("Your new key. Copy it now; it is shown only once and cannot be looked up later:", &[]))
                             .size(11)
                             .font(bold())
                             .color(t.primary),
@@ -638,7 +638,7 @@ pub fn keys_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
                     ]
                     .spacing(4)
                     .width(Length::Fill),
-                    button(text("Copy key").size(12))
+                    button(text(crate::i18n::tr("Copy key", &[])).size(12))
                         .on_press(Message::CopyText(secret.to_string()))
                         .padding([5, 10])
                         .style(crate::app::starter_style(t)),
@@ -658,7 +658,7 @@ pub fn keys_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
     // the table, or the sentence for what is missing
     if v.no_model {
         body = body.push(
-            text("Keys are made by the running server. Load a model first (Models page), then create a key here.")
+            text(crate::i18n::tr("Keys are made by the running server. Load a model first (Models page), then create a key here.", &[]))
                 .size(13)
                 .color(t.muted),
         );
@@ -666,7 +666,7 @@ pub fn keys_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
         // the answer of `GET /api/studio/keys` has not come: nothing of the table is drawn
     } else if v.keys.is_empty() {
         body = body.push(
-            text("No API key is set up. The server is open, and it accepts changes only from this computer. Create a key above to require a Bearer token for requests.")
+            text(crate::i18n::tr("No API key is set up. The server is open, and it accepts changes only from this computer. Create a key above to require a Bearer token for requests.", &[]))
                 .size(13)
                 .color(t.muted),
         );
@@ -691,7 +691,7 @@ const KEY_COLS: [(&str, f32); 8] = [
 fn key_table<'a>(t: Tokens, keys: &'a [Key]) -> Element<'a, Message> {
     let mut table = column![].spacing(6);
     let head = KEY_COLS.iter().fold(row![].spacing(6), |r, (label, w)| {
-        r.push(text(*label).size(12).font(bold()).color(t.muted).width(Length::Fixed(*w)))
+        r.push(text(crate::i18n::tr(label, &[])).size(12).font(bold()).color(t.muted).width(Length::Fixed(*w)))
     });
     table = table.push(head);
     for k in keys {
@@ -699,7 +699,7 @@ fn key_table<'a>(t: Tokens, keys: &'a [Key]) -> Element<'a, Message> {
             text(k.id.clone()).size(12).font(Font::MONOSPACE).color(t.fg_soft).width(Length::Fixed(KEY_COLS[0].1)),
             row![
                 text(k.label.clone()).size(13).font(bold()),
-                if k.admin { text("admin").size(11).color(t.primary) } else { text("").size(11) },
+                if k.admin { text(crate::i18n::tr("admin", &[])).size(11).color(t.primary) } else { text("").size(11) },
             ]
             .spacing(4)
             .width(Length::Fixed(KEY_COLS[1].1)),
@@ -708,7 +708,7 @@ fn key_table<'a>(t: Tokens, keys: &'a [Key]) -> Element<'a, Message> {
             text(k.requests_accepted.to_string()).size(12).font(Font::MONOSPACE).color(t.fg_soft).width(Length::Fixed(KEY_COLS[4].1)),
             text(k.tokens_used.to_string()).size(12).font(Font::MONOSPACE).color(t.fg_soft).width(Length::Fixed(KEY_COLS[5].1)),
             text(k.rejected.to_string()).size(12).font(Font::MONOSPACE).color(t.fg_soft).width(Length::Fixed(KEY_COLS[6].1)),
-            button(text("Revoke").size(12))
+            button(text(crate::i18n::tr("Revoke", &[])).size(12))
                 .on_press(Message::KeyRevoke(k.id.clone()))
                 .padding([3, 8])
                 .style(crate::app::starter_style(t))
@@ -752,7 +752,7 @@ pub fn tester_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
             pick_list(route_labels(), Some(route_label(v.route)), |label| Message::RouteSelect(route_value(label)))
                 .padding([6, 10])
                 .style(select_style(t)),
-            button(text("Send Request").size(13))
+            button(text(crate::i18n::tr("Send Request", &[])).size(13))
                 .on_press(Message::RouteSend)
                 .padding([6, 14])
                 .style(theme::primary_button(t)),
@@ -791,7 +791,7 @@ pub fn metrics_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
                 .width(14)
                 .height(14)
                 .style(crate::app::muted_svg(t)),
-                text("Server statistics (/metrics)").size(13).font(bold()).color(t.fg_soft),
+                text(crate::i18n::tr("Server statistics (/metrics)", &[])).size(13).font(bold()).color(t.fg_soft),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -800,7 +800,7 @@ pub fn metrics_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
         .padding([3, 4])
         .style(theme::ghost_button(t)),
         Space::new().width(Length::Fill),
-        button(text("Refresh").size(12))
+        button(text(crate::i18n::tr("Refresh", &[])).size(12))
             .on_press(Message::MetricsRefresh)
             .padding([5, 10])
             .style(crate::app::starter_style(t)),
@@ -897,7 +897,7 @@ pub fn token_card<'a>(t: Tokens, v: TokenizerView<'a>) -> Element<'a, Message> {
                         ("Off", !v.special, Message::TokSpecial(false)),
                     ],
                 ),
-                text("Include the special start token").size(12).color(t.fg_soft),
+                text(crate::i18n::tr("Include the special start token", &[])).size(12).color(t.fg_soft),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
@@ -978,11 +978,11 @@ pub fn jinja_card<'a>(t: Tokens, v: TokenizerView<'a>) -> Element<'a, Message> {
     body = body.push(
         row![
             Space::new().width(Length::Fill),
-            button(text("Render IDs").size(13))
+            button(text(crate::i18n::tr("Render IDs", &[])).size(13))
                 .on_press(Message::JinjaRenderIds)
                 .padding([6, 14])
                 .style(theme::secondary_button(t)),
-            button(text("Show the text").size(13))
+            button(text(crate::i18n::tr("Show the text", &[])).size(13))
                 .on_press(Message::JinjaRender)
                 .padding([6, 14])
                 .style(theme::primary_button(t)),

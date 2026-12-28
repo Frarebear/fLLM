@@ -69,6 +69,9 @@ def compare(a, b):
 def far(a, b):
     d = [abs(p - q) for p, q in zip(a["lps"], b["lps"]) if p is not None and q is not None]
     return f"IDENTICAL, largest log-prob difference {max(d):.5f} over {len(d)} tokens" if d else "IDENTICAL (texts)"
+def maxdiff(a, b):
+    d = [abs(p - q) for p, q in zip(a["lps"], b["lps"]) if p is not None and q is not None]
+    return max(d) if d else 0.0
 RESULT = {}; BAD = []
 def download(name, fname):
     path = f"{JOB}/{fname}"
@@ -144,23 +147,46 @@ def real_model():
             if r in runs:
                 keep.setdefault("all", runs[r])
                 speed["all"].append([x["n"] / x["s"] if x["s"] > 0 else 0.0 for x in runs[r]])
-    # and once as a user gets it: the gate decides
-    runs = arm_runs(model, "gated", args_helper, env, [0])
-    if 0 in runs:
-        keep["gated"] = runs[0]; speed["gated"] = [[x["n"] / x["s"] if x["s"] > 0 else 0.0 for x in runs[0]]]
+    # and three rounds as a user gets it: the gate decides
+    runs = arm_runs(model, "gated", args_helper, env, [0, 1, 2])
+    for r in (0, 1, 2):
+        if r in runs:
+            keep.setdefault("gated", runs[r])
+            speed.setdefault("gated", []).append([x["n"] / x["s"] if x["s"] > 0 else 0.0 for x in runs[r]])
     for label in ("helper", "primary", "all"):
         if label not in keep: BAD.append(f"{label} never produced a run"); continue
         for i, x in enumerate(keep[label]):
             if x.get("failed"): BAD.append(f"{label} prompt {i} failed")
+    def med(label, i):
+        v = sorted(s[i] for s in speed.get(label, []) if len(s) > i)
+        return v[len(v) // 2] if v else None
     if "helper" in keep and "primary" in keep:
+        # Against the processor arm a parting is reported with both log-probs
+        # (summation-order near-ties are expected there) and fails the run
+        # only when the log-prob gap before the parting is large.
         for i, (a, b) in enumerate(zip(keep["primary"], keep["helper"])):
             at = compare(a, b)
-            log(f"helper against primary-25, prompt {i} ({PROMPT_NAMES[i]}): {far(a, b) if at is None else 'parts at ' + at}")
-            if at is not None: BAD.append(f"helper prompt {i} parts at {at}")
+            if at is None:
+                log(f"helper against primary-25, prompt {i} ({PROMPT_NAMES[i]}): {far(a, b)}")
+            else:
+                log(f"helper against primary-25, prompt {i} ({PROMPT_NAMES[i]}): parts at {at}")
+                k = int(at.split()[1])
+                pa = a["lps"][k] if k < len(a["lps"]) else None
+                pb = b["lps"][k] if k < len(b["lps"]) else None
+                if pa is not None and pb is not None and abs(pa - pb) > 0.25:
+                    BAD.append(f"helper prompt {i} parts from primary-25 with log-prob gap {abs(pa - pb):.4f} at token {k} ({pa:.4f} vs {pb:.4f})")
     if "helper" in keep and "all" in keep:
+        # PASS is judged against the all-on-card arm: the same text, token for token.
         for i, (a, b) in enumerate(zip(keep["all"], keep["helper"])):
             at = compare(a, b)
             log(f"helper against all-resident, prompt {i} ({PROMPT_NAMES[i]}): {far(a, b) if at is None else 'parts at ' + at}")
+            if at is not None: BAD.append(f"helper prompt {i} parts from all-resident at {at}")
+    for i in range(3):
+        g, h, pr = med("gated", i), med("helper", i), med("primary", i)
+        if g is not None and (h is not None or pr is not None):
+            best = max(x for x in (h, pr) if x is not None)
+            if best > 0 and g < 0.9 * best:
+                BAD.append(f"gated prompt {i} more than 10% slower than the better of helper/primary ({g:.1f} vs {best:.1f} tok/s)")
     for label in ("helper", "gated", "primary", "all"):
         if not speed.get(label): continue
         for i in range(3):

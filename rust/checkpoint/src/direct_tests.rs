@@ -353,6 +353,71 @@ fn a_missing_head_is_an_error_only_where_the_config_says_untied() {
 }
 
 #[test]
+fn ernie_without_tie_key_and_without_lm_head_converts() {
+    // yujiepan/ernie-4.5-moe-tiny-random: no tie_word_embeddings key, no lm_head
+    // tensor. Ernie4_5_MoeConfig defaults the key to true, so the tied output
+    // must not be required (previously: "missing lm_head.weight while
+    // tie_word_embeddings is false").
+    let dir = scratch("ernie-tie");
+    let cfg = json!({"model_type": "ernie4_5_moe", "hidden_size": 64, "num_attention_heads": 4,
+        "num_key_value_heads": 2, "num_hidden_layers": 2, "intermediate_size": 32, "vocab_size": 320,
+        "moe_num_experts": 4, "moe_k": 2, "moe_intermediate_size": 16,
+        "moe_layer_interval": 1, "moe_layer_start_index": 1, "moe_layer_end_index": 1,
+        "moe_num_shared_experts": 1, "moe_use_aux_free": true, "head_dim": 16, "rope_theta": 500000.0,
+        "rms_norm_eps": 1e-5, "max_position_embeddings": 4096, "hidden_act": "silu",
+        "bos_token_id": 1, "eos_token_id": 2});
+    fs::write(dir.join("config.json"), cfg.to_string()).unwrap();
+    let vocab: serde_json::Map<String, serde_json::Value> = (0..320).map(|i| (format!("t{i}"), json!(i))).collect();
+    fs::write(dir.join("tokenizer.json"), json!({"version": "1.0", "added_tokens": [], "model": {"type": "BPE", "vocab": vocab, "merges": []}}).to_string()).unwrap();
+    fs::write(dir.join("tokenizer_config.json"), json!({"bos_token": "t1", "eos_token": "t2"}).to_string()).unwrap();
+    let (h, kv, hd, inter, moei, vocab_n) = (64usize, 2usize, 16usize, 32usize, 16usize, 320usize);
+    let mut v: Vec<(String, Vec<usize>)> = vec![
+        ("model.embed_tokens.weight".into(), vec![vocab_n, h]),
+        ("model.norm.weight".into(), vec![h]),
+    ];
+    for l in 0..2 {
+        let p = format!("model.layers.{l}");
+        v.push((format!("{p}.input_layernorm.weight"), vec![h]));
+        v.push((format!("{p}.post_attention_layernorm.weight"), vec![h]));
+        v.push((format!("{p}.self_attn.q_proj.weight"), vec![4 * hd, h]));
+        v.push((format!("{p}.self_attn.k_proj.weight"), vec![kv * hd, h]));
+        v.push((format!("{p}.self_attn.v_proj.weight"), vec![kv * hd, h]));
+        v.push((format!("{p}.self_attn.o_proj.weight"), vec![h, 4 * hd]));
+        if l == 0 {
+            v.push((format!("{p}.mlp.gate_proj.weight"), vec![inter, h]));
+            v.push((format!("{p}.mlp.up_proj.weight"), vec![inter, h]));
+            v.push((format!("{p}.mlp.down_proj.weight"), vec![h, inter]));
+        } else {
+            v.push((format!("{p}.mlp.gate.weight"), vec![4, h]));
+            v.push((format!("{p}.mlp.moe_statics.e_score_correction_bias"), vec![1, 4]));
+            for e in 0..4 {
+                v.push((format!("{p}.mlp.experts.{e}.gate_proj.weight"), vec![moei, h]));
+                v.push((format!("{p}.mlp.experts.{e}.up_proj.weight"), vec![moei, h]));
+                v.push((format!("{p}.mlp.experts.{e}.down_proj.weight"), vec![h, moei]));
+            }
+            v.push((format!("{p}.mlp.shared_experts.gate_proj.weight"), vec![moei, h]));
+            v.push((format!("{p}.mlp.shared_experts.up_proj.weight"), vec![moei, h]));
+            v.push((format!("{p}.mlp.shared_experts.down_proj.weight"), vec![h, moei]));
+        }
+    }
+    let mut rng = Rng(5);
+    let mut entries = Vec::new();
+    for (name, shape) in v {
+        let n: usize = shape.iter().product();
+        let norm = name.contains("norm");
+        let bytes: Vec<u8> = (0..n).flat_map(|_| { let x = if norm { 1.0 + 0.1 * rng.unit() } else { 0.5 * rng.unit() }; x.to_le_bytes() }).collect();
+        entries.push((name, "F32", shape.clone(), bytes));
+    }
+    let leaked: Vec<(String, &'static str, Vec<usize>, Vec<u8>)> = entries.into_iter().map(|(n, s, sh, b)| (n, Box::leak(s.to_owned().into_boxed_str()) as &'static str, sh, b)).collect();
+    write_file(&dir.join("model.safetensors"), &leaked);
+    let direct = load_checkpoint_as_gguf(&dir, ConvertOptions::default())
+        .expect("tied ERNIE checkpoint without lm_head must load");
+    assert!(direct.index().tensors.iter().any(|t| t.name == "token_embd.weight"), "embedding present");
+    assert!(!direct.index().tensors.iter().any(|t| t.name == "output.weight"), "tied output not required");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_memory_budget_stops_the_load_before_anything_is_built() {
     let dir = scratch("budget");
     llama(&dir, Store::Bf16, 1, 3);

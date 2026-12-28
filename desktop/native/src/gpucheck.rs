@@ -149,9 +149,9 @@ pub fn fallback_notice(df: Option<&Value>) -> FallbackNotice {
         return FallbackNotice::default();
     };
     let text = |key: &str| df.get(key).and_then(Value::as_str).unwrap_or("").to_string();
-    let mode = text("mode");
-    let device = text("device");
-    let backend = text("backend");
+    let mode = text(&crate::i18n::tr("mode", &[]));
+    let device = text(&crate::i18n::tr("device", &[]));
+    let backend = text(&crate::i18n::tr("backend", &[]));
     let where_ = if device.is_empty() {
         String::from("the graphics card")
     } else if backend.is_empty() {
@@ -225,7 +225,7 @@ pub fn fallback_notice(df: Option<&Value>) -> FallbackNotice {
     }
 
     let summary = {
-        let s = text("summary");
+        let s = text(&crate::i18n::tr("summary", &[]));
         if s.is_empty() { title.clone() } else { s }
     };
     let short = if mode == "cpu" {

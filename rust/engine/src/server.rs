@@ -976,6 +976,7 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
     let router = Router::new()
         .route("/", get(webui).head(api::ollama_extra::head_root))
         .route("/studio/runner.js", get(|| async { crate::webui::runner() }))
+        .route("/studio/catalogue/{lang}", get(catalogue))
         .route("/health", get({
             let st = state.clone();
             move || {
@@ -2638,8 +2639,12 @@ async fn health_generate(State(state): State<Arc<AppState>>) -> Response {
         .into_response()
 }
 
-async fn webui(State(state): State<Arc<AppState>>) -> Response {
-    crate::webui::page(state.http.security.auth_required())
+async fn webui(State(state): State<Arc<AppState>>, headers: axum::http::HeaderMap) -> Response {
+    crate::webui::page(state.http.security.auth_required(), &headers)
+}
+
+async fn catalogue(axum::extract::Path(lang): axum::extract::Path<String>) -> Response {
+    crate::webui::catalogue_response(lang.strip_suffix(".json").unwrap_or(&lang))
 }
 
 /// Counters of the HTTP layer and the worker that are not part of the inference metrics.

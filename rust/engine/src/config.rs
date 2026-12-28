@@ -54,7 +54,9 @@ pub enum RopeScaling {
     /// use `long` and scale cos/sin by `attention`.
     LongRope {
         original_context: usize,
+        /// cos/sin scale for long contexts (past `original_context`); `attention_short` for shorter ones when set
         attention: f32,
+        attention_short: Option<f32>,
         long: Vec<f32>,
     },
     Yarn {
@@ -640,6 +642,8 @@ pub struct ModelConfig {
     pub attention_softcap: Option<f32>,
     pub logit_softcap: Option<f32>,
     pub sliding_window: Option<usize>,
+    /// Per-layer window sizes (`attention.sliding_windows`, 0 = full attention) when the file carries them.
+    pub window_sizes: Option<Vec<Option<usize>>>,
     /// Layer `i` uses the window when `i % n < n - 1` (n = pattern); 1 means every layer.
     pub window_pattern: usize,
     /// Explicit per-layer flags (override `window_pattern` when present).
@@ -1042,7 +1046,14 @@ impl ModelConfig {
         let eps = mfloat(mapping, a, "attention.layer_norm_rms_epsilon")
             .or_else(|| mfloat(mapping, a, "attention.layer_norm_epsilon"))
             .unwrap_or(1e-6);
-        let norm = if has(mapping, "blk.0.attn_norm.bias")
+        let norm = if a == "phimoe" {
+            // phimoe: the reference model uses LayerNorm, but the phi3 graph phimoe reuses in llama.cpp RMS-normalises (bias added after); follow the file's writer
+            if fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta) {
+                NormKind::Rms
+            } else {
+                NormKind::Layer
+            }
+        } else if has(mapping, "blk.0.attn_norm.bias")
             || has(mapping, "output_norm.bias")
             || matches!(
                 a,
@@ -1074,7 +1085,7 @@ impl ModelConfig {
                 // Phi-3 GGUFs carry no rope.scaling.type: the long / short factor tensors and rope.scaling.attn_factor
                 // are what llama.cpp goes by (the factors pick by context length, the factor scales cos / sin)
                 if matches!(scaling, RopeScaling::None)
-                    && a == "phi3"
+                    && matches!(a, "phi3" | "phimoe")
                     && has(mapping, "rope_factors_long.weight")
                     && mfloat(mapping, a, "rope.scaling.attn_factor").is_some()
                 {
@@ -1082,6 +1093,7 @@ impl ModelConfig {
                         scaling = RopeScaling::LongRope {
                             original_context,
                             attention: mfloat(mapping, a, "rope.scaling.attn_factor").unwrap_or(1.0),
+                            attention_short: mfloat(mapping, a, "rope.scaling.attn_factor_short"),
                             long: Vec::new(),
                         };
                     }
@@ -1142,6 +1154,13 @@ impl ModelConfig {
             && has(mapping, "blk.0.post_ffw_norm.weight")
             || mkey(mapping, a, "post_norms").and_then(Value::as_bool).unwrap_or(false);
         let sliding_window = muint(mapping, a, "attention.sliding_window").filter(|&w| w > 0);
+        let window_sizes = per_layer(meta, a, "attention.sliding_windows", phys_layers).map(|sizes| {
+            let mapped: Vec<Option<usize>> = sizes.into_iter().map(|w| (w > 0).then_some(w)).collect();
+            match &inkling2 {
+                Some(i2) if layers != phys_layers => (0..layers).map(|s| mapped[i2.layer_phys(s)]).collect(),
+                _ => mapped,
+            }
+        });
         let window_flags = match mkey(mapping, a, "attention.sliding_window_pattern") {
             Some(Value::Array(values)) if values.len() == phys_layers => {
                 let base = values
@@ -1604,6 +1623,7 @@ impl ModelConfig {
             attention_softcap: mfloat(mapping, a, "attn_logit_softcapping"),
             logit_softcap: mfloat(mapping, a, "final_logit_softcapping"),
             sliding_window,
+            window_sizes,
             window_pattern,
             window_flags,
             embedding_scale: mfloat(mapping, a, "embedding_scale").unwrap_or(if gemma {
@@ -1733,12 +1753,18 @@ impl ModelConfig {
             },
             qk_norm_after_rope: mkey(mapping, a, "attention.qk_norm_after_rope")
                 .and_then(Value::as_bool)
-                .unwrap_or(matches!(a, "hunyuan-dense" | "hunyuan-moe")),
-            temperature_offset: muint(mapping, a, "attention.temperature_offset").unwrap_or(0),
+                .unwrap_or(matches!(a, "hunyuan-dense" | "hunyuan-moe")
+                    // llama.cpp's llama4 graph RMS-normalises Q/K after rotary unless the model is the 128-expert type (`use_kq_norm = type != LLM_TYPE_17B_128E`); its converter writes no key and no norm tensors
+                    || (a == "llama4" && muint(mapping, a, "expert_count") != Some(128))),
+            // llama.cpp's llama4 loader hardcodes the temperature tuning (scale 0.1, floor 8192, offset 1, NoPE layers only)
+            // unless the file says sliding_window = 0; its converter writes none of these keys
+            temperature_offset: muint(mapping, a, "attention.temperature_offset")
+                .unwrap_or(if a == "llama4" && muint(mapping, a, "attention.sliding_window") != Some(0) { 1 } else { 0 }),
             temperature_nope_only: mkey(mapping, a, "attention.temperature_nope_only")
                 .and_then(Value::as_bool)
-                .unwrap_or(false),
-            attention_chunk: muint(mapping, a, "attention.chunk_size"),
+                .unwrap_or(a == "llama4" && muint(mapping, a, "attention.sliding_window") != Some(0)),
+            attention_chunk: muint(mapping, a, "attention.chunk_size")
+                .or_else(|| (a == "llama4" && muint(mapping, a, "attention.sliding_window") != Some(0)).then_some(8192)),
             attn_gate: if is_k2(a) {
                 AttnGate::Softplus(std::f32::consts::LN_2)
             } else if matches!(a, "laguna" | "step35") && !mkey(mapping, a, "attention.gate_sigmoid").and_then(Value::as_bool).unwrap_or(a == "step35") {
@@ -1763,6 +1789,7 @@ impl ModelConfig {
                 }),
             attn_temperature: mfloat(mapping, a, "attention.temperature_beta")
                 .or_else(|| mfloat(mapping, a, "attention.temperature_scale"))
+                .or_else(|| (a == "llama4" && muint(mapping, a, "attention.sliding_window") != Some(0)).then_some(0.1f32))
                 .map(|beta| {
                 (
                     beta,
@@ -1901,6 +1928,9 @@ impl ModelConfig {
 
     /// Whether `layer` attends only to the last `sliding_window` positions.
     pub fn layer_window(&self, layer: usize) -> Option<usize> {
+        if let Some(sizes) = &self.window_sizes {
+            return sizes.get(layer).copied().flatten();
+        }
         let window = self.sliding_window?;
         if let Some(flags) = &self.window_flags {
             return flags.get(layer).copied().unwrap_or(false).then_some(window);
@@ -2340,6 +2370,10 @@ fn parse_moe(mapping: &MappedGguf, arch: &str, ff: usize, layers: usize) -> Resu
         },
         // llama.cpp defaults K2 Horizon and Inkling2 to sigmoid scores with normalization
         None if is_k2(arch) || matches!(arch, "inkling2" | "inkling2_loop") => Gating::Sigmoid,
+        // the exaone-moe converter writes no gating key; transformers scores it with sigmoid (`scores = router_logits.sigmoid()`)
+        None if arch == "exaone_moe" => Gating::Sigmoid,
+        // llama.cpp's llama4 graph hardcodes sigmoid scoring and its converter writes no gating key
+        None if arch == "llama4" => Gating::Sigmoid,
         // Nemotron-H routes with sigmoid scores (its converter writes no gating key, the graph
         // passes LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID); files of this converter write the key.
         None if matches!(arch, "nemotron_h" | "nemotron_h_moe") => Gating::Sigmoid,
@@ -2355,8 +2389,9 @@ fn parse_moe(mapping: &MappedGguf, arch: &str, ff: usize, layers: usize) -> Resu
     // for qwen3moe/qwen35moe/qwen35 and not for the others.
     let normalize = key(meta, arch, "expert_weights_norm")
         .and_then(Value::as_bool)
-        // llama.cpp hardcodes norm_w=true for the qwen3vlmoe graph (also used by clef-omni, aliased to qwen3moe)
-        .unwrap_or(matches!(arch, "llama" | "mistral" | "granitemoe" | "gpt-oss" | "inkling2" | "inkling2_loop" | "qwen3moe" | "qwen35moe" | "qwen35" | "minimax-m2" | "lfm2moe")); // gpt-oss: softmax over the selected logits. lfm2moe: llama.cpp's LFM graph passes norm_w=true (build_lfm_moe_ffn) and its converter writes no key; transformers renormalises when norm_topk_prob is set (released checkpoints set it with scale 1.0)
+        // llama.cpp hardcodes norm_w=true for the qwen3vlmoe graph (also used by clef-omni, aliased to qwen3moe),
+        // for ernie4_5moe (`ernie4-5-moe.cpp` passes true with softmax) and for hunyuan-moe (`hunyuan-moe.cpp` passes true)
+        .unwrap_or(matches!(arch, "llama" | "mistral" | "granitemoe" | "gpt-oss" | "inkling2" | "inkling2_loop" | "qwen3moe" | "qwen35moe" | "qwen35" | "minimax-m2" | "ernie4_5moe" | "hunyuan-moe" | "phimoe" | "lfm2moe")); // gpt-oss: softmax over the selected logits; phimoe: the phi3 graph phimoe reuses passes norm_w=true; lfm2moe: llama.cpp's LFM graph passes norm_w=true (build_lfm_moe_ffn) and its converter writes no key; transformers renormalises when norm_topk_prob is set (released checkpoints set it with scale 1.0)
     let weight_norm_p = if arch == "dbrx" {
         // The choice follows the file: this converter writes the reference model's p
         // (its config's `moe_normalize_expert_weights`, 2.0 for the released DBRX);
@@ -2431,7 +2466,8 @@ fn parse_moe(mapping: &MappedGguf, arch: &str, ff: usize, layers: usize) -> Resu
         groups_used: uint(meta, arch, "expert_group_used_count").unwrap_or(1),
         input_scaled: key(meta, arch, "expert_weights_apply_to_input")
             .and_then(Value::as_bool)
-            .unwrap_or(false),
+            // llama.cpp's graph applies the router weights to the expert input for llama4 (`weight_before_ffn`); its converter writes no key
+            .unwrap_or(arch == "llama4"),
         // Group ranking: DeepSeek-V2 ranks groups by their best score, V3 by the sum of the
         // two best. llama.cpp's graph always uses the sum, and its converter stores the MLA
         // down-projections split (attn_k_b/attn_v_b) for that graph, while this converter
@@ -2477,6 +2513,7 @@ fn parse_scaling(meta: &Map<String, Value>, arch: &str) -> Result<RopeScaling, S
             original_context: uint(meta, arch, "rope.scaling.original_context_length")
                 .ok_or("longrope scaling needs rope.scaling.original_context_length")?,
             attention: float(meta, arch, "rope.scaling.attn_factor").unwrap_or(1.0),
+            attention_short: float(meta, arch, "rope.scaling.attn_factor_short"),
             long: Vec::new(),
         }),
         "yarn" if factor > 0.0 => Ok(RopeScaling::Yarn {
@@ -2558,6 +2595,7 @@ pub(crate) mod tests_support {
             attention_softcap: None,
             logit_softcap: None,
             sliding_window: None,
+            window_sizes: None,
             window_pattern: 1,
             window_flags: None,
             embedding_scale: 1.0,
@@ -2867,12 +2905,108 @@ mod tests {
     }
 
     #[test]
+    fn per_layer_sliding_windows_override_the_scalar() {
+        // K-EXAONE 2.0 shape: scalar 4096 (the maximum) plus the per-layer list, 0 = full attention
+        let cfg = config_of(
+            "exaone_moe",
+            vec![
+                ("exaone_moe.attention.sliding_window", Meta::U32(4096)),
+                (
+                    "exaone_moe.attention.sliding_windows",
+                    Meta::U32s(vec![0, 4096]),
+                ),
+                (
+                    "exaone_moe.attention.sliding_window_pattern",
+                    Meta::Bools(vec![false, true]),
+                ),
+            ],
+        );
+        assert_eq!(cfg.layer_window(0), None);
+        assert_eq!(cfg.layer_window(1), Some(4096));
+        // without the list the scalar and flags decide, as before
+        let cfg = config_of(
+            "exaone_moe",
+            vec![
+                ("exaone_moe.attention.sliding_window", Meta::U32(128)),
+                (
+                    "exaone_moe.attention.sliding_window_pattern",
+                    Meta::Bools(vec![true, false]),
+                ),
+            ],
+        );
+        assert_eq!(cfg.layer_window(0), Some(128));
+        assert_eq!(cfg.layer_window(1), None);
+    }
+
+    #[test]
     fn granite_files_can_switch_the_rotary_embedding_off() {
         for (value, rotates) in [(Some(false), false), (Some(true), true), (None, true)] {
             let extra = value.map(|v| ("granitemoe.rope.scaling.finetuned", Meta::Bool(v))).into_iter().collect();
             let cfg = config_of("granitemoe", extra);
             assert!((0..cfg.layers).all(|l| cfg.layer_rotates(l) == rotates), "{value:?}");
         }
+    }
+
+    #[test]
+    fn llama4_file_defaults_chunk_and_temperature_around_8192() {
+        // a llama.cpp llama4 file carries none of the chunk/temperature keys: the loader defaults apply
+        let cfg = config_of(
+            "llama4",
+            vec![
+                ("llama4.expert_count", Meta::U32(16)),
+                ("llama4.expert_used_count", Meta::U32(1)),
+            ],
+        );
+        assert_eq!(cfg.attention_chunk, Some(8192));
+        assert_eq!(cfg.attn_temperature, Some((0.1, 8192)));
+        assert_eq!(cfg.temperature_offset, 1);
+        assert!(cfg.temperature_nope_only);
+        // the chunk mask and the temperature scale around the 8192 boundary (llama.cpp llama4 graph):
+        // a rotating layer attends within its aligned 8192 chunk; the scale is 1 + 0.1*ln(1 + pos/8192)
+        let scale = |pos: f64| 1.0 + cfg.attn_temperature.unwrap().0 as f64 * (1.0 + pos / cfg.attn_temperature.unwrap().1 as f64).ln();
+        assert!((scale(0.0) - 1.0).abs() < 1e-12);
+        assert!((scale(8191.0) - (1.0 + 0.1 * (1.0f64 + 8191.0 / 8192.0).ln())).abs() < 1e-6);
+        assert!((scale(8192.0) - (1.0 + 0.1 * 2f64.ln())).abs() < 1e-6);
+        assert!(scale(8192.0) > scale(8191.0));
+        // chunk membership: position 8191 and 8192 sit in different chunks, 8192 and 16383 in the same
+        let chunk = cfg.attention_chunk.unwrap();
+        assert_eq!(8191 / chunk, 0);
+        assert_eq!(8192 / chunk, 1);
+        assert_eq!(16383 / chunk, 1);
+        assert_eq!(16384 / chunk, 2);
+    }
+
+    #[test]
+    fn phimoe_longrope_factors_reach_the_rope_config() {
+        let mut meta = base_meta("phimoe");
+        meta.extend([
+            ("phimoe.rope.scaling.type".into(), Meta::Str("longrope".into())),
+            ("phimoe.rope.scaling.original_context_length".into(), Meta::U32(8)),
+            ("phimoe.rope.scaling.attn_factor".into(), Meta::F32(1.2431631)),
+            ("phimoe.rope.freq_base".into(), Meta::F32(10000.0)),
+        ]);
+        let emb = vec![0.0f32; 32 * 16];
+        let mapped = write_test_gguf(
+            meta,
+            vec![
+                f32_tensor("token_embd.weight", vec![32, 16], &emb),
+                f32_tensor("rope_factors_short.weight", vec![8], &[1.0, 1.05, 1.07, 1.17, 1.35, 1.61, 1.91, 2.42]),
+                f32_tensor("rope_factors_long.weight", vec![8], &[1.02, 1.06, 1.49, 12.05, 38.73, 57.49, 63.92, 64.19]),
+            ],
+        );
+        let cfg = ModelConfig::from_gguf(&mapped).unwrap();
+        assert_eq!(cfg.rope.dims, 16);
+        assert_eq!(cfg.rope.factors, Some(vec![1.0, 1.05, 1.07, 1.17, 1.35, 1.61, 1.91, 2.42]));
+        let RopeScaling::LongRope { original_context, attention, long, .. } = &cfg.rope.scaling else {
+            panic!("expected longrope scaling, got {:?}", cfg.rope.scaling);
+        };
+        assert_eq!(*original_context, 8);
+        assert!((*attention - 1.2431631).abs() < 1e-6);
+        assert_eq!(long, &vec![1.02, 1.06, 1.49, 12.05, 38.73, 57.49, 63.92, 64.19]);
+        // past the original context the table rotates with the long factors (lane 3: 0.002624 rad at
+        // position 1, scaled by the attention magnitude 1.2431631)
+        let tables = crate::rope::build(&cfg.rope, cfg.rope.base, 16);
+        assert!((tables.sin[8 + 3] / 1.2431631 - 0.002624f32.sin()).abs() < 1e-6, "{}", tables.sin[8 + 3]);
     }
 
     #[test]

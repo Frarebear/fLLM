@@ -180,7 +180,7 @@
       const view = prjSidebarThreads(q);
       const list = view.main;
       if (!list.length && !view.archived.length && !view.archivedCount) {
-        container.innerHTML = `<div class="thread-empty">${q ? 'No chat matches the search' : 'No chats yet'}</div>`;
+        container.innerHTML = `<div class="thread-empty">${q ? tr("No chat matches the search") : tr("No chats yet")}</div>`;
         return;
       }
       const groups = [];
@@ -200,10 +200,10 @@
             <input type="checkbox" class="sel-box" ${state.prj.selected.has(t.id) ? 'checked' : ''} tabindex="-1">
             <span class="thread-row-title">${t.pinned ? icon('<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>') : ''}${escapeHtml(t.title)}</span>
             <div class="thread-row-actions">
-              <button class="btn-icon btn-icon-xs" data-pin-tid="${t.id}" title="${t.pinned ? 'Unpin' : 'Pin'}">${icon('<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>')}</button>
-              <button class="btn-icon btn-icon-xs" data-ren-tid="${t.id}" title="Rename">${icon('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>')}</button>
-              <button class="btn-icon btn-icon-xs" data-arch-tid="${t.id}" title="${t.archived ? 'Unarchive' : 'Archive'}">${icon('<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>')}</button>
-              <button class="btn-icon btn-icon-xs" data-del-tid="${t.id}" title="Delete">${icon('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>')}</button>
+              <button class="btn-icon btn-icon-xs" data-pin-tid="${t.id}" title="${t.pinned ? tr("Unpin") : tr("Pin")}">${icon('<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>')}</button>
+              <button class="btn-icon btn-icon-xs" data-ren-tid="${t.id}" title="" + tr("Rename") + ">${icon('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>')}</button>
+              <button class="btn-icon btn-icon-xs" data-arch-tid="${t.id}" title="${t.archived ? tr("Unarchive") : tr("Archive")}">${icon('<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>')}</button>
+              <button class="btn-icon btn-icon-xs" data-del-tid="${t.id}" title="" + tr("Delete") + ">${icon('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>')}</button>
             </div>
           </div>`).join('')}
       `).join('') + prjArchiveToggleHtml(view.archivedCount, q);
@@ -270,9 +270,9 @@
       const parent = t.nodes[node.parent];
       if (!parent || parent.children.length < 2) return '';
       const i = parent.children.indexOf(node.id);
-      return `<span class="branch-nav"><button class="btn-icon btn-icon-xs" data-branch="${node.id}" data-dir="-1" ${i === 0 ? 'disabled' : ''} title="Previous version">${svgIcon('prev')}</button>` +
+      return `<span class="branch-nav"><button class="btn-icon btn-icon-xs" data-branch="${node.id}" data-dir="-1" ${i === 0 ? 'disabled' : ''} title="" + tr("Previous version") + ">${svgIcon('prev')}</button>` +
         `<span class="tabular">${i + 1} / ${parent.children.length}</span>` +
-        `<button class="btn-icon btn-icon-xs" data-branch="${node.id}" data-dir="1" ${i === parent.children.length - 1 ? 'disabled' : ''} title="Next version">${svgIcon('next')}</button></span>`;
+        `<button class="btn-icon btn-icon-xs" data-branch="${node.id}" data-dir="1" ${i === parent.children.length - 1 ? 'disabled' : ''} title="" + tr("Next version") + ">${svgIcon('next')}</button></span>`;
     }
 
     function attachmentsHtml(m) {
@@ -299,7 +299,7 @@
       const answer = m.reasoning ? (m.content || '') : parsed.answer;
       const thinking = reasoning ? `
         <details class="cot-box" ${m.streaming && !answer ? 'open' : ''}>
-          <summary>${svgIcon('brain')}<span>${m.streaming && !answer ? 'Thinking' : 'Thought process'} (${reasoning.length} characters)</span></summary>
+          <summary>${svgIcon('brain')}<span>${m.streaming && !answer ? tr("Thinking") : tr("Thought process")} (${reasoning.length} characters)</span></summary>
           <div class="cot-body">${escapeHtml(reasoning)}</div>
         </details>` : '';
       const body = answer ? MD.render(answer) : (m.streaming ? '<span class="typing"><i></i><i></i><i></i></span>' : '');
@@ -323,10 +323,10 @@
             ${ragChipsHtml(node)}
             <div class="msg-actions-bar">
               ${branchNav(t, node)}
-              <button class="btn-icon btn-icon-xs" data-act="copy" title="Copy">${svgIcon('copy')}</button>
-              <button class="btn-icon btn-icon-xs" data-act="edit" title="Edit and resend">${svgIcon('edit')}</button>
-              <button class="btn-icon btn-icon-xs" data-act="rewind" title="Rewind: the conversation ends at this message. Nothing is deleted, Undo brings the rest back.">${svgIcon('rewind')}</button>
-              <button class="btn-icon btn-icon-xs" data-act="delete" title="Delete this message and everything after it">${svgIcon('trash')}</button>
+              <button class="btn-icon btn-icon-xs" data-act="copy" title="" + tr("Copy") + ">${svgIcon('copy')}</button>
+              <button class="btn-icon btn-icon-xs" data-act="edit" title="" + tr("Edit and resend") + ">${svgIcon('edit')}</button>
+              <button class="btn-icon btn-icon-xs" data-act="rewind" title="" + tr("Rewind: the conversation ends at this message. Nothing is deleted, Undo brings the rest back.") + ">${svgIcon('rewind')}</button>
+              <button class="btn-icon btn-icon-xs" data-act="delete" title="" + tr("Delete this message and everything after it") + ">${svgIcon('trash')}</button>
             </div>
           </div>`;
       }
@@ -339,11 +339,11 @@
           ${researchSlotsHtml(node, 'bottom')}
           <div class="msg-actions-bar">
             ${branchNav(t, node)}
-            <button class="btn-icon btn-icon-xs" data-act="copy" title="Copy the answer as plain text">${svgIcon('copy')}</button>
+            <button class="btn-icon btn-icon-xs" data-act="copy" title="" + tr("Copy the answer as plain text") + ">${svgIcon('copy')}</button>
             ${assistantExtraActions(node, isLast)}
-            <button class="btn-icon btn-icon-xs" data-act="regen" title="Regenerate (the old answer stays as a version)">${svgIcon('redo')}</button>
-            <button class="btn-icon btn-icon-xs" data-act="rewind" title="Rewind: the conversation ends at this answer. Nothing is deleted, Undo brings the rest back.">${svgIcon('rewind')}</button>
-            <button class="btn-icon btn-icon-xs" data-act="delete" title="Delete the answer">${svgIcon('trash')}</button>
+            <button class="btn-icon btn-icon-xs" data-act="regen" title="" + tr("Regenerate (the old answer stays as a version)") + ">${svgIcon('redo')}</button>
+            <button class="btn-icon btn-icon-xs" data-act="rewind" title="" + tr("Rewind: the conversation ends at this answer. Nothing is deleted, Undo brings the rest back.") + ">${svgIcon('rewind')}</button>
+            <button class="btn-icon btn-icon-xs" data-act="delete" title="" + tr("Delete the answer") + ">${svgIcon('trash')}</button>
             <span class="msg-stats" data-stats>${statsHtml(node)}</span>
           </div>
         </div>`;
@@ -362,7 +362,7 @@
     /** Header: pin label, context fill. */
     function updateChatChrome() {
       const t = currentThread();
-      $('menuPin').textContent = t && t.pinned ? 'Unpin' : 'Pin';
+      $('menuPin').textContent = t && t.pinned ? tr("Unpin") : tr("Pin");
       prjChrome(); // projects.js: assistant label, project badge, suggestions
       updateContextMeter();
       renderAttachments();
@@ -394,7 +394,7 @@
       const ratio = Math.min(1, used / Math.max(1, max));
       $(fillId).style.width = `${(ratio * 100).toFixed(0)}%`;
       $(fillId).parentElement.parentElement.classList.toggle('is-high', ratio > 0.8);
-      $(textId).textContent = `${approx ? '~' : ''}${used.toLocaleString('en-US')} / ${max.toLocaleString('en-US')}`;
+      $(textId).textContent = `${approx ? '~' : ''}${uiFormatNumber(used)} / ${uiFormatNumber(max)}`;
     }
 
     function updateContextMeter() {
@@ -403,7 +403,7 @@
       if (window.fllmRemoteMeter && window.fllmRemoteMeter(m.used)) return; // providers hook: no local limit for a provider's model
       const max = state.status?.model?.max_context || 4096;
       setMeter('ctxFill', 'ctxText', m.used, max, !m.exact);
-      $('ctxText').parentElement.title = m.title;
+      $('ctxText').parentElement.title = tr(m.title);
     }
 
     function scrollChatToEnd(force) {
@@ -579,7 +579,7 @@
     function setBusy(busy) {
       const btn = $('btnSendChat');
       btn.classList.toggle('stop', busy);
-      btn.title = busy ? 'Stop the answer (Esc)' : 'Send (Enter)';
+      btn.title = busy ? tr("Stop the answer (Esc)") : tr("Send (Enter)");
       btn.innerHTML = busy
         ? '<svg viewBox="0 0 24 24" class="icon icon-sm"><rect width="10" height="10" x="7" y="7" rx="1" fill="currentColor"/></svg>'
         : '<svg viewBox="0 0 24 24" class="icon icon-sm"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>';
@@ -807,8 +807,8 @@
     // ---- attachments ------------------------------------------------------------
     function renderAttachments() {
       $('attachmentsRow').innerHTML = ragDocsChipsHtml() + state.attachments.map((a, i) => (a.kind === 'image'
-        ? `<div class="att-item"><img src="${a.dataUrl}" alt="${escapeHtml(a.name)}"><button class="att-remove" data-rm-att="${i}" title="Remove">✕</button></div>`
-        : `<div class="file-chip removable" title="${escapeHtml(a.name)} (${formatBytes(a.size)})${a.kind === 'doc' ? ': too long for the context, the passages that match your question are used' : ''}">${svgIcon('file')}<span>${escapeHtml(a.name)}</span><button class="att-x" data-rm-att="${i}" title="Remove">✕</button></div>`)).join('');
+        ? `<div class="att-item"><img src="${a.dataUrl}" alt="${escapeHtml(a.name)}"><button class="att-remove" data-rm-att="${i}" title="" + tr("Remove") + ">✕</button></div>`
+        : `<div class="file-chip removable" title="${escapeHtml(a.name)} (${formatBytes(a.size)})${a.kind === 'doc' ? ': too long for the context, the passages that match your question are used' : ''}">${svgIcon('file')}<span>${escapeHtml(a.name)}</span><button class="att-x" data-rm-att="${i}" title="" + tr("Remove") + ">✕</button></div>`)).join('');
     }
 
     function shrinkImage(file) {
@@ -951,7 +951,7 @@
           $('txtSystemPrompt').value = arg;
           { const t = currentThread(); if (t) { t.system = arg || null; saveThreads(); } }
           updateContextMeter();
-          toast(arg ? 'System prompt set' : 'System prompt removed');
+          toast(arg ? tr("System prompt set") : tr("System prompt removed"));
           return done();
         case 'export': await chatAction('export-md'); return done();
         case 'skill': {
@@ -1096,10 +1096,10 @@
     function rewindNotice(t, hidden) {
       const el = document.createElement('div');
       el.className = 'toast-card';
-      el.textContent = `Rewound: ${hidden} message(s) after this one are hidden. `;
+      el.textContent = tr("Rewound: {0} message(s) after this one are hidden.", hidden);
       const undo = document.createElement('button');
       undo.className = 'btn btn-xs btn-ghost';
-      undo.textContent = 'Undo';
+      undo.textContent = tr("Undo");
       undo.addEventListener('click', () => {
         if (chatUndoRewind(t)) { toast('Rewind undone'); el.remove(); }
       });
@@ -1134,13 +1134,13 @@
       el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
       clearTimeout(tokTimer);
       tokTimer = setTimeout(async () => {
-        if (window.fllmRemoteSelected && window.fllmRemoteSelected()) { $('liveTokenCounter').textContent = `about ${estimateTokens(el.value)} tokens`; return; } // providers hook
+        if (window.fllmRemoteSelected && window.fllmRemoteSelected()) { $('liveTokenCounter').textContent = tr("about {0} tokens", estimateTokens(el.value)); return; } // providers hook
         const max = state.status?.model?.max_context || 4096;
         if (!el.value.trim()) { $('liveTokenCounter').textContent = ''; return; }
         try {
           const r = await apiFetch('/tokenize', { method: 'POST', body: { content: el.value } });
           if (r.ok) $('liveTokenCounter').textContent = `${((await r.json()).tokens || []).length} / ${max} tokens`;
-        } catch { $('liveTokenCounter').textContent = `about ${estimateTokens(el.value)} / ${max} tokens`; }
+        } catch { $('liveTokenCounter').textContent = tr("about {0} / {1} tokens", estimateTokens(el.value), max); }
       }, 250);
     });
     $('chatTextarea').addEventListener('keydown', (e) => {

@@ -42,8 +42,8 @@
       if (!nav) return;
       const box = document.createElement('div');
       box.className = 'settings-search';
-      box.innerHTML = '<input type="search" id="settingsSearch" class="ui-input" placeholder="Search settings" aria-label="Search settings" autocomplete="off" spellcheck="false">' +
-        '<div class="settings-search-empty" id="settingsSearchEmpty" hidden>No setting matches.</div>';
+      box.innerHTML = '<input type="search" id="settingsSearch" class="ui-input" placeholder="' + tr("Search settings") + '" aria-label="' + tr("Search settings") + '" autocomplete="off" spellcheck="false">' +
+        '<div class="settings-search-empty" id="settingsSearchEmpty" hidden>' + tr("No setting matches.") + '</div>';
       nav.insertBefore(box, nav.firstChild);
       const input = box.querySelector('input');
       const empty = box.querySelector('#settingsSearchEmpty');

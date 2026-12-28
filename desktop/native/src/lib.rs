@@ -53,6 +53,7 @@ pub mod tour;
 pub mod sidecar;
 pub mod store;
 pub mod theme;
+pub mod i18n;
 
 /// Starts the window.
 pub fn run() -> iced::Result {

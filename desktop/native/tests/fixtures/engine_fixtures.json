@@ -582,7 +582,7 @@
    "id": "engCacheMb"
   },
   {
-   "title": "Keep answers for",
+   "title": "Keep answers for (seconds)",
    "desc": "After this time a saved answer is dropped.",
    "id": "engCacheTtl"
   },
@@ -637,7 +637,7 @@
    "id": "engKvRam"
   },
   {
-   "title": "Send traces to",
+   "title": "Send traces to (empty = off)",
    "desc": "The address of an OpenTelemetry collector (for example http://127.0.0.1:4318). Nothing is sent while it is empty. Only timings and sizes are sent, never the text of a conversation.",
    "id": "engOtelEndpoint"
   },

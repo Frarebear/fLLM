@@ -359,6 +359,18 @@
     })();
 
     // ---- start ----
+    // the language of the interface: the saved choice, else the system language; applied before the
+    // first draw, and the picker of the Appearance card is filled here (Settings > Appearance)
+    applyUiLanguage();
+    uiBootCatalogue();
+    const langHost = document.getElementById('uiLangPickerHost');
+    if (langHost) langHost.appendChild(uiLanguageSelect('selUiLang'));
+    window.__fllmRedrawForLanguage = () => { renderThreadList(); renderChatArea(); };
+    window.__fllmRebuildPanesForLanguage = () => { for (const f of (window.__fllmRebuildQueue || [])) { try { f(); } catch (e) { console.warn('[i18n] pane rebuild failed', e); } } };
+    window.__fllmRebuildPanesForLanguage = () => { for (const f of (window.__fllmRebuildQueue || [])) { try { f(); } catch (e) { console.warn('[i18n] pane rebuild failed', e); } } };
+    // panes built by other scripts before boot.js held the saved language already, but boot's own
+    // first applyUiLanguage must also rebuild what was drawn before the catalogue landed
+    if (window.__fllmRebuildQueue && window.__fllmRebuildQueue.length) window.__fllmRebuildPanesForLanguage();
     applyAppearance();
     loadThreads();
     renderThreadList();

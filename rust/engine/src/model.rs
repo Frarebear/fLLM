@@ -159,6 +159,7 @@ const SUPPORTED_ARCHITECTURES: &[&str] = &[
 /// * `qwen3vl`, `qwen3vlmoe`, `qwen2vl` are the text models of the Qwen VL files.
 const ARCHITECTURE_ALIASES: &[(&str, &str)] = &[
     ("exaone", "llama"),
+    ("exaone-moe", "exaone_moe"),
     ("ernie4_5-moe", "ernie4_5moe"),
     // llama.cpp's spellings of two layouts implemented here under fLLM's own names
     ("cohere2moe", "cohere2_moe"),

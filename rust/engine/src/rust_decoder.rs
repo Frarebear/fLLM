@@ -3974,8 +3974,13 @@ impl RustDecoder {
                 None
             };
             let takes_shortcut = cfg.arch == "longcat-flash" && i % 2 == 1;
-            let q_norm = qk("attn_q_norm", q_width)?;
-            let k_norm = qk("attn_k_norm", k_width)?;
+            let q_norm = qk("attn_q_norm", q_width)?.or_else(|| {
+                // llama.cpp's llama4 graph applies a weightless RMS norm after rotary (rotating layers only) and writes no norm tensors
+                (cfg.qk_norm_after_rope && cfg.arch == "llama4" && cfg.layer_rotates(i)).then(|| vec![1.0; q_width])
+            });
+            let k_norm = qk("attn_k_norm", k_width)?.or_else(|| {
+                (cfg.qk_norm_after_rope && cfg.arch == "llama4" && cfg.layer_rotates(i)).then(|| vec![1.0; k_width])
+            });
             let q_norm_bias = qk_bias("attn_q_norm", q_width)?;
             let k_norm_bias = qk_bias("attn_k_norm", k_width)?;
             if cfg.doge.is_some() {

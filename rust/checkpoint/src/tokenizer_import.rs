@@ -67,7 +67,7 @@ pub(crate) fn load(dir: &Path, model_config: &Value, tc: &Value) -> Result<Optio
         if looks_like_tiktoken(&bytes) {
             return tiktoken_to_hf(dir, &bytes, model_config, tc, &name).map(Some);
         }
-        return spm_to_hf(&bytes, &name).map(Some);
+        return spm_to_hf(&bytes, &name, model_config).map(Some);
     }
     Ok(None)
 }
@@ -338,10 +338,14 @@ fn spm_merges(pieces: &[SpmPiece]) -> Vec<(String, String)> {
 }
 
 fn added_token(id: usize, content: &str, special: bool) -> Value {
-    json!({"id": id, "content": content, "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": special})
+    added_token_flags(id, content, special, false, false, false)
 }
 
-fn spm_to_hf(bytes: &[u8], name: &str) -> Result<Imported, String> {
+fn added_token_flags(id: usize, content: &str, special: bool, lstrip: bool, rstrip: bool, single_word: bool) -> Value {
+    json!({"id": id, "content": content, "single_word": single_word, "lstrip": lstrip, "rstrip": rstrip, "normalized": false, "special": special})
+}
+
+fn spm_to_hf(bytes: &[u8], name: &str, model_config: &Value) -> Result<Imported, String> {
     let m = parse_spm(bytes).map_err(|e| format!("{name}: {e}"))?;
     if m.model_type != 1 && m.model_type != 2 {
         return Err(format!("{name}: SentencePiece model type {} (word/char) is not supported; only unigram and BPE models are", m.model_type));
@@ -408,7 +412,13 @@ fn spm_to_hf(bytes: &[u8], name: &str) -> Result<Imported, String> {
         .iter()
         .enumerate()
         .filter(|(_, p)| matches!(p.kind, PIECE_UNKNOWN | PIECE_CONTROL | PIECE_USER_DEFINED))
-        .map(|(id, p)| added_token(id, &p.text, p.kind != PIECE_USER_DEFINED))
+        .map(|(id, p)| {
+            // llama.cpp derives RSTRIP on phi-3 specials by model name; the written tokenizer.json carries it here
+            let cfg_text = model_config.to_string().to_ascii_lowercase();
+            let phi = cfg_text.contains("phi3") || cfg_text.contains("phimoe");
+            let rstrip = phi && p.kind != PIECE_USER_DEFINED && !matches!(p.text.as_str(), "<unk>" | "<s>" | "<|endoftext|>");
+            added_token_flags(id, &p.text, p.kind != PIECE_USER_DEFINED, false, rstrip, false)
+        })
         .collect();
     let json = json!({
         "version": "1.0", "truncation": null, "padding": null, "added_tokens": added,

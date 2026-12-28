@@ -335,9 +335,9 @@
       const box = $('skList');
       if (!box) return;
       try {
-        const data = await skRequest('GET', '/api/studio/skills');
-        skCache = { at: Date.now(), list: data.skills || [] };
-        $('skFolderInfo').textContent = `Your skills are saved in ${data.user_folder}.`;
+        const data = await skRequest('GET', `/api/studio/skills?${skQuery({ workspace: ws })}`);
+        skCache.set(ws, { at: Date.now(), list: data.skills || [] });
+        $('skFolderInfo').textContent = tr("Your skills are saved in {0}. Workspace skills are saved in <folder>/.fllm/skills/<name>/SKILL.md.", data.user_folder);
         box.innerHTML = (data.skills || []).length ? data.skills.map((s) => `
           <div class="app-card-item column" style="border-bottom:1px solid var(--border);padding-bottom:8px;">
             <div style="display:flex;gap:8px;align-items:center;">
@@ -386,7 +386,7 @@
     let scEditing = null; // id of the task in the form
     const SC_SEEN = 'fllm.studio.scheduleSeen.v1';
 
-    const scWhen = (t) => new Date(t * 1000).toLocaleString();
+    const scWhen = (t) => uiFormatDateTime(t * 1000);
 
     async function scCheckWhen(when) {
       try { return await skRequest('GET', `/api/studio/schedule/check?${skQuery({ when })}`); } catch (e) { return { ok: false, error: e.message }; }
@@ -410,7 +410,7 @@
               <button class="btn btn-xs btn-ghost" data-sc-act="edit">Edit</button>
               <button class="btn btn-xs btn-ghost" data-sc-act="remove">Delete</button>
             </div>
-            <div class="app-item-desc">${t.next_run ? `Next run: ${escapeHtml(scWhen(t.next_run))}. ` : ''}${t.last ? `Last run: ${escapeHtml(scWhen(t.last.time))} (${t.last.ok ? 'ok' : 'failed'}${t.last.delivery ? `; delivery ${escapeHtml(t.last.delivery)}` : ''}).` : 'Has not run yet.'}${t.mode === 'agent' ? ` Folder: <code>${escapeHtml(t.folder)}</code>` : ''}</div>
+            <div class="app-item-desc">${t.next_run ? `Next run: ${escapeHtml(scWhen(t.next_run))}. ` : ''}${t.last ? `Last run: ${escapeHtml(scWhen(t.last.time))} (${t.last.ok ? 'ok' : 'failed'}${t.last.delivery ? `; delivery ${escapeHtml(t.last.delivery)}` : ''}).` : tr('Has not run yet.')}${t.mode === 'agent' ? ` Folder: <code>${escapeHtml(t.folder)}</code>` : ''}</div>
             <div class="sc-results" style="display:none;"></div>
           </div>`).join('') : '<div class="app-item-desc">No scheduled tasks yet.</div>';
         window.__scTasks = data.tasks;

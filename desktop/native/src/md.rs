@@ -186,7 +186,7 @@ impl<'a> markdown::Viewer<'a, Message> for Viewer<'a> {
             text(label).size(12).color(t.muted).font(Font { weight: font::Weight::Medium, ..crate::app::UI_FONT }),
             Space::new().width(Length::Fill),
             actions,
-            iced::widget::button(text("Copy code").size(12)).on_press(Message::CopyText(code.to_string())).padding([2, 8]).style(theme::ghost_button(t)),
+            iced::widget::button(text(crate::i18n::tr("Copy code", &[])).size(12)).on_press(Message::CopyText(code.to_string())).padding([2, 8]).style(theme::ghost_button(t)),
         ]
         .spacing(6)
         .align_y(iced::Alignment::Center)
@@ -204,7 +204,7 @@ impl<'a> markdown::Viewer<'a, Message> for Viewer<'a> {
         }
         if let Some(run) = run {
             let status = match &run.status {
-                crate::artifacts::RunStatus::Running => text("Running...").size(12).color(if run.warn { t.danger } else { t.muted }),
+                crate::artifacts::RunStatus::Running => text(crate::i18n::tr("Running...", &[])).size(12).color(if run.warn { t.danger } else { t.muted }),
                 crate::artifacts::RunStatus::Finished { line, .. } => text(line.clone()).size(12).color(if run.warn { t.danger } else { t.muted }),
                 crate::artifacts::RunStatus::Stopped(why) => text(why.clone()).size(12).color(if run.warn { t.danger } else { t.muted }),
             };
@@ -264,8 +264,8 @@ fn rich_block<'a>(lang: &str, code: &str, t: Tokens, size: f32) -> Result<Option
     let header = row![
         text(label).size(12).color(t.muted).font(Font { weight: font::Weight::Medium, ..crate::app::UI_FONT }),
         Space::new().width(Length::Fill),
-        iced::widget::button(text("Save SVG").size(12)).on_press(Message::SaveRich { name, svg: art.source.clone() }).padding([2, 8]).style(theme::ghost_button(t)),
-        iced::widget::button(text("Copy code").size(12)).on_press(Message::CopyText(code.to_string())).padding([2, 8]).style(theme::ghost_button(t)),
+        iced::widget::button(text(crate::i18n::tr("Save SVG", &[])).size(12)).on_press(Message::SaveRich { name, svg: art.source.clone() }).padding([2, 8]).style(theme::ghost_button(t)),
+        iced::widget::button(text(crate::i18n::tr("Copy code", &[])).size(12)).on_press(Message::CopyText(code.to_string())).padding([2, 8]).style(theme::ghost_button(t)),
     ]
     .spacing(6)
     .align_y(iced::Alignment::Center)

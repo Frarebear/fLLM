@@ -3,6 +3,12 @@
 //!
 //! Three files stay programs of their own (`[[test]]` in Cargo.toml): they set `FLLM_EXPORT_DIR`, which belongs to the whole process.
 
+#[path = "i18n.rs"]
+mod i18n;
+#[path = "pseudo.rs"]
+mod pseudo;
+#[path = "snapshots.rs"]
+mod snapshots;
 #[path = "actions.rs"]
 mod actions;
 #[path = "amdnpu_fixtures.rs"]
@@ -25,6 +31,7 @@ mod engine;
 mod engine_live;
 #[path = "general_window.rs"]
 mod general_window;
+mod fontpass;
 #[path = "gpucheck.rs"]
 mod gpucheck;
 #[path = "hardware_window.rs"]
@@ -98,6 +105,8 @@ mod switch_live;
 mod switch_wait;
 #[path = "temporary.rs"]
 mod temporary;
+
+mod textplace;
 #[path = "tex.rs"]
 mod tex;
 #[path = "thinking_chat.rs"]

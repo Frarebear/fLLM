@@ -166,7 +166,7 @@ pub fn parse_hf_hits(v: &Value) -> Vec<HfHit> {
 /// The words under a hit: how often it was downloaded and liked.
 pub fn hit_facts(h: &HfHit) -> String {
     let short = |n: u64| if n >= 1_000_000 { format!("{:.1}M", n as f64 / 1e6) } else if n >= 1_000 { format!("{:.1}k", n as f64 / 1e3) } else { n.to_string() };
-    format!("{} downloads · {} likes", short(h.downloads), short(h.likes))
+    crate::i18n::tr("{0} downloads · {1} likes", &[short(h.downloads), short(h.likes)])
 }
 
 /// Which request takes a model away: a download is removed from the cache by its name, a file the user added is only taken off the list
@@ -305,7 +305,7 @@ pub fn estimate_text(e: Option<&Estimate>) -> String {
     let Some(e) = e else { return String::new() };
     let gb = |n: u64| format!("{:.1} GB", n as f64 / 1_073_741_824.0);
     let kv = match e.kv {
-        Some(k) => format!("conversation memory {} ({} tokens x {} chat{})", gb(k), e.context, e.seqs, if e.seqs > 1 { "s" } else { "" }),
+        Some(k) => crate::i18n::tr("conversation memory {0} ({1} tokens x {2} chat{3})", &[gb(k), e.context.to_string(), e.seqs.to_string(), if e.seqs > 1 { "s".to_string() } else { String::new() }]),
         None => "conversation memory unknown".to_string(),
     };
     let verdict = match e.status {
@@ -401,9 +401,9 @@ impl HfAccount {
     /// The line under the title of the card (the words of the Studio).
     pub fn line(&self) -> String {
         if self.signed_in {
-            format!("Signed in as {}{}.", self.name, if self.source == "environment" { " (token from the environment)" } else { "" })
+            crate::i18n::tr("Signed in as {0}{1}.", &[self.name.clone(), if self.source == "environment" { crate::i18n::tr(" (token from the environment)", &[]) } else { String::new() }])
         } else if !self.error.is_empty() {
-            format!("The saved token does not work: {}", self.error)
+            crate::i18n::tr("The saved token does not work: {0}", std::slice::from_ref(&self.error))
         } else {
             "Not signed in. Public models need no account.".to_string()
         }
@@ -1127,11 +1127,11 @@ pub fn confirm_window<'a>(t: Tokens, message: String, ok: Message, cancel: Messa
             text(message).size(14),
             row![
                 Space::new().width(Length::Fill),
-                button(text("Cancel").size(13))
+                button(text(crate::i18n::tr("Cancel", &[])).size(13))
                     .on_press(cancel)
                     .padding([6, 12])
                     .style(theme::ghost_button(t)),
-                button(text("OK").size(13))
+                button(text(crate::i18n::tr("OK", &[])).size(13))
                     .on_press(ok)
                     .padding([6, 12])
                     .style(theme::primary_button(t)),
@@ -1691,7 +1691,9 @@ pub(crate) fn bold() -> Font {
 }
 
 pub(crate) fn card<'a>(t: Tokens, title: &'a str, body: Element<'a, Message>) -> Element<'a, Message> {
-    container(column![text(title).size(13).font(bold()).color(t.fg_soft), body].spacing(12))
+    // Card titles are interface text: through the lookup, with the English title as
+    // its own fallback for titles that are data (file names) and never entered the catalogue.
+    container(column![text(crate::i18n::tr(title, &[])).size(13).font(bold()).color(t.fg_soft), body].spacing(12))
         .padding(16)
         .width(Length::Fill)
         .style(theme::card(t, theme::R_LG, false))
@@ -1709,7 +1711,7 @@ pub(crate) fn line<'a>(t: Tokens, title: String, detail: String, action: Element
 }
 
 pub(crate) fn small_button<'a>(t: Tokens, label: &'a str, message: Option<Message>, primary: bool) -> Element<'a, Message> {
-    let b = button(text(label).size(13)).on_press_maybe(message).padding([5, 14]);
+    let b = button(text(crate::i18n::tr(label, &[])).size(13)).on_press_maybe(message).padding([5, 14]);
     if primary {
         b.style(theme::primary_button(t)).into()
     } else {
@@ -1739,9 +1741,9 @@ fn quant_chip<'a>(t: Tokens, entry: &'a str, quant: &'a str, selected: bool, fit
 }
 
 pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<'a, Message> {
-    let mut content = column![container(text("Models").size(26).font(bold())).padding(Padding { top: 14.0, right: 0.0, bottom: 4.0, left: 2.0 })].spacing(14);
+    let mut content = column![container(text(crate::i18n::tr("Models", &[])).size(26).font(bold())).padding(Padding { top: 14.0, right: 0.0, bottom: 4.0, left: 2.0 })].spacing(14);
     if nothing_loaded {
-        content = content.push(text("No model is loaded. Pick one below to start chatting.").size(14).color(t.fg_soft));
+        content = content.push(text(crate::i18n::tr("No model is loaded. Pick one below to start chatting.", &[])).size(14).color(t.fg_soft));
     }
     if let Some(error) = &s.error {
         content = content.push(text(error.as_str()).size(13).color(t.danger));
@@ -1755,7 +1757,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
             if s.overview.loaded_detail.is_empty() { "loaded".to_string() } else { s.overview.loaded_detail.clone() },
             small_button(t, if s.busy.is_some() { "Working…" } else { "Unload" }, s.busy.is_none().then_some(Message::UnloadModel), false),
         ),
-        None => text("Nothing is loaded.").size(13).color(t.muted).into(),
+        None => text(crate::i18n::tr("Nothing is loaded.", &[])).size(13).color(t.muted).into(),
     };
     content = content.push(card(t, "Loaded", loaded));
 
@@ -1805,7 +1807,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     // on this computer
     let mut here = column![].spacing(10);
     if s.overview.installed.is_empty() {
-        here = here.push(text(if s.fetched { "No models downloaded yet." } else { "Looking…" }).size(13).color(t.muted));
+        here = here.push(text(crate::i18n::tr(if s.fetched { "No models downloaded yet." } else { "Looking…" }, &[])).size(13).color(t.muted));
     }
     for (i, m) in s.overview.installed.iter().enumerate() {
         if i > 0 {
@@ -1813,7 +1815,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
         }
         let is_loaded = s.overview.loaded.as_deref() == Some(m.name.as_str());
         let action = if is_loaded {
-            text("Loaded").size(12).color(t.ok).into()
+            text(crate::i18n::tr("Loaded", &[])).size(12).color(t.ok).into()
         } else {
             small_button(t, if s.busy.as_deref() == Some(m.reference.as_str()) { "Loading…" } else { "Load" }, s.busy.is_none().then(|| Message::LoadModel(m.reference.clone())), true)
         };
@@ -1841,7 +1843,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     // search Hugging Face (`models/search`): a hit opens the dialog that lists its files
     let mut found = column![
         row![
-            text_input("Search Hugging Face for GGUF models, e.g. qwen3 4b", &s.hf_query)
+            text_input(Box::leak(crate::i18n::tr("Search Hugging Face for GGUF models, e.g. qwen3 4b", &[]).into_boxed_str()), &s.hf_query)
                 .on_input(|v| Message::ModelsTool(ModelsToolMsg::HfQuery(v)))
                 .on_submit(Message::ModelsTool(ModelsToolMsg::HfSearch))
                 .size(13)
@@ -1860,9 +1862,9 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
 
     // add a model of this computer (`localFileCard`): the dialog checks it before anything is loaded
     let local = column![
-        text("Already have one? Choose a GGUF file, a Hugging Face model folder (config.json with .safetensors files), or type a Hugging Face name such as owner/name. Files stay where they are; fLLM shows what it found before anything is loaded.").size(12).color(t.muted),
+        text(crate::i18n::tr("Already have one? Choose a GGUF file, a Hugging Face model folder (config.json with .safetensors files), or type a Hugging Face name such as owner/name. Files stay where they are; fLLM shows what it found before anything is loaded.", &[])).size(12).color(t.muted),
         row![
-            text_input("C:\\Models\\model.gguf, a model folder, or owner/name", &s.local_path)
+            text_input(Box::leak(crate::i18n::tr("C:\\Models\\model.gguf, a model folder, or owner/name", &[]).into_boxed_str()), &s.local_path)
                 .on_input(Message::LocalPath)
                 .on_submit(Message::Mp(crate::modelpicker::MpMsg::Open(s.local_path.clone())))
                 .font(Font::MONOSPACE)
@@ -1887,7 +1889,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
 
     // the account of Hugging Face (`hfAccountCard`): a token is needed for private and gated models
     let account = s.hf.clone().unwrap_or_default();
-    let status_line = if s.hf.is_some() { account.line() } else { "Checking …".to_string() };
+    let status_line = if s.hf.is_some() { account.line() } else { crate::i18n::tr("Checking …", &[]) };
     let can_send = !s.hf_busy && !s.hf_token.trim().is_empty();
     let mut buttons = row![small_button(t, if s.hf_busy { "Checking …" } else { "Sign in" }, can_send.then_some(Message::HfSignIn), true)].spacing(8);
     if account.can_sign_out() {
@@ -1896,7 +1898,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     let mut hf = column![
         text(status_line).size(13).color(t.muted),
         row![
-            text_input("Paste an access token (hf_...)", &s.hf_token)
+            text_input(Box::leak(crate::i18n::tr("Paste an access token (hf_...)", &[]).into_boxed_str()), &s.hf_token)
                 .on_input(Message::HfToken)
                 .on_submit_maybe(can_send.then_some(Message::HfSignIn))
                 .secure(true)
@@ -1922,7 +1924,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     }
     hf = hf.push(
         row![
-            text("A token is needed for private and gated models. Read access is enough.").size(12).color(t.muted),
+            text(crate::i18n::tr("A token is needed for private and gated models. Read access is enough.", &[])).size(12).color(t.muted),
             small_button(t, "Create a token", Some(Message::HfTokenPage), false),
         ]
         .spacing(8)
@@ -1931,7 +1933,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     content = content.push(card(t, "Hugging Face account", hf.into()));
 
     // the catalog
-    let search = text_input("Search the catalog", &s.filter)
+    let search = text_input(Box::leak(crate::i18n::tr("Search the catalog", &[]).into_boxed_str()), &s.filter)
         .on_input(Message::Filter)
         .size(14)
         .padding([8, 12])
@@ -1946,7 +1948,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     let mut shop = column![search].spacing(12);
     let visible = s.visible();
     if visible.is_empty() {
-        shop = shop.push(text(if s.fetched { "Nothing matches." } else { "Looking…" }).size(13).color(t.muted));
+        shop = shop.push(text(crate::i18n::tr(if s.fetched { "Nothing matches." } else { "Looking…" }, &[])).size(13).color(t.muted));
     }
     for (i, e) in visible.into_iter().take(40).enumerate() {
         if i > 0 {
@@ -1959,7 +1961,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
         let fits = e.variants.iter().find(|v| v.quant == quant).map_or(e.fits, |v| v.fits);
         let mut facts = format!("{} · {} · {} tokens of context", if e.parameters_b > 0.0 { format!("{:.1}B", e.parameters_b) } else { "?".into() }, size(bytes), crate::app::group(e.context));
         if e.vision {
-            facts.push_str(" · sees images");
+            facts.push_str(&crate::i18n::tr(" · sees images", &[]));
         }
         facts.push_str(if fits { " · fits in memory" } else { " · too big for this computer" });
         let mut chips = row![].spacing(4);
@@ -2016,29 +2018,29 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     if s.show_options {
         opt_col = opt_col
             .push(row![
-                column![text("Context").size(11).color(t.muted), opt_input("auto", &s.opts.context, "context")].spacing(4).width(Length::Fill),
-                column![text("GPU layers").size(11).color(t.muted), opt_input("all / auto", &s.opts.gpu_layers, "gpu_layers")].spacing(4).width(Length::Fill),
-                column![text("KV cache").size(11).color(t.muted), opt_input("f16 / q8_0 / q4_0", &s.opts.kv_cache_type, "kv_cache_type")].spacing(4).width(Length::Fill),
-                column![text("Device").size(11).color(t.muted), opt_input("auto / cuda:0 / cpu", &s.opts.device, "device")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Context", &[])).size(11).color(t.muted), opt_input("auto", &s.opts.context, "context")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("GPU layers", &[])).size(11).color(t.muted), opt_input("all / auto", &s.opts.gpu_layers, "gpu_layers")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("KV cache", &[])).size(11).color(t.muted), opt_input("f16 / q8_0 / q4_0", &s.opts.kv_cache_type, "kv_cache_type")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Device", &[])).size(11).color(t.muted), opt_input("auto / cuda:0 / cpu", &s.opts.device, "device")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(row![
-                column![text("Speculative").size(11).color(t.muted), opt_input("off / mtp / lookup", &s.opts.speculative, "speculative")].spacing(4).width(Length::Fill),
-                column![text("Draft model").size(11).color(t.muted), row![opt_input("optional path", &s.opts.draft_model, "draft_model"), small_button(t, "…", Some(Message::ModelsTool(ModelsToolMsg::PickField("draft_model", "model"))), false)].spacing(4)].spacing(4).width(Length::Fill),
-                column![text("LoRA").size(11).color(t.muted), row![opt_input("optional adapter", &s.opts.lora, "lora"), small_button(t, "…", Some(Message::ModelsTool(ModelsToolMsg::PickField("lora", "file"))), false)].spacing(4)].spacing(4).width(Length::Fill),
-                column![text("Max seqs").size(11).color(t.muted), opt_input("auto", &s.opts.max_seqs, "max_seqs")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Speculative", &[])).size(11).color(t.muted), opt_input("off / mtp / lookup", &s.opts.speculative, "speculative")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Draft model", &[])).size(11).color(t.muted), row![opt_input("optional path", &s.opts.draft_model, "draft_model"), small_button(t, "…", Some(Message::ModelsTool(ModelsToolMsg::PickField("draft_model", "model"))), false)].spacing(4)].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("LoRA", &[])).size(11).color(t.muted), row![opt_input("optional adapter", &s.opts.lora, "lora"), small_button(t, "…", Some(Message::ModelsTool(ModelsToolMsg::PickField("lora", "file"))), false)].spacing(4)].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Max seqs", &[])).size(11).color(t.muted), opt_input("auto", &s.opts.max_seqs, "max_seqs")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(row![
-                column![text("GPU mem util").size(11).color(t.muted), opt_input("0.92", &s.opts.gpu_memory_utilization, "gpu_memory_utilization")].spacing(4).width(Length::Fill),
-                column![text("Tensor parallel").size(11).color(t.muted), opt_input("auto", &s.opts.tensor_parallel, "tensor_parallel")].spacing(4).width(Length::Fill),
-                column![text("MoE expert cache (MB)").size(11).color(t.muted), opt_input("auto / off", &s.opts.expert_cache_mb, "expert_cache_mb")].spacing(4).width(Length::Fill),
-                column![text("Expert helper").size(11).color(t.muted), opt_input("off / auto / DEVICE", &s.opts.expert_helper, "expert_helper")].spacing(4).width(Length::Fill),
-                column![text("Direct load").size(11).color(t.muted), opt_input("auto / direct / cache", &s.opts.direct_load, "direct_load")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("GPU mem util", &[])).size(11).color(t.muted), opt_input("0.92", &s.opts.gpu_memory_utilization, "gpu_memory_utilization")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Tensor parallel", &[])).size(11).color(t.muted), opt_input("auto", &s.opts.tensor_parallel, "tensor_parallel")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("MoE expert cache (MB)", &[])).size(11).color(t.muted), opt_input("auto / off", &s.opts.expert_cache_mb, "expert_cache_mb")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Expert helper", &[])).size(11).color(t.muted), opt_input("off / auto / DEVICE", &s.opts.expert_helper, "expert_helper")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Direct load", &[])).size(11).color(t.muted), opt_input("auto / direct / cache", &s.opts.direct_load, "direct_load")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(row![
-                column![text("NPU mode").size(11).color(t.muted), opt_input("auto / prefill / full", &s.opts.npu_mode, "npu_mode")].spacing(4).width(Length::Fill),
-                column![text("Draft tokens").size(11).color(t.muted), opt_input("auto", &s.opts.speculative_tokens, "speculative_tokens")].spacing(4).width(Length::Fill),
-                column![text("Lookup window").size(11).color(t.muted), opt_input("auto", &s.opts.speculative_window, "speculative_window")].spacing(4).width(Length::Fill),
-                column![text("Multi-step").size(11).color(t.muted), opt_input("auto / 1..8", &s.opts.multi_step, "multi_step")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("NPU mode", &[])).size(11).color(t.muted), opt_input("auto / prefill / full", &s.opts.npu_mode, "npu_mode")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Draft tokens", &[])).size(11).color(t.muted), opt_input("auto", &s.opts.speculative_tokens, "speculative_tokens")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Lookup window", &[])).size(11).color(t.muted), opt_input("auto", &s.opts.speculative_window, "speculative_window")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Multi-step", &[])).size(11).color(t.muted), opt_input("auto / 1..8", &s.opts.multi_step, "multi_step")].spacing(4).width(Length::Fill),
             ].spacing(8));
     }
     content = content.push(card(t, "Load options & Auto-Tune", opt_col.into()));
@@ -2054,12 +2056,12 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     if s.show_convert {
         conv_col = conv_col
             .push(row![
-                column![text("Source folder or GGUF").size(11).color(t.muted), row![conv_input("/path/to/hf-model-or.gguf", &s.convert.source, "source"), small_button(t, "File…", Some(Message::ModelsTool(ModelsToolMsg::PickField("source", "model"))), false), small_button(t, "Dir…", Some(Message::ModelsTool(ModelsToolMsg::PickField("source", "folder"))), false)].spacing(4)].spacing(4).width(Length::Fill),
-                column![text("Output GGUF (optional)").size(11).color(t.muted), conv_input("auto-named in models dir", &s.convert.output, "output")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Source folder or GGUF", &[])).size(11).color(t.muted), row![conv_input("/path/to/hf-model-or.gguf", &s.convert.source, "source"), small_button(t, "File…", Some(Message::ModelsTool(ModelsToolMsg::PickField("source", "model"))), false), small_button(t, "Dir…", Some(Message::ModelsTool(ModelsToolMsg::PickField("source", "folder"))), false)].spacing(4)].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Output GGUF (optional)", &[])).size(11).color(t.muted), conv_input("auto-named in models dir", &s.convert.output, "output")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(row![
-                column![text("Quant preset").size(11).color(t.muted), conv_input("q4_k_m / q8_0 / iq4_xs", &s.convert.quant, "quant")].spacing(4).width(Length::Fill),
-                column![text("Spec head (optional)").size(11).color(t.muted), conv_input("none / eagle3 / medusa", &s.convert.spec_head, "spec_head")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Quant preset", &[])).size(11).color(t.muted), conv_input("q4_k_m / q8_0 / iq4_xs", &s.convert.quant, "quant")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Spec head (optional)", &[])).size(11).color(t.muted), conv_input("none / eagle3 / medusa", &s.convert.spec_head, "spec_head")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(small_button(t, if s.convert.busy { "Converting…" } else { "Start Convert / Quantize" }, (!s.convert.busy && !s.convert.source.trim().is_empty()).then_some(Message::ModelsTool(ModelsToolMsg::StartConvert)), true));
     }

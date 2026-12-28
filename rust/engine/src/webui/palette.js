@@ -93,10 +93,10 @@
         const out = [
           { id: 'new', kind: 'Command', title: 'New chat', hint: key('newChat'), keywords: 'start conversation', run: () => SHORTCUT_ACTIONS.newChat() },
           { id: 'chat', kind: 'Command', title: 'Go to Chat', hint: key('surfaceChat'), run: () => surfaceTab('chat') },
-          { id: 'create', kind: 'Command', title: 'Open Create Studio', keywords: 'image video arena compare dataset recipe jsonl', run: () => switchSurface('create') },
+          { id: 'create', kind: 'Command', title: tr("Open Create Studio"), keywords: 'image video arena compare dataset recipe jsonl', run: () => switchSurface('create') },
           { id: 'models', kind: 'Command', title: 'Open Models', hint: key('openModels'), keywords: 'download hugging face gguf catalog load convert quantize', run: () => switchSurface('hub') },
           { id: 'settings', kind: 'Command', title: 'Open Settings', hint: key('openSettings'), run: () => switchSurface('settings') },
-          { id: 'theme', kind: 'Command', title: document.documentElement.classList.contains('dark') ? 'Switch to the light theme' : 'Switch to the dark theme', keywords: 'appearance colors mode',
+          { id: 'theme', kind: 'Command', title: document.documentElement.classList.contains('dark') ? tr("Switch to the light theme") : tr("Switch to the dark theme"), keywords: 'appearance colors mode',
             run: () => { const sel = $('selThemeMode'); sel.value = document.documentElement.classList.contains('dark') ? 'light' : 'dark'; sel.dispatchEvent(new Event('change')); } },
           { id: 'sidebar', kind: 'Command', title: 'Show or hide the sidebar', hint: key('toggleSidebar'), run: toggleSidebar },
           { id: 'shortcuts', kind: 'Command', title: 'Keyboard shortcuts', hint: key('shortcuts'), keywords: 'keys hotkeys', run: openShortcuts },
@@ -135,7 +135,7 @@
           const seen2 = new Set(ranked.map((r) => r.id));
           ranked = ranked.concat(sessionHits.filter((h) => !seen2.has(h.id))).slice(0, 40);
           if (typeof window.fllmSettingsSearch === 'function') {
-            ranked = rankPalette(q, [...ranked, { id: 'find-setting', kind: 'Setting', weak: true, title: `Search the settings for "${q.trim()}"`, run: () => window.fllmSettingsSearch(q.trim()) }], 41);
+            ranked = rankPalette(q, [...ranked, { id: 'find-setting', kind: 'Setting', weak: true, title: tr('Search the settings for "{0}"', q.trim()), run: () => window.fllmSettingsSearch(q.trim()) }], 41);
           }
         }
         items = ranked;
@@ -169,7 +169,7 @@
           window.fllmSessionSearch(q.toLowerCase(), { limit: 8 }).then((hits) => {
             if (mine !== stamp || !modal.classList.contains('open')) return;
             sessionHits = (hits || []).map((h, n) => ({
-              id: `hit-${n}-${h.threadId || h.title}`, kind: h.kind === 'code' ? 'Code session' : 'Chat', title: h.title || 'Untitled', sub: h.snippet || '',
+              id: `hit-${n}-${h.threadId || h.title}`, kind: h.kind === 'code' ? tr("Code session") : tr("Chat"), title: h.title || 'Untitled', sub: h.snippet || '',
               run: () => { if (h.threadId && state.threads.some((t) => t.id === h.threadId)) openThread(h.threadId); else toast('This chat is only in the search index of the app, not in this browser.'); },
             }));
             const keep = active >= 0 && items[active] ? items[active].id : '';
