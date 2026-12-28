@@ -257,7 +257,7 @@ pub fn label(name: &str, args: &Value, done: bool) -> String {
             if done {
                 format!("Skill: {}", short(&name, 60))
             } else {
-                format!("Using a skill: {}", short(&format!("{} {}", arg("action"), name).trim().to_string(), 60))
+                format!("Using a skill: {}", short(format!("{} {}", arg("action"), name).trim(), 60))
             }
         }
         "schedule" => format!("{}: {}", if done { "Scheduled" } else { "Scheduling" }, short(&arg("name"), 60)),
