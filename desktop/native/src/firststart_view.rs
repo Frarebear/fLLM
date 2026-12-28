@@ -46,7 +46,7 @@ fn card_lines<'a>(t: Tokens, fs: &'a FirstStart) -> Element<'a, Message> {
             line.push_str(&format!(", driver {}.{}.{}", d.0, d.1, d.2));
         }
         col = col.push(text(crate::firststart_strings::found_card_label()).size(13).color(t.fg_soft));
-        col = col.push(text(line).size(14).color(t.fg).font(Font { weight: iced::font::Weight::Semibold, ..Font::default() }));
+        col = col.push(text(line).size(14).color(t.fg).font(Font { weight: iced::font::Weight::Semibold, ..crate::app::UI_FONT }));
         if let Some(m) = &fs.machine {
             let real = m.cards.iter().filter(|c| c.kind != crate::gpudetect::CardKind::None).count();
             if real > 1 {
@@ -87,7 +87,7 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
             body = body.push(card_lines(t, fs));
             if let Some(o) = &fs.offer {
                 if let Some(plan) = &o.plan {
-                    body = body.push(text(crate::firststart_strings::needs_download()).size(13).color(t.fg_soft));
+                    body = body.push(text(if fs.first_card().is_some() { crate::firststart_strings::needs_download() } else { crate::firststart_strings::needs_download_no_card() }).size(13).color(t.fg_soft));
                     body = body.push(text(format!("{}: {}: {}", crate::firststart_strings::recommended_title(), crate::firststart_strings::engine_name(o.decision.recommended), crate::firststart_strings::engine_offer(plan.size as f64 / 1_000_000.0))).size(14).color(t.fg));
                     body = body.push(small(t, crate::firststart_strings::checked_note()));
                     if fs.fits() == Some(false) {
@@ -182,6 +182,9 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
             body = body.push(text(crate::firststart_strings::file_path_label()).size(12).color(t.muted));
             body = body.push(text_input("", &fs.file_path).on_input(|p| fs_msg(E::FilePath(p))).padding([5, 10]).width(Length::Fill));
             body = body.push(button(text(crate::firststart_strings::choose_file()).size(12)).on_press(Message::FsChooseFile).padding([5, 12]).style(theme::secondary_button(t)));
+            if !fs.detail.is_empty() {
+                body = body.push(text(fs.detail.as_str()).size(13).color(t.fg_soft));
+            }
             body = body.push(text(crate::firststart_strings::pasted_sum_label()).size(12).color(t.muted));
             body = body.push(text_input("", &fs.file_sum).on_input(|p| fs_msg(E::FileSum(p))).padding([5, 10]).width(Length::Fill));
             actions = actions.push(primary(t, crate::firststart_strings::use_file(), fs_msg(E::UseFile)));
@@ -189,6 +192,13 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
             actions = actions.push(ghost(t, crate::firststart_strings::continue_without(), fs_msg(E::ContinueWithout)));
         }
         FsState::NothingNeeded => {}
+        FsState::SwapPending { to_version, variant, .. } => {
+            // its own page: one sentence, the two buttons that decide it, nothing else
+            body = body.push(text(crate::firststart_strings::swap_sentence(*variant, to_version)).size(13).color(t.fg_soft));
+            actions = actions
+                .push(primary(t, crate::firststart_strings::swap_keep(), fs_msg(crate::firststart::FsEvent::SwapKeep)))
+                .push(ghost(t, crate::firststart_strings::swap_back(), fs_msg(crate::firststart::FsEvent::SwapBack)));
+        }
         FsState::Ready => {
             body = body.push(text(crate::firststart_strings::ready_title()).size(16).color(t.fg));
             body = body.push(small(t, crate::firststart_strings::ready_line()));
@@ -210,12 +220,7 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
             }
         }
     }
-    if pending_swap.is_some() {
-        body = body.push(small(t, crate::firststart_strings::swap_waiting()));
-        actions = actions
-            .push(secondary(t, crate::firststart_strings::swap_keep(), fs_msg(crate::firststart::FsEvent::SwapKeep)))
-            .push(ghost(t, crate::firststart_strings::swap_back(), fs_msg(crate::firststart::FsEvent::SwapBack)));
-    }
+    let _ = pending_swap;
     let card = container(column![body.spacing(10), actions.spacing(8).wrap()].spacing(14).padding(24).width(560))
         .style(move |_| container::Style { background: Some(iced::Background::Color(t.surface)), border: iced::Border { width: 1.0, color: t.separator, radius: 12.0.into() }, ..Default::default() });
     container(card).width(Length::Fill).height(Length::Fill).align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Center).into()

@@ -168,6 +168,45 @@ fn a_fresh_installation_whose_engine_does_not_start_opens_the_page_too() {
 }
 
 #[test]
+fn a_pending_swap_is_its_own_page_with_two_buttons_and_nothing_else() {
+    let (mut app, _dir) = fresh_app();
+    app.fs.state = FsState::SwapPending { from_version: "0.2.5".into(), to_version: "0.2.6".into(), variant: fllm_app::selfupdate::Variant::Cuda };
+    let mut ui = sim(&app);
+    assert!(ui.find(fllm_app::firststart_strings::swap_sentence(fllm_app::selfupdate::Variant::Cuda, "0.2.6")).is_ok(), "one sentence that says what happened");
+    assert!(ui.find(fllm_app::firststart_strings::swap_keep()).is_ok());
+    assert!(ui.find(fllm_app::firststart_strings::swap_back()).is_ok());
+    assert!(ui.find(fllm_app::firststart_strings::download_engine()).is_err(), "no download button on the swap page");
+    assert!(ui.find(fllm_app::firststart_strings::continue_without()).is_err(), "nothing else on the swap page");
+    assert!(ui.find("An engine swap is waiting:").is_err(), "no dangling colon line");
+}
+
+#[test]
+fn an_unchecked_file_goes_back_to_the_file_page_with_the_reason_above_the_field() {
+    let (mut app, _dir) = fresh_app();
+    let _ = app.update(Message::Fs(FsEvent::HaveFile));
+    let _ = app.update(Message::Fs(FsEvent::FilePath("/tmp/x.tar.gz".into())));
+    let r = app.fs.run;
+    let _ = app.update(Message::Fs(FsEvent::Done(r, Err(fllm_app::firststart_strings::origin_unchecked().into()))));
+    assert!(matches!(app.fs.state, FsState::FileChoice), "back on the file page: {:?}", app.fs.state);
+    let mut ui = sim(&app);
+    assert!(ui.find(fllm_app::firststart_strings::origin_unchecked()).is_ok(), "the reason stands above the field");
+    assert!(ui.find(fllm_app::firststart_strings::pasted_sum_label()).is_ok(), "the checksum field is on this page");
+    assert!(ui.find(fllm_app::firststart_strings::use_file()).is_ok());
+}
+
+#[test]
+fn no_download_is_offered_when_the_recommended_engine_is_the_installed_one() {
+    let (mut app, _dir) = fresh_app();
+    // the pane: machine + release, with the offer already stamped installed_fits
+    let _ = app.update(Message::Fs(FsEvent::Looked(Ok(Machine { cards: Vec::new(), os: "linux".into(), arch: "x86_64".into(), gui: false }))));
+    let _ = app.update(Message::Fs(FsEvent::ReleaseRead(Ok(Some(release())))));
+    if let Some(o) = &mut app.fs.offer { o.installed_fits = true; }
+    let _ = app.update(Message::Fs(FsEvent::Build));
+    assert!(matches!(app.fs.state, FsState::NothingNeeded), "no page, no download: {:?}", app.fs.state);
+    assert!(!app.fs_open(), "the page stays closed");
+}
+
+#[test]
 fn the_file_choice_needs_a_path_and_continue_leaves_the_page() {
     let (mut app, _dir) = fresh_app();
     to_offer(&mut app);

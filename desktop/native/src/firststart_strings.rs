@@ -39,6 +39,11 @@ pub fn needs_download() -> &'static str {
     "To run models on your graphics card, fLLM needs one download:"
 }
 
+/// The same line when no graphics card was found: no card is promised.
+pub fn needs_download_no_card() -> &'static str {
+    "To run models, fLLM needs one download:"
+}
+
 /// The offer line's size part, from the release (the name stands before it).
 pub fn engine_offer(megabytes: f64) -> String {
     format!("{megabytes:.1} MB")
@@ -327,7 +332,7 @@ pub fn amd_no_runtime() -> &'static str {
 
 /// No checksum beside the file and none pasted: the origin was not checked.
 pub fn origin_unchecked() -> &'static str {
-    "No checksum file lies beside this file and none was pasted, so its origin was not checked. Choose the file again and confirm, or paste the checksum from the release page."
+    "No checksum file lies beside this file and none was pasted, so its origin was not checked."
 }
 
 /// The button that confirms an unchecked file.
@@ -412,5 +417,12 @@ pub fn swap_keep() -> &'static str {
 
 /// Puts the previous engine back.
 pub fn swap_back() -> &'static str {
-    "Put the previous engine back"
+    "Go back to the previous engine"
 }
+
+
+/// The swap page's one sentence: what happened, in the past tense.
+pub fn swap_sentence(variant: crate::selfupdate::Variant, to_version: &str) -> String {
+    format!("The new engine {} {} is installed. It has not answered yet, so the previous engine is still the safe one.", engine_name(variant), to_version)
+}
+

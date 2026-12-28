@@ -7,7 +7,10 @@ behaviour between versions).
 ## [Unreleased]
 
 ### Added
-- **One desktop installer per system, and the engine for your card on the first start:** Windows `fLLM_<version>_x64-setup.exe`, Linux `fLLM_<version>_x86_64.AppImage` and `fllm_<version>_amd64.deb`, macOS `fLLM_<version>_aarch64.dmg` (ad-hoc signed, unsigned for Gatekeeper: System Settings > Privacy & Security > Open Anyway since macOS 15, see `docs/user/desktop.md`), each with app and standard engine (CPU and Vulkan, Metal on the Mac) and a `.sha256` beside it; the per-build archives, `install.sh`/`install.ps1` and the winget/scoop/Homebrew/AUR/Nix names are unchanged, and the one setup updates the earlier per-variant setups in place. On the first start the app (`desktop/native/src/firststart.rs`) recognises the graphics card (NVIDIA driver against the per-system floors of CUDA 12.8 and compute capability against sm_75, AMD target from the kfd topology (Linux) or the PCI table (Windows) against this system's HIP build, Intel and others to Vulkan, none to CPU; `FLLM_ENGINE_VARIANT` forces it), shows the fitting engine with its size and reason, and downloads it with progress, pause and resume; the new engine replaces the installed one only after it started once on a side port, reported the card and computed on it, through the update journal, and a file downloaded elsewhere is accepted offline with its own checksum. See [docs/user/desktop.md](docs/user/desktop.md).
+- **One desktop installer per system:** Windows `setup.exe`, Linux AppImage and `.deb`, macOS `.dmg`, each with the app and the standard engine and a `.sha256` beside it; the old archive names stay.
+- **The engine for your card on the first start:** the app finds the fitting engine (CUDA, HIP or the standard Vulkan one), shows its size and reason, and downloads it with progress and pause,
+  or you choose a file you already have; the new engine takes over only after it answered on a side port,
+  and an interrupted swap rolls back through the journal. See [docs/user/desktop.md](docs/user/desktop.md).
 - **Elastic VRAM (`--vram-elastic`, `POST /v1/vram`):** the running server gives device memory
   back to other programs and takes it again, without a restart and without a changed answer.
   The hot-expert pool lives in 512 MiB segments; a shrink releases the coldest segments above

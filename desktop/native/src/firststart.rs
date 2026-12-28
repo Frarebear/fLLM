@@ -1078,6 +1078,10 @@ pub enum FsState {
     Ready,
     /// Nothing was needed (the best build already runs): never drawn.
     NothingNeeded,
+    /// A downloaded engine was swapped in but never confirmed (the app
+    /// stopped after the swap, before the user kept it): its own page, with
+    /// the two buttons that decide it and nothing else.
+    SwapPending { from_version: String, to_version: String, variant: selfupdate::Variant },
     /// Anything failed; `can_resume` is true when a part file can go on.
     Failed { message: String, can_resume: bool },
 }
@@ -1403,6 +1407,13 @@ impl FirstStart {
                 None
             }
             FsEvent::Done(run, Err(e)) => {
+                // an unchecked file goes straight back to the file page, the
+                // reason above the checksum field (no third way)
+                if e == crate::firststart_strings::origin_unchecked() && matches!(self.state, FsState::FileChoice | FsState::Failed { .. }) {
+                    self.detail = e;
+                    self.state = FsState::FileChoice;
+                    return None;
+                }
                 if run != self.run {
                     return None;
                 }

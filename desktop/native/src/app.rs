@@ -1561,6 +1561,7 @@ impl App {
             let root = crate::firststart::engine_root(&app.data_file);
             for v in [crate::selfupdate::Variant::Base, crate::selfupdate::Variant::Cuda, crate::selfupdate::Variant::Amd] {
                 if let Ok(Some(p)) = crate::firststart::recover_engine(&root, v) {
+                    app.fs.state = crate::firststart::FsState::SwapPending { from_version: p.from_version.clone(), to_version: p.to_version.clone(), variant: p.variant };
                     app.fs_pending = Some(p);
                 }
             }
@@ -11662,6 +11663,7 @@ impl App {
                 self.fs.on(E::Done(r, Err(crate::firststart_strings::origin_unchecked().into())));
             }
             "swap" => {
+                self.fs.state = crate::firststart::FsState::SwapPending { from_version: "0.2.5".into(), to_version: "0.2.6".into(), variant: crate::selfupdate::Variant::Cuda };
                 self.fs_pending = Some(crate::firststart::EnginePending {
                     from_version: "0.2.5".into(),
                     to_version: "0.2.6".into(),
@@ -11736,7 +11738,17 @@ impl App {
             // nothing to offer: the page stays closed and a waiting tour opens now
             return self.release_waiting_tour();
         }
+        if let Some(o) = &mut self.fs.offer {
+            o.installed_fits = in_use;
+        }
         let _ = self.fs.on(crate::firststart::FsEvent::Build);
+        if let Some(o) = &mut self.fs.offer {
+            o.installed_fits = in_use;
+        }
+        if matches!(self.fs.state, crate::firststart::FsState::NothingNeeded) {
+            self.fs_offer_pending = false;
+            return self.release_waiting_tour();
+        }
         // the offer decision of this start is made; the tour waits only while
         // the page itself is open (fs_open), not for the pending flag any more
         self.fs_offer_pending = false;
@@ -11787,7 +11799,7 @@ impl App {
         if self.fs.offer.is_none() && matches!(self.fs.state, crate::firststart::FsState::Looking) {
             return false;
         }
-        !self.fs.dismissed && !self.fs.done && matches!(self.fs.state, crate::firststart::FsState::Looking | crate::firststart::FsState::Offer | crate::firststart::FsState::Offline { .. } | crate::firststart::FsState::Error { .. } | crate::firststart::FsState::NoRelease | crate::firststart::FsState::Downloading { .. } | crate::firststart::FsState::Verifying | crate::firststart::FsState::Unpacking | crate::firststart::FsState::Testing | crate::firststart::FsState::Installing | crate::firststart::FsState::FileChoice | crate::firststart::FsState::Ready | crate::firststart::FsState::Failed { .. })
+        !self.fs.dismissed && !self.fs.done && matches!(self.fs.state, crate::firststart::FsState::Looking | crate::firststart::FsState::Offer | crate::firststart::FsState::Offline { .. } | crate::firststart::FsState::Error { .. } | crate::firststart::FsState::NoRelease | crate::firststart::FsState::Downloading { .. } | crate::firststart::FsState::Verifying | crate::firststart::FsState::Unpacking | crate::firststart::FsState::Testing | crate::firststart::FsState::Installing | crate::firststart::FsState::FileChoice | crate::firststart::FsState::Ready | crate::firststart::FsState::SwapPending { .. } | crate::firststart::FsState::Failed { .. })
     }
 
     /// One event of the first-start page: the pane decides, the app runs the named step.
@@ -11813,8 +11825,21 @@ impl App {
                 // the second half (machine or release) just arrived: build the
                 // offer now, with the free space next to the stage folder
                 let _ = self.fs.on(E::Build);
+                let fits_now = self.fs.machine.as_ref().map(|m| {
+                    let decision = crate::gpudetect::decide(m);
+                    let root = crate::firststart::engine_root(&self.data_file);
+                    self.engine_in_use(&root, &decision.recommended)
+                }).unwrap_or(false);
                 if let Some(o) = &mut self.fs.offer {
                     o.free_bytes = crate::selfupdate::free_bytes(&self.fs_stage_root);
+                    o.installed_fits = fits_now;
+                }
+                if matches!(self.fs.state, crate::firststart::FsState::Offer) {
+                    if let Some(o) = &self.fs.offer {
+                        if o.installed_fits {
+                            self.fs.state = crate::firststart::FsState::NothingNeeded;
+                        }
+                    }
                 }
                 if matches!(self.fs.state, crate::firststart::FsState::Offer | crate::firststart::FsState::NothingNeeded) {
                     self.fs_offer_pending = false;
