@@ -730,74 +730,6 @@ pub async fn fetch_status(base: String) -> Result<Status, String> {
     get_json(&base, "/api/studio/status").await.map(|v| parse_status(&v))
 }
 
-/// One note a session left for another one (the `session_note` tool of the agent; they wait in
-/// `.fllm/messages.json` of the workspace — `inbox.js` of the Studio).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, Default)]
-pub struct Note {
-    pub id: u64,
-    #[serde(default)]
-    pub from: String,
-    #[serde(default)]
-    pub to: String,
-    #[serde(default)]
-    pub text: String,
-}
-
-/// The notes that wait for this chat (`GET /api/studio/agent/messages?chat=`). Without a chosen
-/// folder the server answers an empty list, not an error — the page may ask before one is chosen.
-pub async fn fetch_notes(base: String, chat: String) -> Result<Vec<Note>, String> {
-    let value = get_json(&base, &format!("/api/studio/agent/messages?chat={}", urlencode(&chat))).await?;
-    Ok(parse_notes(&value))
-}
-
-/// The `messages` list of the route's answer: missing fields are empty, not an error.
-pub fn parse_notes(value: &Value) -> Vec<Note> {
-    value
-        .get("messages")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .map(|n| Note {
-                    id: n.get("id").and_then(Value::as_u64).unwrap_or(0),
-                    from: text_of(n, "from"),
-                    to: text_of(n, "to"),
-                    text: text_of(n, "text"),
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Marks notes as read (`DELETE /api/studio/agent/messages` with `{ids: [...]}`).
-pub async fn dismiss_notes(base: String, ids: Vec<u64>) -> Result<Vec<u64>, String> {
-    let resp = reqwest::Client::new()
-        .delete(format!("{base}/api/studio/agent/messages"))
-        .json(&json!({ "ids": ids }))
-        .send()
-        .await
-        .map_err(|e| format!("no server at {base}: {e}"))?;
-    let status = resp.status();
-    if status.is_success() {
-        return Ok(ids);
-    }
-    let data: Value = resp.json().await.unwrap_or(Value::Null);
-    let message = data.pointer("/error/message").and_then(Value::as_str).or_else(|| data.get("error").and_then(Value::as_str));
-    Err(message.map(str::to_string).unwrap_or_else(|| format!("the server answered {status}")))
-}
-
-/// What a URL takes: the chat key as the Studio writes it (`encodeURIComponent`).
-fn urlencode(text: &str) -> String {
-    let mut out = String::new();
-    for byte in text.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
 /// The member loop of the check (`runGpuCheck` of `gpucheck.js`): every interface of the card is
 /// tested in turn and all the lines land under the one card. A server that says no leaves its
 /// line and the loop goes on with the next member; a server that cannot be reached ends the loop
@@ -877,8 +809,6 @@ pub async fn fetch_npu(base: String) -> Result<Value, String> {
     get_json(&base, "/api/studio/npu").await
 }
 
-/// `GET /api/studio/runtime`: the sandbox mode, the turbo switch, what the computer can do and
-/// what the sandbox really enforces here (`load()` of `runtime.js` reads the same answer).
 /// `GET /api/studio/connect?tool=`: what a coding tool needs to talk to this server, written by
 /// the same code as `fllm-rs connect`.
 pub async fn fetch_connect(base: String, tool: String) -> Result<crate::connect::Plan, String> {
@@ -1022,25 +952,16 @@ pub(crate) fn sk_query(pairs: &[(&str, &str)]) -> String {
         .join("&")
 }
 
-/// `GET /api/studio/skills?workspace=` — the skills and the folder they are kept in.
-pub async fn fetch_skills(base: String, workspace: String) -> Result<crate::skills::SkillsAnswer, String> {
-    let path = format!("/api/studio/skills?{}", sk_query(&[("workspace", &workspace)]));
-    mcp_request(&base, reqwest::Method::GET, &path, None)
+/// `GET /api/studio/skills` — the skills and the folder they are kept in.
+pub async fn fetch_skills(base: String) -> Result<crate::skills::SkillsAnswer, String> {
+    mcp_request(&base, reqwest::Method::GET, "/api/studio/skills", None)
         .await
         .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
 }
 
-/// `GET /api/studio/skills/read?name=&scope=&workspace=` — the text of one skill.
-pub async fn read_skill(
-    base: String,
-    name: String,
-    scope: String,
-    workspace: String,
-) -> Result<String, String> {
-    let path = format!(
-        "/api/studio/skills/read?{}",
-        sk_query(&[("name", &name), ("scope", &scope), ("workspace", &workspace)])
-    );
+/// `GET /api/studio/skills/read?name=` — the text of one skill.
+pub async fn read_skill(base: String, name: String) -> Result<String, String> {
+    let path = format!("/api/studio/skills/read?{}", sk_query(&[("name", &name)]));
     let answer = mcp_request(&base, reqwest::Method::GET, &path, None).await?;
     Ok(answer
         .get("content")
@@ -1050,28 +971,14 @@ pub async fn read_skill(
 }
 
 /// `POST /api/studio/skills` — writing a skill (`skSave` of `skills.js`).
-pub async fn write_skill(
-    base: String,
-    name: String,
-    scope: String,
-    workspace: String,
-    content: String,
-) -> Result<serde_json::Value, String> {
-    let body = serde_json::json!({ "name": name, "scope": scope, "workspace": workspace, "content": content });
+pub async fn write_skill(base: String, name: String, content: String) -> Result<serde_json::Value, String> {
+    let body = serde_json::json!({ "name": name, "content": content });
     mcp_request(&base, reqwest::Method::POST, "/api/studio/skills", Some(body)).await
 }
 
-/// `DELETE /api/studio/skills?name=&scope=&workspace=` (`skDelete`).
-pub async fn delete_skill(
-    base: String,
-    name: String,
-    scope: String,
-    workspace: String,
-) -> Result<serde_json::Value, String> {
-    let path = format!(
-        "/api/studio/skills?{}",
-        sk_query(&[("name", &name), ("scope", &scope), ("workspace", &workspace)])
-    );
+/// `DELETE /api/studio/skills?name=` (`skDelete`).
+pub async fn delete_skill(base: String, name: String) -> Result<serde_json::Value, String> {
+    let path = format!("/api/studio/skills?{}", sk_query(&[("name", &name)]));
     mcp_request(&base, reqwest::Method::DELETE, &path, None).await
 }
 
@@ -1193,50 +1100,6 @@ pub async fn check_schedule(base: String, when: String) -> Result<crate::skills:
     }
 }
 
-/// `GET /api/studio/learn?workspace=` — what waits for a decision and when it last ran.
-pub async fn learn_overview(base: String, workspace: String) -> Result<crate::skills::LearnOverview, String> {
-    let path = format!("/api/studio/learn?{}", sk_query(&[("workspace", &workspace)]));
-    mcp_request(&base, reqwest::Method::GET, &path, None)
-        .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
-}
-
-/// `GET /api/studio/learn/log?limit=` — every automatic change with its time and its diff.
-pub async fn learn_log(base: String) -> Result<crate::skills::LearnLog, String> {
-    mcp_request(&base, reqwest::Method::GET, "/api/studio/learn/log?limit=40", None)
-        .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
-}
-
-/// `GET /api/studio/learn/skills?workspace=` — the skills as the learning loop saw them.
-pub async fn learn_skills(base: String, workspace: String) -> Result<crate::skills::LearnSkills, String> {
-    let path = format!("/api/studio/learn/skills?{}", sk_query(&[("workspace", &workspace)]));
-    mcp_request(&base, reqwest::Method::GET, &path, None)
-        .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
-}
-
-/// `POST /api/studio/learn/skills` — Improve now, Approve, Reject and Roll back.
-pub async fn learn_skill_action(base: String, body: serde_json::Value) -> Result<serde_json::Value, String> {
-    mcp_request(&base, reqwest::Method::POST, "/api/studio/learn/skills", Some(body)).await
-}
-
-/// `POST /api/studio/learn/undo {id}` — taking back an automatic change.
-pub async fn learn_undo(base: String, id: String) -> Result<serde_json::Value, String> {
-    mcp_request(&base, reqwest::Method::POST, "/api/studio/learn/undo", Some(serde_json::json!({ "id": id }))).await
-}
-
-/// `POST /api/studio/learn/consolidate {workspace}` — *Consolidate now*.
-pub async fn learn_consolidate(base: String, workspace: String) -> Result<serde_json::Value, String> {
-    mcp_request(
-        &base,
-        reqwest::Method::POST,
-        "/api/studio/learn/consolidate",
-        Some(serde_json::json!({ "workspace": workspace })),
-    )
-    .await
-}
-
 /// `GET /api/studio/embeddings`: the address of the embeddings server and whether the document
 /// search reaches it with it (`route_status`).
 pub async fn fetch_embed(base: String) -> Result<crate::search::EmbedConfig, String> {
@@ -1254,177 +1117,6 @@ pub(crate) async fn get_json_any(base: &str, path: &str) -> Result<Value, String
         Err(e) => return Err(format!("no server at {base}: {e}")),
     };
     resp.json::<Value>().await.map_err(|e| e.to_string())
-}
-
-/// `GET /api/studio/plugins` — the list and the folder the pane reads once when it is built
-/// (`refresh()` of `plugins.js`).
-pub async fn fetch_plugins(base: String) -> Result<crate::plugins::PluginsAnswer, String> {
-    get_json_any(&base, "/api/studio/plugins")
-        .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
-}
-
-/// `POST /api/studio/plugins` — the absolute path of a folder, or the address of a repository
-/// with its branch. The page reads the answer only for its errors and asks for the list again
-/// when it worked (`refresh()` after the install of `plugins.js`).
-pub async fn post_plugins(base: String, body: Value, fallback: &'static str) -> Result<Value, String> {
-    post_fallback(&base, "/api/studio/plugins", body, fallback).await
-}
-
-/// `GET /api/studio/hooks` — the list the pane reads when it is built and on **Reload**
-/// (`load()` of `hooks.js`).
-pub async fn fetch_hooks(base: String) -> Result<crate::hooks::HooksAnswer, String> {
-    get_json_any(&base, "/api/studio/hooks")
-        .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
-}
-
-/// `POST /api/studio/hooks` — writing the draft of the card.
-pub async fn save_hooks(base: String, hooks: Value) -> Result<Value, String> {
-    post_fallback(&base, "/api/studio/hooks", serde_json::json!({ "hooks": hooks }), "Could not save.").await
-}
-
-/// The two requests of the **Test** button (`test()` of `hooks.js`): the draft is written first,
-/// so the server runs exactly what is on screen, then the sample is run against the event. The
-/// answer is read whatever status came — the page checks none (`apiFetch` does not throw on one).
-pub async fn hooks_test(base: String, hooks: Value, body: Value) -> Result<Value, String> {
-    let client = reqwest::Client::new();
-    match client
-        .post(format!("{base}/api/studio/hooks"))
-        .json(&serde_json::json!({ "hooks": hooks }))
-        .send()
-        .await
-    {
-        Ok(_) => {}
-        // the page stops at a request that could not be made at all
-        Err(e) => return Err(e.to_string()),
-    }
-    let resp = client
-        .post(format!("{base}/api/studio/hooks/test"))
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    resp.json::<Value>().await.map_err(|e| e.to_string())
-}
-
-/// `GET /api/studio/agents[?workspace=]` — the list, read when the pane is built and every time
-/// it is shown again (`load()` of `agents.js`).
-pub async fn fetch_agents(base: String, workspace: String) -> Result<crate::agents::AgentsAnswer, String> {
-    let path = if workspace.is_empty() {
-        "/api/studio/agents".to_string()
-    } else {
-        format!("/api/studio/agents?{}", sk_query(&[("workspace", &workspace)]))
-    };
-    // a status the page does not like is thrown as `the server answered with error {status}`,
-    // which is the first thing the catch of `load()` puts in front of its own words
-    let resp = match reqwest::get(format!("{base}{path}")).await {
-        Ok(resp) => resp,
-        Err(e) => return Err(format!("no server at {base}: {e}")),
-    };
-    let status = resp.status();
-    let data: Value = resp.json().await.unwrap_or(Value::Null);
-    if !status.is_success() {
-        return Err(format!("the server answered with error {}", status.as_u16()));
-    }
-    serde_json::from_value(data).map_err(|e| e.to_string())
-}
-
-/// `GET /api/studio/agent/tools` — the tools a sub-agent may be given. The answer is an array or
-/// `{"tools": [...]}`, and each entry keeps its name and its permission (what the form needs of
-/// it); anything the server does not name is left to the list, which skips it.
-pub async fn fetch_agent_tools(base: String) -> Result<Vec<crate::agents::Tool>, String> {
-    let value = get_json(&base, "/api/studio/agent/tools").await?;
-    let list = match &value {
-        Value::Array(_) => value.clone(),
-        other => other.get("tools").cloned().unwrap_or(Value::Array(Vec::new())),
-    };
-    let mut tools = Vec::new();
-    if let Some(items) = list.as_array() {
-        for item in items {
-            // the page reads `t.function || t`, so both shapes of an answer are one
-            let source = item.get("function").unwrap_or(item);
-            let name = source
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let permission = item
-                .get("permission")
-                .and_then(Value::as_str)
-                .or_else(|| source.get("permission").and_then(Value::as_str))
-                .unwrap_or("command")
-                .to_string();
-            tools.push(crate::agents::Tool { name, permission });
-        }
-    }
-    Ok(tools)
-}
-
-/// `POST /api/studio/agents` — writing one sub-agent.
-pub async fn post_agent(base: String, body: Value) -> Result<Value, String> {
-    post_fallback(&base, "/api/studio/agents", body, "The sub-agent could not be saved.").await
-}
-
-/// `DELETE /api/studio/agents?name=&scope=&workspace=` — the workspace is only part of the
-/// question when a folder is open (`remove` of `agents.js`).
-pub async fn delete_agent(base: String, name: String, scope: String, workspace: String) -> Result<Value, String> {
-    let path = format!(
-        "/api/studio/agents?{}",
-        sk_query(&[
-            ("name", &name),
-            ("scope", &scope),
-            ("workspace", &workspace),
-        ])
-    );
-    delete_json(&base, &path, serde_json::json!({}), "The sub-agent could not be deleted.").await
-}
-
-/// The chat answer of the **Run the sample** button (`tryIt` of `agents.js`): the words to show,
-/// whatever status came — and the error of a request that could not be made at all, which the
-/// page's catch puts in front of with *The sample could not run: *.
-pub async fn agent_try(base: String, model: String, system: String, job: String) -> Result<String, String> {
-    let resp = match reqwest::Client::new()
-        .post(format!("{base}/v1/chat/completions"))
-        .json(&serde_json::json!({
-            "model": model,
-            "stream": false,
-            "temperature": 0.3,
-            "max_tokens": 400,
-            "x_fllm_clamp_max_tokens": true,
-            "messages": [
-                { "role": "system", "content": system },
-                { "role": "user", "content": job },
-            ],
-        }))
-        .send()
-        .await
-    {
-        Ok(resp) => resp,
-        Err(e) => return Err(e.to_string()),
-    };
-    let status = resp.status();
-    let data: Value = resp.json().await.unwrap_or(Value::Null);
-    if !status.is_success() {
-        // `data.error.message || The server answered with error {status}.`
-        let fallback = format!("The server answered with error {}.", status.as_u16());
-        return Ok(fail_words(&data, &fallback));
-    }
-    let content = data
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    if content.is_empty() {
-        Ok("(no answer)".to_string())
-    } else {
-        Ok(content.to_string())
-    }
-}
-
-/// `DELETE /api/studio/plugins` — taking one plugin and everything it contributes away.
-pub async fn delete_plugins(base: String, name: String) -> Result<Value, String> {
-    delete_json(&base, "/api/studio/plugins", serde_json::json!({ "name": name }), "Could not remove it.").await
 }
 
 /// The dialog of `confirmDialog` in `core.js`: the question, then **Cancel** on the left and
@@ -1528,14 +1220,16 @@ pub async fn test_search(base: String) -> Result<crate::search::TestAnswer, Stri
     }
 }
 
+/// `GET /api/studio/runtime`: the turbo switch and the file it lives in
+/// (`load()` of `runtime.js` reads the same answer).
 pub async fn fetch_runtime(base: String) -> Result<crate::runtime::Status, String> {
     get_json(&base, "/api/studio/runtime")
         .await
         .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
 }
 
-/// `POST /api/studio/runtime`: one of `{sandbox, turbo, computer_use, computer_rate,
-/// computer_max_steps}`; the answer is the status again. A failure reads the way `save()` of
+/// `POST /api/studio/runtime`: `{turbo}`; the answer is the status again.
+/// A failure reads the way `save()` of
 /// `runtime.js` writes it: the message of the server, or `Could not save it.` when it sent none.
 pub async fn post_runtime(base: String, body: Value) -> Result<crate::runtime::Status, String> {
     post_fallback(&base, "/api/studio/runtime", body, "Could not save it.")

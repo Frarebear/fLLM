@@ -174,7 +174,6 @@
     }
 
     function renderThreadList() {
-      if (state.tab === 'code') { renderWorkspaceList(); return; }
       const container = $('threadList');
       const q = ($('threadSearch').value || '').toLowerCase().trim();
       // projects.js: chats of projects and archived chats are kept out of the main list (a search finds them all)
@@ -390,7 +389,6 @@
       return contextMeterModel(path.reduce((s, n) => s + nodeTokens(n, lastUser), system), null, 0);
     }
 
-    function contextUsed(t) { return contextMeter(t).used; }
 
     function setMeter(fillId, textId, used, max, approx) {
       const ratio = Math.min(1, used / Math.max(1, max));

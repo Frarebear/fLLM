@@ -606,6 +606,24 @@ pub struct EngineFetcher {
 }
 
 impl crate::tools::Fetcher for EngineFetcher {
+    fn get(&self, route: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::tools::Resp, String>> + Send>> {
+        let url = format!("{}{}", self.base, route);
+        Box::pin(async move {
+            let resp = reqwest::Client::new().get(&url).send().await.map_err(|e| e.to_string())?;
+            let status = resp.status().as_u16();
+            let value = resp.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
+            Ok(crate::tools::Resp { status, body: value })
+        })
+    }
+    fn del(&self, route: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::tools::Resp, String>> + Send>> {
+        let url = format!("{}{}", self.base, route);
+        Box::pin(async move {
+            let resp = reqwest::Client::new().delete(&url).send().await.map_err(|e| e.to_string())?;
+            let status = resp.status().as_u16();
+            let value = resp.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
+            Ok(crate::tools::Resp { status, body: value })
+        })
+    }
     fn post(&self, route: String, body: serde_json::Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::tools::Resp, String>> + Send>> {
         let url = format!("{}{}", self.base, route);
         Box::pin(async move {

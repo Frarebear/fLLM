@@ -235,21 +235,21 @@ fn is_providers_path(path: &str) -> bool {
     path == "/api/studio/providers" || path.starts_with("/api/studio/providers/")
 }
 
-/// Skills (files of the user and of workspaces), the copy of the chat text used for search and the scheduled tasks
-/// (prompts, folders and results): personal data and, for tasks, prompts that run on this machine, so even reads
-/// stay on this machine.
-/// Hooks and plugins run shell commands, the runtime route switches the sandbox and the permission questions off, own sub-agents and the
-/// prices change what the agent does, and the embeddings and search-engine settings name addresses the server calls: configuration of the
-/// agent, so this machine only, reads included, with or without an API key.
+/// Skills (files of the user) and the scheduled tasks (prompts and results): personal data and, for tasks, prompts
+/// that run on this machine, so even reads stay on this machine.
+/// The runtime route switches the permission questions off, the prices change what runs cost, and the embeddings
+/// and search-engine settings name addresses the server calls: configuration of the server, so this machine only,
+/// reads included, with or without an API key. (The routes of the removed coding agent - hooks, plugins, agents,
+/// agent/* - need no rule any more: they answer as unknown routes like every other dead path.)
 fn is_agent_config_path(path: &str) -> bool {
-    ["/api/studio/hooks", "/api/studio/plugins", "/api/studio/runtime", "/api/studio/agents", "/api/studio/prices", "/api/studio/embeddings", "/api/studio/embed", "/api/studio/search"]
+    ["/api/studio/runtime", "/api/studio/prices", "/api/studio/embeddings", "/api/studio/embed", "/api/studio/search"]
         .iter()
         .any(|p| path == *p || path.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
 }
 
 fn is_personal_path(path: &str) -> bool {
     path.starts_with("/api/studio/sessions/")
-        || ["/api/studio/skills", "/api/studio/schedule", "/api/studio/learn"].iter().any(|p| path == *p || path.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
+        || ["/api/studio/skills", "/api/studio/schedule"].iter().any(|p| path == *p || path.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
         // the pictures, sound and files of MCP tool results are one session's media: served only
         // to their own caller (the key check in `media_file`), and never to another machine
         || path.starts_with("/tool-media/")
@@ -258,7 +258,8 @@ fn is_personal_path(path: &str) -> bool {
 /// The Studio routes that change something (settings, model downloads and deletions, API keys) are
 /// administration. Without a configured API key they are only open to a client on the same machine:
 /// otherwise anybody who can reach the port could delete models or register a key and lock the owner out.
-/// The agent tools (files and shell) additionally refuse every other machine even when a key is configured.
+/// The routes that act on this machine (files, providers, MCP, web fetch) additionally refuse every other
+/// machine even when a key is configured.
 /// A web page in the owner's own browser reaches the port from this machine as well, so the request must
 /// also address the server by `localhost` or an IP address (a DNS-rebinding name is refused) and, when the
 /// browser names an origin, come from the page of this very server.
@@ -291,9 +292,9 @@ pub fn studio_admin_blocked_for(
     if auth_required && is_server_change(path) && !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
         return !(admin_caller || local_browser_request(peer, headers));
     }
-    // the agent tools read and write files and run programs: never from another machine, with or without a key
-    // (the file picker opens a window on this machine's screen; the web fetch and search routes reach out from this machine and read files of the agent: same rule)
-    let agent = path.starts_with("/api/studio/agent/") || path.starts_with("/api/studio/web/") || path == "/api/studio/pick-file" || path == "/api/studio/models/inspect" || path == "/api/studio/fs/browse"
+    // these routes act on this machine (read and write files, call out with the server's keys, start programs):
+    // never from another machine, with or without a key (the file picker opens a window on this machine's screen)
+    let agent = path.starts_with("/api/studio/web/") || path == "/api/studio/pick-file" || path == "/api/studio/models/inspect" || path == "/api/studio/fs/browse"
         // the model providers hold keys of other services and relay requests with them: same rule, reads included
         || is_providers_path(path)
         || is_personal_path(path)
@@ -307,8 +308,8 @@ pub fn studio_admin_blocked_for(
         || path == "/api/studio/npu/amd"
         // the remembered notes about the user are personal: this machine only, reads included
         || path == "/api/studio/memory";
-    // the list of changes names files of the workspace, so even this read stays on this machine
-    let reads_workspace = path == "/api/studio/fs/browse" || path == "/api/studio/models/inspect" || path == "/api/studio/agent/changes" || path.starts_with("/api/studio/agent/computer") || path == "/api/studio/agent/browser" || path.starts_with("/api/studio/agent/browser/") || is_providers_path(path) || is_personal_path(path) || is_agent_config_path(path) || path == "/api/studio/memory" || path == "/api/studio/npu/amd";
+    // these reads name files or keys of this machine, so even they stay on this machine
+    let reads_workspace = path == "/api/studio/fs/browse" || path == "/api/studio/models/inspect" || is_providers_path(path) || is_personal_path(path) || is_agent_config_path(path) || path == "/api/studio/memory" || path == "/api/studio/npu/amd";
     // the media cache route is not under /api/studio/, so the early return below must not
     // exempt it: it carries one session's pictures and sound, this machine only
     if path.starts_with("/tool-media/") {
@@ -794,21 +795,64 @@ mod studio_gate_tests {
         assert!(studio_admin_blocked(false, &Method::POST, "/admin/drain", here, &headers("rebind.example:8000", None)));
     }
 
+    /// The kept routes, from another machine, with and without an API key configured.
+    /// Written before the dead rules for the removed routes (hooks, plugins, agents,
+    /// agent/*) came out, so the answers for the routes that are still there are pinned:
+    /// this test must pass unchanged before and after that removal.
     #[test]
-    fn the_configuration_of_the_agent_stays_on_this_machine_even_with_an_api_key() {
+    fn the_kept_routes_answer_the_same_from_another_machine() {
+        let remote = addr("192.168.1.20:5000");
+        let h = headers("192.168.1.5:8000", None);
+        let local = headers("127.0.0.1:8000", None);
+        let here = addr("127.0.0.1:1");
+        // blocked from another machine, with and without a key, reads included
+        for (method, path) in [
+            (Method::GET, "/api/studio/runtime"),
+            (Method::POST, "/api/studio/runtime"),
+            (Method::GET, "/api/studio/prices"),
+            (Method::POST, "/api/studio/prices"),
+            (Method::GET, "/api/studio/embeddings"),
+            (Method::POST, "/api/studio/search/engines"),
+            (Method::GET, "/api/studio/search/engines"),
+            (Method::POST, "/api/studio/web/fetch"),
+            (Method::POST, "/api/studio/web/search"),
+            (Method::POST, "/api/studio/pick-file"),
+            (Method::POST, "/api/studio/mcp/servers"),
+            (Method::DELETE, "/api/studio/mcp/servers"),
+            (Method::POST, "/api/studio/mcp/call"),
+            (Method::POST, "/api/studio/mcp/resource"),
+            (Method::GET, "/api/studio/providers"),
+            (Method::POST, "/api/studio/providers/chat"),
+            (Method::GET, "/api/studio/fs/browse"),
+            (Method::POST, "/api/studio/models/inspect"),
+            (Method::GET, "/tool-media/x/y.png"),
+        ] {
+            for auth in [false, true] {
+                assert!(studio_admin_blocked(auth, &method, path, remote, &h), "{method} {path} from another machine (key: {auth})");
+                assert!(!studio_admin_blocked(auth, &method, path, here, &local), "{method} {path} from this machine (key: {auth})");
+            }
+        }
+        // listing MCP servers and reading the model list and the status stay open from another machine;
+        // writing to the MCP routes does not (the mcp gate is by method, see the rows above)
+        for auth in [false, true] {
+            assert!(!studio_admin_blocked(auth, &Method::GET, "/api/studio/mcp/tools", remote, &h), "GET mcp/tools (key: {auth})");
+            assert!(studio_admin_blocked(auth, &Method::POST, "/api/studio/mcp/tools", remote, &h), "POST mcp/tools (key: {auth})");
+            assert!(!studio_admin_blocked(auth, &Method::GET, "/api/studio/mcp/servers", remote, &h), "GET mcp/servers (key: {auth})");
+        }
+        assert!(!studio_admin_blocked(false, &Method::GET, "/api/studio/models", remote, &h));
+        assert!(!studio_admin_blocked(true, &Method::GET, "/api/studio/models", remote, &h));
+        assert!(!studio_admin_blocked(false, &Method::GET, "/api/studio/status", remote, &h));
+        assert!(!studio_admin_blocked(true, &Method::GET, "/api/studio/status", remote, &h));
+    }
+
+    #[test]
+    fn the_server_configuration_stays_on_this_machine_even_with_an_api_key() {
         let remote = addr("192.168.1.20:5000");
         let h = headers("192.168.1.5:8000", None);
         for (method, path) in [
-            (Method::POST, "/api/studio/hooks"),
-            (Method::POST, "/api/studio/hooks/test"),
-            (Method::POST, "/api/studio/plugins"),
-            (Method::DELETE, "/api/studio/plugins"),
-            (Method::GET, "/api/studio/plugins"),
             (Method::POST, "/api/studio/runtime"),
-            (Method::POST, "/api/studio/agents"),
             (Method::POST, "/api/studio/embeddings"),
             (Method::POST, "/api/studio/search/engines"),
-            (Method::POST, "/api/studio/agent/worktree"),
             (Method::POST, "/api/studio/mcp/servers"),
             (Method::DELETE, "/api/studio/mcp/servers"),
             (Method::POST, "/api/studio/mcp/call"),
@@ -841,32 +885,6 @@ mod studio_gate_tests {
     }
 
     #[test]
-    fn the_browser_of_the_agent_is_reachable_from_this_machine_only_with_or_without_a_key() {
-        // the browser can hold logged-in sessions: its settings, its live picture and the input into it never leave this machine
-        let remote = addr("192.168.1.20:5000");
-        let h = headers("192.168.1.5:8000", None);
-        let local = headers("127.0.0.1:8000", None);
-        let here = addr("127.0.0.1:1");
-        for path in [
-            "/api/studio/agent/browser",
-            "/api/studio/agent/browser/settings",
-            "/api/studio/agent/browser/frame",
-            "/api/studio/agent/browser/input",
-        ] {
-            for method in [Method::GET, Method::POST] {
-                for auth in [false, true] {
-                    assert!(studio_admin_blocked(auth, &method, path, remote, &h), "{method} {path} from another machine (key: {auth})");
-                    assert!(!studio_admin_blocked(auth, &method, path, here, &local), "{method} {path} from this machine (key: {auth})");
-                }
-                // a page of another site in the owner's browser, and a rebinding name, are refused too
-                assert!(studio_admin_blocked(false, &method, path, here, &headers("127.0.0.1:8000", Some("https://evil.example"))), "{method} {path} from a foreign page");
-                assert!(studio_admin_blocked(false, &method, path, here, &headers("rebind.example:8000", None)), "{method} {path} through a rebinding name");
-                assert!(studio_admin_blocked_for(true, &method, path, remote, &h, true), "{method} {path}: even an admin key does not open it from another machine");
-            }
-        }
-    }
-
-    #[test]
     fn provider_routes_stay_on_this_machine_even_with_an_api_key() {
         let remote = addr("192.168.1.20:5000");
         let h = headers("192.168.1.5:8000", None);
@@ -891,8 +909,7 @@ mod studio_gate_tests {
         assert!(!studio_admin_blocked(false, &Method::POST, "/v1/chat/completions", remote, &h));
         // with an API key configured the normal key check decides (changing the server needs the admin right, see the admin tests; reading a document does not)
         assert!(!studio_admin_blocked(true, &Method::POST, "/api/studio/extract", remote, &h));
-        // ... except for the agent tools, which never leave this machine
-        assert!(studio_admin_blocked(true, &Method::POST, "/api/studio/agent/tool", remote, &h));
+        // ... except for the routes that act on this machine, which never leave it
         // ... and the file picker, which opens a window on the screen of this machine
         assert!(studio_admin_blocked(true, &Method::POST, "/api/studio/pick-file", remote, &h));
         // the model-management routes need an admin key like every other change of the server
@@ -904,7 +921,7 @@ mod studio_gate_tests {
         }
         assert!(!studio_admin_blocked(false, &Method::GET, "/api/studio/logs", remote, &h));
         let local = headers("127.0.0.1:8000", None);
-        assert!(!studio_admin_blocked(true, &Method::POST, "/api/studio/agent/tool", addr("127.0.0.1:1"), &local));
+        assert!(!studio_admin_blocked(true, &Method::POST, "/api/studio/pick-file", addr("127.0.0.1:1"), &local));
     }
 
     #[test]
@@ -917,8 +934,6 @@ mod studio_gate_tests {
         for path in [
             "/api/studio/skills", "/api/studio/skills/read", "/api/studio/sessions/index", "/api/studio/sessions/search",
             "/api/studio/schedule", "/api/studio/schedule/run", "/api/studio/schedule/results", "/api/studio/schedule/check",
-            "/api/studio/learn", "/api/studio/learn/skills", "/api/studio/learn/memory", "/api/studio/learn/profile", "/api/studio/learn/after-run",
-            "/api/studio/learn/feedback", "/api/studio/learn/consolidate", "/api/studio/learn/settings", "/api/studio/learn/log", "/api/studio/learn/undo",
         ] {
             for method in [Method::GET, Method::POST, Method::DELETE] {
                 for auth in [false, true] {
@@ -930,7 +945,7 @@ mod studio_gate_tests {
         }
         assert!(!is_personal_path("/api/studio/skillset"));
         assert!(!is_personal_path("/api/studio/scheduled"));
-        assert!(!is_personal_path("/api/studio/learned"));
+        assert!(!is_personal_path("/api/studio/learned")); // a removed route is no personal path any more
         assert!(!is_personal_path("/api/studio/sessions"));
     }
 
@@ -983,56 +998,22 @@ mod studio_gate_tests {
         }
     }
 
-    /// Computer use controls the screen, the mouse and the keyboard of this machine: no other machine may reach any of its routes
-    /// (the switch, the status, the stop, a tool call), with or without an API key, with an admin key, as a read or a write, or
-    /// through a web page of another site in the owner's browser.
+    /// The web routes (`/api/studio/web/*`: plain HTTP fetch and search through this machine)
+    /// stay on this machine: no other machine may reach them, with or without an API key,
+    /// with an admin key, as a read or a write, or through a web page of another site in
+    /// the owner's browser.
     #[test]
-    fn computer_use_is_never_reachable_from_another_machine() {
+    fn web_routes_stay_on_this_machine() {
         let remote = addr("192.168.1.20:5000");
         let h = headers("192.168.1.5:8000", None);
         let local = headers("127.0.0.1:8000", None);
         let here = addr("127.0.0.1:1");
-        let evil = headers("127.0.0.1:8000", Some("https://evil.example"));
-        let routes = [
-            (Method::POST, "/api/studio/agent/tool"),
-            (Method::GET, "/api/studio/agent/computer"),
-            (Method::POST, "/api/studio/agent/computer/stop"),
-            (Method::POST, "/api/studio/agent/computer/begin"),
-            (Method::GET, "/api/studio/runtime"),
-            (Method::POST, "/api/studio/runtime"),
-        ];
-        for (method, path) in routes {
+        for path in ["/api/studio/web/fetch", "/api/studio/web/search"] {
             for auth in [false, true] {
-                assert!(studio_admin_blocked(auth, &method, path, remote, &h), "{method} {path} from another machine (key: {auth})");
-                assert!(studio_admin_blocked(auth, &method, path, None, &h), "{method} {path} from an unknown peer (key: {auth})");
-                assert!(!studio_admin_blocked(auth, &method, path, here, &local), "{method} {path} from this machine (key: {auth})");
-                assert!(studio_admin_blocked(auth, &method, path, here, &evil), "{method} {path} from a page of another site (key: {auth})");
-                assert!(studio_admin_blocked(auth, &method, path, here, &headers("rebind.example:8000", None)), "{method} {path} through a rebinding name (key: {auth})");
-                // an admin key does not make the screen of this machine reachable from elsewhere
-                assert!(studio_admin_blocked_for(auth, &method, path, remote, &h, true), "{method} {path} with an admin key from another machine (key: {auth})");
+                assert!(studio_admin_blocked(auth, &Method::POST, path, remote, &h), "POST {path} from another machine (key: {auth})");
+                assert!(!studio_admin_blocked(auth, &Method::POST, path, here, &local), "POST {path} from this machine (key: {auth})");
             }
         }
-    }
-
-    #[test]
-    fn web_and_change_routes_of_the_agent_stay_on_this_machine() {
-        let remote = addr("192.168.1.20:5000");
-        let h = headers("192.168.1.5:8000", None);
-        let local = headers("127.0.0.1:8000", None);
-        let here = addr("127.0.0.1:1");
-        for path in ["/api/studio/web/fetch", "/api/studio/web/search", "/api/studio/agent/undo", "/api/studio/agent/end"] {
-            for auth in [false, true] {
-                assert!(studio_admin_blocked(auth, &Method::POST, path, remote, &h), "{path} from another machine (key: {auth})");
-                assert!(!studio_admin_blocked(auth, &Method::POST, path, here, &local), "{path} from this machine (key: {auth})");
-            }
-        }
-        // the list of changes names workspace files: also a read stays local
-        for auth in [false, true] {
-            assert!(studio_admin_blocked(auth, &Method::GET, "/api/studio/agent/changes", remote, &h));
-            assert!(!studio_admin_blocked(auth, &Method::GET, "/api/studio/agent/changes", here, &local));
-        }
-        // the tool catalog is plain information
-        assert!(!studio_admin_blocked(false, &Method::GET, "/api/studio/agent/tools", remote, &h));        // a rebinding name is refused for the new routes as for the old ones
         assert!(studio_admin_blocked(false, &Method::POST, "/api/studio/web/fetch", here, &headers("rebind.example:8000", None)));
     }
 }
