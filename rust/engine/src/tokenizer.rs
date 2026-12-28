@@ -1369,6 +1369,9 @@ fn plain_call_markers(grammar_bytes: &mut [Vec<u8>], literals: &[&str]) {
     }
 }
 
+/// `(eos_ids, eot_ids, bos_ids, add_eos)` returned by [`resolve_eos_bos`].
+type EosBosIds = (Vec<u32>, Vec<u32>, Vec<u32>, bool);
+
 /// Resolves `(eos_ids, eot_ids, bos_ids, add_eos)` from GGUF metadata, token strings, and special token IDs.
 /// `eos_ids` stop every generation; `eot_ids` (the end-of-turn token) stop chat requests only, so a raw
 /// completion never ends at a blank line (RWKV) or an end-of-turn marker the base model writes past.
@@ -1376,7 +1379,7 @@ fn resolve_eos_bos(
     metadata: &serde_json::Map<String, Value>,
     tokens: &[String],
     special_ids: &[u32],
-) -> Result<(Vec<u32>, Vec<u32>, Vec<u32>, bool), String> {
+) -> Result<EosBosIds, String> {
     let mut eos_ids = ["tokenizer.ggml.eos_token_id"]
         .into_iter()
         .filter_map(|key| metadata.get(key).and_then(Value::as_u64))

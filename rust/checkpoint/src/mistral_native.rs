@@ -352,6 +352,69 @@ pub(crate) fn native_row_permutation(arch: &str, name: &str, heads: u64, kv_head
     Ok(Some(inverse))
 }
 
+/// Configuration derived from an original-layout RWKV weights file (`emb.weight`, `blocks.N.…`) in a
+/// directory without `config.json`. Returns `None` when the directory holds no such weights.
+fn rwkv_config_from_weights(root: &Path) -> Option<Value> {
+    let mut weights: Vec<PathBuf> = Vec::new();
+    if root.is_file() {
+        weights.push(root.to_path_buf());
+    } else {
+        for entry in fs::read_dir(root).ok()?.flatten() {
+            let path = entry.path();
+            if matches!(path.extension().and_then(|e| e.to_str()), Some("pth" | "bin" | "pt")) {
+                weights.push(path);
+            }
+        }
+    }
+    weights.sort();
+    for path in weights {
+        let tensors = crate::safetensors::read_checkpoint(&path).ok()?;
+        let shape = |name: &str| tensors.iter().find(|t| t.name == name).map(|t| t.shape.clone());
+        let emb = shape("emb.weight")?;
+        if emb.len() != 2 {
+            continue;
+        }
+        let (vocab, hidden) = (emb[0], emb[1]);
+        let mut layers = 0u64;
+        for t in &tensors {
+            if let Some(rest) = t.name.strip_prefix("blocks.") {
+                if let Some((idx, _)) = rest.split_once('.') {
+                    if let Ok(i) = idx.parse::<u64>() {
+                        layers = layers.max(i + 1);
+                    }
+                }
+            }
+        }
+        if layers == 0 {
+            continue;
+        }
+        if let Some(rk) = shape("blocks.0.att.r_k") {
+            // RWKV-7: head size from r_k [heads, head], feed-forward width from ffn.key.weight rows.
+            let head_dim = rk.get(1).copied().unwrap_or(64);
+            let ff = shape("blocks.0.ffn.key.weight").and_then(|s| s.first().copied()).unwrap_or(4 * hidden);
+            return Some(json!({
+                "model_type": "rwkv7", "architectures": ["RWKV7ForCausalLM"],
+                "hidden_size": hidden, "num_hidden_layers": layers, "head_dim": head_dim,
+                "intermediate_size": ff, "vocab_size": vocab, "norm_eps": 1e-5,
+                "bos_token_id": 0, "eos_token_id": 0, "tie_word_embeddings": false,
+            }));
+        }
+        if shape("blocks.0.att.time_maa_x").is_some() {
+            // RWKV-6: head size from time_first [heads, head], feed-forward from ffn.key.weight rows.
+            let head_size = shape("blocks.0.att.time_first").and_then(|s| s.get(1).copied()).unwrap_or(64);
+            let ff = shape("blocks.0.ffn.key.weight").and_then(|s| s.first().copied()).unwrap_or(0);
+            return Some(json!({
+                "model_type": "rwkv6", "architectures": ["Rwkv6ForCausalLM"],
+                "hidden_size": hidden, "num_hidden_layers": layers, "head_size": head_size,
+                "head_size_divisor": 8, "rescale_every": 6, "layer_norm_epsilon": 1e-5,
+                "intermediate_size": if ff > 0 { ff } else { (hidden as f64 * 3.5) as u64 / 32 * 32 },
+                "vocab_size": vocab, "tie_word_embeddings": false,
+            }));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,65 +494,3 @@ mod tests {
     }
 }
 
-/// Configuration derived from an original-layout RWKV weights file (`emb.weight`, `blocks.N.…`) in a
-/// directory without `config.json`. Returns `None` when the directory holds no such weights.
-fn rwkv_config_from_weights(root: &Path) -> Option<Value> {
-    let mut weights: Vec<PathBuf> = Vec::new();
-    if root.is_file() {
-        weights.push(root.to_path_buf());
-    } else {
-        for entry in fs::read_dir(root).ok()?.flatten() {
-            let path = entry.path();
-            if matches!(path.extension().and_then(|e| e.to_str()), Some("pth" | "bin" | "pt")) {
-                weights.push(path);
-            }
-        }
-    }
-    weights.sort();
-    for path in weights {
-        let tensors = crate::safetensors::read_checkpoint(&path).ok()?;
-        let shape = |name: &str| tensors.iter().find(|t| t.name == name).map(|t| t.shape.clone());
-        let emb = shape("emb.weight")?;
-        if emb.len() != 2 {
-            continue;
-        }
-        let (vocab, hidden) = (emb[0], emb[1]);
-        let mut layers = 0u64;
-        for t in &tensors {
-            if let Some(rest) = t.name.strip_prefix("blocks.") {
-                if let Some((idx, _)) = rest.split_once('.') {
-                    if let Ok(i) = idx.parse::<u64>() {
-                        layers = layers.max(i + 1);
-                    }
-                }
-            }
-        }
-        if layers == 0 {
-            continue;
-        }
-        if let Some(rk) = shape("blocks.0.att.r_k") {
-            // RWKV-7: head size from r_k [heads, head], feed-forward width from ffn.key.weight rows.
-            let head_dim = rk.get(1).copied().unwrap_or(64);
-            let ff = shape("blocks.0.ffn.key.weight").and_then(|s| s.first().copied()).unwrap_or(4 * hidden);
-            return Some(json!({
-                "model_type": "rwkv7", "architectures": ["RWKV7ForCausalLM"],
-                "hidden_size": hidden, "num_hidden_layers": layers, "head_dim": head_dim,
-                "intermediate_size": ff, "vocab_size": vocab, "norm_eps": 1e-5,
-                "bos_token_id": 0, "eos_token_id": 0, "tie_word_embeddings": false,
-            }));
-        }
-        if shape("blocks.0.att.time_maa_x").is_some() {
-            // RWKV-6: head size from time_first [heads, head], feed-forward from ffn.key.weight rows.
-            let head_size = shape("blocks.0.att.time_first").and_then(|s| s.get(1).copied()).unwrap_or(64);
-            let ff = shape("blocks.0.ffn.key.weight").and_then(|s| s.first().copied()).unwrap_or(0);
-            return Some(json!({
-                "model_type": "rwkv6", "architectures": ["Rwkv6ForCausalLM"],
-                "hidden_size": hidden, "num_hidden_layers": layers, "head_size": head_size,
-                "head_size_divisor": 8, "rescale_every": 6, "layer_norm_epsilon": 1e-5,
-                "intermediate_size": if ff > 0 { ff } else { (hidden as f64 * 3.5) as u64 / 32 * 32 },
-                "vocab_size": vocab, "tie_word_embeddings": false,
-            }));
-        }
-    }
-    None
-}
