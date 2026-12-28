@@ -4720,6 +4720,7 @@ impl App {
                 }
             }
             Message::ScheduleToolSaved(serial, Err(e)) => self.schedule_answered(serial, format!("Error: {e}"), false),
+            Message::Dk(crate::desktopcards::DkMsg::EngineRollback) => self.engine_rollback_from_card(),
             Message::Dk(m) => self.dk.update(m, self.shell.as_mut()),
             Message::ShellTick => {
                 if self.shell.is_none() {
@@ -10398,6 +10399,33 @@ impl App {
         self.take_chosen(chosen);
     }
 
+    /// Stops the engine this app started (a foreign server is never
+    /// stopped), exchanges nothing, and starts the engine that is there
+    /// now -- the shared restart after a swap decision. Returns the
+    /// connecting task when a server was started (or already answers).
+    pub(crate) fn restart_engine_after_swap(&mut self, preferred: Option<std::path::PathBuf>) -> Task<Message> {
+        self.sidecar = None;
+        self.sidecar_stdin = None;
+        self.owned_binary = None;
+        // the engine of the folder the swap exchanged first, else the
+        // app's store, else the usual locate order
+        let root = crate::firststart::engine_root(&self.data_file);
+        let binary = preferred.filter(|p| p.is_file())
+            .or_else(|| crate::firststart::stored_engine(&root, std::env::consts::OS, std::env::consts::ARCH).map(|(_, p)| p).filter(|p| p.is_file()))
+            .or_else(|| crate::sidecar::locate());
+        let log = self.data_file.with_file_name("server.log");
+        let chosen = crate::sidecar::choose_from(std::env::var("FLLM_URL").ok().filter(|u| !u.trim().is_empty()).map(|u| u.trim_end_matches('/').to_string()), false, binary, &log);
+        self.base = chosen.url.clone();
+        self.take_chosen(chosen);
+        if self.sidecar.is_some() || self.sidecar_note.is_none() {
+            self.switching = true;
+            self.server = Server::Connecting;
+            let url = self.base.clone();
+            return Task::perform(async move { api::fetch_model(&url).await }, Message::Connected);
+        }
+        Task::none()
+    }
+
     /// Takes the result of `sidecar::choose_managed`: the sidecar this app
     /// started (if any) and the binary it runs, which is how the app knows
     /// that an answer really came from the server it started.
@@ -10413,6 +10441,23 @@ impl App {
     #[doc(hidden)]
     pub fn remember_owned_binary(&mut self, binary: std::path::PathBuf) {
         self.owned_binary = Some(binary);
+    }
+
+    /// The binary of the server this app started, if any.
+    pub fn owned_binary(&self) -> Option<std::path::PathBuf> {
+        self.owned_binary.clone()
+    }
+
+    /// The base URL of the server this app talks to.
+    pub fn base_url(&self) -> &str {
+        &self.base
+    }
+
+    /// Holds a sidecar the app started (a test holds a real one; stopping
+    /// it is the same drop the app path uses).
+    #[doc(hidden)]
+    pub fn set_sidecar_for_test(&mut self, sidecar: crate::sidecar::Sidecar) {
+        self.sidecar = Some(sidecar);
     }
 
     /// How many engine swaps are waiting for a decision in this run.
@@ -10502,6 +10547,37 @@ impl App {
         let _ = self.release_waiting_tour();
     }
 
+    /// The Settings card's *Back to the previous engine*: the same
+    /// stop/rollback/restart as the page's *Go back*, with the outcome in
+    /// the card's status line instead of a toast.
+    pub(crate) fn engine_rollback_from_card(&mut self) -> Task<Message> {
+        let p = self.dk.engine_pending.clone().or_else(|| self.fs_pending_current().cloned());
+        let Some(p) = p else { return Task::none() };
+        let root = crate::firststart::engine_root(&self.data_file);
+        let dir = crate::firststart::variant_dir(&root, p.variant);
+        self.sidecar = None;
+        self.sidecar_stdin = None;
+        self.owned_binary = None;
+        match crate::firststart::rollback_engine(&dir, &p) {
+            Ok(()) => {
+                self.take_fs_pending(p.variant);
+                self.dk.engine_pending = self.fs_pending_current().cloned();
+                if matches!(self.fs.state, crate::firststart::FsState::SwapPending { .. }) && self.fs_pending_current().is_some() {
+                    Task::none()
+                } else {
+                    let task = self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)));
+                    self.dk.status = "The previous engine is running again.".into();
+                    task
+                }
+            }
+            Err(e) => {
+                let task = self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)));
+                self.dk.status = e;
+                task
+            }
+        }
+    }
+
     /// *Go back* on the swap page: stop the engine this app started, roll
     /// the swap back, then start the previous engine again (as the install
     /// path does) and show the connecting state. A server this app did not
@@ -10514,7 +10590,8 @@ impl App {
         let root = crate::firststart::engine_root(&self.data_file);
         let dir = crate::firststart::variant_dir(&root, p.variant);
         // stopping comes before the exchange (on Windows a running
-        // program's files cannot be deleted)
+        // program's files cannot be deleted); a server this app did not
+        // start has no sidecar here and is never stopped
         self.sidecar = None;
         self.sidecar_stdin = None;
         self.owned_binary = None;
@@ -10522,32 +10599,17 @@ impl App {
             Ok(()) => {
                 self.take_fs_pending(p.variant);
                 self.after_swap_decided();
-                if matches!(self.fs.state, crate::firststart::FsState::SwapPending { .. }) {
-                    // another swap waits: its engine start is the caller's
+                if matches!(self.fs.state, crate::firststart::FsState::SwapPending { .. }) && self.fs_pending_current().is_some() {
+                    Task::none()
                 } else {
-                    self.start_engine_recorded(&|_| {});
-                    if self.sidecar.is_some() || self.sidecar_note.is_none() {
-                        self.switching = true;
-                        self.server = Server::Connecting;
-                        let url = self.base.clone();
-                        return Task::perform(async move { api::fetch_model(&url).await }, Message::Connected);
-                    }
+                    self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)))
                 }
-                Task::none()
             }
             Err(e) => {
                 // start whatever is there again and show the error
-                self.start_engine_recorded(&|_| {});
-                if self.sidecar.is_some() || self.sidecar_note.is_none() {
-                    self.switching = true;
-                    self.server = Server::Connecting;
-                    let url = self.base.clone();
-                    let task = Task::perform(async move { api::fetch_model(&url).await }, Message::Connected);
-                    self.toast = Some(e);
-                    return task;
-                }
+                let task = self.restart_engine_after_swap(Some(crate::firststart::engine_binary(&dir)));
                 self.toast = Some(e);
-                Task::none()
+                task
             }
         }
     }
@@ -10562,6 +10624,9 @@ impl App {
         } else {
             self.dk.engine_pending = None;
             self.fs.dismissed = true;
+            if matches!(self.fs.state, crate::firststart::FsState::SwapPending { .. }) {
+                self.fs.state = crate::firststart::FsState::NothingNeeded;
+            }
         }
     }
 

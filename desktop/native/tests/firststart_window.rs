@@ -465,3 +465,101 @@ fn an_install_in_this_session_leaves_the_settings_card_the_way_back() {
     assert!(app.dk.engine_pending.is_some(), "the settings card offers the way back");
     assert_eq!(app.dk.engine_pending.as_ref().map(|p| p.variant), Some(Variant::Cuda));
 }
+
+#[cfg(unix)]
+fn fake_engine(dir: &std::path::Path, name: &str, answered: bool) -> std::path::PathBuf {
+    // a stand-in engine: answers /v1/models (Connected Ok) when `answered`,
+    // otherwise never answers; writes its pid next to itself
+    let p = dir.join(name);
+    let pidfile = dir.join(format!("{name}.pid"));
+    let sleep_line = if answered { "pass" } else { "import time; time.sleep(60)" };
+    let mut script = String::new();
+    script.push_str("#!/usr/bin/env python3\n");
+    script.push_str("import sys, json, os\n");
+    script.push_str(&format!("open({:?}, 'w').write(str(os.getpid()))\n", pidfile.display().to_string()));
+    script.push_str("if '--help' in sys.argv: print('fllm-rs fake'); sys.exit(0)\n");
+    script.push_str("from http.server import BaseHTTPRequestHandler, HTTPServer\n");
+    script.push_str("class H(BaseHTTPRequestHandler):\n");
+    script.push_str(" def log_message(self, *a): pass\n");
+    script.push_str(" def do_GET(self):\n");
+    script.push_str(&format!("  {sleep_line}\n"));
+    script.push_str("  body = json.dumps({\"object\": \"list\", \"data\": [{\"id\": \"m\", \"max_model_len\": 8192}]}).encode() if '/v1/models' in self.path else b'{}'\n");
+    script.push_str("  self.send_response(200); self.send_header('Content-Type','application/json'); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)\n");
+    script.push_str(" def do_POST(self):\n");
+    script.push_str("  n = int(self.headers.get('Content-Length','0'))\n");
+    script.push_str("  if n: self.rfile.read(n)\n");
+    script.push_str("  self.send_response(200); self.send_header('Content-Length','2'); self.end_headers(); self.wfile.write(b'{}')\n");
+    script.push_str("port = 8080\n");
+    script.push_str("for i, a in enumerate(sys.argv):\n");
+    script.push_str(" if a == '--port' and i+1 < len(sys.argv): port = int(sys.argv[i+1])\n");
+    script.push_str("HTTPServer(('127.0.0.1', port), H).serve_forever()\n");
+    std::fs::write(&p, &script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+#[cfg(unix)]
+#[test]
+fn go_back_stops_the_started_engine_rolls_back_and_starts_the_previous_one() {
+    // The page's *Go back*: the engine this app started is stopped, the
+    // previous engine is put back and started again; the connecting state
+    // shows. A foreign server is never stopped.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chats.json");
+    fllm_app::store::Store { theme: "light".into(), ..Default::default() }.save(&path).unwrap();
+    let root = fllm_app::firststart::engine_root(&path);
+    let vdir = fllm_app::firststart::variant_dir(&root, Variant::Cuda);
+    std::fs::create_dir_all(&vdir).unwrap();
+    let exe = fllm_app::firststart::engine_binary(&vdir);
+    let exe_name = exe.file_name().unwrap().to_str().unwrap().to_string();
+    let old_exe = std::path::PathBuf::from(format!("{}{}", exe.display(), fllm_app::selfupdate::OLD));
+    // new engine (never answers), previous engine (answers)
+    let new_bin = fake_engine(&vdir, &exe_name, false);
+    let old_bin = fake_engine(&vdir, &format!("{exe_name}.prev"), true);
+    std::fs::copy(&old_bin, &old_exe).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&old_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let journal = format!(r#"{{"from_version":"0.2.5","to_version":"0.2.6","variant":"CUDA","exe_existed":true,"added":[],"replaced":["{exe_name}"],"state":"installed"}}"#);
+    std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), journal).unwrap();
+    // the app started the new engine (sidecar held by the test)
+    let log = dir.path().join("server.log");
+    let (sidecar, _pipe) = fllm_app::sidecar::Sidecar::start_managed(&new_bin, fllm_app::sidecar::probe_port(), &log).unwrap();
+    let (mut app, _t) = App::with(sidecar.url.clone(), path.clone());
+    app.remember_owned_binary(new_bin.clone());
+    app.set_sidecar_for_test(sidecar);
+    assert!(matches!(app.fs.state, FsState::SwapPending { .. }));
+    // wait until the started engine wrote its pid
+    let pid_file = vdir.join(format!("{exe_name}.pid"));
+    let mut pid_before = String::new();
+    for _ in 0..40 {
+        if let Ok(s) = std::fs::read_to_string(&pid_file) { pid_before = s.trim().to_string(); if !pid_before.is_empty() { break; } }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(!pid_before.is_empty(), "the started engine is running");
+    let _task = app.update(Message::Fs(FsEvent::SwapBack));
+    // previous engine file restored
+    assert_eq!(std::fs::read(&exe).unwrap(), std::fs::read(&old_bin).unwrap(), "previous engine back in place");
+    // the started engine was stopped (its pid is gone)
+    let gone = std::process::Command::new("kill").args(["-0", &pid_before]).status().map(|s| !s.success()).unwrap_or(true);
+    assert!(gone, "the started engine was stopped before the exchange (pid {pid_before})");
+    // connecting state, page closed
+    assert!(!app.fs_open(), "the page closes after Go back");
+    assert!(matches!(app.server_state(), fllm_app::app::Server::Connecting), "connecting state after Go back: {:?}", app.server_state());
+    // the previous engine answers without an app restart
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let base = app.base_url().to_string();
+    let mut last_err = String::new();
+    let ans = rt.block_on(async {
+        for _ in 0..40 {
+            match fllm_app::api::fetch_model(&base).await {
+                Ok(r) => return Some(r),
+                Err(e) => last_err = e,
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        None
+    });
+    assert!(ans.is_some(), "the previous engine answers after Go back (base {base}, last error: {last_err}; owned: {:?})", app.owned_binary());
+    assert_eq!(app.owned_binary(), Some(exe.clone()), "the app now runs the previous engine binary");
+}

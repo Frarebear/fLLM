@@ -319,16 +319,8 @@ impl DesktopPane {
                 Task::none()
             }
             DkMsg::EngineRollback => {
-                let root = crate::firststart::engine_root(&self.file);
-                if let Some(p) = self.engine_pending.clone() {
-                    match crate::firststart::rollback_engine(&crate::firststart::variant_dir(&root, p.variant), &p) {
-                        Ok(()) => {
-                            self.engine_pending = None;
-                            self.status = "The previous engine is back. Restart the app to use it.".into();
-                        }
-                        Err(e) => self.status = e,
-                    }
-                }
+                // handled by the app (`engine_rollback_from_card`): stop the
+                // started engine, roll back, start the previous one again
                 Task::none()
             }
             DkMsg::EngineKeep => {
