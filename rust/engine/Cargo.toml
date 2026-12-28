@@ -20,6 +20,8 @@ symphonia = { version = "0.5", default-features = false, features = ["flac", "mp
 opus-decoder = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "stream"] }
 ahash = "0.8.12"
+# Checksum of the KV blocks on disk
+crc32fast = "1.5"
 fllm-gguf-probe = { path = "../gguf-probe" }
 tokenizers = { version = "=0.23.2", default-features = false, features = ["onig"] }
 axum = { version = "0.8", features = ["ws"] }

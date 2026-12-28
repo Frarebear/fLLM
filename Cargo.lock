@@ -727,6 +727,7 @@ dependencies = [
  "bytemuck",
  "bytes",
  "chrono",
+ "crc32fast",
  "fllm-audio",
  "fllm-checkpoint",
  "fllm-gguf-probe",
