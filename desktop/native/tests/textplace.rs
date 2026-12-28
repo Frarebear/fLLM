@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 fn no_text_of_any_language_lands_out_of_sight() {
     // into_inner: a panicked test beside this one must not poison this one's font loading
     // and hide the next failure behind a lock error.
+    let _ = fllm_app::i18n::clean_font_database();
     let mut system = font_system().write().unwrap_or_else(|e| e.into_inner());
     for font in [fllm_app::app::FONT_REGULAR, fllm_app::app::FONT_SEMIBOLD, fllm_app::i18n::FONT_HEBREW] {
         system.load_font(font.into());

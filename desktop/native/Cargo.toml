@@ -15,6 +15,10 @@ autotests = false
 
 [dependencies]
 iced = { version = "0.14", features = ["tokio", "markdown", "highlighter", "svg", "image"] }
+# taken through iced_graphics for the font-database pass (src/i18n.rs) and the glyph test; already in the lock through iced
+fontdb = "0.23"
+iced_graphics = "0.14"
+ttf-parser = "0.25"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }

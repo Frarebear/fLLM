@@ -11808,8 +11808,13 @@ pub fn run() -> iced::Result {
     // the base size of the text is what the appearance card set (the `selFontSize` of the Studio)
     let look = Store::load(&store::data_file());
     // the bundled faces: Inter for the Latin scripts, Noto Sans Hebrew for Hebrew (the CJK faces are
-    // the system's; a system without them is told by the picker note, `font.missing`)
+    // the system's; a system without them is told by the picker note, `font.missing`).
+    // Before the first text is laid out: drop faces whose head table is broken (unitsPerEm = 0
+    // turns every later glyph's width into infinity - see `clean_font_database`).
     let bundled: Vec<std::borrow::Cow<'static, [u8]>> = crate::i18n::bundled_fonts().iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
+    // before the first text is laid out: drop faces with a broken head table (unitsPerEm = 0
+    // turns every later glyph's width into infinity; see `i18n::clean_font_database`)
+    let _ = crate::i18n::clean_font_database();
     iced::application(App::new, App::update, App::view)
         .settings(iced::Settings {
             fonts: bundled,

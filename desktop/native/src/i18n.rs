@@ -511,6 +511,53 @@ pub fn bundled_fonts() -> Vec<&'static [u8]> {
     vec![crate::app::FONT_REGULAR, crate::app::FONT_SEMIBOLD, FONT_HEBREW]
 }
 
+/// Removes every face of the font database whose head table is missing, unreadable or says
+/// unitsPerEm = 0 (cosmic-text divides by it when shaping, so one such face turns every
+/// later glyph's width into infinity and its x_offset into NaN - measured on macOS, where
+/// the monospace fallback for Japanese/Chinese is such a face; 970 ja and 1175 zh texts
+/// landed at infinity). One pass over the faces, one table lookup per face, no full parse.
+/// Returns the names of the removed faces (also logged, one line). Call it right after the
+/// bundled fonts are loaded and before the first text is laid out; the picture tests and
+/// the text-place test call it too, so they measure the same database the app draws with.
+pub fn clean_font_database() -> Vec<String> {
+    use iced_graphics::text::font_system;
+    let mut system = font_system().write().unwrap_or_else(|e| e.into_inner());
+    let raw = system.raw();
+    let db = raw.db_mut();
+    let ids: Vec<(fontdb::ID, String, Vec<u8>, u32)> = db
+        .faces()
+        .map(|f| {
+            let bytes: Vec<u8> = match &f.source {
+                fontdb::Source::Binary(data) => {
+                    let slice: &[u8] = data.as_ref().as_ref();
+                    slice.to_vec()
+                }
+                fontdb::Source::File(path) => std::fs::read(path).unwrap_or_default(),
+                #[cfg(all(target_os = "windows", feature = "memmap"))]
+                fontdb::Source::SharedFile(path, _) => std::fs::read(path).unwrap_or_default(),
+                #[cfg(not(all(target_os = "windows", feature = "memmap")))]
+                fontdb::Source::SharedFile(path, _) => std::fs::read(path).unwrap_or_default(),
+            };
+            (f.id, f.families.first().map(|(n, _)| n.clone()).unwrap_or_default(), bytes, f.index)
+        })
+        .collect();
+    let mut removed: Vec<String> = Vec::new();
+    for (id, name, bytes, index) in ids {
+        let broken = match ttf_parser::Face::parse(&bytes, index) {
+            Ok(face) => face.units_per_em() == 0,
+            Err(_) => true,
+        };
+        if broken {
+            db.remove_face(id);
+            removed.push(if name.is_empty() { format!("face {id:?}") } else { name });
+        }
+    }
+    if !removed.is_empty() {
+        eprintln!("[fllm] fonts with unitsPerEm = 0 removed before the first text: {}", removed.join(", "));
+    }
+    removed
+}
+
 /// The picker of the first start and of Settings: every language in its own name, so a person who reads
 /// none of the others can still find theirs. Choosing applies the language at once (no restart) and
 /// closes the first-start layer; the caller is `App::first_start_window`.

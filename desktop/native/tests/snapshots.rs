@@ -43,6 +43,7 @@ fn system_cjk_font() -> Option<&'static [u8]> {
 }
 
 fn settings() -> iced::Settings {
+    let _ = fllm_app::i18n::clean_font_database();
     let mut fonts: Vec<std::borrow::Cow<'static, [u8]>> =
         vec![fllm_app::app::FONT_REGULAR.into(), fllm_app::app::FONT_SEMIBOLD.into(), fllm_app::i18n::FONT_HEBREW.into()];
     if let Some(cjk) = system_cjk_font() {

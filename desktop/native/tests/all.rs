@@ -31,6 +31,7 @@ mod engine;
 mod engine_live;
 #[path = "general_window.rs"]
 mod general_window;
+mod fontpass;
 #[path = "gpucheck.rs"]
 mod gpucheck;
 #[path = "hardware_window.rs"]
