@@ -16,6 +16,7 @@ const SUPPORTED_ARCHITECTURES: &[&str] = &[
     "qwen2",
     "qwen",
     "baichuan",
+    "baichuan_m1",
     "llama",
     "mistral",
     "gemma",

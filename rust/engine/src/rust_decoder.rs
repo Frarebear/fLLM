@@ -2279,12 +2279,6 @@ pub struct RustDecoder {
     inkling: Option<Box<inkling::InklingModel>>,
     /// nanochat variant weights (value embeddings and the smear gate).
     nanochat: Option<Box<nanochat::NanoModel>>,
-    /// Last embedding of a nanochat variant's previous pass (the smear source).
-    nanochat_smear: std::sync::Mutex<Option<Vec<f32>>>,
-    /// Baichuan-M1: per (sequence, layer) the previous token's raw K and V projections,
-    /// carried across decode steps for the window-2 convolution.
-    #[allow(clippy::type_complexity)]
-    m1_last_kv: std::sync::Mutex<std::collections::HashMap<(i64, usize), (Vec<f32>, Vec<f32>)>>,
     /// Inkling 2 / Inkling2-Loop weights.
     inkling2: Option<Box<inkling2::Ink2Model>>,
     /// Hyper-connection weights of Hy4 and GLM-5-Next.
@@ -2793,25 +2787,39 @@ impl RustDecoder {
         };
         let rows = positions.len();
         let kv_dim = kv_heads * dk;
-        let mut store = self.m1_last_kv.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // per-sequence state, as for every recurrent layer: `conv` holds the previous
+        // token's raw K followed by its raw V, `len` the tokens folded in. A run that
+        // starts a sequence (position 0) resets the slot, so a new request that reuses
+        // the first block never inherits the last K/V of an older one, and forget /
+        // snapshot / restore cover this state like every other.
+        let mut store = self.states.lock().map_err(|_| "recurrent state lock poisoned")?;
         let mut start = 0usize;
         while start < rows {
             let first = tables[start * self.stride];
+            let position = lengths[start] as usize - 1;
             let mut end = start + 1;
             while end < rows && tables[end * self.stride] == first && lengths[end] == lengths[end - 1] + 1 {
                 end += 1;
             }
-            let key = (first, layer_idx);
-            let mut run_k = store
-                .get(&key)
-                .filter(|_| lengths[start] > 1)
-                .map(|(lk, _)| lk.clone())
-                .unwrap_or_else(|| vec![0.0; kv_dim]);
-            let mut run_v = store
-                .get(&key)
-                .filter(|_| lengths[start] > 1)
-                .map(|(_, lv)| lv.clone())
-                .unwrap_or_else(|| vec![0.0; kv_dim]);
+            store.clock += 1;
+            let clock = store.clock;
+            if !store.map.contains_key(&first) && store.map.len() >= self.state_capacity {
+                if let Some(oldest) = store.map.iter().min_by_key(|(_, s)| s.used).map(|(k, _)| *k) {
+                    store.map.remove(&oldest);
+                }
+            }
+            let layers = self.cfg.layers;
+            let seq = store.map.entry(first).or_insert_with(|| SeqState { used: clock, layers: (0..layers).map(|_| None).collect() });
+            seq.used = clock;
+            if position == 0 {
+                seq.layers[layer_idx] = None;
+            }
+            let state = seq.layers[layer_idx].get_or_insert_with(|| LayerState { len: 0, conv: vec![0.0; 2 * kv_dim], rec: Vec::new() });
+            if state.len != position {
+                return Err(format!("Baichuan-M1 convolution state out of sync (holds {} tokens, got position {position})", state.len));
+            }
+            let mut run_k: Vec<f32> = state.conv[..kv_dim].to_vec();
+            let mut run_v: Vec<f32> = state.conv[kv_dim..].to_vec();
             for r in start..end {
                 for (proj, kernel, prev) in [(&mut *k, ck, &mut run_k), (&mut *v, cv, &mut run_v)] {
                     let cur: Vec<f32> = proj[r * kv_dim..(r + 1) * kv_dim].to_vec();
@@ -2826,7 +2834,9 @@ impl RustDecoder {
                     prev.copy_from_slice(&cur);
                 }
             }
-            store.insert(key, (run_k, run_v));
+            state.len += end - start;
+            state.conv[..kv_dim].copy_from_slice(&run_k);
+            state.conv[kv_dim..].copy_from_slice(&run_v);
             start = end;
         }
         Ok(())
@@ -4125,8 +4135,6 @@ impl RustDecoder {
             nemo,
             inkling,
             nanochat,
-            nanochat_smear: std::sync::Mutex::new(None),
-            m1_last_kv: std::sync::Mutex::new(std::collections::HashMap::new()),
             inkling2,
             output_res,
             minimax3,
@@ -15429,9 +15437,7 @@ impl RustDecoder {
             } else if cfg.nemochonk.is_some() {
                 x = self.nemo_layers(&x, &positions, tables, lengths, key, value)?;
             } else if cfg.nanochat.is_some() {
-                let mut smear = self.nanochat_smear.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-                self.nano_layers(&mut x, &mut smear, ids, &positions, tables, lengths, key, value)?;
-                *self.nanochat_smear.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = smear;
+                self.nano_layers(&mut x, ids, &positions, tables, lengths, key, value)?;
             } else if cfg.hc.is_some() {
                 x = self.hc_layers(&x, &positions, tables, lengths, key, value)?;
             } else {

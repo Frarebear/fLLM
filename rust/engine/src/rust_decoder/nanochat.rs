@@ -40,13 +40,15 @@ impl NanoModel {
 impl RustDecoder {
     /// The layers of a nanochat variant for a batch of embeddings (rows x hidden, already
     /// embedding-normed); `x` comes back as the stream before the final norm. The smear
-    /// state is the last embedding of the previous pass (single-row decode steps); a
-    /// prompt pass smears within the pass. `ids` are the batch's tokens.
+    /// predecessor of a row is the previous token's embedding *before* its own smear was
+    /// applied (the authors cache `x` into `kv_cache.prev_embedding` before smearing), kept
+    /// per sequence in layer 0's recurrent state (`conv` holds that one embedding, `len`
+    /// the tokens folded in), so interleaved requests, prefix reuse and rollbacks each see
+    /// their own predecessor. `ids` are the batch's tokens.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn nano_layers(
         &self,
         x: &mut [f32],
-        smear_state: &mut Option<Vec<f32>>,
         ids: &[i64],
         positions: &[usize],
         tables: &[i64],
@@ -77,17 +79,54 @@ impl RustDecoder {
             .map(|r| run_start[r] && lengths[r] <= 1)
             .collect();
         // smear: x[t] += lambda * sigmoid(gate(x[t][:24])) * prev[t-1]; the previous token
-        // is the row's earlier entry inside a run and the cached embedding when a run
-        // starts mid-sequence (a decode step)
+        // is the row's earlier entry inside a run and the sequence's saved embedding when
+        // a run starts mid-sequence (a decode step). The saved value is the last row of
+        // x before this pass smears it.
+        let pre_smear_last: Vec<Vec<f32>> = {
+            let mut store = self.states.lock().map_err(|_| "recurrent state lock poisoned")?;
+            let mut lasts = Vec::with_capacity(rows);
+            let mut start = 0usize;
+            while start < rows {
+                let first = tables[start * self.stride];
+                let position = lengths[start] as usize - 1;
+                let mut end = start + 1;
+                while end < rows && tables[end * self.stride] == first && lengths[end] == lengths[end - 1] + 1 {
+                    end += 1;
+                }
+                store.clock += 1;
+                let clock = store.clock;
+                if !store.map.contains_key(&first) && store.map.len() >= self.state_capacity {
+                    if let Some(oldest) = store.map.iter().min_by_key(|(_, s)| s.used).map(|(k, _)| *k) {
+                        store.map.remove(&oldest);
+                    }
+                }
+                let layers = cfg.layers;
+                let seq = store.map.entry(first).or_insert_with(|| SeqState { used: clock, layers: (0..layers).map(|_| None).collect() });
+                seq.used = clock;
+                if position == 0 {
+                    seq.layers[0] = None;
+                }
+                let state = seq.layers[0].get_or_insert_with(|| LayerState { len: 0, conv: vec![0.0; hidden], rec: Vec::new() });
+                if state.len != position {
+                    return Err(format!("nanochat smear state out of sync (holds {} tokens, got position {position})", state.len));
+                }
+                // the predecessor of this run's first row is the embedding saved by the
+                // previous pass (still in `conv` here); then save this run's last row,
+                // before the smear below touches x
+                lasts.push(state.conv.clone());
+                state.len += end - start;
+                state.conv.copy_from_slice(&x[(end - 1) * hidden..end * hidden]);
+                start = end;
+            }
+            lasts
+        };
         let prev_rows: Vec<Vec<f32>> = (0..rows)
             .map(|r| {
                 if !run_start[r] {
                     x[(r - 1) * hidden..r * hidden].to_vec()
                 } else if lengths[r] > 1 {
-                    match smear_state.as_deref() {
-                        Some(p) => p.to_vec(),
-                        None => x[r * hidden..(r + 1) * hidden].to_vec(),
-                    }
+                    let run_idx = run_start[..r].iter().filter(|b| **b).count();
+                    pre_smear_last[run_idx].clone()
                 } else {
                     x[r * hidden..(r + 1) * hidden].to_vec()
                 }
@@ -105,10 +144,6 @@ impl RustDecoder {
                     *v += g * p;
                 }
             }
-        }
-        // the smeared embedding of the last row seeds the next decode step
-        if rows > 0 {
-            *smear_state = Some(x[(rows - 1) * hidden..rows * hidden].to_vec());
         }
         let x0 = x.to_vec();
         let layer_table = &self.rope[self.layers[0].rope_table];

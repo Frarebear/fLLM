@@ -930,8 +930,6 @@ impl RustDecoder {
             nemo: None,
             inkling: None,
             nanochat: None,
-            nanochat_smear: std::sync::Mutex::new(None),
-            m1_last_kv: std::sync::Mutex::new(std::collections::HashMap::new()),
             inkling2: None,
             output_res: None,
             minimax3: None,

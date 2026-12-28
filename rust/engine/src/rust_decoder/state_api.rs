@@ -654,6 +654,10 @@ impl RustDecoder {
     /// (`want_step_checkpoints`): host DeltaNet layers and device Inkling2 layers can.
     pub fn step_checkpoints_supported(&self) -> bool {
         (self.backend.is_none()
+            // the nanochat variant's smear and Baichuan-M1's convolution fold their state
+            // outside the recurrent layer forwards that record step checkpoints; roll
+            // those back through a whole-sequence snapshot instead
+            && self.cfg.nanochat.is_none() && self.cfg.kv_conv_window == 0
             && self.v4.is_none()
             && self.inkling.is_none()
             && self.inkling2.is_none()
@@ -731,7 +735,11 @@ impl RustDecoder {
 
     /// Whether the model keeps state that a snapshot has to cover.
     pub fn has_recurrent_state(&self) -> bool {
-        self.v4.is_some() || self.inkling.is_some() || self.inkling2.is_some() || self.minimax3.is_some() || self.nemo.is_some() || self.layers.iter().any(|l| !matches!(l.attn, Attn::Std { .. } | Attn::Mla(_) | Attn::None) || l.parallel.is_some())
+        self.v4.is_some() || self.inkling.is_some() || self.inkling2.is_some() || self.minimax3.is_some() || self.nemo.is_some()
+            // the nanochat variant's smear predecessor and Baichuan-M1's K/V convolution
+            // history are per-sequence state too (in layer slots of the host store)
+            || self.cfg.nanochat.is_some() || self.cfg.kv_conv_window > 0
+            || self.layers.iter().any(|l| !matches!(l.attn, Attn::Std { .. } | Attn::Mla(_) | Attn::None) || l.parallel.is_some())
     }
 
     /// Copies the recurrent state of the sequence whose first KV block is `first`. `None`: the sequence holds no state yet.

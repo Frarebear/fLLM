@@ -1547,6 +1547,16 @@ impl Plan {
                 format!("{arch}.attention.key_length_swa"),
                 Meta::U32((hidden / swa_heads.max(1)) as u32),
             ));
+            // the sliding layers rotate their whole (narrower) head, so their rotary
+            // width is the swa key length, not the global one; naming the swa base
+            // (the same theta) gives them their own table of that width
+            meta.push((
+                format!("{arch}.rope.dimension_count_swa"),
+                Meta::U32((hidden / swa_heads.max(1)) as u32),
+            ));
+            if let Some(theta) = flt(cfg, "rope_theta").or_else(|| cfg.get("rope_parameters").and_then(|p| p.get("rope_theta")).and_then(Value::as_f64)) {
+                meta.push((format!("{arch}.rope.freq_base_swa"), Meta::F32(theta as f32)));
+            }
             set_meta(
                 &mut meta,
                 &format!("{arch}.attention.sliding_window_pattern"),

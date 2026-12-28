@@ -1563,7 +1563,7 @@ pub fn prepare_checkpoint(
                 "ssm_out.weight",
             ]);
         } else if matches!(plan.family, Family::Phi3 | Family::Neox)
-            || matches!(arch, "dbrx" | "internlm2" | "persimmon" | "chatglm" | "qwen" | "baichuan")
+            || matches!(arch, "dbrx" | "internlm2" | "persimmon" | "chatglm" | "qwen" | "baichuan" | "baichuan_m1")
             || (arch == "bailing_moe" && byname.contains_key(format!("blk.{i}.attn_qkv.weight").as_str()))
         {
             required.push("attn_qkv.weight");
