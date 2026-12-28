@@ -4634,17 +4634,25 @@ impl RustDecoder {
                 let routed = self.routes_from_ids(experts, _cfg.used, &ids_h, &w_h);
                 let helper_experts: Vec<usize> = chosen_set.iter().copied().filter(|&e| helper_of(e)).collect();
                 let missing: Vec<usize> = chosen_set.iter().copied().filter(|&e| !resident_of(e) && !helper_of(e)).collect();
-                let (resident_out, helper_res): (Option<crate::backend::DeviceBuffer>, Option<Result<Vec<f32>, String>>) = std::thread::scope(|scope| -> Result<_, String> {
+                // All three parts overlap (point 5): the helper thread runs its
+                // batch while this thread runs the grouped resident part on the
+                // device and then the missing experts on the processor, and only
+                // then joins. The step time is the maximum of the three parts,
+                // not their sum.
+                let (resident_out, host_out, helper_res): (Option<crate::backend::DeviceBuffer>, Vec<f32>, Option<Result<Vec<f32>, String>>) = std::thread::scope(|scope| -> Result<_, String> {
                     let helper_handle = if helper_experts.is_empty() {
                         None
                     } else {
                         Some(scope.spawn(|| self.helper_batch_host(layer_idx, moe, dm, &routed, &helper_experts, &host_in, rows)))
                     };
                     let resident_out = self.moe_slots_grouped_rows(stream, scratch, layer_idx, dm, f, dev, x, rows, &ids_dev, &weights_dev, &ids_h, false)?;
+                    // Missing part on the processor (all threads), from the mapping,
+                    // in place - while the helper thread is still running.
+                    let host_out = self.moe_slots_host(layer_idx, moe, &routed, &missing, &host_in, rows, true)?;
                     // A panic in the helper thread joins as an error the caller
                     // falls back on (point 4), never as a failed request.
                     let helper_res = helper_handle.map(|h| h.join().map_err(|_| "the expert helper thread panicked".to_string()).and_then(|r| r));
-                    Ok((resident_out, helper_res))
+                    Ok((resident_out, host_out, helper_res))
                 })?;
                 let helper_out = match helper_res {
                     None => None,
@@ -4654,8 +4662,6 @@ impl RustDecoder {
                 // Only the parent buffer goes back to the pool (the slices are views of it;
                 // recycling them too would hand the same allocation out twice).
                 scratch.recycle(both);
-                // Missing part on the processor (all threads), from the mapping, in place.
-                let host_out = self.moe_slots_host(layer_idx, moe, &routed, &missing, &host_in, rows, true)?;
                 let mut acc = match resident_out {
                     Some(b) => b,
                     None => {

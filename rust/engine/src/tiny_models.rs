@@ -2760,6 +2760,10 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    fn now_micros() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64)
+    }
+
     /// A CPU stand-in for a second card: wraps a `CpuBackend` with its own
     /// identity and a fault switch (fail every batch from a call number on, or
     /// never). Throughput is not modelled; the budget split is the slot counts
@@ -2770,12 +2774,20 @@ mod tests {
         fail_upload_after: std::sync::Arc<std::sync::atomic::AtomicU64>,
         uploads: std::sync::Arc<std::sync::atomic::AtomicU64>,
         batches: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        sleep_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        batch_log: std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+        grouped_log: std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+        upload_log: std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
     }
 
     impl HelperStandIn {
-        fn new(device_id: usize, fail_after: u64) -> (Self, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::atomic::AtomicU64>) {
+        fn new(device_id: usize, fail_after: u64) -> (Self, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::atomic::AtomicU64>, std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>, std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>, std::sync::Arc<std::sync::Mutex<Vec<u64>>>) {
             let batches = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
             let uploads = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let sleep_ms = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let batch_log: std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>> = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let grouped_log: std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>> = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let upload_log: std::sync::Arc<std::sync::Mutex<Vec<u64>>> = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let fail_uploads = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
             let fail = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(fail_after));
             (
@@ -2789,11 +2801,19 @@ mod tests {
                     fail_upload_after: fail_uploads.clone(),
                     uploads: uploads.clone(),
                     batches: batches.clone(),
+                    sleep_ms: sleep_ms.clone(),
+                    batch_log: batch_log.clone(),
+                    grouped_log: grouped_log.clone(),
+                    upload_log: upload_log.clone(),
                 },
                 batches,
                 fail,
                 uploads,
                 fail_uploads,
+                sleep_ms,
+                batch_log,
+                grouped_log,
+                upload_log,
             )
         }
     }
@@ -2817,12 +2837,31 @@ mod tests {
                 inner: Box<dyn crate::backend::Stream>,
                 uploads: std::sync::Arc<std::sync::atomic::AtomicU64>,
                 fail_upload_after: std::sync::Arc<std::sync::atomic::AtomicU64>,
+                sleep_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+                batch_log: std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+                batch_start: std::cell::Cell<Option<u64>>,
+                grouped_log: std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>,
+                upload_log: std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
             }
             impl crate::backend::Stream for FailStream {
                 fn synchronize(&mut self) -> Result<(), crate::backend::BackendError> {
                     self.inner.synchronize()
                 }
                 fn upload(&mut self, dst: &mut crate::backend::DeviceBuffer, src: &[u8]) -> Result<(), crate::backend::BackendError> {
+                    if let Ok(mut l) = self.upload_log.lock() {
+                        l.push(now_micros());
+                    }
+                    if self.batch_start.get().is_none() {
+                        self.batch_start.set(Some(now_micros()));
+                        // Sleep at the batch start (point 5): the whole batch
+                        // (compute included) then sits behind the sleep, so the
+                        // calling thread's grouped+host work has the full sleep
+                        // to hide in - no core contention with the helper thread.
+                        let ms = self.sleep_ms.load(std::sync::atomic::Ordering::Relaxed);
+                        if ms > 0 {
+                            std::thread::sleep(std::time::Duration::from_millis(ms));
+                        }
+                    }
                     let n = self.uploads.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                     let limit = self.fail_upload_after.load(std::sync::atomic::Ordering::Relaxed);
                     if limit != 0 && n > limit {
@@ -2831,7 +2870,16 @@ mod tests {
                     self.inner.upload(dst, src)
                 }
                 fn download(&mut self, dst: &mut [u8], src: &crate::backend::DeviceBuffer) -> Result<(), crate::backend::BackendError> {
-                    self.inner.download(dst, src)
+                    // The batch interval [first upload, this download] is logged
+                    // for the concurrency proof (point 5); the sleep itself is in
+                    // the first upload.
+                    let out = self.inner.download(dst, src);
+                    if let Some(start) = self.batch_start.take() {
+                        if let Ok(mut log) = self.batch_log.lock() {
+                            log.push((start, now_micros()));
+                        }
+                    }
+                    out
                 }
                 fn copy_buffer(&mut self, dst: &mut crate::backend::DeviceBuffer, src: &crate::backend::DeviceBuffer) -> Result<(), crate::backend::BackendError> {
                     self.inner.copy_buffer(dst, src)
@@ -2933,7 +2981,12 @@ mod tests {
                     self.inner.moe_zero_fold(zero_scale, ids, weights, rows, k, experts, decode)
                 }
                 fn moe_grouped_linear(&mut self, g: crate::backend::MoeGrouped<'_>) -> Result<(), crate::backend::BackendError> {
-                    self.inner.moe_grouped_linear(g)
+                    let started = now_micros();
+                    let out = self.inner.moe_grouped_linear(g);
+                    if let Ok(mut l) = self.grouped_log.lock() {
+                        l.push((started, now_micros()));
+                    }
+                    out
                 }
                 fn moe_gate_scale(&mut self, out: &mut crate::backend::DeviceBuffer, x: &crate::backend::DeviceBuffer, gate: &crate::backend::DeviceBuffer, rows: usize, hidden: usize) -> Result<(), crate::backend::BackendError> {
                     self.inner.moe_gate_scale(out, x, gate, rows, hidden)
@@ -2954,7 +3007,7 @@ mod tests {
                     self.inner.scatter_add_rows(out, x, indices, weights, hidden)
                 }
             }
-            Ok(Box::new(FailStream { inner: self.inner.create_stream()?, uploads: self.uploads.clone(), fail_upload_after: self.fail_upload_after.clone() }))
+            Ok(Box::new(FailStream { inner: self.inner.create_stream()?, uploads: self.uploads.clone(), fail_upload_after: self.fail_upload_after.clone(), sleep_ms: self.sleep_ms.clone(), batch_log: self.batch_log.clone(), batch_start: std::cell::Cell::new(None), grouped_log: self.grouped_log.clone(), upload_log: self.upload_log.clone() }))
         }
         fn allocate_buffer(&self, size: usize) -> Result<crate::backend::DeviceBuffer, crate::backend::BackendError> {
             self.inner.allocate_buffer(size)
@@ -3079,7 +3132,7 @@ mod tests {
             // The helper backend must be attached BEFORE init_backend: the layer
             // install reads it (the pools are built during the upload, exactly
             // like serve attaches it before the primary load).
-            let (stand_in, _batches, _fail, _uploads, _fail_uploads) = HelperStandIn::new(1, 0);
+            let (stand_in, _batches, _fail, _uploads, _fail_uploads, _sleep, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
             dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
             let primary_backend: Arc<dyn Backend> = Arc::new(CpuBackend::new());
             dec.init_backend(primary_backend).unwrap();
@@ -3152,7 +3205,7 @@ mod tests {
         crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
         crate::gpu_expert_cache::set_adapt_for_test(true);
         let mut dec = RustDecoder::load(&model, "cpu").unwrap();
-        let (stand_in, _batches, _fail, _uploads, _fail_uploads) = HelperStandIn::new(1, 0);
+        let (stand_in, _batches, _fail, _uploads, _fail_uploads, _sleep, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
         dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
         let primary_backend: Arc<dyn Backend> = Arc::new(CpuBackend::new());
         dec.init_backend(primary_backend).unwrap();
@@ -3233,7 +3286,7 @@ mod tests {
         let mut dec = RustDecoder::load(&model, "cpu").unwrap();
         // Fail helper stream creation from the next batch on (armed after the
         // load, whose own stream creations must succeed).
-        let (stand_in, batches, _fail, uploads, fail_uploads) = HelperStandIn::new(1, 0);
+        let (stand_in, batches, _fail, uploads, fail_uploads, _sleep_ms, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
         dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
         dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
         // Fail uploads from the next batch on (the load's uploads succeeded).
@@ -3317,7 +3370,7 @@ mod tests {
         crate::gpu_expert_cache::set_adapt_for_test(true);
         crate::backend::cpu::PROBE_MODE.store(PROBE_F16_AS_BF16, std::sync::atomic::Ordering::Relaxed);
         let mut dec = RustDecoder::load(&model, "cpu").unwrap();
-        let (stand_in, _b, _f, _u, _fu) = HelperStandIn::new(1, 0);
+        let (stand_in, _b, _f, _u, _fu, _s, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
         dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
         dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
         crate::backend::cpu::PROBE_MODE.store(PROBE_F16_AS_BF16, std::sync::atomic::Ordering::Relaxed);
@@ -3457,7 +3510,7 @@ mod tests {
         crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
         crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
         let mut dec = RustDecoder::load(&model, "cpu").unwrap();
-        let (stand_in, _b, _f, _u, _fu) = HelperStandIn::new(1, 0);
+        let (stand_in, _b, _f, _u, _fu, _s, _log, _glog, _ulog) = HelperStandIn::new(1, 0);
         dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
         dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
         crate::rust_decoder::clear_gpu_expert_slots();
@@ -3479,6 +3532,83 @@ mod tests {
         }
         assert!(worst < 1e-4, "after the refused resize the logits differ by {worst:.3e}");
         eprintln!("expert-helper elastic refusal: status {} message {:?}, worst after {worst:.3e}", err.status, err.message);
+        std::env::remove_var("FLLM_CPU_MOE_GROUPED");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    /// Point 5 of the review: the three parts of a slotted layer overlap,
+    /// proven by event order, not by a wall-clock race. The helper batch
+    /// sleeps 700 ms at its start; the primary stand-in logs its grouped
+    /// kernel intervals and its uploads on the calling thread. The processor
+    /// part of the batch's layer runs between the grouped part and the join;
+    /// its end is marked by the partial-sum upload right after the join.
+    /// Overlapped, that upload follows the batch end within milliseconds;
+    /// sequential, it would follow by the whole processor part. Checked in
+    /// the decode branch (32 rows) and the host branch (40 rows).
+    #[test]
+    fn expert_helper_parts_run_at_the_same_time() {
+        let _one = crate::gpu_expert_cache::test_lock();
+        std::env::set_var("FLLM_CPU_MOE_GROUPED", "1");
+        use crate::backend::Backend;
+        let dir = scratch("moe-helper-concurrent");
+        let gguf = build_gguf(&dir, Arch::Qwen3Moe, Encoding::F32, 0x5107u64.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let model = GgufModel::load(gguf.to_str().unwrap(), 64, 1, 2).unwrap();
+        let layers = model.config().layers;
+        let total = layers * EXPERTS;
+        crate::rust_decoder::set_gpu_expert_slots(layers, total / 4);
+        crate::rust_decoder::set_gpu_expert_helper(layers, total / 4, "cpu:0");
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::On { device: Some("cpu:0".into()), slots: Some(total / 4) });
+        crate::gpu_expert_cache::set_adapt_for_test(false);
+        let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+        let (stand_in, _batches, _fail, _uploads, _fu, sleep_ms, batch_log, _glog, _ulog) = HelperStandIn::new(1, 0);
+        dec.attach_helper_backend(Arc::new(stand_in), "cpu:1").unwrap();
+        let (primary_stand_in, _pb, _pf, _pu, _pfu, _psleep, _plog, grouped_log, upload_log) = HelperStandIn::new(0, 0);
+        dec.init_backend(Arc::new(primary_stand_in)).unwrap();
+        crate::rust_decoder::clear_gpu_expert_slots();
+        crate::rust_decoder::clear_gpu_expert_helper();
+        crate::gpu_expert_cache::set_adapt_for_test(true);
+        crate::parallel::helper::set_for_test(crate::parallel::helper::HelperSwitch::Auto);
+        let stride = model.table_stride();
+        let table: Vec<i64> = (0..stride as i64).collect();
+        let forward_n = |dec: &RustDecoder, n: usize| {
+            let toks: Vec<i64> = (0..n).map(|i| PROMPT[i % PROMPT.len()]).collect();
+            let tables: Vec<i64> = (0..n).flat_map(|_| table.iter().copied()).collect();
+            let lengths: Vec<i64> = (1..=n as i64).collect();
+            let mut key = vec![0u16; model.key_buffer_len().unwrap()];
+            let mut value = vec![0u16; model.value_buffer_len().unwrap()];
+            batch_log.lock().unwrap().clear();
+            grouped_log.lock().unwrap().clear();
+            upload_log.lock().unwrap().clear();
+            let _ = dec.forward(&toks, &lengths, &tables, &mut key, &mut value, &[n - 1], false).unwrap();
+        };
+        for (label, n) in [("decode branch (32 rows)", 32usize), ("host branch (40 rows)", 40usize)] {
+            sleep_ms.store(700, std::sync::atomic::Ordering::Relaxed);
+            forward_n(&dec, n);
+            sleep_ms.store(0, std::sync::atomic::Ordering::Relaxed);
+            let batches = batch_log.lock().unwrap().clone();
+            let grouped = grouped_log.lock().unwrap().clone();
+            let uploads = upload_log.lock().unwrap().clone();
+            assert!(!batches.is_empty(), "{label}: no helper batch ran");
+            assert!(!grouped.is_empty(), "{label}: no grouped run on the primary");
+            let (hs, he) = *batches.last().unwrap();
+            // The grouped run of the batch's layer: the last grouped interval
+            // ending at or before the partial-sum upload.
+            let u = uploads.iter().copied().find(|&t| t >= hs).expect("no primary upload during the batch");
+            let g_end = grouped.iter().map(|&(_, e)| e).filter(|&e| e <= u).max().expect("no grouped run before the upload");
+            let host_span_ms = (u - g_end) as f64 / 1000.0;
+            let after_ms = u.saturating_sub(he) as f64 / 1000.0;
+            eprintln!(
+                "expert-helper concurrency [{label}]: batch {hs}..{he}, grouped ends {g_end}, partial-sum upload {u}: host span {host_span_ms:.0}ms of which {after_ms:.0}ms after the batch end ({} batches, {} grouped runs)",
+                batches.len(),
+                grouped.len()
+            );
+            assert!(he - hs >= 600_000, "{label}: the helper batch did not sleep ({}ms)", (he - hs) / 1000);
+            assert!(
+                after_ms < host_span_ms * 0.5 + 5.0,
+                "{label}: {after_ms:.0}ms of the {host_span_ms:.0}ms processor part ran after the helper joined (sequential)"
+            );
+        }
         std::env::remove_var("FLLM_CPU_MOE_GROUPED");
         let _ = fs::remove_dir_all(&dir);
     }
