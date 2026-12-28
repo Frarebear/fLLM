@@ -906,7 +906,6 @@ impl RustDecoder {
             helper_stream: None,
             helper_scratch: None,
             helper_pool: std::sync::Mutex::new(None),
-            helper_gate: std::sync::Mutex::new(None),
             expert_pool: std::sync::Mutex::new(None),
             elastic_state: std::sync::Mutex::new(crate::rust_decoder::ElasticState::default()),
             backend_kv: None,

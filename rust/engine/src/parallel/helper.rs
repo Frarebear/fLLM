@@ -156,13 +156,12 @@ pub fn plan_split(
     helper_budget_bytes: u64,
     avg_expert_bytes: u64,
     total_experts: usize,
-    primary_speed_gbs: f64,
+    _primary_speed_gbs: f64,
     helper_speed_gbs: f64,
 ) -> (usize, usize) {
     if avg_expert_bytes == 0 || total_experts == 0 {
         return (0, 0);
     }
-    let _ = primary_speed_gbs;
     let primary = ((primary_budget_bytes / avg_expert_bytes) as usize).min(total_experts);
     if !helper_pays_by_speed(helper_speed_gbs) {
         return (primary, 0);
@@ -203,73 +202,6 @@ pub fn plan_split_same_device(budget_bytes: u64, avg_expert_bytes: u64, total_ex
     let left = budget_bytes.saturating_sub(primary as u64 * avg_expert_bytes);
     plan_split(budget_bytes, left, avg_expert_bytes, total_experts, primary_speed_gbs, helper_speed_gbs)
 }
-
-/// The measured gate: a helper whose rows do not shorten the layer is switched off
-/// by itself (with a log line from the caller). The gate compares, over a sliding
-/// window of helper batches, the measured helper time (transfer in, compute and
-/// transfer back, as the executor measures the whole helper side of a layer) with
-/// what the same rows would cost on the processor (the hot-expert policy's host
-/// miss price over the same expert bytes and rows, read by the caller). While the
-/// helper is slower by the safety factor, or its measured time grows past the
-/// processor price it replaces, the gate closes; it reopens only through an
-/// explicit switch change (the caller re-arms it), never on wall-clock luck: a
-/// closed gate stays closed for the rest of the run, so a seeded request never
-/// changes its text with the clock (the executor records the gate state with the
-/// layer and a seeded sampled request reads fixed prices, see the executor).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Gate {
-    /// Helper seconds measured over the window.
-    pub helper_s: f64,
-    /// Processor seconds the same rows/bytes would have taken over the window.
-    pub cpu_s: f64,
-    /// Helper batches measured in the window.
-    pub batches: u64,
-}
-
-impl Gate {
-    pub const fn new() -> Self {
-        Gate { helper_s: 0.0, cpu_s: 0.0, batches: 0 }
-    }
-
-    /// Fold one measured helper batch into the window.
-    pub fn observe(&mut self, helper_s: f64, cpu_s: f64) {
-        if helper_s.is_finite() && helper_s >= 0.0 {
-            self.helper_s += helper_s;
-        }
-        if cpu_s.is_finite() && cpu_s >= 0.0 {
-            self.cpu_s += cpu_s;
-        }
-        self.batches += 1;
-    }
-
-    /// Whether the helper pays on the measurements so far: at least
-    /// [`GATE_MIN_BATCHES`] batches, both sides measured, and the helper time below
-    /// the processor price by [`GATE_SAFETY`]. Before the first measurement the
-    /// gate is open (an unmeasured helper is given its batches to prove itself);
-    /// the switch-off happens only on evidence.
-    pub fn pays(&self) -> bool {
-        if self.batches < GATE_MIN_BATCHES || self.cpu_s <= 0.0 {
-            return true;
-        }
-        self.helper_s <= self.cpu_s / GATE_SAFETY
-    }
-
-    /// Whether the gate has evidence to judge with.
-    pub fn judged(&self) -> bool {
-        self.batches >= GATE_MIN_BATCHES && self.cpu_s > 0.0 && self.helper_s > 0.0
-    }
-}
-
-impl Default for Gate {
-    fn default() -> Self {
-        Gate::new()
-    }
-}
-
-/// Batches of evidence the gate needs before it may switch a helper off.
-pub const GATE_MIN_BATCHES: u64 = 8;
-/// The helper must beat the processor price by this factor.
-pub const GATE_SAFETY: f64 = 1.25;
 
 /// Process-wide helper accounting: rows and bytes per device, helper batches, the
 /// measured times and the switch-offs. The counters are the proof that a measurement
@@ -579,28 +511,6 @@ mod tests {
         let (p3, h3) = plan_split_same_device(4 << 30, 10_000_000, 1000, 300.0, 1.0);
         assert_eq!(h3, 0);
         assert!(p3 > 0);
-    }
-
-    #[test]
-    fn the_gate_judges_only_on_evidence_and_stays_shut() {
-        let _ = ex(1, 1);
-        let mut g = Gate::new();
-        // Unmeasured: open (the helper gets its batches to prove itself).
-        assert!(g.pays() && !g.judged());
-        // A paying helper: helper time a tenth of the processor price.
-        for _ in 0..GATE_MIN_BATCHES {
-            g.observe(0.001, 0.010);
-        }
-        assert!(g.judged() && g.pays());
-        // A helper slower than the processor (with the safety factor) does not pay.
-        let mut slow = Gate::new();
-        for _ in 0..GATE_MIN_BATCHES {
-            slow.observe(0.020, 0.010);
-        }
-        assert!(slow.judged() && !slow.pays());
-        // Garbage observations never poison the window.
-        slow.observe(f64::NAN, f64::INFINITY);
-        assert!(slow.judged() && !slow.pays());
     }
 
     #[test]

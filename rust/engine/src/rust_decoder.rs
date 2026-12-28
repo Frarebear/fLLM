@@ -2214,7 +2214,6 @@ pub struct RustDecoder {
     helper_pool: std::sync::Mutex<Option<ExpertPool>>,
     /// Host activations of the in-flight helper batch (the CPU part of the layer
     /// reads the same rows from the same buffer; see `helper_exec`).
-    helper_gate: std::sync::Mutex<Option<crate::parallel::helper::Gate>>,
     mtp: Option<MtpProjection>,
     /// The hyper-connection NextN block loaded for MTP drafting (Qwen3.8-Flash-Next): when present,
     /// `forward_mtp_hidden` runs it instead of the single-stream block.
@@ -4035,7 +4034,6 @@ impl RustDecoder {
             helper_stream: None,
             helper_scratch: None,
             helper_pool: std::sync::Mutex::new(None),
-            helper_gate: std::sync::Mutex::new(None),
             expert_pool: std::sync::Mutex::new(None),
             elastic_state: std::sync::Mutex::new(ElasticState::default()),
             backend_kv: None,

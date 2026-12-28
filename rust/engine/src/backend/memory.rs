@@ -121,24 +121,6 @@ pub struct HelperPlan {
 /// device that is missing, slower than the processor read rate, or without the
 /// slot operations takes no slots (the plan keeps the primary pool alone and the
 /// start log says why). `auto` and `off` plan none.
-fn helper_split_for_plan(
-    _switch: &crate::gpu_expert_cache::Switch,
-    primary_slots: usize,
-    primary_slot_bytes: u64,
-    avg_expert_bytes: u64,
-    total_experts: usize,
-    backend: &str,
-) -> (usize, u64, String) {
-    // The plan itself is made for the primary device alone (this function knows no
-    // helper device yet); serve computes the helper plan with `helper_plan` and
-    // re-splits the two slot counts there, because only serve knows both devices'
-    // free memory and speeds. Here the plan keeps the helper at zero, so a plan
-    // read without serve (tests, `fllm-rs plan`) never promises helper slots it
-    // cannot size.
-    let _ = (primary_slots, primary_slot_bytes, avg_expert_bytes, total_experts, backend);
-    (0, 0, String::new())
-}
-
 /// Split a finished plan's slot counts between primary and helper (serve and
 /// `fllm-rs plan` both call this, so plan and start agree): the primary keeps
 /// the plan's slot count (primary-first: an expert on the primary costs no
@@ -887,20 +869,9 @@ impl MemoryPlan {
         } else {
             (0, 0, 0.0, false)
         };
-        // The expert-helper split (docs/multi-gpu.md): when the helper switch names a
-        // device, the slot budget of the primary and the helper budget the caller left
-        // (its free memory less its reserve, see `helper_plan`) share the resident set.
-        // `auto` plans none (see `parallel::helper`). The primary keeps its slot count
-        // when the helper cap is zero, and the combined resident count never exceeds
-        // what the two budgets hold together.
-        let (helper_expert_slots, helper_expert_slot_bytes, helper_device) = helper_split_for_plan(
-            &switch,
-            expert_slots,
-            expert_slot_bytes,
-            avg_expert,
-            total_routed_experts,
-            backend,
-        );
+        // The plan itself is primary-only; serve splits with `helper_split` once it
+        // knows both devices (see there).
+        let (helper_expert_slots, helper_expert_slot_bytes, helper_device) = (0usize, 0u64, String::new());
         let expert_slots = expert_slots.min(total_routed_experts.saturating_sub(helper_expert_slots));
         let expert_slot_bytes = expert_slots as u64 * avg_expert;
         let host_expert_bytes = routed_expert_bytes

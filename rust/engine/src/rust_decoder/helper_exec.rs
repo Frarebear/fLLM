@@ -306,7 +306,6 @@ impl RustDecoder {
         self.helper_backend = Some(backend);
         self.helper_stream = Some(std::sync::Mutex::new(stream));
         self.helper_scratch = Some(std::sync::Mutex::new(scratch));
-        *self.helper_gate.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::parallel::helper::Gate::new());
         crate::parallel::helper::note_loaded(device_label, 0, 0);
         crate::parallel::helper::note_rearmed();
         self.note_helper_staging_backend();

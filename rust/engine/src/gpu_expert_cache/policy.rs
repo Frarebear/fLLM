@@ -409,7 +409,6 @@ impl Policy {
         };
         // (nested rows flatten to one profile per expert, in layer order)
         assert!(flat_kinds.is_empty() || flat_kinds.len() == total, "policy: kind profiles do not cover every expert");
-        let _ = &flat_kinds;
         let mut resident: Vec<Option<usize>> = vec![None; slot_count];
         let mut slots: Vec<Option<usize>> = vec![None; total];
         let mut occupied = 0u64;
