@@ -303,9 +303,21 @@ impl DesktopPane {
     }
 }
 
-fn item<'a>(t: Tokens, title: &'a str, desc: String, action: Element<'a, Message>) -> Element<'a, Message> {
+fn item<'a>(t: Tokens, title: &'a str, desc: &'a str, action: Element<'a, Message>) -> Element<'a, Message> {
     row![
-        column![text(crate::i18n::tr(title, &[])).size(13).color(t.fg).font(Font { weight: iced::font::Weight::Semibold, ..Font::default() }), text(crate::i18n::tr(&desc, &[])).size(12).color(t.muted)].spacing(2).width(Length::Fill),
+        column![text(crate::i18n::tr(title, &[])).size(13).color(t.fg).font(Font { weight: iced::font::Weight::Semibold, ..Font::default() }), text(crate::i18n::tr(desc, &[])).size(12).color(t.muted)].spacing(2).width(Length::Fill),
+        action,
+    ]
+    .spacing(14)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// [`item`] for a description built for this draw (a status line already through the
+/// lookup at its source, or a path): drawn as built, never fed back as a key.
+fn item_built<'a>(t: Tokens, title: &'a str, desc: String, action: Element<'a, Message>) -> Element<'a, Message> {
+    row![
+        column![text(crate::i18n::tr(title, &[])).size(13).color(t.fg).font(Font { weight: iced::font::Weight::Semibold, ..Font::default() }), text(desc).size(12).color(t.muted)].spacing(2).width(Length::Fill),
         action,
     ]
     .spacing(14)
@@ -376,15 +388,15 @@ pub fn view<'a>(t: Tokens, pane: &'a DesktopPane, log_folder: String) -> Element
     let update_actions: Element<'a, Message> = update_actions.into();
     let tag = pane.release.as_ref().map_or("", |r| r.tag.as_str());
     let mut body = column![
-        item(t, TRAY_TITLE, TRAY_TEXT.to_string(), tray_box.into()),
-        item(t, AUTOSTART_TITLE, AUTOSTART_TEXT.into(), checkbox(pane.autostart).on_toggle(|on| Message::Dk(DkMsg::Autostart(on))).into()),
-        item(t, HOTKEY_TITLE, HOTKEY_TEXT.into(), hotkey.into()),
-        item(t, VARIANT_TITLE, VARIANT_TEXT.into(), variants),
-        item(t, LOG_TITLE, log_folder, button(text(crate::i18n::tr("Open log folder", &[])).size(12)).on_press(Message::Dk(DkMsg::Logs)).padding([4, 10]).style(theme::secondary_button(t)).into()),
-        item(t, UPDATE_TITLE, crate::updates::update_line(&pane.update, env!("CARGO_PKG_VERSION"), tag, pane.pending.as_ref()), update_actions),
-        item(t, BUILD_TITLE, crate::i18n::tr("{0} Updates fetch the bundle of this build.", &[pane.variant().label().to_string()]), Space::new().into()),
-        item(t, UPDATE_AUTO_TITLE, UPDATE_AUTO_TEXT.into(), checkbox(pane.s.check_updates).on_toggle(|on| Message::Dk(DkMsg::UpdateAuto(on))).into()),
-        item(t, SERVER_TITLE, SERVER_TEXT.into(), button(text(crate::i18n::tr("Restart server", &[])).size(12)).on_press(Message::RestartServer).padding([4, 10]).style(theme::secondary_button(t)).into()),
+        item(t, TRAY_TITLE, TRAY_TEXT, tray_box.into()),
+        item(t, AUTOSTART_TITLE, AUTOSTART_TEXT, checkbox(pane.autostart).on_toggle(|on| Message::Dk(DkMsg::Autostart(on))).into()),
+        item(t, HOTKEY_TITLE, HOTKEY_TEXT, hotkey.into()),
+        item(t, VARIANT_TITLE, VARIANT_TEXT, variants),
+        item_built(t, LOG_TITLE, log_folder, button(text(crate::i18n::tr("Open log folder", &[])).size(12)).on_press(Message::Dk(DkMsg::Logs)).padding([4, 10]).style(theme::secondary_button(t)).into()),
+        item_built(t, UPDATE_TITLE, crate::updates::update_line(&pane.update, env!("CARGO_PKG_VERSION"), tag, pane.pending.as_ref()), update_actions),
+        item_built(t, BUILD_TITLE, crate::i18n::tr("{0} Updates fetch the bundle of this build.", &[pane.variant().label().to_string()]), Space::new().into()),
+        item(t, UPDATE_AUTO_TITLE, UPDATE_AUTO_TEXT, checkbox(pane.s.check_updates).on_toggle(|on| Message::Dk(DkMsg::UpdateAuto(on))).into()),
+        item(t, SERVER_TITLE, SERVER_TEXT, button(text(crate::i18n::tr("Restart server", &[])).size(12)).on_press(Message::RestartServer).padding([4, 10]).style(theme::secondary_button(t)).into()),
     ]
     .spacing(14);
     body = body.push(text(pane.status.as_str()).size(12).color(t.muted));

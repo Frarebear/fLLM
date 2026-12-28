@@ -341,10 +341,13 @@ pub fn plural_category(code: &str, n: i64) -> &'static str {
 /// A missing key falls back to the English text, then to the key itself.
 pub fn tr(key: &str, values: &[String]) -> String {
     let lang = current();
-    // The pseudo catalogue marks every key it knows; a routed text whose key is not in the
-    // catalogue yet must still show the marks, never pass silently as plain English.
+    // The pseudo catalogue marks every key it knows with ⟦key⟧. A key that is not in the
+    // English catalogue at all - a variable label the scan cannot see ("Manual", "By speed")
+    // - is marked ⟦?key⟧ instead, and the pseudo proof fails on it unless it is data.
+    // A missing catalogue entry must stay visible, never pass silently as plain English.
     if lang == "pseudo" {
-        let text = format!("⟦{key}⟧");
+        let known = english().contains_key(key);
+        let text = if known { format!("⟦{key}⟧") } else { format!("⟦?{key}⟧") };
         return if values.is_empty() { text } else { fill(&text, values) };
     }
     let text = catalogue(lang)
@@ -362,6 +365,14 @@ pub fn tr(key: &str, values: &[String]) -> String {
 /// Translates a plural entry: `key` holds `{one, other, ...}` and `{0}` is the count.
 pub fn tr_plural(key: &str, n: i64, rest: &[String]) -> String {
     let lang = current();
+    // pseudo: known keys read ⟦key⟧, unknown ones ⟦?key⟧ (the same hole as in tr()).
+    if lang == "pseudo" {
+        let known = english().contains_key(key);
+        let text = if known { format!("⟦{key}⟧") } else { format!("⟦?{key}⟧") };
+        let mut values = vec![format_number(lang, n)];
+        values.extend(rest.iter().cloned());
+        return fill(&text, &values);
+    }
     let category = plural_category(lang, n);
     let text = catalogue(lang)
         .and_then(|c| c.get(key))

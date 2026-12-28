@@ -25,7 +25,8 @@ pub fn segmented_owned<'a>(t: Tokens, options: Vec<(String, bool, Message)>) -> 
     for (label, selected, message) in options {
         let width = (label.chars().count() as f32 * 7.6 + 28.0).max(80.0);
         r = r.push(
-            button(text(label).size(13).width(Length::Fill).align_x(Alignment::Center))
+            // centred by the container: iced puts a right-to-left text with a centred `align_x` beside its place
+            button(container(text(label).size(13)).center_x(Length::Fill))
                 .on_press(message)
                 .width(width)
                 .padding([5, 10])
@@ -259,7 +260,11 @@ fn mem_input<'a>(t: Tokens, placeholder: &'a str, value: &'a str, on_input: fn(S
 pub fn setting<'a>(t: Tokens, title: &'a str, help: &'a str, control: Element<'a, Message>) -> Element<'a, Message> {
     // Title and help are interface text: through the lookup. A title that is data
     // (a file name) is not a catalogue key, so tr falls back to the title itself, unchanged.
-    row![column![text(crate::i18n::tr(title, &[])).size(14), text(crate::i18n::tr(help, &[])).size(12).color(t.muted)].spacing(3).width(Length::Fill), container(control).width(280).align_x(iced::alignment::Horizontal::Right)]
+    let mut lines = column![text(crate::i18n::tr(title, &[])).size(14)].spacing(3).width(Length::Fill);
+    if !help.is_empty() {
+        lines = lines.push(text(crate::i18n::tr(help, &[])).size(12).color(t.muted));
+    }
+    row![lines, container(control).width(280).align_x(iced::alignment::Horizontal::Right)]
         .spacing(20)
         .align_y(Alignment::Center)
         .into()
@@ -698,7 +703,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
         "warn" => t.primary,
         _ => t.muted,
     };
-    npu_body = npu_body.push(text(crate::i18n::tr(&npu.summary, &[])).size(13).color(summary_colour));
+    npu_body = npu_body.push(text(npu.summary.clone()).size(13).color(summary_colour));
     if !npu.offload.is_empty() {
         npu_body = npu_body.push(text(npu.offload.clone()).size(13).color(t.fg_soft));
     }
@@ -776,10 +781,10 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
         } else {
             t.muted
         };
-        amd_body = amd_body.push(text(crate::i18n::tr(&amd.summary, &[])).size(13).color(amd_tone));
+        amd_body = amd_body.push(text(amd.summary.clone()).size(13).color(amd_tone));
         if !amd.native_text.is_empty() {
             let colour = if amd.native_ready { t.ok } else { t.muted };
-            amd_body = amd_body.push(text(crate::i18n::tr(&amd.native_text, &[])).size(13).color(colour));
+            amd_body = amd_body.push(text(amd.native_text.clone()).size(13).color(colour));
         }
         for h in &amd.hardware {
             amd_body = amd_body.push(match &h.problem {
@@ -788,7 +793,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
             });
         }
         if let Some(install) = &amd.install {
-            amd_body = amd_body.push(text(crate::i18n::tr(&install.text, &[])).size(13).color(t.fg_soft));
+            amd_body = amd_body.push(text(install.text.clone()).size(13).color(t.fg_soft));
             amd_body = amd_body.push(
                 button(text(install.url.clone()).size(12).color(t.primary))
                     .on_press(Message::OpenUrl(install.url.clone()))

@@ -8248,7 +8248,7 @@ impl App {
             tour::Body::Computer { text: about, hint } => {
                 // the box of `.tour-box` around the line about this computer
                 parts.push(
-                    container(text(crate::i18n::tr(&about, &[])).size(13).color(t.fg))
+                    container(text(about.clone()).size(13).color(t.fg))
                         .padding([8, 10])
                         .width(Length::Fill)
                         .style(move |_| iced::widget::container::Style {
@@ -8263,7 +8263,7 @@ impl App {
                         .into(),
                 );
                 if !hint.is_empty() {
-                    parts.push(text(crate::i18n::tr(&hint, &[])).size(13).color(t.fg_soft).into());
+                    parts.push(text(hint.clone()).size(13).color(t.fg_soft).into());
                 }
             }
             tour::Body::Model {
@@ -8282,8 +8282,8 @@ impl App {
                         .spacing(0)
                         .into(),
                     );
-                } else {
-                    parts.push(text(crate::i18n::tr(&hint, &[])).size(13).color(t.fg_soft).into());
+                } else if !hint.is_empty() {
+                    parts.push(text(hint.clone()).size(13).color(t.fg_soft).into());
                 }
                 if !suggested.is_empty() {
                     parts.push(

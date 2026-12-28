@@ -153,6 +153,7 @@ const MODEL_TEXTS = [
 function isData(t) {
   t = t.trim();
   if (!t) return true;
+  if (t.includes('⟦?')) return false; // unknown key: a variable label the scan cannot see
   if (t.includes('⟦')) return true;
   // a leaf that is the tail of a pseudo sentence (the mark opened in an earlier leaf):
   // it ends the sentence ({0} was filled with markup, so the closing ⟧ sits in this leaf)

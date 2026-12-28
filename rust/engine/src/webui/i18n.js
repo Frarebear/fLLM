@@ -98,10 +98,11 @@ function fillPlaceholders(text, values) {
 /** The catalogue text for `key` (an English string), or the key itself when no catalogue is loaded. */
 function tr(key, ...values) {
   if (uiLang === 'pseudo') {
-    // Pseudo language: every key it knows is marked, and a key the catalogue does not know
-    // is marked too, so a text that never reached the lookup fails the proof instead of
-    // passing silently as plain English (the native app does the same).
-    const text = '⟦' + key + '⟧';
+    // Pseudo language: a key in the English catalogue reads ⟦key⟧. A key that is not in it
+    // at all - a variable label the scan cannot see - reads ⟦?key⟧, and the pseudo proof
+    // fails on it unless it is data, so it can never pass silently as plain English.
+    const known = uiCatalog && uiCatalog.en && Object.prototype.hasOwnProperty.call(uiCatalog.en, key);
+    const text = (known ? '⟦' : '⟦?') + key + '⟧';
     return fillPlaceholders(text, values.length ? values.flat(Infinity) : undefined);
   }
   const en = uiCatalog && uiCatalog.en ? uiCatalog.en[key] : undefined;
@@ -112,6 +113,12 @@ function tr(key, ...values) {
 }
 /** Plural form: `key` is a catalogue entry {one, other, few, many}; `n` is the count (also {0}). */
 function trPlural(key, n, ...rest) {
+  if (uiLang === 'pseudo') {
+    const known = uiCatalog && uiCatalog.en && Object.prototype.hasOwnProperty.call(uiCatalog.en, key);
+    const text = (known ? '⟦' : '⟦?') + key + '⟧';
+    const vals = [uiFormatNumber(n), ...rest.flat(Infinity)];
+    return fillPlaceholders(text, vals);
+  }
   const en = uiCatalog && uiCatalog.en ? uiCatalog.en[key] : undefined;
   const cat = uiCatalog && uiCatalog[uiLang] ? uiCatalog[uiLang][key] : undefined;
   const entry = cat !== undefined ? cat : en;

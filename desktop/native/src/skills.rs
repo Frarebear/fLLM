@@ -595,7 +595,8 @@ fn input<'a>(
     value: &'a str,
     typed: fn(String) -> Message,
 ) -> Element<'a, Message> {
-    text_input(Box::leak(crate::i18n::tr(placeholder, &[]).into_boxed_str()), value)
+    let shown_placeholder = if placeholder.is_empty() { String::new() } else { crate::i18n::tr(placeholder, &[]) };
+    text_input(Box::leak(shown_placeholder.into_boxed_str()), value)
         .on_input(typed)
         .size(13)
         .padding([6, 10])
@@ -849,13 +850,16 @@ fn titled_card<'a>(t: Tokens, title: String, body: Element<'a, Message>) -> Elem
 
 /// One field of the task form (`app-card-item column` of the page).
 fn field<'a>(t: Tokens, title: &'a str, control: Element<'a, Message>) -> Element<'a, Message> {
-    column![
+    let head: Element<'a, Message> = if title.is_empty() {
+        column![].into()
+    } else {
         text(crate::i18n::tr(title, &[]))
             .size(13)
             .color(t.fg)
-            .font(Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT }),
-        control
-    ]
+            .font(Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT })
+            .into()
+    };
+    column![head, control]
     .spacing(6)
     .into()
 }

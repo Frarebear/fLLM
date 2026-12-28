@@ -260,6 +260,7 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
     ' (cannot be created here)': 'a parenthetical tag on a file name',
     ' (token from the environment)': 'a parenthetical tag appended once to Signed in as {0}.',
     'Sign in': 'a button label ("Sign in" ends with an English verb, not an article)',
+    'Start fLLM when I sign in': 'an autostart switch title (ends with the verb phrase "sign in", not a preposition)',
     'Memory: on': 'a switch row label (the word "on" is the state, not a preposition)',
     'Personalization: on': 'a chip label (the word "on" is the state, not a preposition)',
     'about {0} tokens': 'a count approximation prefix, one word followed by a number',

@@ -104,6 +104,8 @@ mod switch_live;
 mod switch_wait;
 #[path = "temporary.rs"]
 mod temporary;
+
+mod textplace;
 #[path = "tex.rs"]
 mod tex;
 #[path = "thinking_chat.rs"]

@@ -1235,6 +1235,7 @@ dependencies = [
  "futures",
  "global-hotkey",
  "iced",
+ "iced_graphics",
  "iced_test",
  "image",
  "latex-rust",

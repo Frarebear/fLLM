@@ -174,7 +174,8 @@ fn is_data(text: &str) -> bool {
         return true;
     }
     // a fragment of a pseudo-marked text: placeholders were filled with data around the marks
-    if t.contains('⟦') {
+    // (an unknown-key mark ⟦?..⟧ is never data: it is the hole this proof exists to close)
+    if t.contains('⟦') && !t.contains("⟦?") {
         return true;
     }
     false
@@ -186,7 +187,9 @@ fn unmarked(texts: &[String]) -> Vec<String> {
         if is_data(t) {
             continue;
         }
-        if !t.contains('⟦') {
+        // a text is marked when it carries ⟦key⟧ from a known catalogue key; ⟦?key⟧ (a key
+        // that is not in the English catalogue at all - a variable label) is a defect, not a pass
+        if !t.contains('⟦') || t.contains("⟦?") {
             bad.insert(t.clone());
         }
     }

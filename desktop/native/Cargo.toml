@@ -56,6 +56,8 @@ winresource = "0.1"
 
 [dev-dependencies]
 iced_test = "0.14"
+# the laid out glyphs of a paragraph (tests/textplace.rs); in the lock file through iced
+iced_graphics = "0.14"
 tempfile = "3"
 png = "0.18"
 

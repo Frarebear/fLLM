@@ -252,7 +252,9 @@ function usedKeys() {
     // data strings that merely resemble a key cannot invent one.
     for (const m of src.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
       let key = m[1];
-      try { key = JSON.parse('"' + m[1] + '"'); } catch { continue; }
+      // Rust \u{XXXX} escapes spell the same character as the catalogue key's literal char
+      key = key.replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_, h) => String.fromCodePoint(parseInt(h, 16)));
+      try { key = JSON.parse('"' + key + '"'); } catch { continue; }
       if (enKeysForHelpers.has(key)) used.add(key);
     }
   }

@@ -77,7 +77,7 @@ fn switch<'a>(t: Tokens, on: bool, enabled: bool, when_on: Message, when_off: Me
     let mut r = row![].spacing(2);
     for (label, selected, message) in [("On", on, when_on), ("Off", !on, when_off)] {
         r = r.push(
-            button(text(crate::i18n::tr(label, &[])).size(13).width(Length::Fill).align_x(Alignment::Center))
+            button(container(text(crate::i18n::tr(label, &[])).size(13)).center_x(Length::Fill))
                 .on_press_maybe(enabled.then_some(message))
                 .width(70.0)
                 .padding([5, 10])
