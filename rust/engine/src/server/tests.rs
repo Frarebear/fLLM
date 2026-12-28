@@ -6622,6 +6622,8 @@ async fn recurrent_variant_models_keep_per_sequence_state_through_the_server() {
         for p in prompts {
             solo.push(greedy_text(&h, p).await);
         }
+        assert!(solo.iter().all(|t| !t.is_empty()), "{kind}: an empty answer proves nothing: {solo:?}");
+        assert!(solo.iter().any(|t| *t != solo[0]), "{kind}: every prompt gives the same text: {solo:?}");
         // four at once
         let mut handles = Vec::new();
         for p in prompts {
@@ -6677,11 +6679,15 @@ async fn recurrent_variant_models_match_with_suffix_speculation() {
             "abc abc abc abc abc abc abc abc",
             "Die Hauptstadt von Frankreich ist Paris und München ist",
         ];
+        let mut wants: Vec<String> = Vec::new();
         for p in prompts {
             let want = greedy_text(&off, p).await;
             let got = greedy_text(&on, p).await;
             assert_eq!(got, want, "{kind}: speculation changed the greedy text for {p:?}");
+            assert!(!want.is_empty(), "{kind}: empty answer for {p:?} would compare nothing");
+            wants.push(want);
         }
+        assert!(wants.windows(2).any(|w| w[0] != w[1]), "{kind}: all speculation-off answers identical, comparison is empty");
         let t = on.get("/v1/telemetry").await.json();
         let spec = &t["engine"]["speculation"];
         assert!(spec["proposed"].as_u64().unwrap_or(0) > 0, "{kind}: no draft was proposed: {spec}");
@@ -6710,14 +6716,6 @@ fn char_tokenizer(dir: &std::path::Path) {
 
 #[tokio::test]
 async fn recurrent_controls_keep_per_sequence_state_through_the_server() {
-    let rwkv_gguf: PathBuf = {
-        let dir = crate::hybrid_tests::scratch("server-rwkv7");
-        crate::tiny_models::write_checkpoint(&dir, crate::tiny_models::Arch::Rwkv7, 0x5eed_0008);
-        char_tokenizer(&dir);
-        let gguf = dir.join("model.gguf");
-        fllm_checkpoint::convert_checkpoint(&dir, &gguf, fllm_checkpoint::ConvertOptions { output_dtype: fllm_checkpoint::OutputDType::F32, overwrite: true, spec_head: None }).unwrap();
-        gguf
-    };
     let lfm2_gguf: PathBuf = {
         let (config, specs) = crate::hybrid_tests::lfm2_specs();
         let dir = crate::hybrid_tests::scratch("server-lfm2");
@@ -6727,9 +6725,18 @@ async fn recurrent_controls_keep_per_sequence_state_through_the_server() {
         fllm_checkpoint::convert_checkpoint(&dir, &gguf, fllm_checkpoint::ConvertOptions { output_dtype: fllm_checkpoint::OutputDType::F32, overwrite: true, spec_head: None }).unwrap();
         gguf
     };
+    let falcon_gguf: PathBuf = {
+        let (config, specs) = crate::hybrid_tests::falcon_h1_specs(false);
+        let dir = crate::hybrid_tests::scratch("server-falconh1");
+        crate::hybrid_tests::write_checkpoint(&dir, config, &specs, 0x5eed_000a);
+        char_tokenizer(&dir);
+        let gguf = dir.join("model.gguf");
+        fllm_checkpoint::convert_checkpoint(&dir, &gguf, fllm_checkpoint::ConvertOptions { output_dtype: fllm_checkpoint::OutputDType::F32, overwrite: true, spec_head: None }).unwrap();
+        gguf
+    };
     let cases: Vec<(&str, PathBuf)> = vec![
         ("lfm2", lfm2_gguf),
-        ("rwkv7", rwkv_gguf),
+        ("falcon_h1", falcon_gguf),
     ];
     for (kind, gguf) in cases {
         let settings = Settings { prefix_cache: true, output_cache: false, max_seqs: 4, ctx: 512, ..Settings::default() };
@@ -6739,6 +6746,8 @@ async fn recurrent_controls_keep_per_sequence_state_through_the_server() {
         for p in prompts {
             solo.push(greedy_text(&h, p).await);
         }
+        assert!(solo.iter().all(|t| !t.is_empty()), "{kind}: an empty answer proves nothing: {solo:?}");
+        assert!(solo.iter().any(|t| *t != solo[0]), "{kind}: every prompt gives the same text: {solo:?}");
         let mut handles = Vec::new();
         for p in prompts {
             let state = h.state.clone();
