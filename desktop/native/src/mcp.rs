@@ -512,12 +512,13 @@ fn divider(t: Tokens) -> Element<'static, Message> {
 /// A text box of the form (`ui-input mono`).
 fn input<'a>(
     t: Tokens,
-    placeholder: &'a str,
+    placeholder: &'a str, // an interface sentence or a data example; tr() falls back to it unchanged when it is data
+
     value: &'a str,
     typed: fn(String) -> Message,
     submit: Option<Message>,
 ) -> Element<'a, Message> {
-    let mut field = text_input(placeholder, value).on_input(typed).size(13).padding([6, 10]).font(Font::MONOSPACE);
+    let mut field = text_input(Box::leak(crate::i18n::tr(placeholder, &[]).into_boxed_str()), value).on_input(typed).size(13).padding([6, 10]).font(Font::MONOSPACE);
     if let Some(submit) = submit {
         field = field.on_submit(submit);
     }
@@ -656,7 +657,7 @@ fn resources_box<'a>(
 /// with the form (*Add a server*, *Edit <name>*), so it is owned here instead of borrowed from
 /// the page.
 fn titled_card<'a>(t: Tokens, title: String, body: Element<'a, Message>) -> Element<'a, Message> {
-    container(column![text(title).size(13).font(bold()).color(t.fg_soft), body].spacing(12))
+    container(column![text(crate::i18n::tr(&title, &[])).size(13).font(bold()).color(t.fg_soft), body].spacing(12))
         .padding(16)
         .width(Length::Fill)
         .style(theme::card(t, theme::R_LG, false))
@@ -797,7 +798,7 @@ pub struct McpView<'a> {
 pub fn section<'a>(t: Tokens, v: McpView<'a>) -> Element<'a, Message> {
     // ---- Tools (MCP) --------------------------------------------------------------------
     let mut tools = column![].spacing(10);
-    tools = tools.push(text(TOOLS_HELP).size(13).color(t.fg_soft));
+    tools = tools.push(text(crate::i18n::tr(TOOLS_HELP, &[])).size(13).color(t.fg_soft));
     tools = tools.push(
         rich_text(warning_spans())
             .size(13)
@@ -911,7 +912,7 @@ pub fn section<'a>(t: Tokens, v: McpView<'a>) -> Element<'a, Message> {
     }
 
     let title = if v.editing {
-        format!("Edit {}", v.name)
+        crate::i18n::tr("Edit {0}", &[v.name.clone()])
     } else {
         "Add a server".into()
     };

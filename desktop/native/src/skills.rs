@@ -595,7 +595,7 @@ fn input<'a>(
     value: &'a str,
     typed: fn(String) -> Message,
 ) -> Element<'a, Message> {
-    text_input(placeholder, value)
+    text_input(Box::leak(crate::i18n::tr(placeholder, &[]).into_boxed_str()), value)
         .on_input(typed)
         .size(13)
         .padding([6, 10])

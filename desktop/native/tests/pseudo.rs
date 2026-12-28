@@ -114,6 +114,8 @@ fn is_data(text: &str) -> bool {
         "sandbox", "document", "tokenize", "sub", "first", "second", "about", "prefix", "lines",
         "local-api", "logs", "model", "personalization", "providers", "reading", "runtime",
         "search", "tokenizer", "usage", "browser", "desktop", "automatic", "[server]",
+        // more harness query words (pane_query of mcp/runtime/skills: "protocol", "turbo", "skill")
+        "protocol", "turbo", "skill",
     ];
     if data.contains(&t) {
         return true;
