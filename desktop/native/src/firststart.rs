@@ -1228,7 +1228,12 @@ impl FirstStart {
                 }
             }
             FsEvent::Looked(Err(e)) => {
-                self.state = FsState::Error { detail: e.clone() };
+                // a waiting swap page stands above the offer flow (the same
+                // rule the recovery in `with` applies): the probe result is
+                // kept, the page is not moved
+                if matches!(self.state, FsState::Looking) {
+                    self.state = FsState::Error { detail: e.clone() };
+                }
                 self.detail = e;
                 None
             }
@@ -1241,12 +1246,16 @@ impl FirstStart {
                 }
             }
             FsEvent::ReleaseRead(Ok(None)) => {
-                self.state = FsState::NoRelease;
+                if matches!(self.state, FsState::Looking) {
+                    self.state = FsState::NoRelease;
+                }
                 None
             }
             FsEvent::ReleaseRead(Err(e)) => {
                 self.detail = e.clone();
-                self.state = if looks_offline(&e) { FsState::Offline { detail: e } } else { FsState::Error { detail: e } };
+                if matches!(self.state, FsState::Looking) {
+                    self.state = if looks_offline(&e) { FsState::Offline { detail: e } } else { FsState::Error { detail: e } };
+                }
                 None
             }
             FsEvent::Build => {
@@ -1268,7 +1277,12 @@ impl FirstStart {
                 }
                 let needs = offer.plan.as_ref().is_some() && !offer.installed_fits;
                 self.offer = Some(offer);
-                self.state = if needs { FsState::Offer } else { FsState::NothingNeeded };
+                // the offer stands only while the page still looks for it; a
+                // waiting swap (or any later page) is not moved by a late
+                // build, the offer waits in `self.offer` for its turn
+                if matches!(self.state, FsState::Looking) {
+                    self.state = if needs { FsState::Offer } else { FsState::NothingNeeded };
+                }
                 None
             }
             FsEvent::ToggleMore => {

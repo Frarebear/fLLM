@@ -809,3 +809,25 @@ fn the_swap_page_stays_clickable_while_the_engine_is_starting() {
     assert!(msgs.iter().any(|m| matches!(m, Message::Fs(FsEvent::SwapBack))), "the click reached the page: {msgs:?}");
 }
 
+#[test]
+fn the_offer_flow_does_not_close_a_waiting_swap_page() {
+    // A swap waits (its page stands from the recovery); then the card probe
+    // and the release read of the first answer arrive: Looked, ReleaseRead,
+    // Build must not move the page away from the waiting swap.
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _exe, _old_exe) = stored_swap(&dir);
+    let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path);
+    assert!(matches!(app.fs.state, FsState::SwapPending { .. }), "the swap page stands: {:?}", app.fs.state);
+    let machine = nvidia_machine();
+    let _ = app.update(Message::Fs(FsEvent::Looked(Ok(machine))));
+    assert!(matches!(app.fs.state, FsState::SwapPending { .. }), "after Looked: {:?}", app.fs.state);
+    let release = release();
+    let _ = app.update(Message::Fs(FsEvent::ReleaseRead(Ok(Some(release)))));
+    assert!(matches!(app.fs.state, FsState::SwapPending { .. }), "after ReleaseRead: {:?}", app.fs.state);
+    let _ = app.update(Message::Fs(FsEvent::Build));
+    assert!(matches!(app.fs.state, FsState::SwapPending { .. }), "after Build: {:?}", app.fs.state);
+    assert!(app.fs_open(), "the swap page is still open");
+    // and an error of the card probe does not eat it either
+    let _ = app.update(Message::Fs(FsEvent::Looked(Err("no card".into()))));
+    assert!(matches!(app.fs.state, FsState::SwapPending { .. }), "after Looked(Err): {:?}", app.fs.state);
+}
