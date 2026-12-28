@@ -181,6 +181,41 @@ fn a_pending_swap_is_its_own_page_with_two_buttons_and_nothing_else() {
 }
 
 #[test]
+fn an_unconfirmed_swap_from_the_last_start_opens_its_page_and_both_buttons_work() {
+    // a journal on disk from a swap the last start never confirmed:
+    // fllm-rs was replaced (old copy kept as .fllm-old), journal says installed
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chats.json");
+    fllm_app::store::Store { theme: "light".into(), ..Default::default() }.save(&path).unwrap();
+    let root = fllm_app::firststart::engine_root(&path);
+    let vdir = fllm_app::firststart::variant_dir(&root, Variant::Cuda);
+    std::fs::create_dir_all(&vdir).unwrap();
+    std::fs::write(vdir.join("fllm-rs"), b"new-engine").unwrap();
+    std::fs::write(vdir.join("fllm-rs.fllm-old"), b"old-engine").unwrap();
+    std::fs::write(vdir.join("version.txt"), "0.2.6").unwrap();
+    std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), r#"{"from_version":"0.2.5","to_version":"0.2.6","variant":"CUDA","exe_existed":true,"added":[],"replaced":["fllm-rs"],"state":"installed"}"#).unwrap();
+    // the real start: recovery in App::with finds the unconfirmed swap
+    let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path.clone());
+    assert!(matches!(app.fs.state, FsState::SwapPending { .. }), "the swap page is open from the start: {:?}", app.fs.state);
+    assert!(app.fs_open());
+    // Go back: the old engine file is restored byte for byte, journal gone
+    let _ = app.update(Message::Fs(FsEvent::SwapBack));
+    assert_eq!(std::fs::read(vdir.join("fllm-rs")).unwrap(), b"old-engine", "previous engine back");
+    assert!(!vdir.join(fllm_app::firststart::ENGINE_PENDING).exists(), "journal removed after rollback");
+    // and the Keep direction on a fresh copy of the same setup
+    std::fs::write(vdir.join("fllm-rs"), b"new-engine").unwrap();
+    std::fs::write(vdir.join("fllm-rs.fllm-old"), b"old-engine").unwrap();
+    std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), r#"{"from_version":"0.2.5","to_version":"0.2.6","variant":"CUDA","exe_existed":true,"added":[],"replaced":["fllm-rs"],"state":"installed"}"#).unwrap();
+    let _ = std::fs::remove_file(vdir.join("engine-seen"));
+    let (mut app2, _t2) = App::with("http://127.0.0.1:9".into(), path.clone());
+    assert!(matches!(app2.fs.state, FsState::SwapPending { .. }));
+    let _ = app2.update(Message::Fs(FsEvent::SwapKeep));
+    assert_eq!(std::fs::read(vdir.join("fllm-rs")).unwrap(), b"new-engine", "new engine kept");
+    assert!(!vdir.join(fllm_app::firststart::ENGINE_PENDING).exists(), "journal removed after keep");
+    assert!(!vdir.join("fllm-rs.fllm-old").exists(), "previous copy deleted on keep");
+}
+
+#[test]
 fn an_unchecked_file_goes_back_to_the_file_page_with_the_reason_above_the_field() {
     let (mut app, _dir) = fresh_app();
     let _ = app.update(Message::Fs(FsEvent::HaveFile));

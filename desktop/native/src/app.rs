@@ -1409,24 +1409,14 @@ impl App {
         app.sidecar = sidecar;
         app.sidecar_stdin = sidecar_stdin;
         app.sidecar_note = note;
-        // an interrupted engine swap is repaired first (the previous engine back),
-        // like an interrupted app update at the start of `run`
-        {
-            let root = crate::firststart::engine_root(&app.data_file);
-            for v in [crate::selfupdate::Variant::Base, crate::selfupdate::Variant::Cuda, crate::selfupdate::Variant::Amd] {
-                if let Ok(Some(p)) = crate::firststart::recover_engine(&root, v) {
-                    app.fs.state = crate::firststart::FsState::SwapPending { from_version: p.from_version.clone(), to_version: p.to_version.clone(), variant: p.variant };
-                    app.fs_pending = Some(p);
-                }
-            }
-            // a pending app update waits for this run too; the engine swap is the newer word
-            let _ = &root;
-        }
         // the first-start engine page opens when this installation has no engine
         // that fits the card (no stored engine, or the stored one is older than
         // the release the offer comes from); it is armed here and read by the
-        // first answer of the server, so the window never waits on the network
-        app.fs.state = crate::firststart::FsState::Looking;
+        // first answer of the server, so the window never waits on the network.
+        // A swap page found by the recovery in `with` stands above the offer.
+        if !matches!(app.fs.state, crate::firststart::FsState::SwapPending { .. }) {
+            app.fs.state = crate::firststart::FsState::Looking;
+        }
         // a server the app just started needs a moment: look every second until it answers
         app.switching = app.sidecar.is_some();
         app.desktop_live = true;
@@ -1700,6 +1690,17 @@ impl App {
             #[cfg(debug_assertions)]
             fs_flow_started: false,
         };
+        // an interrupted engine swap is repaired first (the previous engine
+        // back); an unconfirmed swap opens as its own page
+        {
+            let root = crate::firststart::engine_root(&app.data_file);
+            for v in [crate::selfupdate::Variant::Base, crate::selfupdate::Variant::Cuda, crate::selfupdate::Variant::Amd] {
+                if let Ok(Some(p)) = crate::firststart::recover_engine(&root, v) {
+                    app.fs.state = crate::firststart::FsState::SwapPending { from_version: p.from_version.clone(), to_version: p.to_version.clone(), variant: p.variant };
+                    app.fs_pending = Some(p);
+                }
+            }
+        }
         app.system_editor = Content::with_text(&app.store.prefs.system_prompt);
         app.spec_editor = Content::with_text(&app.store.prefs.sampling.constraint_spec);
         app.personal_about = Content::with_text(&app.store.prefs.personal.about);
