@@ -132,17 +132,14 @@ test('the source scan finds every bypass (allow list is the only exception)', ()
   assert.deepStrictEqual(web, [], 'web bypass');
 });
 
-test('shell.html annotates leaves only and keeps main\'s ids', () => {
+test('shell.html annotates leaves only and uses every id once', () => {
   const parse = require(path.join(__dirname, 'i18n-shellparse.js'));
   const html = fs.readFileSync(parse.shellPath, 'utf8');
   const bad = parse.annotatedWithChildren(html);
   assert.deepStrictEqual(bad, [], 'data-i18n on elements with element children erases them at start');
-  const main = parse.mainShell();
-  if (main) {
-    const want = parse.idsOf(main);
-    const have = parse.idsOf(html);
-    assert.deepStrictEqual([...have].sort(), [...want].sort(), 'shell ids differ from origin/main');
-  }
+  assert.deepStrictEqual(parse.repeatedIds(html), [], 'ids that occur more than once');
+  // Every id the page scripts look up directly is in the shell or is made by a script.
+  assert.deepStrictEqual(parse.missingIds(html), [], 'ids the scripts look up and nothing creates');
 });
 
 test('every catalogue key is used and every used key exists', () => {
@@ -316,6 +313,8 @@ test('no multiword entry equals English unless allow-listed with a reason', () =
     'Claude Code CLI', 'Anthropic', 'D-Flash (GPU speculative drafter)', 'D-Spine (block-parallel draft spine)',
     'F32', 'Q4_K', 'Q8_0', 'fLLM Studio', 'Ollama', 'OpenAI Python', 'OpenAI TypeScript', 'OpenAI-compatible',
     'Tie', 'Top K', 'Top P', 'Min P', 'Top-k', 'Top-p', 'Typical P', 'ShareGPT (conversations)',
+    'AMD (HIP)', 'NVIDIA (CUDA)', // product names for the two GPU builds, spelled the same in every language
+    '{0} MB', // a size with no words of its own, spelled the same in every language
     // endpoint and format labels: the same wire text in every language
     'Format (apng / avi)', 'Format (chatml | alpaca | sharegpt)', 'Quant (auto/q4_k/q8_0/bf16/f32)',
     'Mirostat (0/1/2)', 'Authorization=Bearer ${MY_TOKEN}', 'GET /props (llama.cpp Server Properties)',
@@ -343,8 +342,6 @@ test('no multiword entry equals English unless allow-listed with a reason', () =
     '{0} tokens · {1} bytes',
     // shell program names and a command template: identical by definition
     'bash / zsh', 'cmd', 'fllm-rs connect TOOL',
-    'AMD (HIP)', 'NVIDIA (CUDA)', // product names for the two GPU builds, spelled the same in every language
-    '{0} MB', // a size with no words of its own
   ]);
   const decode = (s) => s.replace(/&amp;/g, '&').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
   for (const lang of LANGS.filter((l) => l !== 'en')) {

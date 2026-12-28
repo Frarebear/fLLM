@@ -2487,12 +2487,10 @@ fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
         let reference = decode(&host, &model, &prompt, 6, None).unwrap();
 
         crate::moe_share::set_for_test(crate::moe_share::ShareSwitch::Auto);
-        // Pin a cheap two-term price and a ready sample count: the process-wide
-        // fit otherwise carries whatever other tests measured.
-        crate::moe_share::set_cpu_price_for_test(
-            crate::moe_share::CpuPrice::terms(1e-10, 0.0),
-            crate::moe_share::MIN_SAMPLES,
-        );
+        // A cheap processor price that no timing of this or another test replaces.
+        let _price = crate::moe_share::pin_cpu_price_for_test(crate::moe_share::CpuPrice::terms(1e-10, 0.0));
+        // What a slow machine measures: it must not change what the planner decides here.
+        crate::moe_share::note_cpu_time(1 << 20, 48, 5.0);
         crate::rust_decoder::set_gpu_expert_slots(layers, 1);
         crate::gpu_expert_cache::set_adapt_for_test(false);
         let mut dec = RustDecoder::load(&model, "cpu").unwrap();

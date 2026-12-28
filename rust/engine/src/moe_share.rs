@@ -447,13 +447,31 @@ pub fn render_metrics(out: &mut String) {
 /// learns from these timings).
 static CPU_PRICE: Mutex<CpuPrice> = Mutex::new(CpuPrice::ZERO);
 
-/// Force the share's own two-term price (tests only: pin the fit so `auto`
-/// prices are deterministic however many timings other tests measured).
-/// Tests that set process-wide prices take the common test lock.
+/// The price a test has pinned; the planner reads it instead of the measured one.
 #[cfg(test)]
-pub(crate) fn set_cpu_price_for_test(price: CpuPrice, samples: u64) {
-    *CPU_PRICE.lock().unwrap_or_else(|e| e.into_inner()) = price;
-    counters().samples.store(samples, Ordering::Relaxed);
+static PINNED_CPU_PRICE: Mutex<Option<CpuPrice>> = Mutex::new(None);
+
+/// Ends the pin of [`pin_cpu_price_for_test`], also when the test fails.
+#[cfg(test)]
+pub(crate) struct PricePin;
+
+#[cfg(test)]
+impl Drop for PricePin {
+    fn drop(&mut self) {
+        *PINNED_CPU_PRICE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Pin the processor price until the guard is dropped, and make the sample gate of `auto` ready.
+/// Timings measured meanwhile (by this test or by others in the process) are still folded into the
+/// measured price, but do not reach the planner, so its choice does not depend on the machine.
+/// Tests that pin take the common test lock.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn pin_cpu_price_for_test(price: CpuPrice) -> PricePin {
+    *PINNED_CPU_PRICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(price);
+    counters().samples.fetch_max(MIN_SAMPLES, Ordering::Relaxed);
+    PricePin
 }
 
 /// Fold one measured processor timing (`secs` for `bytes` of expert over `rows`
@@ -466,6 +484,10 @@ pub fn note_cpu_price(bytes: u64, rows: usize, secs: f64) {
 }
 
 fn measured_cpu_price() -> CpuPrice {
+    #[cfg(test)]
+    if let Some(pinned) = *PINNED_CPU_PRICE.lock().unwrap_or_else(|e| e.into_inner()) {
+        return pinned;
+    }
     *CPU_PRICE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
