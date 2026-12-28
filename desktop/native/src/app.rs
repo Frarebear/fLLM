@@ -638,6 +638,11 @@ pub struct App {
     fs_probe: Option<(std::path::PathBuf, std::path::PathBuf)>,
     /// A pending engine swap this start found (kept or rolled back on the page).
     fs_pending: Vec<crate::firststart::EnginePending>,
+    /// When the swap page last closed by itself (the started engine answered):
+    /// a press landing within about half a second at the page's place must
+    /// not reach what stands under it (a starter chip would send a question
+    /// nobody wrote).
+    swap_self_closed_at: Option<std::time::Instant>,
     /// Whether this start already looked at the engine offer.
     fs_offer_done: bool,
     /// Whether the engine page tasks of this start are on their way.
@@ -1719,6 +1724,7 @@ impl App {
             fs_stage_root: data_file_stage.with_file_name("engine-stage"),
             fs_probe: None,
             fs_pending: Vec::new(),
+            swap_self_closed_at: None,
             fs_offer_done: false,
             fs_offer_pending: false,
         };
@@ -2102,6 +2108,32 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // The swap page closed by itself (its engine answered) moments ago:
+        // a press meant for the page's buttons can land on whatever stands
+        // at that place now. For about half a second such presses do
+        // nothing; timers, answers and results are not presses and pass.
+        if let Some(at) = self.swap_self_closed_at {
+            if at.elapsed() < std::time::Duration::from_millis(500) {
+                let press = matches!(message,
+                    Message::Starter(_) | Message::Send | Message::Go(_) | Message::NewChat
+                    | Message::OpenChat(_) | Message::DeleteChat(_) | Message::List(_)
+                    | Message::Dk(_) | Message::Mp(_) | Message::Create(_)
+                    | Message::ToggleTheme | Message::TogglePicker | Message::ClosePicker
+                    | Message::LoadModel(_) | Message::UnloadModel | Message::Pull(_)
+                    | Message::StartLocalServer | Message::RestartServer | Message::Stop
+                    | Message::Copy(_) | Message::CopyMd(_) | Message::Speak(_) | Message::Regenerate(_)
+                    | Message::EditMessage(_) | Message::SwitchVersion(_, _) | Message::RewindTo(_)
+                    | Message::RewindUndo | Message::ImportChats | Message::ArtOpen(_, _)
+                    | Message::LinkClicked(_) | Message::ResearchToggle | Message::PickQuant(_, _)
+                    | Message::LocalPath(_) | Message::Fs(_) | Message::EngineAsk(_) | Message::EngineAskOk
+                    | Message::AsstNew | Message::AsstMenuToggle | Message::PrjNewChat | Message::PrjChat(_));
+                if press {
+                    return Task::none();
+                }
+            } else {
+                self.swap_self_closed_at = None;
+            }
+        }
         match message {
             Message::FsFilePicked(Ok((path, _))) => {
                 self.fs.on(crate::firststart::FsEvent::FilePath(path));
@@ -10509,6 +10541,9 @@ impl App {
         let variant = pending.variant;
         self.take_fs_pending(variant);
         self.after_swap_decided();
+        if !self.fs_open() {
+            self.swap_self_closed_at = Some(std::time::Instant::now());
+        }
         self.release_waiting_tour()
     }
 

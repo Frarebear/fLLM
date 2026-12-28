@@ -13,7 +13,9 @@
 //!   swap to happen at all, and only the installed engine, started by
 //!   the app, stays silent;
 //!   with `FLLM_EXIT_ON_STDIN_EOF=1` it ends when stdin closes (how the app
-//!   stops a started engine: dropping the pipe).
+//!   stops a started engine: dropping the pipe). `FLLM_FAKE_DELAY_MS` delays
+//!   the `/v1/models` answer by that many milliseconds (the live run d: the
+//!   swap page must still stand when Keep is pressed).
 //! - anything else: print the pid file next to itself and exit.
 //!
 //! It writes its pid to `<exe>.pid` and, when `FLLM_FAKE_LOG` names a file,
@@ -50,6 +52,9 @@ fn handle(mut stream: TcpStream, never: bool, exe: &std::path::Path) {
     } else if req.contains("/api/studio/status") {
         "{\"setup\":true,\"model\":{\"name\":\"m\",\"arch\":\"qwen2\",\"parameters\":\"8B\"}}".to_string()
     } else if req.contains("/v1/models") {
+        if let Ok(ms) = std::env::var("FLLM_FAKE_DELAY_MS").unwrap_or_default().parse::<u64>() {
+            std::thread::sleep(std::time::Duration::from_millis(ms.min(4500)));
+        }
         "{\"object\":\"list\",\"data\":[{\"id\":\"m\",\"max_model_len\":8192}]}".to_string()
     } else if req.contains("/health") {
         "{\"status\":\"ok\"}".to_string()

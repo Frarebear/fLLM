@@ -377,6 +377,29 @@ fn answering_swap(dir: &tempfile::TempDir) -> (std::path::PathBuf, std::path::Pa
 }
 
 #[test]
+#[test]
+fn a_press_right_after_the_swap_page_closes_by_itself_does_nothing() {
+    // The started engine answers: the swap page closes by itself between
+    // the user's looking at it and their press. A press landing within
+    // about half a second at the page's place must not reach what stands
+    // under the page (a starter chip in the live run sent a question
+    // nobody wrote). Background life (Tick) is not a press and passes.
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _exe, _old_exe) = answering_swap(&dir);
+    let (mut app, _t) = fllm_app::app::start(path.clone(), None, false);
+    assert!(matches!(app.fs.state, FsState::SwapPending { .. }), "the page stands: {:?}", app.fs.state);
+    let _ = app.update(Message::Connected(Ok(ModelInfo::new("qwen", 8192))));
+    assert!(!app.fs_open(), "the answer closed the page by itself");
+    let chats_before = app.chat_count();
+    let _ = app.update(Message::Tick);
+    let _ = app.update(Message::Starter(0));
+    assert_eq!(app.chat_count(), chats_before, "the late press sent no starter question (no chat was created)");
+    // after the half second the same press works again
+    std::thread::sleep(std::time::Duration::from_millis(650));
+    let _ = app.update(Message::Starter(0));
+    assert!(app.chat_count() > chats_before, "after the guard window the starter sends (a chat was created)");
+}
+
 fn a_broken_engine_survives_two_starts_and_never_deletes_the_previous_engine() {
     // (b): the started engine never answers (Down): the page stands on the
     // first start and on the second, and the previous engine file stays.
