@@ -1985,10 +1985,12 @@ fn parse_nanochat(
     }
     let read_vec = |name: &str, size: usize| -> Result<Vec<f32>, String> {
         let t = crate::compute::Tensor::load(mapping, name)?;
-        if t.data.len() != size {
-            return Err(format!("nanochat tensor {name} has {} values, expected {size}", t.data.len()));
+        if t.data.len() < size {
+            return Err(format!("nanochat tensor {name} has {} values, expected at least {size}", t.data.len()));
         }
-        Ok(t.data)
+        // a trimmed checkpoint can carry the full-length vector of the released file;
+        // the authors' GPT takes the first `n_layer` entries
+        Ok(t.data[..size].to_vec())
     };
     let resid = read_vec("resid_lambdas.weight", layers)?;
     let x0 = read_vec("x0_lambdas.weight", layers)?;
@@ -2610,6 +2612,37 @@ mod tests {
         meta.retain(|(k, _)| !extra.iter().any(|(e, _)| e == k));
         meta.extend(extra.into_iter().map(|(k, v)| (k.to_owned(), v)));
         ModelConfig::from_gguf(&write_test_gguf(meta, vec![f32_tensor("token_embd.weight", vec![32, 16], &vec![0.0f32; 32 * 16])])).unwrap()
+    }
+
+    /// nanochat files of the gpt.py family whose lambda vectors outlive a trimmed layer
+    /// count: the authors' GPT builds its scalars from the first `n_layer` entries, so the
+    /// engine takes the first `layers` and refuses a vector that is shorter.
+    #[test]
+    fn nanochat_lambda_vectors_are_taken_at_the_layer_count() {
+        let long = vec![0.5f32, 0.25, 0.125, 0.0625];
+        let tensors = vec![
+            f32_tensor("token_embd.weight", vec![32, 8], &vec![0.0f32; 256]),
+            f32_tensor("resid_lambdas.weight", vec![4], &long),
+            f32_tensor("x0_lambdas.weight", vec![4], &long),
+            f32_tensor("smear_gate.weight", vec![24, 1], &vec![0.0f32; 24]),
+            f32_tensor("smear_lambda.weight", vec![1], &[0.1]),
+            f32_tensor("backout_lambda.weight", vec![1], &[0.2]),
+        ];
+        let cfg = ModelConfig::from_gguf(&write_test_gguf(base_meta("nanochat"), tensors)).unwrap();
+        let nc = cfg.nanochat.expect("gpt.py scalar set present");
+        assert_eq!(nc.resid, vec![0.5, 0.25]);
+        assert_eq!(nc.x0, vec![0.5, 0.25]);
+        // a vector shorter than the layer count is refused, not padded
+        let short_tensors = vec![
+            f32_tensor("token_embd.weight", vec![32, 8], &vec![0.0f32; 256]),
+            f32_tensor("resid_lambdas.weight", vec![1], &[0.5]),
+            f32_tensor("x0_lambdas.weight", vec![4], &long),
+            f32_tensor("smear_gate.weight", vec![24, 1], &vec![0.0f32; 24]),
+            f32_tensor("smear_lambda.weight", vec![1], &[0.1]),
+            f32_tensor("backout_lambda.weight", vec![1], &[0.2]),
+        ];
+        let err = ModelConfig::from_gguf(&write_test_gguf(base_meta("nanochat"), short_tensors)).unwrap_err();
+        assert!(err.contains("resid_lambdas"), "unexpected refusal: {err}");
     }
 
     /// Files of llama.cpp and of this converter use the same names for other rotary pairs and other defaults.
