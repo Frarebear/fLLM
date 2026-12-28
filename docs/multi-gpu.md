@@ -82,11 +82,13 @@ compared by content, never by assuming one layout fits the other.
 question - is a step faster with the helper than without? For every layer it
 times both finish clocks (the helper thread and the processor part, from the
 same layer start) and prices the helper's rows at what the processor part of
-this run really took for its own rows. What counts is the excess: the part of
+this run really took for its own rows (in layers where it had none, at its
+earlier average for the same kind of step). What counts is the excess: the part of
 the helper batch that ends after the processor part, which is exactly the
-time it adds to the step. The first batches are discarded as warm-up; if the
-smoothed excess ratio crosses the safety factor, the policy switches the
-helper off by itself, one log line says so (with the ratio, both times, the
+time it adds to the step. The first 8 batches are discarded as warm-up. If the
+average over about the last 50 batches (at least 32) crosses the safety
+factor, the policy switches the helper off; a single batch that hangs cannot
+do that. One log line says so (with the ratio, both times, the
 batch count and the rows), and the experts continue on the processor. Nothing
 about the answers changes: the fixed-order sum is the same with the helper
 on, off, or gated off.

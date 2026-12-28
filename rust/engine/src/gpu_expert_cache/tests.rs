@@ -1103,7 +1103,7 @@ fn a_switched_off_helpers_experts_become_missing() {
     assert_eq!(p.stats().hits, hits_before + 1, "helper resident counts as a hit while on");
     // The step gate: the helper ends 10 ms after the processor part on every
     // batch, against a 10 ms measured processor price for its rows.
-    let switched = (0..24).any(|_| p.note_helper_step(0.020, 0.010, 0.010));
+    let switched = (0..48).any(|_| p.note_helper_step(0.020, 0.010, 0.010));
     assert!(switched, "the gate switched the helper off");
     assert!(p.helper_switched_off());
     assert!(p.helper_slot_of(key(0, 4)).is_none(), "helper resident released");
@@ -1272,22 +1272,22 @@ fn the_gate_off_switch_keeps_a_slow_helper_but_counts_its_batches() {
     let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
     p.with_helper_slots(4);
     std::env::set_var("FLLM_MOE_EXPERT_HELPER_GATE", "off");
-    let switched_any = (0..20).any(|_| p.note_helper_batch(0.020, 0.010));
+    let switched_any = (0..60).any(|_| p.note_helper_step(0.020, 0.010, 0.010));
     std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
     assert!(!switched_any, "the gate switched the helper off while disabled");
     assert!(!p.helper_switched_off());
-    assert_eq!(p.helper_batch_count_for_test(), 20, "batches stopped being counted");
+    assert_eq!(p.helper_step_verdict().1, 60 - Policy::HELPER_GATE_WARMUP, "batches stopped being counted");
     assert!(p.helper_slot_of(key(0, 4)).is_some(), "residents released while the gate was off");
     // Without the switch the same batches switch it off.
-    assert!((0..8).any(|_| p.note_helper_batch(0.020, 0.010)), "the gate stopped judging after the switch was removed");
-
+    assert!((0..8).any(|_| p.note_helper_step(0.020, 0.010, 0.010)), "the gate stopped judging after the switch was removed");
 }
-/// The step gate (the card-run repair): what counts is what the helper adds
+
+/// The step gate: what counts is what the helper adds
 /// to the step - the part of its batch that ends after the processor part of
 /// the same layer ends - against what those rows would have cost the
 /// processor measured in this run. Three controlled cases:
 ///
-/// 1. The card-run case: the helper batch (0.60 ms) is slower than the byte
+/// 1. The helper batch (0.60 ms) is slower than the byte
 ///    model's processor price (0.44 ms) but finishes inside the shadow of
 ///    the measured processor part (1.00 ms): the helper stays on.
 /// 2. A helper that really makes the step longer (ends 0.40 ms after the
@@ -1342,3 +1342,50 @@ fn one_slow_first_batch_does_not_decide_the_step_gate() {
     assert!(!p.helper_switched_off());
 }
 
+
+/// One batch that hangs (the system was busy for a moment) says nothing about the
+/// helper: it stays on, wherever in the run the hang happens. Batches without a processor
+/// price do not count towards the verdict.
+#[test]
+fn one_hanging_batch_does_not_decide_the_step_gate() {
+    let _one = crate::gpu_expert_cache::test_lock();
+    std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+    let (sizes, layers) = tables(1, 16, 100);
+    for hang_at in [8, 12, 20, 39, 40, 41, 60, 200] {
+        let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+        p.with_helper_slots(4);
+        for i in 0..260 {
+            let helper = if i == hang_at { 0.300 } else { 0.00060 };
+            assert!(!p.note_helper_step(helper, 0.00100, 0.00044), "a hang in batch {hang_at} switched the helper off");
+        }
+    }
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    for _ in 0..200 {
+        assert!(!p.note_helper_step(0.00200, 0.0, 0.0));
+    }
+    assert!(!p.note_helper_step(0.300, 0.00100, 0.00044), "the first batch with a price decided alone");
+}
+
+/// Once the primary and the helper hold every expert the text needs, the processor has no
+/// part any more. Its last measured price keeps the gate working: a helper that takes 42 ms
+/// for what the processor did in 2 ms still goes off, and prompt prices stay out of it.
+#[test]
+fn the_step_gate_judges_layers_without_a_processor_part() {
+    let _one = crate::gpu_expert_cache::test_lock();
+    std::env::remove_var("FLLM_MOE_EXPERT_HELPER_GATE");
+    let (sizes, layers) = tables(1, 16, 100);
+    let mut p = Policy::new(&layers, &sizes, 4, None, true, PolicyConfig::default());
+    p.with_helper_slots(4);
+    assert_eq!(p.helper_rows_on_processor_s(0.0, 0.0, 2, true), 0.0, "no price before the first measurement");
+    assert!((p.helper_rows_on_processor_s(0.090, 90.0, 10, false) - 0.010).abs() < 1e-9);
+    assert_eq!(p.helper_rows_on_processor_s(0.0, 0.0, 2, true), 0.0, "a prompt price was used for a single token");
+    assert!((p.helper_rows_on_processor_s(0.002, 1.0, 2, true) - 0.004).abs() < 1e-9);
+    let mut off = false;
+    for _ in 0..60 {
+        let price = p.helper_rows_on_processor_s(0.0, 0.0, 1, true);
+        assert!((price - 0.002).abs() < 1e-9);
+        off |= p.note_helper_step(0.042, 0.0, price);
+    }
+    assert!(off, "a helper far slower than the processor stayed on");
+}

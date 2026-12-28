@@ -598,12 +598,16 @@ impl RustDecoder {
     /// layer start): the policy switches the helper off itself when the
     /// helper keeps making the step longer than the processor rows it carries
     /// would have cost measured in this run; the log line is printed once
-    /// here and the pool released after the policy guard is dropped.
-    pub(super) fn helper_step_judge(&self, helper_done_s: f64, processor_done_s: f64, cpu_row_s: f64, rows_total: usize) {
+    /// here and the pool released after the policy guard is dropped. `cpu_part` is
+    /// the time of the processor part and its work in rows of a routed expert
+    /// (zero when the processor had nothing to do); `single` tells a step of one
+    /// token from a prompt piece, whose rows cost the processor less each.
+    pub(super) fn helper_step_judge(&self, helper_done_s: f64, processor_done_s: f64, cpu_part: (f64, f64), rows_total: usize, single: bool) {
         let Some(shared) = self.gpu_experts() else { return };
-        let switched = {
+        let (switched, cpu_row_s) = {
             let mut policy = shared.policy.lock().unwrap_or_else(|e| e.into_inner());
-            policy.note_helper_step(helper_done_s, processor_done_s, cpu_row_s)
+            let cpu_row_s = policy.helper_rows_on_processor_s(cpu_part.0, cpu_part.1, rows_total, single);
+            (policy.note_helper_step(helper_done_s, processor_done_s, cpu_row_s), cpu_row_s)
         };
         if switched {
             crate::parallel::helper::note_switched_off("expert helper makes the step longer than computing its rows on the processor");

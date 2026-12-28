@@ -164,6 +164,18 @@ pub(crate) struct Moe {
     shared_norm: Option<Vec<f32>>,
 }
 
+impl Moe {
+    /// The work of one processor part, counted in rows of a routed expert: its routed rows and,
+    /// when it also ran the always-active expert, that one's rows scaled by its size.
+    fn host_work_rows(&self, routed_rows: usize, tokens: usize, with_shared: bool) -> f64 {
+        let shared = match (&self.shared, self.experts.first()) {
+            (Some((shared, _)), Some(expert)) if with_shared => tokens as f64 * expert_bytes_of(shared) as f64 / expert_bytes_of(expert).max(1) as f64,
+            _ => 0.0,
+        };
+        routed_rows as f64 + shared
+    }
+}
+
 /// Recurrent state of one Gated DeltaNet layer of one sequence.
 struct LayerState {
     /// Tokens already folded into the state.
@@ -4919,7 +4931,7 @@ impl RustDecoder {
                 // then joins. The step time is the maximum of the three parts,
                 // not their sum.
                 let layer_started = std::time::Instant::now();
-                let (resident_out, host_out, helper_res, helper_done_s, processor_done_s, cpu_row_s) = std::thread::scope(|scope| -> Result<_, String> {
+                let (resident_out, host_out, helper_res, helper_done_s, processor_done_s, cpu_part) = std::thread::scope(|scope| -> Result<_, String> {
                     let helper_handle = if helper_experts.is_empty() {
                         None
                     } else {
@@ -4938,13 +4950,12 @@ impl RustDecoder {
                     // falls back on, never as a failed request.
                     let helper_res = helper_handle.map(|h| h.join().map_err(|_| "the expert helper thread panicked".to_string()).and_then(|r| r));
                     let helper_done_s = layer_started.elapsed().as_secs_f64();
-                    let helper_rows: usize = helper_experts.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
-                    let cpu_row_s = if cpu_rows > 0 && cpu_secs > 0.0 { cpu_secs * helper_rows as f64 / cpu_rows as f64 } else { 0.0 };
-                    Ok((resident_out, host_out, helper_res, helper_done_s, processor_done_s, cpu_row_s))
+                    let cpu_part = (cpu_secs, moe.host_work_rows(cpu_rows, rows, true));
+                    Ok((resident_out, host_out, helper_res, helper_done_s, processor_done_s, cpu_part))
                 })?;
-                if helper_res.is_some() {
+                if matches!(helper_res, Some(Ok(_))) {
                     let helper_rows: usize = helper_experts.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
-                    self.helper_step_judge(helper_done_s, processor_done_s, cpu_row_s, helper_rows);
+                    self.helper_step_judge(helper_done_s, processor_done_s, cpu_part, helper_rows, rows == 1);
                 }
                 {
                     // The row counters of the other two sides of this layer
@@ -5144,15 +5155,18 @@ impl RustDecoder {
             // pool stay with this thread. A panic in the thread joins as an error, never as
             // a silent empty sum.
             let helper_experts: Vec<usize> = chosen.iter().copied().filter(|&e| helper_expert(e)).collect();
-            type HostScopeOut = (Option<crate::backend::DeviceBuffer>, Option<Result<Vec<f32>, String>>, Option<Result<(Vec<f32>, f64), String>>, f64, f64, f64);
+            type HostScopeOut = (Option<crate::backend::DeviceBuffer>, Option<Result<Vec<f32>, String>>, Option<Result<(Vec<f32>, f64), String>>, f64, f64, (f64, f64));
             let layer_started = std::time::Instant::now();
-            let (streamed, cpu_out, helper_out, helper_done_s, processor_done_s, cpu_row_s): HostScopeOut = std::thread::scope(|scope| -> Result<_, String> {
+            let (streamed, cpu_out, helper_out, helper_done_s, processor_done_s, cpu_part): HostScopeOut = std::thread::scope(|scope| -> Result<_, String> {
                 let handle = if shared_experts.is_empty() {
                     None
                 } else {
-                    let started = std::time::Instant::now();
-                    let h = scope.spawn(|| self.moe_slots_host_inner(layer_idx, moe, &routed, &shared_experts, host_in, rows, with_shared_cpu));
-                    Some((started, h))
+                    // timed on its own thread: the join below also waits for the streamed part
+                    Some(scope.spawn(|| {
+                        let started = std::time::Instant::now();
+                        let out = self.moe_slots_host_inner(layer_idx, moe, &routed, &shared_experts, host_in, rows, with_shared_cpu);
+                        (out, started.elapsed().as_secs_f64())
+                    }))
                 };
                 // The helper side runs on its own thread and stream at the same time as
                 // the processor share and the streamed part; its sum is added between
@@ -5179,15 +5193,16 @@ impl RustDecoder {
                     streamed = Some(buf);
                 }
                 let mut processor_done_s = 0f64;
-                let mut cpu_row_s = 0f64;
+                let mut cpu_part = (0f64, 0f64);
                 let cpu_out: Option<Result<Vec<f32>, String>> = match handle {
-                    Some((started, h)) => {
-                        let out = h.join().map_err(|_| "the CPU prompt share thread panicked".to_string());
-                        let secs = started.elapsed().as_secs_f64();
+                    Some(h) => {
+                        let (out, secs) = match h.join() {
+                            Ok((out, secs)) => (Ok(out), secs),
+                            Err(_) => (Err("the CPU prompt share thread panicked".to_string()), 0.0),
+                        };
                         processor_done_s = layer_started.elapsed().as_secs_f64();
                         let shared_rows: usize = shared_experts.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
-                        let helper_rows_now: usize = helper_experts.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
-                        cpu_row_s = if shared_rows > 0 && secs > 0.0 { secs * helper_rows_now as f64 / shared_rows as f64 } else { 0.0 };
+                        cpu_part = (secs, moe.host_work_rows(shared_rows, rows, with_shared_cpu));
                         crate::moe_share::note_cpu_time(cpu_bytes, shared_rows, secs);
                         if out.is_ok() {
                             if let Some(shared) = self.gpu_experts() {
@@ -5201,11 +5216,11 @@ impl RustDecoder {
                 };
                 let helper_out: Option<Result<(Vec<f32>, f64), String>> = helper_handle.map(|h| h.join().map_err(|_| "the expert helper thread panicked".to_string()).and_then(|r| r));
                 let helper_done_s = layer_started.elapsed().as_secs_f64();
-                Ok((streamed, cpu_out, helper_out, helper_done_s, processor_done_s, cpu_row_s))
+                Ok((streamed, cpu_out, helper_out, helper_done_s, processor_done_s, cpu_part))
             })?;
-            if helper_out.is_some() {
+            if matches!(helper_out, Some(Ok(_))) {
                 let helper_rows: usize = helper_experts.iter().map(|&e| routed.get(e).map_or(0, Vec::len)).sum();
-                self.helper_step_judge(helper_done_s, processor_done_s, cpu_row_s, helper_rows);
+                self.helper_step_judge(helper_done_s, processor_done_s, cpu_part, helper_rows, rows == 1);
             }
             {
                 // The row counters of the other two sides of this layer
