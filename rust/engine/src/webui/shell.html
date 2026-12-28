@@ -38,10 +38,6 @@
               <svg viewBox="0 0 24 24" class="icon icon-sm"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
               <span>Chat</span>
             </button>
-            <button class="nav-tab" data-tab="code" title="Coding agent: reads, edits and runs programs inside one folder of this computer.">
-              <svg viewBox="0 0 24 24" class="icon icon-sm"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-              <span>Code</span>
-            </button>
           </div>
 
           <!-- NavMain (components/left-sidebar/NavMain.tsx) -->
@@ -464,83 +460,6 @@
         </div>
       </section>
 
-      <!-- ====================================================================
-           SURFACE: CODE (coding agent: reads, changes and runs things inside one folder)
-           ==================================================================== -->
-      <section class="surface-view" id="surface-code">
-        <header class="header-page">
-          <div class="header-left">
-            <button class="btn-icon" id="btnExpandSidebarCode" style="display:none;" title="Open sidebar">
-              <svg viewBox="0 0 24 24" class="icon"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
-            </button>
-            <button class="model-pill" id="btnWorkspace" title="Choose the workspace folder">
-              <svg viewBox="0 0 24 24" class="icon icon-sm" style="color:var(--primary);"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
-              <span id="wsName">Choose folder</span>
-              <span class="quant-chip" id="wsBranch" style="display:none;"></span>
-            </button>
-            <div class="seg" id="agentSeg" role="group" aria-label="Which agent works">
-              <button data-agent="build" class="active" title="Build: reads, changes files and runs commands (Alt+B switches)">Build</button>
-              <button data-agent="plan" title="Plan: reads only and writes a plan, changes nothing (Alt+B switches)">Plan</button>
-            </div>
-            <div class="seg" id="permSeg" role="group" aria-label="What the build agent may do on its own">
-              <button data-perm="ask" class="active" title="Ask before every change and every command">Ask</button>
-              <button data-perm="edit" title="Allow file changes, ask before commands">Auto-edit</button>
-            </div>
-            <div class="code-model-wrap">
-              <button class="model-pill" id="btnCodeModel" title="Model used by the agent">
-                <span id="codeModelLabel">Model</span>
-              </button>
-              <div class="popover-panel code-model-menu" id="codeModelMenu"></div>
-            </div>
-          </div>
-          <div class="header-right">
-            <div class="header-trace" id="codeTrace" title="Generated tokens per second" aria-hidden="true">
-              <svg viewBox="0 0 600 64" preserveAspectRatio="none"><polyline id="codeTraceLine" points="0,63 600,63"></polyline></svg>
-              <span class="tabular" id="codeTps">0</span>
-            </div>
-            <div class="ctx-meter" id="codeCtxMeter" title="How full the context of this session is">
-              <span class="ctx-bar"><i id="codeCtxFill"></i></span>
-              <span class="tabular" id="codeCtxText">0 / 4096</span>
-            </div>
-            <button class="btn-icon" id="btnCodeBrowser" title="Browser: watch and use the page the agent works with" aria-pressed="false">
-              <svg viewBox="0 0 24 24" class="icon"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg>
-              <span class="br-live" id="brLiveDot" hidden></span>
-            </button>
-            <button class="btn-icon" id="btnCodeUndo" title="Undo the last file change">
-              <svg viewBox="0 0 24 24" class="icon"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
-            </button>
-            <button class="btn-icon" id="btnCodeNew" title="New session">
-              <svg viewBox="0 0 24 24" class="icon"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-            </button>
-          </div>
-        </header>
-        <div class="code-body">
-          <div class="code-main">
-            <div class="code-scroll" id="codeScroll"><div class="code-column" id="codeColumn"></div></div>
-            <div class="code-composer">
-              <div class="code-todos" id="codeTodos" style="display:none;"></div>
-              <div class="code-queue" id="codeQueue" style="display:none;"></div>
-              <div class="code-input-box">
-                <div class="mention-pop" id="mentionPop"></div>
-                <div class="code-attachments" id="codeAttachments" style="display:none;"></div>
-                <textarea id="codeTextarea" rows="1" placeholder="Describe the task. @ adds a file, / shows commands, ! runs a shell command."></textarea>
-                <div class="code-input-bar">
-                  <input type="file" id="codeImageInput" multiple accept="image/*" style="display:none;">
-                  <button class="btn-icon btn-icon-xs" id="btnCodeAttach" title="Attach a picture (or paste it). Needs a model that can see.">
-                    <svg viewBox="0 0 24 24" class="icon"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>
-                  </button>
-                  <span class="code-hint" id="codeHint">Enter sends, Shift+Enter adds a new line</span>
-                  <button class="send-circle-btn" id="btnCodeSend" title="Send (Enter)">
-                    <svg viewBox="0 0 24 24" class="icon icon-sm"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-          <aside class="code-browser" id="codeBrowser" hidden aria-label="Browser"></aside>
-          <aside class="code-side" id="codeSide"></aside>
-        </div>
-      </section>
       <!-- ====================================================================
            SURFACE A2: CREATE STUDIO (Image/Video, Model Arena, Data Recipes)
            ==================================================================== -->
@@ -1094,61 +1013,6 @@
                 </div>
               </div>
 
-              <div class="app-card" id="lnLearnCard">
-                <div class="app-card-title">Learning from my sessions</div>
-                <div class="app-card-item column">
-                  <div class="app-item-info">
-                    <div class="app-item-desc">fLLM learns from your coding sessions by default: after a run it saves skills, notes about the project and short lines about you on its own, each with its reason, and keeps a log you can undo from. Nothing is learned from the chat page, and no secret is ever stored.</div>
-                  </div>
-                  <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;">Learn from my sessions
-                    <span class="ui-switch"><input type="checkbox" id="lnEnabled" checked><span class="ui-switch-track"></span></span></label>
-                  <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;">Ask me first (the agent only proposes; you decide below)
-                    <span class="ui-switch"><input type="checkbox" id="lnAskFirst"><span class="ui-switch-track"></span></span></label>
-                  <div class="app-item-desc" id="lnProjectNote"></div>
-                  <div class="app-item-desc" id="lnPendingPersonal"></div>
-                  <div class="app-item-desc" id="lnLastPersonal"></div>
-                  <div class="app-item-title">What I learned</div>
-                  <div id="lnFeedPersonal"></div>
-                </div>
-              </div>
-
-              <div class="app-card" id="lnProfileCard">
-                <div class="app-card-title">What the coding agent learned about you</div>
-                <div class="app-card-item column">
-                  <div class="app-item-info">
-                    <div class="app-item-title">Your profile</div>
-                    <div class="app-item-desc">A plain text file: preferences, skill level, languages, conventions, tool habits. The agent adds short dated lines on its own, only from what you wrote yourself (never from tool output); a line that rests on nothing you wrote is dropped. Edit it freely: up to 1,200 characters of it go into the system prompt of the coding agent, nothing else is kept about you. Secrets are refused.</div>
-                  </div>
-                  <textarea id="lnProfileText" class="ui-textarea mono" rows="9" style="width:100%;" spellcheck="false" placeholder="## Preferences&#10;- Short answers, no filler&#10;## Languages&#10;- Writes Rust and Python"></textarea>
-                  <div style="display:flex;justify-content:space-between;align-items:center;width:100%;gap:8px;flex-wrap:wrap;">
-                    <span class="mono" style="font-size:11px;color:var(--muted-foreground);" id="lnProfileCount">0 / 3000</span>
-                    <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;">Use the profile in the agent's prompt
-                      <span class="ui-switch"><input type="checkbox" id="lnProfileOn" checked><span class="ui-switch-track"></span></span></label>
-                  </div>
-                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                    <button class="btn btn-sm btn-primary" id="lnProfileSave">Save</button>
-                    <button class="btn btn-sm btn-secondary" id="lnProfileExport">Export</button>
-                    <button class="btn btn-sm btn-destructive" id="lnProfileDelete">Delete</button>
-                  </div>
-                  <div class="app-item-title">Lines that wait for your yes (only when you chose to be asked first)</div>
-                  <div id="lnProfileProposals"></div>
-                </div>
-              </div>
-
-              <div class="app-card" id="lnMemoryCard">
-                <div class="app-card-title">Memory of the coding agent</div>
-                <div class="app-card-item column">
-                  <div class="app-item-info">
-                    <div class="app-item-desc">Short notes the coding agent keeps for later sessions (<span class="mono">agent-memory.md</span> in the Studio folder, <span class="mono">.fllm/memory.md</span> in a project). After a run it saves facts about the project, your preferences, commands that worked and mistakes to avoid; repeats are dropped, secrets are never stored, at most five per run. Each learned entry shows the session it came from; edit or delete any entry here, or undo it from the log above.</div>
-                  </div>
-                  <div class="app-item-title">Waiting for your yes (only when you chose to be asked first)</div>
-                  <div id="lnMemProposals"></div>
-                  <div class="app-item-title">Entries</div>
-                  <div class="mem-list" id="lnMemList"></div>
-                  <div style="display:flex;justify-content:flex-end;width:100%;"><button class="btn btn-sm btn-destructive" id="lnForgetAll">Forget everything that was learned</button></div>
-                </div>
-              </div>
-
               <div class="app-card">
                 <div class="app-card-title">System prompt</div>
                 <div class="app-card-item column">
@@ -1261,7 +1125,7 @@
                     <div class="app-item-title">Models folder</div>
                     <div class="app-item-desc">Where downloaded models are stored. Models you already have stay where they are; only new downloads go to the new folder. Leave it empty for the default.</div>
                     <div class="app-item-desc mono" id="modelsDirActive"></div>
-                    <div class="app-item-desc mono" id="dataDirActive" title="Settings, plugins, sub-agents, hooks, skills and notes are kept here. FLLM_HOME changes it."></div>
+                    <div class="app-item-desc mono" id="dataDirActive" title="Settings, skills and notes are kept here. FLLM_HOME changes it."></div>
                   </div>
                   <div style="display:flex;gap:8px;flex-wrap:wrap;width:100%;">
                     <input type="text" id="inpModelsDir" class="ui-input mono" style="flex:1;min-width:240px;" placeholder="Default folder" autocomplete="off">
@@ -1716,31 +1580,15 @@
             <div class="settings-pane" id="spane-skills">
               <div class="app-card">
                 <div class="app-card-title">Skills</div>
-                <p class="app-item-desc" style="margin-bottom:8px;">A skill is a saved procedure (a Markdown file) that the model can read when a task matches it, and write itself after a task that is worth repeating. Skills of the user apply everywhere; skills of a workspace folder are kept in that folder.</p>
-                <div class="app-card-item column">
-                  <div class="app-item-title">Workspace folder (optional)</div>
-                  <input type="text" id="skWorkspace" class="ui-input mono" placeholder="Absolute path of a project folder, to see its skills" autocomplete="off">
-                </div>
+                <p class="app-item-desc" style="margin-bottom:8px;">A skill is a saved procedure (a Markdown file): when a task matches one, the model reads it with the skill tool and follows it.</p>
                 <div id="skList"></div>
                 <div class="app-item-desc" id="skFolderInfo" style="margin-top:8px;"></div>
-              </div>
-              <div class="app-card" id="lnSkillCard">
-                <div class="app-card-title">Skill improvements</div>
-                <p class="app-item-desc" style="margin-bottom:8px;">The coding agent learns from your Code sessions on its own (switch it off in Settings &gt; Personalization). When it reads a skill, how it went is noted: finished or failed, whether the checks passed, retries, and your thumbs. After a failure, a thumb down, many retries or five uses it revises the skill itself: the previous text is kept, and if one of the next two uses of the revised skill goes badly the previous text is put back. After a complex task that went well it writes a new skill. A skill you wrote or edited is never overwritten: the agent writes a copy named <span class="mono">NAME-agent</span> next to it. Every change is listed below and under <em>What I learned</em> with an Undo button. The model that is loaded writes the drafts, so a small model makes small changes.</p>
-                <div class="app-item-desc" id="lnPendingSkills"></div>
-                <div class="app-item-desc" id="lnLastSkills"></div>
-                <div class="app-item-title" style="margin-top:6px;">What I learned about skills</div>
-                <div id="lnFeedSkills"></div>
-                <div class="app-item-title" style="margin-top:10px;">Skills with a history</div>
-                <div id="lnSkillList"></div>
-                <div style="display:flex;gap:6px;margin-top:8px;"><button class="btn btn-sm btn-secondary" id="lnConsolidate" title="Revise the skills that are due and remove repeated memory entries, now">Consolidate now</button><span class="app-item-desc">The same job can run every night: add a task of the kind "Consolidate memory and skills" below.</span></div>
               </div>
               <div class="app-card">
                 <div class="app-card-title">Write a skill</div>
                 <div class="app-card-item column">
                   <div style="display:flex;gap:8px;">
                     <input type="text" id="skName" class="ui-input mono" placeholder="name (lowercase, dashes)" autocomplete="off" style="flex:1;">
-                    <select id="skScope" class="ui-input" style="width:auto;"><option value="user">For every project</option><option value="workspace">This workspace folder</option></select>
                   </div>
                 </div>
                 <div class="app-card-item column">
@@ -1754,7 +1602,7 @@
 
               <div class="app-card">
                 <div class="app-card-title">Scheduled tasks</div>
-                <p class="app-item-desc" style="margin-bottom:8px;">A task runs a prompt on a schedule and keeps the last results here. <strong>Tasks run only while the app is running</strong>; a run that was missed while it was closed is not made up. An agent task may read and search one folder and look things up on the web, but cannot change anything.</p>
+                <p class="app-item-desc" style="margin-bottom:8px;">A task runs a prompt on a schedule as a chat answer and keeps the last results here. <strong>Tasks run only while the app is running</strong>; a run that was missed while it was closed is not made up.</p>
                 <div class="app-item-desc" id="scNote" style="margin-bottom:8px;"></div>
                 <div id="scList"></div>
               </div>
@@ -1774,10 +1622,6 @@
                   <div class="app-item-desc" id="scPreview"></div>
                   <div class="app-item-desc">Also accepted: "every 2 hours", "hourly at :15", or a cron line (minute hour day month weekday). Local time.</div>
                 </div>
-                <div class="app-card-item column"><div class="app-item-title">Kind</div>
-                  <select id="scMode" class="ui-input" style="width:auto;"><option value="chat">Chat answer</option><option value="agent">Agent run in a folder (read-only)</option><option value="learn">Consolidate memory and skills (no prompt needed)</option></select>
-                </div>
-                <div class="app-card-item column" id="scFolderRow" style="display:none;"><div class="app-item-title">Folder</div><input type="text" id="scFolder" class="ui-input mono" placeholder="Absolute path" autocomplete="off"></div>
                 <div class="app-card-item column"><div class="app-item-title">Also send the result to</div><input type="text" id="scDeliver" class="ui-input mono" placeholder="webhook:https://... | ntfy:https://ntfy.host/topic | telegram:CHAT_ID" autocomplete="off"><div class="app-item-desc">Empty: only here. Telegram needs the bot token in FLLM_TELEGRAM_TOKEN on the server; the token is never stored in the task. The last result shows whether the delivery worked.</div></div>
                 <div class="app-card-item"><div class="app-item-title">Desktop notification when a result is ready</div><label class="ui-switch"><input type="checkbox" id="scNotify"><span class="ui-switch-track"></span></label></div>
                 <div class="app-card-item"><div class="app-item-title">Enabled</div><label class="ui-switch"><input type="checkbox" id="scEnabled" checked><span class="ui-switch-track"></span></label></div>
@@ -1789,7 +1633,7 @@
 
               <div class="app-card">
                 <div class="app-card-title">Search of past chats</div>
-                <p class="app-item-desc" style="margin-bottom:8px;">Chats and code sessions are searched by their words. A text copy is also kept in the Studio folder on this computer, so they can still be found after the browser storage was cleared. Temporary chats are never copied.</p>
+                <p class="app-item-desc" style="margin-bottom:8px;">Chats are searched by their words (saved sessions of the removed Code page are searched too, as long as their files are there). A text copy is also kept in the Studio folder on this computer, so they can still be found after the browser storage was cleared. Temporary chats are never copied.</p>
                 <div class="app-card-item"><div class="app-item-title">Keep a searchable copy on this computer</div><label class="ui-switch"><input type="checkbox" id="chkSessionIndex" checked><span class="ui-switch-track"></span></label></div>
                 <input type="text" id="ssQuery" class="ui-input" placeholder="Search chats and code sessions" autocomplete="off" style="margin-top:8px;">
                 <div id="ssResults"></div>

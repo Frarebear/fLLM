@@ -11,7 +11,6 @@ pub(super) mod audio;
 pub(super) mod batches;
 pub(super) mod extract;
 pub(super) mod llamacpp;
-pub(super) mod learn;
 pub(super) mod media;
 pub(super) mod memory;
 pub(super) mod npu;
@@ -20,7 +19,6 @@ pub(super) mod mcp;
 pub(super) mod mcp_registry;
 pub(super) mod ollama_extra;
 pub(super) mod providers;
-pub(super) mod plugins;
 pub(super) mod connect;
 pub(super) mod prices;
 pub(super) mod studio_embed;
@@ -34,39 +32,7 @@ pub(super) mod responses;
 pub(super) mod speech;
 pub use speech::serve_speech_only;
 pub(super) mod realtime;
-pub(super) mod agent;
-mod agent_diag;
-mod agent_edit;
-mod agent_ignore;
-mod agent_jobs;
-mod agent_review;
-pub(super) mod agent_terminal;
-pub(super) mod agent_messages;
-mod agent_notebook;
-pub(super) mod agent_lsp;
-pub(super) mod agent_sandbox;
-mod agent_sandbox_mac;
-#[cfg(windows)]
-mod agent_sandbox_native;
-mod agent_sandbox_win;
-pub(super) mod agent_worktree;
-pub(super) mod agent_mem;
-pub(super) mod agent_specs;
-pub(super) mod agent_net;
-pub(super) mod agent_computer;
-#[cfg(all(feature = "computer-use", target_os = "linux"))]
-mod agent_computer_x11;
-#[cfg(all(feature = "computer-use", windows))]
-mod agent_computer_win;
-#[cfg(all(feature = "computer-use", target_os = "macos"))]
-mod agent_computer_mac;
-pub(super) mod agent_browser;
-mod agent_browser_policy;
-mod agent_browser_snap;
-mod agent_ws;
-mod agent_tools;
-pub(super) mod agents;
-pub(super) mod hooks;
+pub(super) mod webnet;
 pub(super) mod studio;
 pub(super) mod studio_ops;
 pub(super) mod tgi;
@@ -208,17 +174,4 @@ pub(super) async fn model_by_id(
     }
     Json(json!({"id":id,"object":"model","created":unix_now(),"owned_by":"fllm","root":state.model_name,"parent":null,"max_model_len":state.max_context}))
         .into_response()
-}
-
-/// The hidden `sandbox-exec` subcommand: runs one command line under the Windows sandbox and returns its exit code.
-#[cfg(windows)]
-pub(super) fn run_sandbox_launcher(args: &[String]) -> i32 {
-    agent_sandbox_native::run_launcher(args)
-}
-
-/// The hidden `sandbox-exec` subcommand exists on Windows only.
-#[cfg(not(windows))]
-pub(super) fn run_sandbox_launcher(_args: &[String]) -> i32 {
-    eprintln!("sandbox-exec is the launcher of the Windows sandbox and does nothing on this system");
-    2
 }

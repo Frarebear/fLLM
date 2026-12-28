@@ -44,9 +44,9 @@ test('front matter is parsed and composed', () => {
 test('the skill index for the system prompt is capped', () => {
   assert.strictEqual(S.skIndexText([]), '');
   assert.strictEqual(S.skIndexText([{ name: '../bad', description: 'x' }]), '');
-  const text = S.skIndexText([{ name: 'deploy', description: 'Ship it', when: 'after a release', scope: 'user' }, { name: 'notes', description: 'Take notes', scope: 'workspace' }]);
+  const text = S.skIndexText([{ name: 'deploy', description: 'Ship it', when: 'after a release', scope: 'user' }, { name: 'notes', description: 'Take notes' }]);
   assert(text.includes('- deploy: Ship it (use when: after a release)'));
-  assert(text.includes('- notes [workspace]: Take notes'));
+  assert(text.includes('- notes: Take notes'));
   const many = Array.from({ length: 100 }, (_, i) => ({ name: `skill-${i}`, description: 'd'.repeat(100) }));
   const capped = S.skIndexText(many, 1000);
   assert(capped.length < 1200, String(capped.length));
@@ -66,7 +66,7 @@ test('the skill tool schema and its argument check', () => {
   assert(S.skCheckToolArgs({ action: 'create', name: 'x' }), 'create needs content');
   assert(S.skCheckToolArgs({ action: 'create', name: 'x', content: 'y'.repeat(70000) }));
   assert(S.skCheckToolArgs({ action: 'read', name: 'x', scope: 'galaxy' }));
-  assert.strictEqual(S.skCheckToolArgs({ action: 'update', name: 'x', content: '---\n---\nz', scope: 'workspace' }), '');
+  assert(S.skCheckToolArgs({ action: 'update', name: 'x', content: '---\n---\nz', scope: 'workspace' }), 'the workspace scope is refused by name');
 });
 
 test('the schedule tool schema and its argument check', () => {
@@ -74,8 +74,7 @@ test('the schedule tool schema and its argument check', () => {
   assert.deepStrictEqual(S.SC_TOOL.required, ['name', 'prompt', 'when']);
   assert.strictEqual(S.scCheckToolArgs({ name: 'n', prompt: 'p', when: 'hourly' }), '');
   assert(S.scCheckToolArgs({ name: 'n', prompt: 'p' }));
-  assert(S.scCheckToolArgs({ name: 'n', prompt: 'p', when: 'hourly', mode: 'agent' }), 'agent needs a folder');
-  assert.strictEqual(S.scCheckToolArgs({ name: 'n', prompt: 'p', when: 'hourly', mode: 'agent', folder: '/work' }), '');
+  assert(S.scCheckToolArgs({ name: 'n', prompt: 'p', when: 'hourly', mode: 'agent' }), 'the agent mode is refused by name');
   assert(S.scCheckToolArgs({ name: 'n', prompt: 'p', when: 'hourly', mode: 'root' }));
 });
 
