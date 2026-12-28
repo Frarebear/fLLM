@@ -6,7 +6,6 @@
 pub mod video_gen;
 pub mod skills_cli;
 pub mod server_client;
-pub mod steering;
 pub mod connect_cli;
 pub mod autotune;
 pub mod calibrate;

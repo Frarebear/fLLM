@@ -15,10 +15,6 @@ use iced::widget::text::Span;
 use iced::widget::{button, column, container, pick_list, rich_text, row, text, text_editor, text_input, Space};
 use iced::{Alignment, Element, Font, Length};
 
-/// A skill name: lowercase letters, digits, `-` and `_`, first character a letter or digit, at
-/// most 64 characters (`SK_NAME_RE` of `skills.js`).
-pub const NAME_RE: &str = "^[a-z0-9][a-z0-9_-]{0,63}$";
-
 /// Whether a name is one a skill may have (`skValidName`).
 pub fn valid_name(name: &str) -> bool {
     let bytes = name.as_bytes();
@@ -315,7 +311,6 @@ pub const WHEN_PRESETS: [&str; 6] = [
     "*/15 9-17 * * mon-fri",
 ];
 
-
 /// A number of installs the way the page writes it (`Number(k.installs).toLocaleString()`):
 /// `1234` becomes `1,234`, and a value that is no number becomes what JavaScript writes for it.
 pub fn installs_text(value: &Option<serde_json::Value>) -> String {
@@ -431,8 +426,6 @@ pub struct CheckAnswer {
     pub error: Option<String>,
 }
 
-
-
 /// One answer of a task as the page writes it under the task (`scShowResults`): when it ran, how
 /// it went and how long it took.
 pub fn result_line(answer: &TaskResult) -> String {
@@ -445,7 +438,6 @@ pub fn result_line(answer: &TaskResult) -> String {
     )
 }
 
-
 /// What the Results button of one task has read so far (the page shows its answers in a box it
 /// toggles under the row).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -453,7 +445,6 @@ pub struct ResultsState {
     pub shown: bool,
     pub filled: Option<Result<Vec<TaskResult>, String>>,
 }
-
 
 /// The dialog before something is taken away (`askDialog({title, text, ok, danger})`): its
 /// question, the sentence under it, and the two buttons the caller brings.
@@ -502,7 +493,6 @@ pub fn delete_window<'a>(
         .padding(24)
         .into()
 }
-
 
 /// The data the seven cards need (`spane-skills` of the page; the *Search of past chats* card in
 /// the middle of the Studio's pane is not ported, see the top of this file).
@@ -637,8 +627,6 @@ fn chip(t: Tokens, label: String) -> Element<'static, Message> {
         .into()
 }
 
-
-
 /// Card 1 of the pane: the skills of the user and of a workspace folder.
 fn skills_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
     let mut body = column![].spacing(10);
@@ -707,7 +695,6 @@ fn skill_row<'a>(t: Tokens, skill: &'a Skill) -> Element<'a, Message> {
     .padding([4, 0])
     .into()
 }
-
 
 /// Card 3 of the pane: the form that writes a skill (`Write a skill`).
 fn write_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
@@ -1205,114 +1192,6 @@ pub fn section<'a>(t: Tokens, v: SkillsView<'a>, past: Element<'a, Message>) -> 
     ]
     .spacing(14)
     .into()
-}
-
-// ---- `/skill`: the model writes a skill from the session (`skTranscript`, `skProposalPrompt`, `skParseProposal`) ----
-
-/// A message of the session as the transcript reads it: the role, the text and the calls it made.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct SessionMessage {
-    pub role: String,
-    pub content: String,
-    /// The name and the arguments of every call.
-    pub calls: Vec<(String, String)>,
-}
-
-/// The session as plain text for the model (`skTranscript`): each message clipped, the middle left out when it is long.
-pub fn transcript(messages: &[SessionMessage], max_chars: usize) -> String {
-    use crate::sessions::{utf16_len, utf16_slice};
-    let mut lines = Vec::new();
-    for m in messages {
-        if !matches!(m.role.as_str(), "user" | "assistant" | "tool") {
-            continue;
-        }
-        let calls = m.calls.iter().map(|(name, args)| format!("{name}({})", utf16_slice(args, 0, 200))).collect::<Vec<_>>().join(", ");
-        if m.content.trim().is_empty() && calls.is_empty() {
-            continue;
-        }
-        let len = utf16_len(&m.content);
-        let clipped = if len > 1200 { format!("{} ... {}", utf16_slice(&m.content, 0, 800), utf16_slice(&m.content, len - 300, len)) } else { m.content.clone() };
-        let role = if m.role == "tool" { "TOOL RESULT".to_string() } else { m.role.to_uppercase() };
-        lines.push(format!("{role}: {clipped}{}", if calls.is_empty() { String::new() } else { format!("\n[calls: {calls}]") }));
-    }
-    let all = lines.join("\n\n");
-    let len = utf16_len(&all);
-    if len <= max_chars {
-        return all;
-    }
-    let keep = max_chars / 2;
-    format!("{}\n\n[... the middle of the session is left out ...]\n\n{}", utf16_slice(&all, 0, keep), utf16_slice(&all, len - keep, len))
-}
-
-/// The instruction that asks the model to turn a finished session into a skill (`skProposalPrompt`).
-pub fn proposal_prompt(transcript: &str) -> String {
-    [
-        "Below is a session in which a task was completed. Turn what was learned into a reusable skill: a short procedure that would let someone do the same kind of task again without the discovery work.",
-        "",
-        "Answer with the SKILL.md file only, in exactly this form and nothing else:",
-        "---",
-        "name: short-lowercase-name-with-dashes",
-        "description: one sentence saying what the skill does",
-        "when: one sentence saying when to use it",
-        "---",
-        "# Title",
-        "",
-        "1. Numbered steps with exact commands, file names and settings that worked.",
-        "",
-        "## Pitfalls",
-        "- Things that failed and what to do instead.",
-        "",
-        "Leave out anything specific to this one run (dates, temporary paths, the names of people). If the session holds nothing reusable, answer with the single word NONE.",
-        "",
-        "=== SESSION ===",
-        transcript,
-        "=== END OF SESSION ===",
-    ]
-    .join("\n")
-}
-
-/// The skill the model wrote: its name and the text of its `SKILL.md`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Proposal {
-    pub name: String,
-    pub content: String,
-}
-
-/// `skParseProposal`: the proposal in the reply of the model, or the line that says why there is none.
-pub fn parse_proposal(reply: &str) -> Result<Proposal, String> {
-    let think = regex::Regex::new(r"(?s)<think>.*?</think>").expect("think");
-    let cleaned = think.replace_all(reply, "");
-    let mut t = cleaned.trim().to_string();
-    let none = t.eq_ignore_ascii_case("none") || t.eq_ignore_ascii_case("none.");
-    if t.is_empty() || none {
-        return Err("The model found nothing reusable in this session.".into());
-    }
-    let fenced = regex::Regex::new(r"(?is)^```[a-z]*\n(.*?)\n```\s*$").expect("fence");
-    if let Some(c) = fenced.captures(&t) {
-        t = c[1].trim().to_string();
-    }
-    // a line of talk before the file
-    if let Some(at) = t.find("---") {
-        if at > 0 {
-            t = t[at..].to_string();
-        }
-    }
-    let parsed = parse(&t);
-    let description = parsed.meta.get("description").cloned().unwrap_or_default();
-    if description.is_empty() || parsed.body.trim().is_empty() {
-        return Err("The model did not write a skill in the expected form.".into());
-    }
-    let named = parsed.meta.get("name").cloned().unwrap_or_default();
-    let name = if valid_name(&named) {
-        named
-    } else {
-        let source = if named.is_empty() { description.split(' ').take(5).collect::<Vec<_>>().join(" ") } else { named };
-        slug(&source)
-    };
-    if !valid_name(&name) {
-        return Err("The skill has no usable name.".into());
-    }
-    Ok(Proposal { name, content: format!("{}\n", t.trim_end()) })
 }
 
 #[cfg(test)]

@@ -728,7 +728,6 @@ pub async fn fetch_status(base: String) -> Result<Status, String> {
     get_json(&base, "/api/studio/status").await.map(|v| parse_status(&v))
 }
 
-
 /// The member loop of the check (`runGpuCheck` of `gpucheck.js`): every interface of the card is
 /// tested in turn and all the lines land under the one card. A server that says no leaves its
 /// line and the loop goes on with the next member; a server that cannot be reached ends the loop
@@ -1124,7 +1123,6 @@ pub async fn check_schedule(base: String, when: String) -> Result<crate::skills:
     }
 }
 
-
 /// `GET /api/studio/embeddings`: the address of the embeddings server and whether the document
 /// search reaches it with it (`route_status`).
 pub async fn fetch_embed(base: String) -> Result<crate::search::EmbedConfig, String> {
@@ -1142,48 +1140,6 @@ pub(crate) async fn get_json_any(base: &str, path: &str) -> Result<Value, String
         Err(e) => return Err(format!("no server at {base}: {e}")),
     };
     resp.json::<Value>().await.map_err(|e| e.to_string())
-}
-
-/// The chat answer of the **Run the sample** button (`tryIt` of `agents.js`): the words to show,
-/// whatever status came — and the error of a request that could not be made at all, which the
-/// page's catch puts in front of with *The sample could not run: *.
-pub async fn agent_try(base: String, model: String, system: String, job: String) -> Result<String, String> {
-    let resp = match reqwest::Client::new()
-        .post(format!("{base}/v1/chat/completions"))
-        .json(&serde_json::json!({
-            "model": model,
-            "stream": false,
-            "temperature": 0.3,
-            "max_tokens": 400,
-            "x_fllm_clamp_max_tokens": true,
-            "messages": [
-                { "role": "system", "content": system },
-                { "role": "user", "content": job },
-            ],
-        }))
-        .send()
-        .await
-    {
-        Ok(resp) => resp,
-        Err(e) => return Err(e.to_string()),
-    };
-    let status = resp.status();
-    let data: Value = resp.json().await.unwrap_or(Value::Null);
-    if !status.is_success() {
-        // `data.error.message || The server answered with error {status}.`
-        let fallback = format!("The server answered with error {}.", status.as_u16());
-        return Ok(fail_words(&data, &fallback));
-    }
-    let content = data
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    if content.is_empty() {
-        Ok("(no answer)".to_string())
-    } else {
-        Ok(content.to_string())
-    }
 }
 
 /// The dialog of `confirmDialog` in `core.js`: the question, then **Cancel** on the left and
