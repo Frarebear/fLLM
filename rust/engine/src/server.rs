@@ -4216,6 +4216,15 @@ fn diffusion_request_of(body: &Value) -> Result<crate::diffusion_lm::DiffusionRe
     Ok(req)
 }
 
+/// The diffusion settings of a request; the start options stand in for what it does not name.
+fn diffusion_request_with_defaults(state: &AppState, body: &Value) -> Result<crate::diffusion_lm::DiffusionRequest, String> {
+    let mut req = diffusion_request_of(body)?;
+    req.mode = req.mode.or(state.diffusion_mode);
+    req.max_passes = req.max_passes.or(state.diffusion_max_passes);
+    req.threshold = req.threshold.or(state.diffusion_threshold);
+    Ok(req)
+}
+
 /// Resolve the diffusion admission of one request from its body (the request fields win over the
 /// start defaults). `None` for an ordinary model. Callers on every generation route use this so the
 /// decision is made identically everywhere; `submit_request_admitted` then runs or refuses it.
@@ -4234,16 +4243,7 @@ fn resolve_diffusion_admission(
     if has_images {
         return Err(cfg.refuses_images().to_string());
     }
-    let mut req = diffusion_request_of(body)?;
-    if req.mode.is_none() {
-        req.mode = state.diffusion_mode;
-    }
-    if req.max_passes.is_none() {
-        req.max_passes = state.diffusion_max_passes;
-    }
-    if req.threshold.is_none() {
-        req.threshold = state.diffusion_threshold;
-    }
+    let req = diffusion_request_with_defaults(state, body)?;
     crate::diffusion_lm::generate::refuse_unsupported(cfg, &req, &[])?;
     let (mode, _, _) = req.resolved(cfg);
     if mode == crate::diffusion_lm::DiffusionMode::Autoregressive {
@@ -4740,15 +4740,46 @@ async fn openai_generate_pp(
     // would be the placeholder tokens alone, and two different pictures of the same size
     // share those. (The hash now rides in MediaInputs for the prefix cache only.)
     let cache_eligible = n == 1 && best_of == 1 && images.is_empty() && !reasoning_budgeted;
+    // The cache key is built once, here, from the resolved inputs (final sampling parameters,
+    // clamped ceiling, stop strings, final grammar) and then used for the lookup, the stream
+    // replay, the coalescer and the store alike: one value, computed once.
+    let grammar_text = match (&native_grammar, crate::structured::grammar_key(&body)) {
+        (Some(grammar), _) => serde_json::to_string(grammar).unwrap_or_default(),
+        (None, Ok(text)) => text,
+        (None, Err(error)) => return api_error(StatusCode::BAD_REQUEST, &error),
+    };
+    // a block-diffusion model reads three settings of its own, which are not sampling parameters
+    let diffusion = match state.diffusion.as_ref().map(|cfg| diffusion_request_with_defaults(&state, &body).map(|req| req.resolved(cfg))).transpose() {
+        Ok(diffusion) => diffusion,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, &error),
+    };
+    let cache_key = if cache_eligible {
+        cache_gate::key_of(
+            &state,
+            &body,
+            &prompt,
+            &cache_gate::Resolved {
+                sampling: &sampling,
+                max_tokens,
+                stop_strings: &stop_strings,
+                grammar: grammar_text,
+                is_chat,
+                reasoning_budget: reasoning.as_ref().and_then(|spec| spec.budget),
+                diffusion,
+            },
+        )
+    } else {
+        None
+    };
     // a streamed request is answered from the cache too: the stored tokens are replayed through the stream code below
-    let replay = if stream && cache_eligible && !logprobs_requested { cache_gate::replay(&state, &body, &prompt) } else { None };
+    let replay = if stream && cache_eligible && !logprobs_requested { cache_gate::replay(&state, cache_key) } else { None };
     if !stream && cache_eligible {
-        if let Some(cached) = cache_gate::lookup(&state, &body, &prompt, is_chat, &request_id, created, &model) {
+        if let Some(cached) = cache_gate::lookup(&state, cache_key, is_chat, &request_id, created, &model) {
             let hit = cached.get("usage").and_then(|u| u.get("completion_tokens")).and_then(Value::as_i64).unwrap_or(0);
             state.tracer.record(span.text("cache", "hit").int("completion_tokens", hit).finish());
             return Json(cached).into_response();
         }
-        if let Some(key) = cache_gate::key_of(&state, &body, &prompt, is_chat) {
+        if let Some(key) = cache_key {
             match state.coalesce.join(key) {
                 crate::cache::coalescer::Role::Follower(mut rx) => {
                     // somebody is already computing exactly this: wait for the answer instead of a second model run
@@ -5006,7 +5037,7 @@ async fn openai_generate_pp(
                                     let text: String = choice_states.iter().map(|c| c.filter.text()).collect();
                                     let tokens: Vec<u32> = choice_states.iter().flat_map(|c| c.ids.iter().copied()).collect();
                                     let finish = choice_states.first().map(|c| c.reason).unwrap_or("stop");
-                                    cache_gate::store(&state2, &body, &prompt, is_chat, cache_gate::Stored { text: &text, tokens, finish_reason: finish, logprobs: None });
+                                    cache_gate::store(&state2, cache_key, cache_gate::Stored { text: &text, tokens, finish_reason: finish, logprobs: None, prompt_tokens: prompt.len() });
                                 }
                                 if include_usage {
                                     let completion = choice_states.iter().map(|c| c.ids.len()).sum();
@@ -5192,10 +5223,8 @@ async fn openai_generate_pp(
             let logprobs = choices.first().and_then(|choice| choice.get("logprobs")).cloned().filter(|v| !v.is_null());
             cache_gate::store(
                 &state,
-                &body,
-                &prompt,
-                is_chat,
-                cache_gate::Stored { text: &text, tokens, finish_reason: finish, logprobs },
+                cache_key,
+                cache_gate::Stored { text: &text, tokens, finish_reason: finish, logprobs, prompt_tokens: prompt.len() },
             );
         }
         // wake everyone who joined this request
