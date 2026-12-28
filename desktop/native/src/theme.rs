@@ -42,6 +42,67 @@ pub fn accent_of(value: &str) -> Accent {
     ACCENTS.iter().find(|a| a.value == value).copied().unwrap_or(ACCENTS[0])
 }
 
+static SOFTWARE_RENDERER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Whether iced draws this window with its software renderer (tiny-skia): decided once, at the
+/// first card, from the renderer iced really uses. An explicit `ICED_BACKEND` choice names it;
+/// without one, the same adapter request iced makes decides -- a PC without a graphics driver
+/// finds no adapter and iced falls back by itself. The probe runs at most once and only on
+/// that path, so a machine with a driver never pays for it twice.
+pub fn software_renderer() -> bool {
+    *SOFTWARE_RENDERER.get_or_init(probe_software_renderer)
+}
+
+/// The named backend of `ICED_BACKEND` (its first candidate, as iced reads it), if any.
+fn named_backend() -> Option<String> {
+    std::env::var("ICED_BACKEND").ok().and_then(|v| v.split(',').map(str::trim).find(|s| !s.is_empty()).map(str::to_owned))
+}
+
+/// The decision from the two facts alone (kept apart so it is tested without a GPU):
+/// a named software backend means software; a named wgpu backend means the GPU path is
+/// asked for first; with no name the adapter probe decides.
+fn software_from(named: Option<&str>, adapter_found: bool) -> bool {
+    match named {
+        Some("tiny-skia") => true,
+        Some(_) => false,
+        None => !adapter_found,
+    }
+}
+
+fn probe_software_renderer() -> bool {
+    let named = named_backend();
+    if named.is_some() {
+        return software_from(named.as_deref(), false);
+    }
+    software_from(None, wgpu_adapter_found())
+}
+
+/// Whether wgpu finds an adapter the way iced asks for one (high-performance preference,
+/// no fallback adapter, no surface). Blocked on once, at the first card.
+fn wgpu_adapter_found() -> bool {
+    let instance = iced::wgpu::Instance::new(&iced::wgpu::InstanceDescriptor {
+        backends: iced::wgpu::Backends::from_env().unwrap_or(iced::wgpu::Backends::PRIMARY),
+        flags: iced::wgpu::InstanceFlags::empty(),
+        ..iced::wgpu::InstanceDescriptor::default()
+    });
+    futures::executor::block_on(instance.request_adapter(&iced::wgpu::RequestAdapterOptions {
+        power_preference: iced::wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+    }))
+    .is_ok()
+}
+
+/// The shadow of a raised card: the soft shadow on the GPU path, none on the software
+/// renderer (its stepped rasterisation would paint hard blocks over the page).
+pub fn card_shadow(t: Tokens) -> Shadow {
+    if software_renderer() {
+        Shadow::default()
+    } else {
+        Shadow { color: Color { a: if t.dark { 0.35 } else { 0.08 }, ..Color::BLACK }, offset: iced::Vector::new(0.0, 4.0), blur_radius: 18.0 }
+    }
+}
+
 /// The colour under an untinted user message: `--secondary` of the Studio.
 pub fn secondary(dark: bool) -> Color {
     if dark { rgb(0x1e2b35) } else { rgb(0xe0e8e5) }
@@ -169,7 +230,7 @@ pub fn card(t: Tokens, radius: f32, focused: bool) -> impl Fn(&Theme) -> contain
         background: Some(Background::Color(t.surface)),
         text_color: Some(t.fg),
         border: border(radius, if focused { 1.0 } else { 0.5 }, if focused { alpha(t.fg, 0.45) } else { t.separator }),
-        shadow: Shadow { color: Color { a: if t.dark { 0.35 } else { 0.08 }, ..Color::BLACK }, offset: iced::Vector::new(0.0, 4.0), blur_radius: 18.0 },
+        shadow: card_shadow(t),
         ..Default::default()
     }
 }
@@ -324,6 +385,16 @@ mod tests {
         assert_eq!(accent_of("nope"), ACCENTS[0], "an unknown accent is Copper");
         assert_eq!(ACCENTS.len(), 8, "the eight of the Studio");
         assert_eq!(ACCENTS[0].name, "Copper", "the first is copper, the colour of Rust");
+    }
+
+    /// The software decision follows the named backend; without a name the adapter probe
+    /// decides (covered by `software_from` here, the probe itself needs a machine).
+    #[test]
+    fn the_software_decision_follows_the_named_backend() {
+        assert!(software_from(Some("tiny-skia"), true), "a named tiny-skia draws in software even with an adapter");
+        assert!(!software_from(Some("wgpu"), false), "a named wgpu asks the GPU path first");
+        assert!(software_from(None, false), "no adapter: iced falls back to software");
+        assert!(!software_from(None, true), "an adapter: iced uses the GPU and the shadow stands");
     }
 
     /// The untinted bubble is the `--secondary` of the Studio, in both themes.

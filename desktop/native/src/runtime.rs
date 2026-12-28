@@ -66,7 +66,7 @@ fn danger_card<'a>(t: Tokens, title: &'a str, body: Element<'a, Message>) -> Ele
             background: Some(iced::Background::Color(t.surface)),
             text_color: Some(t.fg),
             border: iced::Border { radius: theme::R_LG.into(), width: 1.0, color: t.danger },
-            shadow: iced::Shadow { color: iced::Color { a: if t.dark { 0.35 } else { 0.08 }, ..iced::Color::BLACK }, offset: iced::Vector::new(0.0, 4.0), blur_radius: 18.0 },
+            shadow: theme::card_shadow(t),
             ..Default::default()
         })
         .into()
