@@ -53,7 +53,7 @@ fn the_six_cards_start_the_way_the_page_builds_them() {
         ui.find(title).expect("the title of a card of the pane");
     }
     ui.find(
-        "A skill is a saved procedure (a Markdown file) that the model can read when a task matches it, and be read by the model with the skill tool when a task matches. Skills of the user apply everywhere; skills of a workspace folder are kept in that folder.",
+        "A skill is a saved procedure (a Markdown file): when a task matches one, the model reads it with the skill tool and follows it.",
     )
     .expect("the description of the first card as one sentence");
     ui.find("One click writes them into your skills folder — as a normal file you can change afterwards.")
@@ -100,17 +100,15 @@ fn the_list_and_the_form_work_the_way_the_page_works() {
 
     let mut ui = sim(&app);
     ui.find("my-skill").expect("the name of the skill");
-    ui.find("user").expect("the chip of its scope");
     ui.find("What it does Use when: for tests").expect("what it is for");
-    ui.find("Your skills are saved in /home/m/.fllm/skills. Workspace skills are saved in <folder>/.fllm/skills/<name>/SKILL.md.")
+    ui.find("Your skills are saved in /home/m/.fllm/skills.")
         .expect("the line under the list");
     drop(ui);
 
     // Edit reads the skill and puts it into the form
-    let _ = app.update(Message::SkEdit("my-skill".into(), "user".into()));
+    let _ = app.update(Message::SkEdit("my-skill".into()));
     let _ = app.update(Message::SkRead(
         "my-skill".into(),
-        "user".into(),
         Ok("---\nname: my-skill\n---\n1. Step\n".into()),
     ));
     assert_eq!(app.sk_name, "my-skill");
@@ -119,7 +117,6 @@ fn the_list_and_the_form_work_the_way_the_page_works() {
     // the template starts the box the way the page starts it
     let _ = app.update(Message::SkNew);
     assert!(app.sk_name.is_empty(), "the name is cleared with it");
-    assert_eq!(app.sk_scope, "user");
     assert_eq!(
         app.sk_text.text(),
         fllm_app::skills::template(),
@@ -141,17 +138,13 @@ fn the_list_and_the_form_work_the_way_the_page_works() {
     // where the front matter begins — so the box is not typed into here.
 
     // deleting asks first, with the name in the question
-    let _ = app.update(Message::SkDelete("my-skill".into(), "user".into()));
+    let _ = app.update(Message::SkDelete("my-skill".into()));
     let mut ui = sim(&app);
     ui.find("Delete the skill \"my-skill\"?").expect("the question of `askDialog`");
     ui.find("The file is removed from disk.").expect("the sentence under it");
     drop(ui);
     let _ = app.update(Message::SkDeleteOk);
-    let _ = app.update(Message::SkDeleted(
-        "my-skill".into(),
-        "user".into(),
-        Ok(serde_json::json!({})),
-    ));
+    let _ = app.update(Message::SkDeleted("my-skill".into(), Ok(serde_json::json!({}))));
     assert!(app.sk_remove.is_none(), "the dialog is away again");
 }
 

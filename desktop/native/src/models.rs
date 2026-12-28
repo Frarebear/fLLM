@@ -950,25 +950,16 @@ pub(crate) fn sk_query(pairs: &[(&str, &str)]) -> String {
         .join("&")
 }
 
-/// `GET /api/studio/skills?workspace=` — the skills and the folder they are kept in.
-pub async fn fetch_skills(base: String, workspace: String) -> Result<crate::skills::SkillsAnswer, String> {
-    let path = format!("/api/studio/skills?{}", sk_query(&[("workspace", &workspace)]));
-    mcp_request(&base, reqwest::Method::GET, &path, None)
+/// `GET /api/studio/skills` — the skills and the folder they are kept in.
+pub async fn fetch_skills(base: String) -> Result<crate::skills::SkillsAnswer, String> {
+    mcp_request(&base, reqwest::Method::GET, "/api/studio/skills", None)
         .await
         .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
 }
 
-/// `GET /api/studio/skills/read?name=&scope=&workspace=` — the text of one skill.
-pub async fn read_skill(
-    base: String,
-    name: String,
-    scope: String,
-    workspace: String,
-) -> Result<String, String> {
-    let path = format!(
-        "/api/studio/skills/read?{}",
-        sk_query(&[("name", &name), ("scope", &scope), ("workspace", &workspace)])
-    );
+/// `GET /api/studio/skills/read?name=` — the text of one skill.
+pub async fn read_skill(base: String, name: String) -> Result<String, String> {
+    let path = format!("/api/studio/skills/read?{}", sk_query(&[("name", &name)]));
     let answer = mcp_request(&base, reqwest::Method::GET, &path, None).await?;
     Ok(answer
         .get("content")
@@ -978,28 +969,14 @@ pub async fn read_skill(
 }
 
 /// `POST /api/studio/skills` — writing a skill (`skSave` of `skills.js`).
-pub async fn write_skill(
-    base: String,
-    name: String,
-    scope: String,
-    workspace: String,
-    content: String,
-) -> Result<serde_json::Value, String> {
-    let body = serde_json::json!({ "name": name, "scope": scope, "workspace": workspace, "content": content });
+pub async fn write_skill(base: String, name: String, content: String) -> Result<serde_json::Value, String> {
+    let body = serde_json::json!({ "name": name, "content": content });
     mcp_request(&base, reqwest::Method::POST, "/api/studio/skills", Some(body)).await
 }
 
-/// `DELETE /api/studio/skills?name=&scope=&workspace=` (`skDelete`).
-pub async fn delete_skill(
-    base: String,
-    name: String,
-    scope: String,
-    workspace: String,
-) -> Result<serde_json::Value, String> {
-    let path = format!(
-        "/api/studio/skills?{}",
-        sk_query(&[("name", &name), ("scope", &scope), ("workspace", &workspace)])
-    );
+/// `DELETE /api/studio/skills?name=` (`skDelete`).
+pub async fn delete_skill(base: String, name: String) -> Result<serde_json::Value, String> {
+    let path = format!("/api/studio/skills?{}", sk_query(&[("name", &name)]));
     mcp_request(&base, reqwest::Method::DELETE, &path, None).await
 }
 

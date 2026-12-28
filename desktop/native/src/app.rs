@@ -440,17 +440,15 @@ pub struct App {
     search_loaded: bool,
     /// Settings > Skills: what the pane holds (`spane-skills` of the page — the list, the
     /// improvements, the form, the tasks, the task form and the two cards of `skilllibrary.js`).
-    pub sk_workspace: String,
     pub sk_skills: Vec<crate::skills::Skill>,
     pub sk_folder_info: String,
     pub sk_list_say: String,
     pub sk_name: String,
-    pub sk_scope: String,
     pub sk_text: iced::widget::text_editor::Content,
     /// The skill waiting for the answer of *Delete the skill "…"*, and the one that is open in
     /// the form (`skCurrent` of `skills.js`).
-    pub sk_remove: Option<(String, String)>,
-    pub sk_current: Option<(String, String)>,
+    pub sk_remove: Option<String>,
+    pub sk_current: Option<String>,
     /// Settings > Desktop app (`desktop.js`).
     pub dk: crate::desktopcards::DesktopPane,
     /// The hotkey and the tray (made on the first tick of the clock, after the window exists; never in a test).
@@ -1110,19 +1108,17 @@ pub enum Message {
     EngSaved(Result<crate::search::EngineAnswer, String>),
     /// Settings > Skills: the workspace box, the list, the form of *Write a skill* and its
     /// buttons (`skWorkspace`, `skList`, `skName`, `skScope`, `skText`, `btnSkSave`, `btnSkNew`).
-    SkWorkspace(String),
     SkName(String),
-    SkScope(&'static str),
     SkText(iced::widget::text_editor::Action),
     SkNew,
     SkSave,
-    SkEdit(String, String),
-    SkRead(String, String, Result<String, String>),
-    SkDelete(String, String),
+    SkEdit(String),
+    SkRead(String, Result<String, String>),
+    SkDelete(String),
     SkDeleteOk,
     SkDeleteCancel,
     /// Deleting says which skill it was, so the form knows whether it held that one.
-    SkDeleted(String, String, Result<serde_json::Value, String>),
+    SkDeleted(String, Result<serde_json::Value, String>),
     SkWritten(Result<serde_json::Value, String>),
     SkLoaded(Result<crate::skills::SkillsAnswer, String>),
     Dk(crate::desktopcards::DkMsg),
@@ -1523,12 +1519,10 @@ impl App {
             reg_status: String::new(),
             reg_found: Vec::new(),
             reg_next: None,
-            sk_workspace: String::new(),
             sk_skills: Vec::new(),
             sk_folder_info: String::new(),
             sk_list_say: String::new(),
             sk_name: String::new(),
-            sk_scope: "user".into(),
             sk_text: iced::widget::text_editor::Content::default(),
             sk_remove: None,
             sk_current: None,
@@ -4428,17 +4422,8 @@ impl App {
             ),
             // the page never reads what the server answered for a link
             Message::McpOpened(_) => Task::none(),
-            Message::SkWorkspace(workspace) => {
-                // the list follows the box (`skWorkspace` of the page listens to `change`)
-                self.sk_workspace = workspace;
-                self.sk_refresh()
-            }
             Message::SkName(name) => {
                 self.sk_name = name;
-                Task::none()
-            }
-            Message::SkScope(scope) => {
-                self.sk_scope = scope.into();
                 Task::none()
             }
             Message::SkText(action) => {
@@ -4458,7 +4443,6 @@ impl App {
                 // template of the page
                 self.sk_current = None;
                 self.sk_name.clear();
-                self.sk_scope = "user".into();
                 self.sk_text = iced::widget::text_editor::Content::with_text(&crate::skills::template());
                 Task::none()
             }
@@ -4469,49 +4453,38 @@ impl App {
                         Some("The name uses lowercase letters, digits, - and _ (up to 64 characters).".into());
                     return Task::none();
                 }
-                let workspace = self.sk_workspace.trim().to_string();
                 Task::perform(
-                    models::write_skill(
-                        self.base.clone(),
-                        name,
-                        self.sk_scope.clone(),
-                        workspace,
-                        self.sk_text.text().to_string(),
-                    ),
+                    models::write_skill(self.base.clone(), name, self.sk_text.text().to_string()),
                     Message::SkWritten,
                 )
             }
             Message::SkWritten(Ok(_)) => {
                 // `skSave`: the toast, the skill that is open in the form, and the list again
                 self.toast = Some("Skill saved".into());
-                self.sk_current = Some((self.sk_name.clone(), self.sk_scope.clone()));
+                self.sk_current = Some(self.sk_name.clone());
                 self.sk_refresh()
             }
             Message::SkWritten(Err(e)) => {
                 self.toast = Some(e);
                 Task::none()
             }
-            Message::SkEdit(name, scope) => {
-                let workspace = self.sk_workspace.trim().to_string();
-                Task::perform(
-                    models::read_skill(self.base.clone(), name.clone(), scope.clone(), workspace),
-                    move |result| Message::SkRead(name, scope, result),
-                )
-            }
-            Message::SkRead(name, scope, Ok(content)) => {
-                // `skEdit`: the name, the scope and the text go into the form
+            Message::SkEdit(name) => Task::perform(
+                models::read_skill(self.base.clone(), name.clone()),
+                move |result| Message::SkRead(name, result),
+            ),
+            Message::SkRead(name, Ok(content)) => {
+                // `skEdit`: the name and the text go into the form
                 self.sk_name = name.clone();
-                self.sk_scope = scope;
                 self.sk_text = iced::widget::text_editor::Content::with_text(&content);
-                self.sk_current = Some((name, self.sk_scope.clone()));
+                self.sk_current = Some(name);
                 Task::none()
             }
-            Message::SkRead(_, _, Err(e)) => {
+            Message::SkRead(_, Err(e)) => {
                 self.toast = Some(e);
                 Task::none()
             }
-            Message::SkDelete(name, scope) => {
-                self.sk_remove = Some((name, scope));
+            Message::SkDelete(name) => {
+                self.sk_remove = Some(name);
                 Task::none()
             }
             Message::SkDeleteCancel => {
@@ -4519,26 +4492,23 @@ impl App {
                 Task::none()
             }
             Message::SkDeleteOk => match self.sk_remove.take() {
-                Some((name, scope)) => {
-                    let workspace = self.sk_workspace.trim().to_string();
-                    Task::perform(
-                        models::delete_skill(self.base.clone(), name.clone(), scope.clone(), workspace),
-                        move |result| Message::SkDeleted(name, scope, result),
-                    )
-                }
+                Some(name) => Task::perform(
+                    models::delete_skill(self.base.clone(), name.clone()),
+                    move |result| Message::SkDeleted(name, result),
+                ),
                 None => Task::none(),
             },
-            Message::SkDeleted(name, scope, Ok(_)) => {
+            Message::SkDeleted(name, Ok(_)) => {
                 // a skill that was open in the form leaves it when it is the one that went
                 // (`skDelete` of `skills.js`)
-                if self.sk_current.as_ref() == Some(&(name.clone(), scope.clone())) {
+                if self.sk_current.as_ref() == Some(&name) {
                     self.sk_current = None;
                     self.sk_name.clear();
                     self.sk_text = iced::widget::text_editor::Content::default();
                 }
                 self.sk_refresh()
             }
-            Message::SkDeleted(_, _, Err(e)) => {
+            Message::SkDeleted(_, Err(e)) => {
                 self.toast = Some(e);
                 Task::none()
             }
@@ -7273,7 +7243,7 @@ impl App {
                 .push(backdrop(Message::McpRemoveCancel))
                 .push(crate::mcp::remove_window(t, name));
         }
-        if let Some((name, _)) = self.sk_remove.as_ref() {
+        if let Some(name) = self.sk_remove.as_ref() {
             // the `askDialog` of `skills.js` before a skill is deleted
             layers = layers.push(backdrop(Message::SkDeleteCancel)).push(crate::skills::delete_window(
                 t,
@@ -7553,12 +7523,10 @@ impl App {
                     reg_has_next: self.reg_next.is_some(),
                 },
                 crate::skills::SkillsView {
-                    workspace: &self.sk_workspace,
                     skills: &self.sk_skills,
                     folder_info: &self.sk_folder_info,
                     list_say: &self.sk_list_say,
                     name: &self.sk_name,
-                    scope: &self.sk_scope,
                     text: &self.sk_text,
                     schedule_note: &self.sc_note,
                     tasks: &self.sc_tasks,
@@ -10474,7 +10442,7 @@ impl App {
     /// menu entry and after every change of the list).
     fn sk_refresh(&self) -> Task<Message> {
         Task::perform(
-            models::fetch_skills(self.base.clone(), self.sk_workspace.trim().to_string()),
+            models::fetch_skills(self.base.clone()),
             Message::SkLoaded,
         )
     }

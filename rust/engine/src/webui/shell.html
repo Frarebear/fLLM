@@ -1580,11 +1580,7 @@
             <div class="settings-pane" id="spane-skills">
               <div class="app-card">
                 <div class="app-card-title">Skills</div>
-                <p class="app-item-desc" style="margin-bottom:8px;">A skill is a saved procedure (a Markdown file) that the model can read when a task matches it, and be read by the model with the skill tool when a task matches. Skills of the user apply everywhere; skills of a workspace folder are kept in that folder.</p>
-                <div class="app-card-item column">
-                  <div class="app-item-title">Workspace folder (optional)</div>
-                  <input type="text" id="skWorkspace" class="ui-input mono" placeholder="Absolute path of a project folder, to see its skills" autocomplete="off">
-                </div>
+                <p class="app-item-desc" style="margin-bottom:8px;">A skill is a saved procedure (a Markdown file): when a task matches one, the model reads it with the skill tool and follows it.</p>
                 <div id="skList"></div>
                 <div class="app-item-desc" id="skFolderInfo" style="margin-top:8px;"></div>
               </div>
@@ -1593,7 +1589,6 @@
                 <div class="app-card-item column">
                   <div style="display:flex;gap:8px;">
                     <input type="text" id="skName" class="ui-input mono" placeholder="name (lowercase, dashes)" autocomplete="off" style="flex:1;">
-                    <select id="skScope" class="ui-input" style="width:auto;"><option value="user">For every project</option><option value="workspace">This workspace folder</option></select>
                   </div>
                 </div>
                 <div class="app-card-item column">

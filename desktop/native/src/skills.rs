@@ -158,10 +158,7 @@ pub struct SkillsAnswer {
 
 /// The line under the list (`skFolderInfo` of `skills.js`).
 pub fn folder_info(answer: &SkillsAnswer) -> String {
-    format!(
-        "Your skills are saved in {}. Workspace skills are saved in <folder>/.fllm/skills/<name>/SKILL.md.",
-        answer.user_folder
-    )
+    format!("Your skills are saved in {}.", answer.user_folder)
 }
 
 /// One task as the list has it (`GET /api/studio/schedule`).
@@ -498,14 +495,12 @@ pub fn delete_window<'a>(
 /// the middle of the Studio's pane is not ported, see the top of this file).
 #[derive(Clone, Copy)]
 pub struct SkillsView<'a> {
-    /// Card 1: the workspace box, the list, the line under it and the sentence that replaces it.
-    pub workspace: &'a str,
+    /// Card 1: the list, the line under it and the sentence that replaces it.
     pub skills: &'a [Skill],
     pub folder_info: &'a str,
     pub list_say: &'a str,
     /// Card 3: the form that writes one.
     pub name: &'a str,
-    pub scope: &'a str,
     pub text: &'a text_editor::Content,
     /// Cards 4 and 5: the tasks, what their Results buttons read and the form over them.
     pub schedule_note: &'a str,
@@ -627,28 +622,13 @@ fn chip(t: Tokens, label: String) -> Element<'static, Message> {
         .into()
 }
 
-/// Card 1 of the pane: the skills of the user and of a workspace folder.
+/// Card 1 of the pane: the skills of the user.
 fn skills_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
     let mut body = column![].spacing(10);
     body = body.push(
-        text("A skill is a saved procedure (a Markdown file) that the model can read when a task matches it, and be read by the model with the skill tool when a task matches. Skills of the user apply everywhere; skills of a workspace folder are kept in that folder.")
+        text("A skill is a saved procedure (a Markdown file): when a task matches one, the model reads it with the skill tool and follows it.")
             .size(13)
             .color(t.fg_soft),
-    );
-    body = body.push(
-        column![
-            text("Workspace folder (optional)")
-                .size(13)
-                .color(t.fg)
-                .font(Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT }),
-            input(
-                t,
-                "Absolute path of a project folder, to see its skills",
-                v.workspace,
-                Message::SkWorkspace,
-            ),
-        ]
-        .spacing(6),
     );
     if !v.list_say.is_empty() {
         body = body.push(text(v.list_say).size(13).color(t.fg_soft));
@@ -671,17 +651,16 @@ fn skills_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
     card(t, "Skills", body.into())
 }
 
-/// One skill of the list: its name with its scope, the buttons of its row and what it is for.
+/// One skill of the list: its name, the buttons of its row and what it is for.
 fn skill_row<'a>(t: Tokens, skill: &'a Skill) -> Element<'a, Message> {
     let mut head = row![
         text(skill.name.clone()).size(13).color(t.fg),
-        chip(t, skill.scope.clone()),
         Space::new().width(Length::Fill),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    head = head.push(small_button(t, "Edit", Message::SkEdit(skill.name.clone(), skill.scope.clone())));
-    head = head.push(small_button(t, "Delete", Message::SkDelete(skill.name.clone(), skill.scope.clone())));
+    head = head.push(small_button(t, "Edit", Message::SkEdit(skill.name.clone())));
+    head = head.push(small_button(t, "Delete", Message::SkDelete(skill.name.clone())));
     let mut description = skill.description.clone();
     if !skill.when.is_empty() {
         description.push_str(&format!(" Use when: {}", skill.when));
@@ -702,12 +681,6 @@ fn write_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
     body = body.push(
         row![
             input(t, "name (lowercase, dashes)", v.name, Message::SkName),
-            pick_list(
-                ["For every project", "This workspace folder"],
-                Some(if v.scope == "workspace" { "This workspace folder" } else { "For every project" }),
-                |label: &'static str| Message::SkScope(if label.starts_with("This") { "workspace" } else { "user" }),
-            )
-            .padding([6, 10]),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
