@@ -230,3 +230,6 @@ test('the pseudo proof runs without a browser and marks every routed text', () =
   assert(texts.size > 0, 'nothing was collected — the bundle did not build its panes');
 });
 console.log(`${n} tests passed`);
+// exit explicitly: a pane builder leaves a timer behind, and a test that printed its
+// result but never exits hangs CI instead of failing it
+process.exit(process.exitCode || 0);
