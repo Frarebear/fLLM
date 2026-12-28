@@ -74,7 +74,7 @@ fn downloads_line(fs: &FirstStart) -> (f64, f64, u64) {
 }
 
 /// The page itself, drawn as a layer over the window while `fs_open`.
-pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firststart::EnginePending>) -> Element<'a, Message> {
+pub fn view<'a>(t: Tokens, fs: &'a FirstStart) -> Element<'a, Message> {
     use crate::firststart::FsEvent as E;
     let mut body = column![text(crate::firststart_strings::welcome_title()).size(24).color(t.fg)].spacing(6);
     let mut actions = row![].spacing(8);
@@ -220,7 +220,6 @@ pub fn view<'a>(t: Tokens, fs: &'a FirstStart, pending_swap: Option<&crate::firs
             }
         }
     }
-    let _ = pending_swap;
     let card = container(column![body.spacing(10), actions.spacing(8).wrap()].spacing(14).padding(24).width(560))
         .style(move |_| container::Style { background: Some(iced::Background::Color(t.surface)), border: iced::Border { width: 1.0, color: t.separator, radius: 12.0.into() }, ..Default::default() });
     container(card).width(Length::Fill).height(Length::Fill).align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Center).into()

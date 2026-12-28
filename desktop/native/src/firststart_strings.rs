@@ -405,11 +405,6 @@ pub fn use_file() -> &'static str {
     "Use this file"
 }
 
-/// A pending engine swap waits on the page.
-pub fn swap_waiting() -> &'static str {
-    "An engine swap is waiting:"
-}
-
 /// Keeps the swapped-in engine.
 pub fn swap_keep() -> &'static str {
     "Keep the new engine"

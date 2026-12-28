@@ -7486,7 +7486,7 @@ impl App {
         // engine page, tour): while it is open it covers everything else
         if self.fs_open() {
             // always dimmed, and the background does not react while the page is open
-            layers = layers.push(backdrop(Message::FsBackdrop)).push(crate::firststart_view::view(t, &self.fs, self.fs_pending.as_ref()));
+            layers = layers.push(backdrop(Message::FsBackdrop)).push(crate::firststart_view::view(t, &self.fs));
         }
         if self.shortcuts_open {
             // the backdrop of `.modal-backdrop`: a click beside the window closes the overview
