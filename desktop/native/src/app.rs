@@ -2268,6 +2268,10 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("FLLM_TRACE_FS").is_some() {
+            eprintln!("[trace-fs] update {:?} state={:?} t={}", std::mem::discriminant(&message), self.fs.state, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+        }
         match message {
             Message::FsFilePicked(Ok((path, _))) => {
                 self.fs.on(crate::firststart::FsEvent::FilePath(path));
@@ -8494,6 +8498,18 @@ impl App {
     // ---- view ------------------------------------------------------------------------------------------------------------
 
     pub fn view(&self) -> Element<'_, Message> {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("FLLM_TRACE_FS").is_some() {
+            static LAST: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
+            let sig = format!("{:?}", self.fs.state);
+            if let Ok(mut g) = LAST.lock() {
+                let same = g.as_ref().is_some_and(|(_, s)| *s == sig);
+                if !same {
+                    eprintln!("[trace-fs] view state={} t={}", sig, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+                    *g = Some((std::time::Instant::now(), sig));
+                }
+            }
+        }
         let t = self.tokens();
         let mut main = column![self.main(t)];
         if let Some(line) = &self.toast {
