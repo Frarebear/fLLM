@@ -143,6 +143,43 @@ text below is the design of the underlying parts.
 | `FLLM_CUSTOM_ALLREDUCE=1`, `FLLM_CUSTOM_ALLREDUCE_MAX_BYTES` | Use the one-shot all-reduce kernel for messages up to this size (default 1 MiB) when every rank can reach every other by peer access; larger messages go to NCCL / RCCL. Off by default until it has been measured on a multi-GPU machine. |
 | `FLLM_ALLOW_SHARED_DEVICE=1` | Allow `--devices 0,0`: several ranks on one GPU. A test setup for the sharded forward pass on a machine with one GPU, never faster. Works with the host reduction; with a device reduction that waits for the other rank (the one-shot kernel) it can deadlock (not diagnosed; most likely allocations of one rank synchronize the whole device). |
 
+## Per-pass choices and recurrent state on a group (audit)
+
+The leader sets several choices per call or per thread; every rank must run the same pass, so the descriptor carries them
+(`parallel::ctx::StepDesc`, applied in `worker_loop`):
+
+* **Batch-invariant kernels** (`BatchInvariant` guard, entered by the runtime for draft verification and accepted-prefix
+  replays): carried as `batch_invariant`; every rank enters the guard for that pass. Without it the later stages verified with
+  the prompt kernels and a layer split with speculation wrote other text than without (measured on Qwen2.5-0.5B: 2 of 4 texts differed with suffix speculation on two stages, 4 of 4 equal with the guard forced everywhere).
+* **Row positions3, DeepStack features, visible lengths, layer tap**: carried in the descriptor and applied on each rank's
+  decoder before its pass.
+* **Greedy ids, device sampling, ahead-of-time launch** (`request_greedy_ids`, `request_device_sample`, `request_ahead`):
+  not carried. They steer single-device device steps, which are refused with parallelism (errors in `par_forward` /
+  `ahead_kind` require a plain decode on one decoder); the leader's request is dropped by `clear_ahead_request` after every
+  pass, so no worker state depends on it. Harmless by refusal.
+
+The descriptor fields are mandatory on the wire (protocol 2): a descriptor that ends after the overrides is an older build's
+and is refused in decode — plain kernels on one stage are exactly the fault above, so there is no safe fallback for a mixed
+group. Ranks therefore exchange a protocol number and their stage capabilities once at start-up (`ParCtx::exchange_start`);
+different builds refuse each other there with one sentence instead of desynchronising mid-run.
+
+Recurrent state is group business, decided from the exchanged capabilities, never from the leader's own layers: `any_recurrent`
+(some stage holds recurrent layers) decides whether a verify pass snapshots at all, `all_checkpoints` (every stage can leave
+per-token step checkpoints at once) decides whether the pass copies at the accepted lengths instead. Snapshot, restore,
+checkpoint and release ride the control channel (`StateOp`) and each rank keeps its own snapshot locally; the state bytes never
+travel. A rank without the checkpoint copy at the accepted length answers `false` to the leader, which aborts the group with an
+error — a partial rollback would be a wrong state. `Restore` with a held `None` snapshot is right exactly when the sequence held
+no state yet. Held snapshots are released on finish, cancel and preemption cleanup on every rank.
+
+The values of layer 0 of an RWKV-7 pass feed the value residual of every later layer, so in a split they travel with the
+hand-off (`any_rwkv7` from the same exchange): the first stage sends them after the activations, later stages seed their
+buffer from the wire. Every other model sends no extra message — the hand-off is exactly the activations, as before.
+
+A failed step on any rank aborts the group: the leader's step fails with a comm error (it never hangs waiting for a rank that
+looped on), the requests in flight fail with that error, `/health` and `/ready` turn red at once and the process ends, so a
+supervisor restarts it. Before this, a recurrent model on two stages with suffix speculation hung forever (LFM2-350M measured:
+no answer, SIGTERM did not end the server) and the server could answer "ok" with a dead group.
+
 ## Tensor parallelism
 
 * **Attention**: heads are split; with fewer KV heads than ranks (GQA/MQA) each KV head is replicated on `tp / kv_heads` ranks and every
