@@ -401,7 +401,7 @@ impl HfAccount {
         if self.signed_in {
             crate::i18n::tr("Signed in as {0}{1}.", &[self.name.clone(), if self.source == "environment" { crate::i18n::tr(" (token from the environment)", &[]) } else { String::new() }])
         } else if !self.error.is_empty() {
-            crate::i18n::tr("The saved token does not work: {0}", &[self.error.clone()])
+            crate::i18n::tr("The saved token does not work: {0}", std::slice::from_ref(&self.error))
         } else {
             "Not signed in. Public models need no account.".to_string()
         }

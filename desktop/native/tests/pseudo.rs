@@ -114,7 +114,7 @@ fn is_data(text: &str) -> bool {
         "local-api", "logs", "model", "personalization", "providers", "reading", "runtime",
         "search", "tokenizer", "usage", "browser", "desktop", "automatic", "[server]",
     ];
-    if data.iter().any(|d| t == *d) {
+    if data.contains(&t) {
         return true;
     }
     // code and config snippets shown as examples (TOML blocks, shell commands): lines that are

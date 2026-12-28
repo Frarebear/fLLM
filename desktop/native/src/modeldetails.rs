@@ -135,7 +135,7 @@ pub fn cards<'a>(t: Tokens, v: View<'a>) -> Element<'a, Message> {
         _ => None,
     };
     match (&s.facts, &s.error) {
-        (_, Some(e)) => body = body.push(text(crate::i18n::tr("The details could not be read: {0}", &[e.to_string()])).size(13).color(t.danger)),
+        (_, Some(e)) => body = body.push(text(crate::i18n::tr("The details could not be read: {0}", std::slice::from_ref(e))).size(13).color(t.danger)),
         (None, _) => body = body.push(text(crate::i18n::tr("Reading …", &[])).size(13).color(t.muted)),
         (Some(None), _) => body = body.push(text(crate::i18n::tr("No model is loaded. Load one on the Models page.", &[])).size(13).color(t.muted)),
         _ => {}

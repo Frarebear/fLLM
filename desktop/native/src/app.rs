@@ -4103,7 +4103,7 @@ impl App {
                             report.auto_choice.as_str(),
                         )
                     }
-                    Err(e) => crate::i18n::tr("The speed test failed: {0}", &[e.clone()]),
+                    Err(e) => crate::i18n::tr("The speed test failed: {0}", std::slice::from_ref(&e)),
                 });
                 Task::none()
             }
@@ -4192,7 +4192,7 @@ impl App {
             }
             Message::RuntimeLoaded(Err(e)) => {
                 // `load()` of `runtime.js`: `Could not read the setting: …`
-                self.runtime_say = crate::i18n::tr("Could not read the setting: {0}", &[e.clone()]);
+                self.runtime_say = crate::i18n::tr("Could not read the setting: {0}", std::slice::from_ref(&e));
                 Task::none()
             }
             Message::RuntimeSandbox(mode) => Task::perform(
@@ -4281,8 +4281,8 @@ impl App {
                 self.runtime_say = e.clone();
                 if let Some(kind) = self.runtime_notice.take() {
                     let note = match kind {
-                        RuntimeNotice::Turbo => crate::i18n::tr("The runtime could not be changed: {0}", &[e.clone()]),
-                        RuntimeNotice::Sandbox => crate::i18n::tr("The sandbox mode could not be changed: {0}", &[e.clone()]),
+                        RuntimeNotice::Turbo => crate::i18n::tr("The runtime could not be changed: {0}", std::slice::from_ref(&e)),
+                        RuntimeNotice::Sandbox => crate::i18n::tr("The sandbox mode could not be changed: {0}", std::slice::from_ref(&e)),
                     };
                     self.code.items.push(crate::code::Item::Note(note));
                 }
@@ -4386,7 +4386,7 @@ impl App {
                 Task::none()
             }
             Message::JinjaRendered(Err(e)) => {
-                self.jinja_out = crate::i18n::tr("Invalid JSON: {0}", &[e.to_string()]);
+                self.jinja_out = crate::i18n::tr("Invalid JSON: {0}", std::slice::from_ref(&e));
                 Task::none()
             }
             Message::SdkTab(lang) => {
@@ -4481,7 +4481,7 @@ impl App {
             }
             // a setting that could not be read says so the way the page says it
             Message::EmbedLoaded(Err(e)) => {
-                self.embed_status = crate::i18n::tr("Could not read the setting: {0}", &[e.clone()]);
+                self.embed_status = crate::i18n::tr("Could not read the setting: {0}", std::slice::from_ref(&e));
                 Task::none()
             }
             Message::EmbedSave => Task::perform(
@@ -10586,9 +10586,9 @@ impl App {
                 .map(|s| crate::hero::hero_facts(s.parameters, &s.parameter_size, &s.quantization, s.max_context))
                 .unwrap_or_default();
             let words = match &self.server {
-                Server::Ready(_) if !facts.is_empty() => crate::i18n::tr("Running locally on this computer: {0}.", &[facts.clone()]),
+                Server::Ready(_) if !facts.is_empty() => crate::i18n::tr("Running locally on this computer: {0}.", std::slice::from_ref(&facts)),
                 Server::Ready(_) => crate::i18n::tr("Running locally on this computer.", &[]),
-                _ if !facts.is_empty() => crate::i18n::tr("Running locally on this computer: {0}.", &[facts.clone()]),
+                _ if !facts.is_empty() => crate::i18n::tr("Running locally on this computer: {0}.", std::slice::from_ref(&facts)),
                 _ => crate::i18n::tr("Connecting to the server…", &[]),
             };
             (words, None)
