@@ -1796,7 +1796,8 @@ fn device_scale_inplace(
 
 pub struct DeviceModelWeights {
     pub layers: Vec<DeviceLayerWeights>,
-    pub final_norm: crate::backend::DeviceBuffer,
+    /// Uploaded output norm, or `None` when the model has none (post-norm OPT).
+    pub final_norm: Option<crate::backend::DeviceBuffer>,
     pub final_norm_b: Option<crate::backend::DeviceBuffer>,
     /// Kimi K3: score weights of the attention-residual mixture in front of the output norm.
     pub output_res: Option<crate::backend::DeviceBuffer>,
@@ -2175,7 +2176,10 @@ pub struct RustDecoder {
     embedding: Embedding,
     layers: Vec<Layer>,
     head: Linear,
-    final_norm: Norm,
+    /// The output norm, or `None` when the reference model has none
+    /// (post-norm OPT): every caller skips the norm then, instead of
+    /// applying an identity-weight LayerNorm that still centres/scales.
+    final_norm: Option<Norm>,
     /// Per-layer embeddings (Gemma 4 E2B / E4B).
     ple: Option<PleGlobal>,
     /// Gemma 3n stream projections.
@@ -3913,11 +3917,14 @@ impl RustDecoder {
             layers,
             head,
             final_norm: match load_norm(mapping, &final_norm_name, hidden)? {
-                Some(norm) => norm,
+                Some(norm) => Some(norm),
                 // Qwen3.8-Flash-Next has no output norm (its last hyper-connection mixer is one); llama.cpp files omit the tensor.
                 // OLMo 1 is the same shape: its final norm is a parameter-free LayerNorm in the reference model
                 // (`OlmoLayerNorm` carries no weight), so neither writer stores a tensor for it.
-                None if cfg.qwen4.is_some() || cfg.arch == "olmo" || (cfg.arch == "opt" && cfg.post_norms) => Norm { weight: vec![1.0; hidden], bias: None },
+                None if cfg.qwen4.is_some() || cfg.arch == "olmo" => Some(Norm { weight: vec![1.0; hidden], bias: None }),
+                // Post-norm OPT has no final norm at all in the reference; `None` skips it
+                // (a weight-1 LayerNorm would centre and scale, it is not the identity).
+                None if cfg.arch == "opt" && cfg.post_norms => None,
                 None => return Err("missing output_norm.weight".into()),
             },
             ple: gemma::load_global(model, &cfg)?,
@@ -8149,11 +8156,15 @@ impl RustDecoder {
                 host_summary.join(", ")
             );
         }
-        let final_norm = upload_norm("output_norm", &self.final_norm)?;
+        let final_norm = self
+            .final_norm
+            .as_ref()
+            .map(|n| upload_norm("output_norm", n))
+            .transpose()?;
         let final_norm_b = self
             .final_norm
-            .bias
             .as_ref()
+            .and_then(|n| n.bias.as_ref())
             .map(|b| upload_norm("output_norm_bias", &Norm { weight: b.clone(), bias: None }))
             .transpose()?;
         let head = self.upload_head(&*backend, |l| upload_linear("output_head", l))?;
@@ -9331,7 +9342,9 @@ impl RustDecoder {
         }
         if self.ink2_device {
             let di = dev_weights.ink2.as_ref().ok_or("Inkling2 device weights missing")?;
-            self.ink2_device_layers(&mut **stream, &mut scratch, di, &dev_weights.final_norm, &mut x_buf, &positions, &slots, tables, lengths, dev_kv, recording)?;
+            // Inkling 2 reads its output norm here; its files always carry one.
+            let final_norm_w = dev_weights.final_norm.as_ref().ok_or("Inkling2 has no output norm tensor")?;
+            self.ink2_device_layers(&mut **stream, &mut scratch, di, final_norm_w, &mut x_buf, &positions, &slots, tables, lengths, dev_kv, recording)?;
         }
         for loop_idx in 0..loop_count {
             let kv_offset = loop_idx * self.layers.len();
@@ -10581,7 +10594,7 @@ impl RustDecoder {
                         }),
                         Some(_) => None,
                         None if loop_idx + 1 == loop_count && dev_weights.final_norm_b.is_none() => {
-                            Some((&dev_weights.final_norm, head_direct.then_some(&dev_weights.head)))
+                            dev_weights.final_norm.as_ref().map(|w| (w, head_direct.then_some(&dev_weights.head)))
                         }
                         None => None,
                     }
@@ -10935,22 +10948,25 @@ impl RustDecoder {
             }
         }
         if loop_idx + 1 < loop_count && !cfg.skip_loop_final_norm {
-            if let Some(carried) = carried_norm.take() {
-                scratch.recycle(carried);
+            // Post-norm OPT has no output norm: nothing to apply between loops.
+            if let Some(final_norm_w) = dev_weights.final_norm.as_ref() {
+                if let Some(carried) = carried_norm.take() {
+                    scratch.recycle(carried);
+                }
+                let mut loop_normed = scratch.acquire(rows * hidden * 4).map_err(err)?;
+                device_norm(
+                    &mut **stream,
+                    cfg.norm,
+                    &mut loop_normed,
+                    &x_buf,
+                    final_norm_w,
+                    dev_weights.final_norm_b.as_ref(),
+                    cfg.eps,
+                    self.groups,
+                )?;
+                stream.copy_buffer(&mut x_buf, &loop_normed).map_err(err)?;
+                scratch.recycle(loop_normed);
             }
-            let mut loop_normed = scratch.acquire(rows * hidden * 4).map_err(err)?;
-            device_norm(
-                &mut **stream,
-                cfg.norm,
-                &mut loop_normed,
-                &x_buf,
-                &dev_weights.final_norm,
-                dev_weights.final_norm_b.as_ref(),
-                cfg.eps,
-                self.groups,
-            )?;
-            stream.copy_buffer(&mut x_buf, &loop_normed).map_err(err)?;
-            scratch.recycle(loop_normed);
         }
         }
         if act_check {
@@ -11004,8 +11020,9 @@ impl RustDecoder {
         let mut final_normed = scratch.acquire(rows * hidden * 4).map_err(err)?;
         if let Some(carried) = carried_norm.take() {
             scratch.recycle(std::mem::replace(&mut final_normed, carried));
-        } else if q4_dev.is_some() || self.ink2_device || cfg.skip_final_norm {
-            // Qwen3.8-Flash-Next has no output norm: the gate that collapsed the streams normalised them
+        } else if q4_dev.is_some() || self.ink2_device || dev_weights.final_norm.is_none() {
+            // Qwen3.8-Flash-Next has no output norm: the gate that collapsed the streams normalised them.
+            // Post-norm OPT likewise has no final norm (`final_norm` is None), so the stream passes through.
             stream.copy_buffer(&mut final_normed, &x_buf).map_err(err)?;
         } else {
             device_norm(
@@ -11013,7 +11030,7 @@ impl RustDecoder {
                 cfg.norm,
                 &mut final_normed,
                 &x_buf,
-                &dev_weights.final_norm,
+                dev_weights.final_norm.as_ref().expect("the copy branch above took the None case"),
                 dev_weights.final_norm_b.as_ref(),
                 cfg.eps,
                 self.groups,
@@ -15236,8 +15253,10 @@ impl RustDecoder {
             } else {
                 for loop_idx in 0..loop_count {
                     self.host_layers(stage_layers.clone(), loop_idx * self.layers.len(), &mut x, &positions, tables, lengths, key, value, &mut trace, ple_inputs.as_deref(), &mut streams)?;
-                    if loop_idx + 1 < loop_count && !cfg.skip_loop_final_norm && !cfg.skip_final_norm {
-                        self.norm(&mut x, &self.final_norm);
+                    if loop_idx + 1 < loop_count && !cfg.skip_loop_final_norm {
+                        if let Some(norm) = &self.final_norm {
+                            self.norm(&mut x, norm);
+                        }
                     }
                 }
             }
@@ -15248,9 +15267,12 @@ impl RustDecoder {
             if self.altup.is_some() {
                 x = self.altup_merge(&streams)?;
             }
-            // Qwen3.8-Flash-Next, Inkling 2 and NemoChonk already apply their output norm (with final mix for Inkling 2)
-            if cfg.qwen4.is_none() && cfg.inkling2.is_none() && cfg.nemochonk.is_none() && !cfg.skip_final_norm {
-                self.norm(&mut x, &self.final_norm);
+            // Qwen3.8-Flash-Next, Inkling 2 and NemoChonk already apply their output norm (with final mix for Inkling 2);
+            // post-norm OPT has none (`final_norm` is None).
+            if cfg.qwen4.is_none() && cfg.inkling2.is_none() && cfg.nemochonk.is_none() {
+                if let Some(norm) = &self.final_norm {
+                    self.norm(&mut x, norm);
+                }
             }
             if let Some(capture) = &mut capture {
                 capture.clear();

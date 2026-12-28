@@ -622,9 +622,6 @@ pub struct ModelConfig {
     pub parallel_residual: bool,
     /// Norms applied to the attention / FFN output before it joins the residual.
     pub post_norms: bool,
-    /// The reference model has no final norm (post-norm OPT): skip it
-    /// entirely instead of applying an identity LayerNorm.
-    pub skip_final_norm: bool,
     /// Attention scale; `None` means `1 / sqrt(head_dim)`.
     pub attention_scale: Option<f32>,
     /// Multiplier applied to non-windowed (global) attention scores over `1 / sqrt(head_dim)`.
@@ -1529,7 +1526,6 @@ impl ModelConfig {
                 // default follows it; this converter writes the key explicitly.
                 .unwrap_or(matches!(a, "command-r" | "cohere" | "cohere2" | "cohere2_moe" | "falcon" | "phi")),
             post_norms,
-            skip_final_norm: a == "opt" && post_norms && !has(mapping, "output_norm.weight"),
             attention_scale,
             global_attention_scale: mfloat(mapping, a, "attention.global_scale")
                 .filter(|s| s.is_finite() && *s > 0.0),
@@ -2321,7 +2317,6 @@ pub(crate) mod tests_support {
             gated_ffn: true,
             parallel_residual: false,
             post_norms: false,
-            skip_final_norm: false,
             attention_scale: None,
             global_attention_scale: None,
             attention_softcap: None,
