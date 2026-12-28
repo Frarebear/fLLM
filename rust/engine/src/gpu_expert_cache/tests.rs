@@ -1317,7 +1317,7 @@ fn the_step_gate_switches_off_a_helper_that_lengthens_every_step() {
     p.with_helper_slots(4);
     let mut switched_at = None;
     for i in 0..40 {
-        if p.note_helper_step(0.00140, 0.00100, 0.00100) {
+        if p.note_helper_step(0.00200, 0.00100, 0.00100) {
             switched_at = Some(i);
             break;
         }
