@@ -974,10 +974,22 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn pid_alive(pid: &str) -> bool {
+        // `kill -0` on every unix (macOS has no /proc); a missing `kill`
+        // falls back to `ps -p`
+        let killed = std::process::Command::new("kill").args(["-0", pid]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        match killed {
+            Ok(s) => s.success(),
+            Err(_) => std::process::Command::new("ps").args(["-p", pid]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false),
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn run_limited_killed_child_is_gone_from_proc() {
         // the sleeper writes its own pid to a file first; after run_limited
-        // times out, that exact pid must disappear from /proc within a bound
+        // times out, that exact pid must be gone within a bound (checked
+        // with `kill -0`, which also works where there is no /proc)
         let pidfile = std::env::temp_dir().join(format!("fllm-rl-pid-{}", std::process::id()));
         let script = format!("echo $$ > {}; exec sleep 60", pidfile.display());
         let out = run_limited("sh", &["-c", &script], 1);
@@ -985,9 +997,10 @@ mod tests {
         let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_string();
         let _ = std::fs::remove_file(&pidfile);
         assert!(!pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit()), "pid recorded: {pid}");
+        // (no aliveness assert here: run_limited has already killed it)
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            if !std::path::Path::new(&format!("/proc/{pid}")).exists() { break; }
+            if !pid_alive(&pid) { break; }
             assert!(std::time::Instant::now() < deadline, "pid {pid} must be gone (reaped by the detached thread) within the bound");
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
