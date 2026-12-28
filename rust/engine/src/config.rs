@@ -2624,7 +2624,7 @@ mod tests {
             f32_tensor("token_embd.weight", vec![32, 8], &vec![0.0f32; 256]),
             f32_tensor("resid_lambdas.weight", vec![4], &long),
             f32_tensor("x0_lambdas.weight", vec![4], &long),
-            f32_tensor("smear_gate.weight", vec![24, 1], &vec![0.0f32; 24]),
+            f32_tensor("smear_gate.weight", vec![24, 1], &[0.0f32; 24]),
             f32_tensor("smear_lambda.weight", vec![1], &[0.1]),
             f32_tensor("backout_lambda.weight", vec![1], &[0.2]),
         ];
@@ -2637,7 +2637,7 @@ mod tests {
             f32_tensor("token_embd.weight", vec![32, 8], &vec![0.0f32; 256]),
             f32_tensor("resid_lambdas.weight", vec![1], &[0.5]),
             f32_tensor("x0_lambdas.weight", vec![4], &long),
-            f32_tensor("smear_gate.weight", vec![24, 1], &vec![0.0f32; 24]),
+            f32_tensor("smear_gate.weight", vec![24, 1], &[0.0f32; 24]),
             f32_tensor("smear_lambda.weight", vec![1], &[0.1]),
             f32_tensor("backout_lambda.weight", vec![1], &[0.2]),
         ];
