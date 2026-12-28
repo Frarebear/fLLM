@@ -48,6 +48,7 @@ mod axk2;
 mod xlstm;
 mod recurrent_gemma;
 mod rwkv_vocab;
+pub use rwkv_vocab::WORLD_TEMPLATE;
 pub mod safetensors;
 mod st;
 mod step3p5;

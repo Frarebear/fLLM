@@ -11,6 +11,50 @@ pub(crate) type TokenizerMeta = (usize, Vec<(String, Meta)>);
 
 const FILE: &str = "rwkv_vocab_v20230424.txt";
 
+/// The RWKV world chat template (llama.cpp's `llama-cpp-rwkv-world.jinja`), with the authors'
+/// own prompt rule folded in: blank lines inside a user or system message collapse to one
+/// newline (BlinkDL/ChatRWKV `API_DEMO_WORLD.py` replaces `\n\n` by `\n` in the question,
+/// because the blank line ends a turn), while assistant content keeps its paragraphs. The
+/// server also resolves the bare template name `rwkv-world` to this text at load, for files
+/// written before the converter carried a real template.
+pub const WORLD_TEMPLATE: &str = r#"{%- macro collapse(content) -%}
+    {%- set lines = content.replace('\r\n', '\n').replace('\r', '\n').split('\n') -%}
+    {%- set clean = namespace(lines=[]) -%}
+    {%- for line in lines -%}
+        {%- if line | trim != '' -%}
+            {%- set clean.lines = clean.lines + [line] -%}
+        {%- endif -%}
+    {%- endfor -%}
+    {{- clean.lines | join('\n') -}}
+{%- endmacro -%}
+{%- if not add_generation_prompt is defined -%}
+    {%- set add_generation_prompt = true -%}
+{%- endif -%}
+{%- set ns = namespace(system_prompt='') -%}
+{%- for message in messages -%}
+    {%- if message['role'] == 'system' -%}
+        {%- set ns.system_prompt = collapse(message['content']) -%}
+    {%- endif -%}
+{%- endfor -%}
+{%- if ns.system_prompt != '' -%}
+{{- 'System: ' + ns.system_prompt + '\n\n' -}}
+{%- endif -%}
+{%- for message in messages -%}
+    {%- if message['role'] == 'user' -%}
+        {{- 'User: ' + collapse(message['content'] | trim) + '\n\n' -}}
+    {%- endif -%}
+    {%- if message['role'] == 'assistant' and message['content'] is not none -%}
+        {%- set content = message['content'] -%}
+        {%- if '</think>' in content -%}
+            {%- set content = content.split('</think>')[-1] -%}
+        {%- endif -%}
+        {{- 'Assistant: ' + content | trim + '\n\n' -}}
+    {%- endif -%}
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+    {{- 'Assistant:' -}}
+{%- endif -%}"#;
+
 /// Bytes of a Python `str` or `bytes` literal (`'abc'`, `b'\x00'`, `"it's"`), with the usual escapes.
 fn literal_bytes(text: &str) -> Result<Vec<u8>, String> {
     let text = text.trim();
@@ -116,15 +160,28 @@ pub(crate) fn meta(dir: &Path, model_vocab: u64) -> Result<Option<TokenizerMeta>
         })
         .collect();
     let types = (0..pieces.len()).map(|id| if id == 0 { 3 } else { 1 }).collect();
-    let meta = vec![
+    // The World models end a chat turn at the blank-line token (261); the G1 models end it at
+    // EOS and write blank lines inside an answer (their released GGUF carries no eot_token_id).
+    // BlinkDL's G1 weights are the only ones whose file names carry "-g1".
+    let world_turns = !std::fs::read_dir(dir)
+        .map(|entries| {
+            entries.flatten().any(|e| {
+                let name = e.file_name().to_string_lossy().to_lowercase();
+                name.contains("-g1") && matches!(e.path().extension().and_then(|x| x.to_str()), Some("pth" | "bin" | "pt"))
+            })
+        })
+        .unwrap_or(false);
+    let mut meta = vec![
         ("tokenizer.ggml.model".to_owned(), Meta::Str("rwkv".into())),
         ("tokenizer.ggml.tokens".to_owned(), Meta::Strs(pieces)),
         ("tokenizer.ggml.token_type".to_owned(), Meta::U32s(types)),
         ("tokenizer.ggml.eos_token_id".to_owned(), Meta::U32(0)),
-        // "\n\n" ends a chat turn
-        ("tokenizer.ggml.eot_token_id".to_owned(), Meta::U32(261)),
-        ("tokenizer.chat_template".to_owned(), Meta::Str("{% for m in messages %}{{ m.role | capitalize }}: {{ m.content }}\n\n{% endfor %}Assistant:".into())),
+        ("tokenizer.chat_template".to_owned(), Meta::Str(WORLD_TEMPLATE.into())),
     ];
+    if world_turns {
+        // "\n\n" ends a chat turn
+        meta.push(("tokenizer.ggml.eot_token_id".to_owned(), Meta::U32(261)));
+    }
     Ok(Some((target, meta)))
 }
 
@@ -144,8 +201,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let tpl = meta.iter().find(|(k, _)| k == "tokenizer.chat_template").map(|(_, v)| v.clone()).unwrap();
         let Meta::Str(tpl) = tpl else { panic!("template must be text") };
-        assert!(tpl.contains("role | capitalize"), "world template labels turns by role: {tpl}");
-        assert!(tpl.contains("Assistant:"), "world template ends with the assistant label: {tpl}");
+        assert!(tpl.contains("'User: '"), "world template labels the user turn: {tpl}");
+        assert!(tpl.contains("'Assistant: '"), "world template labels the assistant turn: {tpl}");
+        assert!(tpl.contains("'System: '"), "world template labels the system turn: {tpl}");
         assert_ne!(tpl, "rwkv-world");
     }
 
@@ -158,6 +216,27 @@ mod tests {
         assert_eq!(literal_bytes("\"it's\"").unwrap(), b"it's");
         assert_eq!(literal_bytes("'\\u4e2d'").unwrap(), "\u{4e2d}".as_bytes());
         assert_eq!(escape(&[0, b'a', b'\n', b'\\', 0xc3, 0xbc]), "\\x00a\\n\\\\\\xc3\\xbc");
+    }
+
+    #[test]
+    fn g1_files_get_no_blank_line_stop() {
+        // G1 models end a turn at EOS and write paragraphs inside an answer; only the World
+        // models (v6 and the x070 World v7 .pth files) end a turn at the blank-line token.
+        // The BlinkDL G1 files carry "-g1" in their names.
+        for (weights, expect_eot) in [
+            ("RWKV-x070-World-0.1B-v2.8-20241210-ctx4096.pth", true),
+            ("rwkv7-g1d-0.1b-20260129-ctx8192.pth", false),
+        ] {
+            let dir = std::env::temp_dir().join(format!("fllm-rwkv-g1-{expect_eot}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(FILE), "1 b'\\x00' 1\n2 '\\n' 1\n3 'ab' 2\n").unwrap();
+            std::fs::write(dir.join(weights), b"").unwrap();
+            let (_, meta) = meta(&dir, 6).unwrap().unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            let has_eot = meta.iter().any(|(k, _)| k == "tokenizer.ggml.eot_token_id");
+            assert_eq!(has_eot, expect_eot, "{weights}: eot_token_id present must be {expect_eot}");
+        }
     }
 
     #[test]
