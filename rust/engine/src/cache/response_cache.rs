@@ -413,10 +413,11 @@ mod tests {
 
     #[test]
     fn only_deterministic_requests_are_cacheable() {
-        assert!(fp("0").cacheable().is_ok());
-        assert!(fp("0.7").cacheable().is_err());
-        let mut many = fp("0");
-        many.sampling.push(("n".into(), "3".into()));
+        // `temperature` is stored as the float's bits (see cache_gate), `choices` as the count.
+        assert!(fp(&0f64.to_bits().to_string()).cacheable().is_ok());
+        assert!(fp(&0.7f64.to_bits().to_string()).cacheable().is_err());
+        let mut many = fp(&0f64.to_bits().to_string());
+        many.sampling.push(("choices".into(), "3".into()));
         assert!(many.cacheable().is_err());
     }
 
