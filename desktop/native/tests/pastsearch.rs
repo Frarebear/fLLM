@@ -225,6 +225,7 @@ fn the_card_has_the_words_of_the_page_and_finds_a_chat() {
 
 #[test]
 fn the_switch_the_push_and_the_deletion_of_the_copy() {
+    fllm_app::i18n::set_language_here("en");
     let (mut app, _dir) = app_with(vec![chat(1, "a", "alpha")]);
     assert!(app.store().prefs.session_index);
     let _ = app.update(Message::PastIndexOn(false));

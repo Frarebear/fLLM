@@ -69,8 +69,8 @@
       const key = JSON.stringify([plan.mode, plan.primary && plan.primary.ref, plan.others.map((o) => o.ref), plan.download && plan.download.id, plan.download && plan.download.default_quant]);
       if (heroStartFor === key) return; // the hero is redrawn on every status poll
       heroStartFor = key;
-      const chooseFile = '<button class="btn btn-sm btn-ghost" id="btnHeroPick">Choose a model…</button>';
-      const browse = '<button class="btn btn-sm btn-ghost" id="btnHeroBrowse">Browse models</button>';
+      const chooseFile = '<button class="btn btn-sm btn-ghost" id="btnHeroPick">' + tr("Choose a model…") + '</button>';
+      const browse = '<button class="btn btn-sm btn-ghost" id="btnHeroBrowse">' + tr("Browse models") + '</button>';
       box.style.display = '';
       if (plan.mode === 'load') {
         const p = plan.primary;
@@ -79,7 +79,7 @@
           '<span class="app-item-desc mono hero-start-meta">' + escapeHtml([sizeText(p.size), p.last ? 'used last' : p.where].filter(Boolean).join(', ')) + (p.fits ? '' : ', may not fit into free memory') + '</span></div>' +
           (plan.others.length ? '<div class="hero-start-list">' + plan.others.slice(0, 4).map((o, i) =>
             '<div class="hero-start-row"><span class="mono hero-start-name" title="' + escapeHtml(o.ref) + '">' + escapeHtml(o.title) + '</span><span class="app-item-desc mono">' + escapeHtml(sizeText(o.size)) + '</span>' +
-            '<button class="btn btn-xs btn-ghost" data-hero-load="' + i + '">Load</button></div>').join('') +
+            '<button class="btn btn-xs btn-ghost" data-hero-load="' + i + '">' + tr("Load") + '</button></div>').join('') +
             (plan.others.length > 4 ? '<div class="app-item-desc">and ' + (plan.others.length - 4) + ' more on the Models page</div>' : '') + '</div>' : '') +
           '<div class="hero-start-more">' + chooseFile + browse + '</div>';
         box.querySelector('#btnHeroLoad').addEventListener('click', () => window.fllmLoadModelNow(p.ref, p.title));
@@ -92,19 +92,19 @@
         const label = [rec.display_name || rec.id, quant, sizeText(bytes)].filter(Boolean).join(', ');
         const fitsMem = variant && variant.fits_memory !== undefined ? variant.fits_memory : rec.fits;
         box.innerHTML =
-          '<div class="hero-start-main"><button class="btn btn-primary" id="btnHeroDownload">Download and start</button>' +
+          '<div class="hero-start-main"><button class="btn btn-primary" id="btnHeroDownload">' + tr("Download and start") + '</button>' +
           '<span class="app-item-desc mono hero-start-meta">' + escapeHtml(label) + (fitsMem === false ? ', may not fit into free memory' : '') + '</span></div>' +
           '<div class="hero-start-more">' + chooseFile + browse + '</div>';
         const button = box.querySelector('#btnHeroDownload');
         button.addEventListener('click', async () => {
           button.disabled = true;
-          button.textContent = 'Downloading ...';
+          button.textContent = tr("Downloading ...");
           try {
             const ok = await window.fllmDownloadModel(rec.id, quant, true);
-            if (!ok) { button.disabled = false; button.textContent = 'Download and start'; }
+            if (!ok) { button.disabled = false; button.textContent = tr("Download and start"); }
           } catch (e) {
             button.disabled = false;
-            button.textContent = 'Download and start';
+            button.textContent = tr("Download and start");
             if (typeof toast === 'function') toast((e && e.message) || 'The download failed.');
           }
         });
@@ -120,20 +120,19 @@
     function updateHero(data) {
       const m = data.model || {};
       const mt = data.metrics || {};
-      const nf = (value, digits = 1) => value.toLocaleString('en-US', { maximumFractionDigits: digits });
+      const nf = (value, digits = 1) => new Intl.NumberFormat(uiLocaleTag(), { maximumFractionDigits: digits }).format(value);
       const params = Number(m.parameters || 0);
       const size = params >= 1e9 ? `${nf(params / 1e9)} billion parameters` : params > 0 ? `${nf(params / 1e6, 0)} million parameters` : '';
       const facts = [size, m.quantization, m.max_context ? `${nf(m.max_context, 0)} tokens of context` : ''].filter(Boolean);
       if (data.setup) {
-        $('welcomeHeading').textContent = 'No model loaded';
+        $('welcomeHeading').textContent = tr("No model loaded");
         const plan = startPlan(state.modelsHub, data.last_model);
         $('welcomeSub').textContent = !state.modelsHub ? 'Looking for models on this computer ...'
-          : plan.mode === 'load' ? 'A model on this computer is ready. Nothing to download.'
-          : 'Download one, or choose a model file you already have.';
+          : plan.mode === 'load' ? tr("A model on this computer is ready. Nothing to download.") : tr("Download one, or choose a model file you already have.");
         renderHeroStart();
       } else {
         $('welcomeHeading').textContent = state.selectedModel || m.name || 'Ready';
-        $('welcomeSub').textContent = `Running locally on this computer${facts.length ? ': ' + facts.join(', ') : ''}.`;
+        $('welcomeSub').textContent = tr("Running locally on this computer{0}.", facts.length ? ': ' + facts.join(', ') : '');
       }
 
       // tokens per second from the counters of the server (its own clock, so a slow poll does not skew it)
@@ -160,7 +159,7 @@
       $('heroTps').textContent = busy ? nf(rate, 1) : '0';
       $('headerTps').textContent = busy ? nf(rate, 0) : '0';
       $('headerTrace').classList.toggle('is-busy', busy);
-      $('heroTpsLabel').textContent = busy ? 'tokens per second, the model is answering' : 'tokens per second, the model is waiting for a question';
+      $('heroTpsLabel').textContent = busy ? tr("tokens per second, the model is answering") : tr("tokens per second, the model is waiting for a question");
     }
 
     // --- Studio Status Sync ---
@@ -177,12 +176,12 @@
         state.setup = Boolean(data.setup);
         $('setupBanner').style.display = state.setup ? '' : 'none';
         $('setupError').style.display = data.setup_error ? '' : 'none';
-        if (data.setup_error) $('setupError').textContent = `The model could not be loaded: ${data.setup_error}`;
+        if (data.setup_error) $('setupError').textContent = tr("The model could not be loaded: {0}", data.setup_error);
         $('loadedModelCard').style.display = state.setup ? 'none' : '';
         // without a model the page opens on the model list, unless the last model loads with the first message
         if (state.setup && wasSetup === undefined && !data.last_model) switchSurface('hub');
         if (data.last_model && $('setupText')) {
-          $('setupText').textContent = 'No model is loaded. The last model loads when you send your first message, or load another one below.';
+          $('setupText').textContent = tr("No model is loaded. The last model loads when you send your first message, or load another one below.");
         }
         updateHero(data);
         renderFallbackNotice(data.device_fallbacks); // amber notice when a part of the model runs on the CPU although a GPU was chosen (gpucheck.js)
@@ -220,9 +219,9 @@
 
         // Provider facts in Settings > fllm.rs
         $('providerModelFacts').innerHTML = state.setup ? `
-          <div class="app-card-item"><div class="app-item-info"><div class="app-item-title">Model</div><div class="app-item-desc">No local model loaded yet. Open Models to load one.</div></div></div>
+          <div class="app-card-item"><div class="app-item-info"><div class="app-item-title">` + tr("Model") + `</div><div class="app-item-desc">` + tr("No local model loaded yet. Open Models to load one.") + `</div></div></div>
         ` : `
-          <div class="app-card-item"><div class="app-item-info"><div class="app-item-title">Model</div><div class="app-item-desc mono">${escapeHtml(m.arch)} · ${escapeHtml(m.parameter_size)} (${Number(m.parameters || 0).toLocaleString()} parameters) · ${formatBytes(m.size_bytes)}</div></div><span class="quant-chip">${escapeHtml(m.quantization)}</span></div>
+          <div class="app-card-item"><div class="app-item-info"><div class="app-item-title">Model</div><div class="app-item-desc mono">${escapeHtml(m.arch)} · ${escapeHtml(m.parameter_size)} (${uiFormatNumber(Number(m.parameters || 0))} parameters) · ${formatBytes(m.size_bytes)}</div></div><span class="quant-chip">${escapeHtml(m.quantization)}</span></div>
           <div class="app-card-item"><div class="app-item-info"><div class="app-item-title">Conversation length</div><div class="app-item-desc mono">${m.max_context} tokens now (the model was trained for ${m.trained_context}) · ${m.vocab_size} known word pieces</div></div></div>
         `;
         $('providerAliasesList').innerHTML = (m.aliases || []).map((a) => `
@@ -250,7 +249,7 @@
     async function refreshApiKeys() {
       if (state.setup) {
         // without a model the server has no key routes (the keys belong to the running server)
-        $('apiKeysTableContainer').innerHTML = '<div class="app-item-desc">Keys are made by the running server. Load a model first (Models page), then create a key here.</div>';
+        $('apiKeysTableContainer').innerHTML = '<div class="app-item-desc">' + tr("Keys are made by the running server. Load a model first (Models page), then create a key here.") + '</div>';
         return;
       }
       try {
@@ -262,7 +261,7 @@
         $('inpGlobalTpm').value = rl.tokens_per_minute || '';
         const keys = state.keysData.keys || [];
         if (!keys.length) {
-          $('apiKeysTableContainer').innerHTML = `<div class="app-item-desc">No API key is set up. The server is open, and it accepts changes only from this computer. Create a key above to require a Bearer token for requests.</div>`;
+          $('apiKeysTableContainer').innerHTML = `<div class="app-item-desc">` + tr("No API key is set up. The server is open, and it accepts changes only from this computer. Create a key above to require a Bearer token for requests.") + `</div>`;
           return;
         }
         $('apiKeysTableContainer').innerHTML = `
@@ -272,7 +271,7 @@
               ${keys.map((k) => `
                 <tr>
                   <td class="mono">${escapeHtml(k.id)}</td>
-                  <td><strong>${escapeHtml(k.label)}</strong>${k.admin ? ' <span class="quant-chip">admin</span>' : ''}</td>
+                  <td><strong>${escapeHtml(k.label)}</strong>${k.admin ? ' <span class="quant-chip">' + tr("admin") + '</span>' : ''}</td>
                   <td class="mono">${escapeHtml(k.masked)}</td>
                   <td class="mono">${k.rpm_limit ? k.rpm_limit + ' per minute' : 'Default'}</td>
                   <td class="mono tabular">${k.requests_accepted}</td>
@@ -311,7 +310,7 @@
           const wanted = ['auto', ...tiers];
           if (sel.options.length !== wanted.length || [...sel.options].some((o, i) => o.value !== wanted[i])) {
             const cur = state.status?.config?.cpu_tier_cap || 'auto';
-            sel.innerHTML = wanted.map((t) => `<option value="${t}">${t === 'auto' ? 'Auto (highest supported)' : t}</option>`).join('');
+            sel.innerHTML = wanted.map((t) => `<option value="${t}">${t === 'auto' ? tr("Auto (highest supported)") : t}</option>`).join('');
             sel.value = wanted.includes(cur) ? cur : 'auto';
           }
 
@@ -325,7 +324,7 @@
             ? `The model is split over ${hw.split.stages.length} stage(s) (tensor-parallel ${hw.split.tensor_parallel} x pipeline-parallel ${hw.split.pipeline_parallel}): ${hw.split.stages.map((s) => `${(s.devices || []).join(' + ')}${s.layers ? ` layers ${s.layers[0]}-${s.layers[1] - 1}` : ''}`).join(' | ')}.`
             : chosen
             ? `With the automatic choice fLLM runs models on: ${chosen.name} (${chosen.backend === 'cpu' ? 'the processor' : deviceBackendLabel(chosen)}). The processor is the fallback.`
-            : 'The processor runs the models: no usable graphics device was found.';
+            : tr("The processor runs the models: no usable graphics device was found.");
           $('hwDevicesGrid').innerHTML = usable.map((d) => {
             const role = deviceRole(d, loadDev, hw.auto_choice, !state.setup);
             const mem = deviceMemory(d);
@@ -335,11 +334,11 @@
                 <div>
                   <div style="font-weight:600;color:var(--foreground);">${escapeHtml(d.name)}</div>
                   <div style="margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                    ${role === 'running' ? `<span class="quant-chip role-chip">runs the model${loadDev === 'auto' ? ' (automatic choice)' : ''}</span>` : (role === 'auto' ? '<span class="quant-chip role-chip">automatic choice</span>' : '')}
+                    ${role === 'running' ? `<span class="quant-chip role-chip">runs the model${loadDev === 'auto' ? ' (automatic choice)' : ''}</span>` : (role === 'auto' ? '<span class="quant-chip role-chip">' + tr("automatic choice") + '</span>' : '')}
                     ${d.split ? `<span class="quant-chip" style="color:var(--primary);">stage ${Number(d.split.stage) + 1}: ${d.split.layers ? `layers ${d.split.layers[0]}-${d.split.layers[1] - 1}` : 'layers'}${d.split.share != null ? ` (${(Number(d.split.share) * 100).toFixed(0)} % of the model)` : ''}</span>` : ''}
                     <span class="backend-chip"><span class="backend-chip-dot"></span>${escapeHtml(deviceBackendLabel(d))}</span>
                     ${d.description ? `<span class="quant-chip">${escapeHtml(String(d.description).replace(/\bthreads\b/, 'threads'))}</span>` : ''}
-                    ${d.unified_memory ? '<span class="quant-chip">shares system memory</span>' : ''}
+                    ${d.unified_memory ? '<span class="quant-chip">' + tr("shares system memory") + '</span>' : ''}
                   </div>
                   ${(d.others || []).length ? `<details class="device-notes"><summary>Also reachable through ${(d.others || []).length === 1 ? 'another backend' : `${d.others.length} other backends`}</summary><div class="app-item-desc">${d.others.map((o) => `${escapeHtml(o.label)} (${escapeHtml(o.id)})`).join(', ')}. The same chip, listed once per driver interface. The card shows the one the model runs on, or the one fLLM prefers.</div></details>` : ''}
                   ${d.notes ? `<details class="device-notes"><summary>Technical notes</summary><div class="app-item-desc">${escapeHtml(d.notes)}</div></details>` : ''}
@@ -383,7 +382,7 @@
       if (!res.ok) return;
       const data = await res.json();
       const tokens = data.tokens || [];
-      $('tokStatsLabel').textContent = `${tokens.length} tokens · ${new Blob([content]).size} bytes`;
+      $('tokStatsLabel').textContent = tr("{0} tokens · {1} bytes", tokens.length, new Blob([content]).size);
       const hues = [145, 200, 265, 25, 330, 175];
       $('tokVisualWall').innerHTML = tokens.map((tok, i) => {
         const id = typeof tok === 'object' ? tok.id : tok;
@@ -413,7 +412,7 @@
         const data = await res.json();
         $('jinjaOutputPre').textContent = data.prompt || JSON.stringify(data, null, 2);
       } catch (e) {
-        $('jinjaOutputPre').textContent = 'Invalid JSON: ' + e.message;
+        $('jinjaOutputPre').textContent = tr("Invalid JSON: {0}", e.message);
       }
     }
 

@@ -2,7 +2,7 @@
 //! the server writes for a coding tool (`spane-claude-code`).
 
 use fllm_app::app::{App, Message, View};
-use fllm_app::connect::{snippet, Plan, CONNECT_HELP, SDK_HELP, SHELLS};
+use fllm_app::connect::{snippet, Plan, SDK_HELP, SHELLS};
 use fllm_app::store::Store;
 use iced::Size;
 use iced_test::Simulator;
@@ -41,7 +41,7 @@ fn the_pane_starts_the_way_the_page_starts_it() {
     // both descriptions are one paragraph, the way `app-item-desc` of the page is drawn — the
     // sentence is found whole, so it is not put together out of pieces beside each other
     ui.find(SDK_HELP).expect("the description of the first card as one sentence");
-    ui.find(CONNECT_HELP).expect("the description of the second card as one sentence");
+    ui.find("Pick your tool: you get the exact settings for this server and the model that is loaded now. The same text comes from fllm-rs connect TOOL in a terminal, which can also write the files for you (--write).").expect("the description of the second card as one sentence");
     ui.find("Connect a coding tool").expect("the title of the second card");
     for tab in ["Claude Code CLI", "OpenAI Python", "OpenAI TypeScript", "cURL"] {
         ui.find(tab).expect("one of the four tabs");
@@ -60,6 +60,7 @@ fn the_pane_starts_the_way_the_page_starts_it() {
 /// environment is shown (`render()` of `connect.js`).
 #[test]
 fn a_plan_is_drawn_in_the_order_of_the_page_and_by_the_shell() {
+    fllm_app::i18n::set_language_here("en");
     let (mut app, _dir) = app("light");
     let _ = app.update(Message::Go(View::Settings));
 

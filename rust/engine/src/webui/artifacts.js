@@ -151,7 +151,7 @@
       const original = btn.innerHTML;
       btn.dataset.flash = '1';
       btn.classList.add('is-copied');
-      btn.innerHTML = `${svgIcon('check')}<span class="copied-label">Copied</span>`;
+      btn.innerHTML = `${svgIcon('check')}<span class="copied-label">${tr("Copied")}</span>`;
       setTimeout(() => {
         btn.innerHTML = original;
         btn.classList.remove('is-copied');
@@ -179,9 +179,9 @@
       const title = parseInfo(info).title;
       let html = '';
       if (kind !== 'code' || title) {
-        html += `<button class="btn btn-xs btn-ghost" data-art-open="${id}" data-kind="${kind}" data-title="${escapeHtml(title)}" data-lang="${escapeHtml(lang || '')}" title="Open in the side panel">${kind === 'code' ? 'Open' : 'Preview'}</button>`;
+        html += `<button class="btn btn-xs btn-ghost" data-art-open="${id}" data-kind="${kind}" data-title="${escapeHtml(title)}" data-lang="${escapeHtml(lang || '')}" title="${escapeHtml(tr("Open in the side panel"))}">${kind === 'code' ? tr("Open") : tr("Preview")}</button>`;
       }
-      if (isJsLang(lang)) html += `<button class="btn btn-xs btn-ghost" data-run-code="${id}" title="Run in a sandboxed worker (no network, 5 s limit)">Run</button>`;
+      if (isJsLang(lang)) html += `<button class="btn btn-xs btn-ghost" data-run-code="${id}" title="${escapeHtml(tr("Run in a sandboxed worker (no network, 5 s limit)"))}">${tr("Run")}</button>`;
       return html;
     };
 
@@ -205,19 +205,19 @@
         <div class="art-head">
           <div class="art-title"><strong data-art-title></strong><small data-art-kind></small></div>
           <span class="art-versions" data-art-versions>
-            <button class="btn-icon btn-icon-xs" data-art="prev" title="Previous version">${svgIcon('prev')}</button>
+            <button class="btn-icon btn-icon-xs" data-art="prev" title="${escapeHtml(tr("Previous version"))}">${svgIcon('prev')}</button>
             <span class="tabular" data-art-vlabel></span>
-            <button class="btn-icon btn-icon-xs" data-art="next" title="Next version">${svgIcon('next')}</button>
+            <button class="btn-icon btn-icon-xs" data-art="next" title="${escapeHtml(tr("Next version"))}">${svgIcon('next')}</button>
           </span>
-          <button class="btn btn-xs btn-ghost" data-art="close" title="Close the panel">Close</button>
+          <button class="btn btn-xs btn-ghost" data-art="close" title="${escapeHtml(tr("Close the panel"))}">${tr("Close")}</button>
         </div>
         <div class="art-toolbar">
-          <span class="seg"><button data-art="tab-preview">Preview</button><button data-art="tab-code">Code</button></span>
+          <span class="seg"><button data-art="tab-preview">${tr("Preview")}</button><button data-art="tab-code">${tr("Code")}</button></span>
           <span class="art-tools">
-            <button class="btn btn-xs btn-ghost" data-art="reload" title="Run the preview again">Reload</button>
-            <button class="btn btn-xs btn-ghost" data-art="copy">Copy</button>
-            <button class="btn btn-xs btn-ghost" data-art="download">Download</button>
-            <button class="btn btn-xs btn-ghost" data-art="large" title="Larger view">Larger</button>
+            <button class="btn btn-xs btn-ghost" data-art="reload" title="${escapeHtml(tr("Run the preview again"))}">${tr("Reload")}</button>
+            <button class="btn btn-xs btn-ghost" data-art="copy">${tr("Copy")}</button>
+            <button class="btn btn-xs btn-ghost" data-art="download">${tr("Download")}</button>
+            <button class="btn btn-xs btn-ghost" data-art="large" title="${escapeHtml(tr("Larger view"))}">${tr("Larger")}</button>
           </span>
         </div>
         <div class="art-body" data-art-body></div>`;
@@ -300,8 +300,8 @@
         doc.className = 'art-doc md-table';
         doc.innerHTML = shown.length
           ? `<table><thead><tr>${shown[0].map((c) => cell('th', c)).join('')}</tr></thead><tbody>${shown.slice(1).map((r) => `<tr>${r.map((c) => cell('td', c)).join('')}</tr>`).join('')}</tbody></table>` +
-            (rows.length > shown.length ? `<p class="art-note">Showing the first ${shown.length} of ${rows.length} rows.</p>` : '')
-          : '<p class="art-note">The table is empty.</p>';
+            (rows.length > shown.length ? `<p class="art-note">${escapeHtml(tr("Showing the first {0} of {1} rows.", shown.length, rows.length))}</p>` : '')
+          : '<p class="art-note">' + tr("The table is empty.") + '</p>';
         body.appendChild(doc);
       }
     }
@@ -317,7 +317,7 @@
       else if (action === 'large') {
         ART.large = !ART.large;
         $('artPanel').classList.toggle('is-large', ART.large);
-        btn.textContent = ART.large ? 'Smaller' : 'Larger';
+        btn.textContent = ART.large ? tr("Smaller") : tr("Larger");
       }
     }
 
@@ -350,7 +350,7 @@
       clearTimeout(run.timer);
       run.worker.terminate();
       RUNS.delete(card);
-      card.querySelector('[data-run-code]')?.replaceChildren(document.createTextNode('Run'));
+      card.querySelector('[data-run-code]')?.replaceChildren(document.createTextNode(tr("Run")));
       const status = card.querySelector('.run-status');
       if (status && why) { status.textContent = why; status.classList.add('is-warn'); }
     }
@@ -371,7 +371,7 @@
         // so the page itself never needs 'unsafe-eval'.
         worker = new Worker('/studio/runner.js');
       } catch (e) {
-        status.textContent = `The runner could not start: ${e.message}`;
+        status.textContent = tr("The runner could not start: {0}", e.message);
         status.classList.add('is-warn');
         return;
       }
@@ -412,7 +412,7 @@
       if (typeof window.fllmSpeak === 'function') h += btn('speak', svgIcon('speak'), 'Read aloud', false);
       h += btn('up', svgIcon('up'), node.rating === 'up' && node.ratingNote ? `Good answer: ${node.ratingNote}` : 'Good answer', node.rating === 'up');
       h += btn('down', svgIcon('down'), node.rating === 'down' && node.ratingNote ? `Bad answer: ${node.ratingNote}` : 'Bad answer', node.rating === 'down');
-      if (isLast && node.finish === 'length' && !node.streaming) h += btn('continue', `${svgIcon('more')}<span class="copied-label">Continue</span>`, 'The answer was cut by the length limit: continue it', false);
+      if (isLast && node.finish === 'length' && !node.streaming) h += btn('continue', `${svgIcon('more')}<span class="copied-label">${tr("Continue")}</span>`, tr("The answer was cut by the length limit: continue it"), false);
       return h;
     }
 
@@ -422,7 +422,7 @@
         delete node.ratingNote;
       } else {
         node.rating = value;
-        const note = await askDialog({ title: value === 'up' ? 'What was good?' : 'What was wrong?', text: 'Optional note. It is stored only in this browser, with the chat, and is part of the chat export.', input: node.ratingNote || '', ok: 'Save' });
+        const note = await askDialog({ title: value === 'up' ? tr("What was good?") : tr("What was wrong?"), text: tr("Optional note. It is stored only in this browser, with the chat, and is part of the chat export."), input: node.ratingNote || '', ok: tr("Save") });
         if (note !== null) { if (note) node.ratingNote = note; else delete node.ratingNote; }
       }
       saveThreads();
@@ -430,7 +430,7 @@
         const b = wrap.querySelector(`[data-act="${v}"]`);
         if (!b) continue;
         b.classList.toggle('is-on', node.rating === v);
-        b.title = node.rating === v && node.ratingNote ? `${v === 'up' ? 'Good' : 'Bad'} answer: ${node.ratingNote}` : `${v === 'up' ? 'Good' : 'Bad'} answer`;
+        b.title = node.rating === v && node.ratingNote ? `${v === 'up' ? tr("Good") : tr("Bad")} ${tr("answer")}: ${node.ratingNote}` : `${v === 'up' ? tr("Good") : tr("Bad")} ${tr("answer")}`;
       }
     }
 
@@ -458,9 +458,9 @@
 
     function renderStyleMenu() {
       const current = styleOf(currentThread());
-      $('styleMenu').innerHTML = STYLES.map((s) => `<button class="menu-item${s.id === current ? ' is-current' : ''}" data-style="${s.id}" title="${escapeHtml(s.prompt || 'No extra instruction')}">${escapeHtml(s.label)}</button>`).join('');
+      $('styleMenu').innerHTML = STYLES.map((s) => `<button class="menu-item${s.id === current ? ' is-current' : ''}" data-style="${s.id}" title="${escapeHtml(s.prompt || tr('No extra instruction'))}">${escapeHtml(tr(s.label))}</button>`).join('');
       const style = STYLES.find((s) => s.id === current) || STYLES[0];
-      $('styleLabel').textContent = current === 'default' ? 'Style' : `Style: ${style.label}`;
+      $('styleLabel').textContent = current === 'default' ? tr('Style') : tr('Style: {0}', tr(style.label));
       $('btnStyle').classList.toggle('active', current !== 'default');
     }
 

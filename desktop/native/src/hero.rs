@@ -231,7 +231,7 @@ pub fn meta_line(size: u64, where_: &str, last: bool, fits: bool) -> String {
         if !out.is_empty() {
             out.push_str(", ");
         }
-        out.push_str("may not fit into free memory");
+        out.push_str(&crate::i18n::tr("may not fit into free memory", &[]));
     }
     out
 }
@@ -250,7 +250,7 @@ pub fn download_meta(name: &str, quant: &str, bytes: u64, fits: bool) -> String 
         if !out.is_empty() {
             out.push_str(", ");
         }
-        out.push_str("may not fit into free memory");
+        out.push_str(&crate::i18n::tr("may not fit into free memory", &[]));
     }
     out
 }

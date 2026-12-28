@@ -190,7 +190,7 @@
      */
     function runningDevice(loadDevice, hw, tier) {
       const want = String(loadDevice || 'auto').toLowerCase();
-      const cpu = { label: `CPU · ${tier || 'simd'}`, title: 'The model runs on the processor.', auto: want === 'auto' };
+      const cpu = { label: `CPU · ${tier || 'simd'}`, title: tr('The model runs on the processor.'), auto: want === 'auto' };
       if (want === 'cpu') return cpu;
       const names = { cuda: 'CUDA', vulkan: 'Vulkan', hip: 'ROCm', metal: 'Metal', dx12: 'DirectX 12', sycl: 'SYCL', npu: 'NPU' };
       const id = want === 'auto' ? String((hw && hw.auto_choice) || 'cpu').toLowerCase() : want;
@@ -199,7 +199,7 @@
       const backend = String((dev && dev.backend) || id.split(':')[0]);
       const plain = dev ? String(dev.name).replace(/\((R|TM)\)/gi, '').replace(/\s+/g, ' ').trim() : id;
       const label = `${plain} · ${names[backend] || backend}`;
-      const title = want === 'auto' ? `${dev ? dev.name : id}: the automatic choice (${id}); layers that do not fit run on the processor.` : `${dev ? dev.name : id}: chosen in the load options (${id}).`;
+      const title = want === 'auto' ? tr('{0}: the automatic choice ({1}); layers that do not fit run on the processor.', dev ? dev.name : id, id) : tr('{0}: chosen in the load options ({1}).', dev ? dev.name : id, id);
       return { label, title, auto: want === 'auto' };
     }
 
@@ -252,7 +252,7 @@
         <div class="device-card" style="margin-bottom:6px;">
           <div style="font-weight:600;color:var(--foreground);">${escapeHtml(h.label)}</div>
           <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;">
-            <span class="quant-chip">${escapeHtml(h.badge)}</span>
+            <span class="quant-chip">${escapeHtml(tr(h.badge))}</span>
             ${h.problem ? `<span class="quant-chip" style="color:var(--destructive,#c0392b);">${escapeHtml(h.problem)}</span>` : ''}
           </div>
         </div>`).join('');

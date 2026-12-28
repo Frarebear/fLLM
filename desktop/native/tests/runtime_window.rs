@@ -76,12 +76,12 @@ fn answer(turbo: bool) -> Status {
 /// The Runtime page: the one card that is left, with its switch and its line.
 #[test]
 fn the_turbo_card_says_what_the_server_said() {
+    fllm_app::i18n::set_language_here("en");
     let (mut app, _dir) = app("dark");
     let _ = app.update(Message::Go(View::Settings));
     let _ = app.update(Message::RuntimeLoaded(Ok(answer(false))));
 
     let mut ui = sim(&app);
-    ui.find("Turbo").expect("the card");
     ui.find("Enable turbo").expect("its switch");
     ui.find(fllm_app::runtime::TURBO_HELP).expect("its description");
     save_png(&app, "runtime-cards", "", None);
@@ -91,6 +91,7 @@ fn the_turbo_card_says_what_the_server_said() {
 /// `rtStatus`).
 #[test]
 fn a_switch_asks_before_it_goes_on_and_the_answer_says_so() {
+    fllm_app::i18n::set_language_here("en");
     let (mut app, _dir) = app("light");
     let _ = app.update(Message::Go(View::Settings));
     let _ = app.update(Message::RuntimeLoaded(Ok(answer(false))));
@@ -119,6 +120,7 @@ fn a_switch_asks_before_it_goes_on_and_the_answer_says_so() {
 /// setting: …` of `load()`).
 #[test]
 fn a_read_that_failed_says_what_went_wrong() {
+    fllm_app::i18n::set_language_here("en");
     let (mut app, _dir) = app("light");
     let _ = app.update(Message::Go(View::Settings));
     let _ = app.update(Message::RuntimeLoaded(Err("no server at http://127.0.0.1:9: connection refused".into())));

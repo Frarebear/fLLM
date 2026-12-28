@@ -5,7 +5,6 @@ use axum::{
     http::header,
     response::{Html, IntoResponse, Response},
 };
-use std::sync::OnceLock;
 
 const SHELL: &str = include_str!("webui/shell.html");
 const STYLE: [&str; 4] = [
@@ -15,8 +14,10 @@ const STYLE: [&str; 4] = [
     include_str!("webui/theme.css"),
     include_str!("webui/refine.css"),
 ];
-/// The script parts, joined in this order inside one function scope.
-const SCRIPT: [&str; 35] = [
+/// The script parts, joined in this order inside one function scope. `i18n.js` comes first (the lookup the
+/// rest call); the catalogue JSON of `webui/i18n/*.json` is embedded by `catalogue_script` right after it.
+const SCRIPT: [&str; 36] = [
+    include_str!("webui/i18n.js"),
     include_str!("webui/core.js"),
     include_str!("webui/prompts.js"),
     include_str!("webui/markdown.js"),
@@ -54,13 +55,58 @@ const SCRIPT: [&str; 35] = [
     include_str!("webui/boot.js"),
 ];
 
-fn built() -> &'static str {
-    static PAGE: OnceLock<String> = OnceLock::new();
-    PAGE.get_or_init(|| {
-        SHELL
-            .replace("/*__STYLE__*/", &STYLE.concat())
-            .replace("/*__SCRIPT__*/", &format!("(() => {{\n'use strict';\n{}\n}})();", SCRIPT.concat()))
-    })
+/// One catalogue file of `webui/i18n/<lang>.json` (the same files the native app reads).
+const CATALOGUES: [(&str, &str); 10] = [
+    ("en", include_str!("webui/i18n/en.json")),
+    ("de", include_str!("webui/i18n/de.json")),
+    ("fr", include_str!("webui/i18n/fr.json")),
+    ("es", include_str!("webui/i18n/es.json")),
+    ("pt", include_str!("webui/i18n/pt.json")),
+    ("ru", include_str!("webui/i18n/ru.json")),
+    ("zh", include_str!("webui/i18n/zh.json")),
+    ("ja", include_str!("webui/i18n/ja.json")),
+    ("ko", include_str!("webui/i18n/ko.json")),
+    ("he", include_str!("webui/i18n/he.json")),
+];
+
+/// The catalogue of one language by its code, or `None` for an unknown code.
+pub fn catalogue_json(lang: &str) -> Option<&'static str> {
+    CATALOGUES.iter().find(|(code, _)| *code == lang).map(|(_, json)| *json)
+}
+
+/// The catalogue as one script that hands `i18n.js` its tables: English plus the one active
+/// language (point 6: the page used to grow by every catalogue; the rest come from the
+/// `/studio/catalogue/<lang>.json` route at the switch). The JSON is already valid JavaScript
+/// object syntax, so it is embedded verbatim. An unknown language embeds English only.
+fn catalogue_script(lang: &str) -> String {
+    let en = catalogue_json("en").unwrap_or("{}");
+    let mut out = format!("uiCatalog = {{\n\"en\": {en}");
+    if lang != "en" {
+        if let Some(json) = catalogue_json(lang) {
+            out.push_str(&format!(",\n\"{lang}\": {json}"));
+        }
+    }
+    out.push_str("\n};\nuiCatalogReady = true;\n");
+    out
+}
+
+fn built(lang: &str) -> String {
+    // `i18n.js` first, then the catalogue tables it declares, then the rest of the script.
+    let script = format!("(() => {{\n'use strict';\n{}\n{}\n{}}}\n}})();", SCRIPT[0], catalogue_script(lang), SCRIPT[1..].concat());
+    SHELL.replace("/*__STYLE__*/", &STYLE.concat()).replace("/*__SCRIPT__*/", &script)
+}
+
+/// The plain JSON of one catalogue for the route (`/studio/catalogue/<lang>.json`). Unknown
+/// languages answer 404; the page keeps its English fallback and never breaks offline.
+pub fn catalogue_response(lang: &str) -> Response {
+    match catalogue_json(lang) {
+        Some(json) => ([
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ], json.to_string()).into_response(),
+        None => (axum::http::StatusCode::NOT_FOUND, "unknown language").into_response(),
+    }
 }
 
 /// Development mode: `FLLM_STUDIO_DEV=<dir>` serves the page from that directory on every request instead of the
@@ -70,13 +116,15 @@ fn dev_file(dir: &std::path::Path, name: &str) -> Option<String> {
     std::fs::read_to_string(dir.join(name)).ok()
 }
 
-fn dev_page(dir: &std::path::Path) -> Option<String> {
+fn dev_page(dir: &std::path::Path, lang: &str) -> Option<String> {
     let shell = dev_file(dir, "shell.html")?;
     let mut style = String::new();
     for name in ["style.css", "chat.css", "theme.css", "refine.css"] {
         style.push_str(&dev_file(dir, name)?);
     }
     let mut script = String::new();
+    script.push_str(&dev_file(dir, "i18n.js")?);
+    script.push_str(&catalogue_script(lang));
     for name in [
         "core.js", "prompts.js", "markdown.js", "sampler.js", "chat.js", "artifacts.js", "rag.js",
         "projects.js", "research.js", "tools.js", "panels.js", "mcp.js",
@@ -96,11 +144,28 @@ fn dev_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("FLLM_STUDIO_DEV").map(std::path::PathBuf::from).filter(|p| p.is_dir())
 }
 
-pub fn page(api_key_required: bool) -> Response {
-    let dev = dev_dir().and_then(|dir| dev_page(&dir));
+/// The language of the `fllm_lang` cookie the page sets at the switch, or English. The cookie
+/// only picks which catalogue is embedded; the page itself never trusts it for anything else.
+fn cookie_lang(headers: &axum::http::HeaderMap) -> String {
+    let raw = headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("");
+    for part in raw.split(';') {
+        let part = part.trim();
+        if let Some(v) = part.strip_prefix("fllm_lang=") {
+            let v = v.trim().trim_matches('"');
+            if catalogue_json(v).is_some() {
+                return v.to_string();
+            }
+        }
+    }
+    "en".to_string()
+}
+
+pub fn page(api_key_required: bool, headers: &axum::http::HeaderMap) -> Response {
+    let lang = cookie_lang(headers);
+    let dev = dev_dir().and_then(|dir| dev_page(&dir, &lang));
     let page = match dev {
         Some(page) => page,
-        None => built().to_string(),
+        None => built(&lang),
     }
     .replace("__API_KEY_REQUIRED__", if api_key_required { "true" } else { "false" });
     ([

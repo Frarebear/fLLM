@@ -303,9 +303,21 @@ impl DesktopPane {
     }
 }
 
-fn item<'a>(t: Tokens, title: &'a str, desc: String, action: Element<'a, Message>) -> Element<'a, Message> {
+fn item<'a>(t: Tokens, title: &'a str, desc: &'a str, action: Element<'a, Message>) -> Element<'a, Message> {
     row![
-        column![text(title).size(13).color(t.fg).font(Font { weight: iced::font::Weight::Semibold, ..Font::default() }), text(desc).size(12).color(t.muted)].spacing(2).width(Length::Fill),
+        column![text(crate::i18n::tr(title, &[])).size(13).color(t.fg).font(Font { weight: iced::font::Weight::Semibold, ..Font::default() }), text(crate::i18n::tr(desc, &[])).size(12).color(t.muted)].spacing(2).width(Length::Fill),
+        action,
+    ]
+    .spacing(14)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// [`item`] for a description built for this draw (a status line already through the
+/// lookup at its source, or a path): drawn as built, never fed back as a key.
+fn item_built<'a>(t: Tokens, title: &'a str, desc: String, action: Element<'a, Message>) -> Element<'a, Message> {
+    row![
+        column![text(crate::i18n::tr(title, &[])).size(13).color(t.fg).font(Font { weight: iced::font::Weight::Semibold, ..Font::default() }), text(desc).size(12).color(t.muted)].spacing(2).width(Length::Fill),
         action,
     ]
     .spacing(14)
@@ -317,9 +329,9 @@ pub fn view<'a>(t: Tokens, pane: &'a DesktopPane, log_folder: String) -> Element
     let tray_box = checkbox(pane.s.keep_in_tray).on_toggle(|on| Message::Dk(DkMsg::Tray(on)));
     let field = button(
         text(if pane.recording {
-            "Press the keys …".to_string()
+            crate::i18n::tr("Press the keys …", &[])
         } else if pane.s.quick_entry.is_empty() {
-            "Off".to_string()
+            crate::i18n::tr("Off", &[])
         } else {
             pane.s.quick_entry.clone()
         })
@@ -335,56 +347,56 @@ pub fn view<'a>(t: Tokens, pane: &'a DesktopPane, log_folder: String) -> Element
     });
     let hotkey = row![
         field,
-        button(text("Off").size(12)).on_press(Message::Dk(DkMsg::Off)).padding([4, 10]).style(theme::ghost_button(t)),
-        button(text("Default").size(12)).on_press(Message::Dk(DkMsg::Default)).padding([4, 10]).style(theme::ghost_button(t)),
+        button(text(crate::i18n::tr("Off", &[])).size(12)).on_press(Message::Dk(DkMsg::Off)).padding([4, 10]).style(theme::ghost_button(t)),
+        button(text(crate::i18n::tr("Default", &[])).size(12)).on_press(Message::Dk(DkMsg::Default)).padding([4, 10]).style(theme::ghost_button(t)),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
     // the one build there is: the box of the page with one entry, which is not to be changed
-    let variants: Element<'a, Message> = container(text("Automatic").size(13).color(t.muted))
+    let variants: Element<'a, Message> = container(text(crate::i18n::tr("Automatic", &[])).size(13).color(t.muted))
         .padding([5, 10])
         .width(230)
         .style(move |_| container::Style { border: iced::Border { width: 1.0, color: t.separator, radius: 6.0.into() }, ..Default::default() })
         .into();
     let busy = pane.update.busy();
     let ready = pane.update == crate::updates::State::Ready;
-    let mut update_actions = row![button(text("Check for updates").size(12)).on_press_maybe((!busy && !ready).then_some(Message::Dk(DkMsg::UpdateCheck { auto: false }))).padding([4, 10]).style(theme::secondary_button(t))].spacing(6);
+    let mut update_actions = row![button(text(crate::i18n::tr("Check for updates", &[])).size(12)).on_press_maybe((!busy && !ready).then_some(Message::Dk(DkMsg::UpdateCheck { auto: false }))).padding([4, 10]).style(theme::secondary_button(t))].spacing(6);
     if pane.update == crate::updates::State::Available || matches!(pane.update, crate::updates::State::Failed(_)) && pane.release.is_some() && pane.stage.is_none() {
-        update_actions = update_actions.push(button(text("Download and install").size(12)).on_press(Message::Dk(DkMsg::UpdateDownload)).padding([4, 10]).style(theme::primary_button(t)));
+        update_actions = update_actions.push(button(text(crate::i18n::tr("Download and install", &[])).size(12)).on_press(Message::Dk(DkMsg::UpdateDownload)).padding([4, 10]).style(theme::primary_button(t)));
     }
     if ready {
-        update_actions = update_actions.push(button(text("Restart to update").size(12)).on_press(Message::Dk(DkMsg::UpdateRestart)).padding([4, 10]).style(theme::primary_button(t)));
+        update_actions = update_actions.push(button(text(crate::i18n::tr("Restart to update", &[])).size(12)).on_press(Message::Dk(DkMsg::UpdateRestart)).padding([4, 10]).style(theme::primary_button(t)));
     }
     if pane.pending.is_some() {
         update_actions = update_actions
             .push(
-                button(text("Roll back").size(12))
+                button(text(crate::i18n::tr("Roll back", &[])).size(12))
                     .on_press(Message::Dk(DkMsg::Rollback))
                     .padding([4, 10])
                     .style(theme::secondary_button(t)),
             )
             .push(
-                button(text("Keep this version").size(12))
+                button(text(crate::i18n::tr("Keep this version", &[])).size(12))
                     .on_press(Message::Dk(DkMsg::KeepVersion))
                     .padding([4, 10])
                     .style(theme::ghost_button(t)),
             );
     }
     if pane.release.is_some() && !ready {
-        update_actions = update_actions.push(button(text("Open the download page").size(12)).on_press(Message::Dk(DkMsg::UpdateOpen)).padding([4, 10]).style(theme::ghost_button(t)));
+        update_actions = update_actions.push(button(text(crate::i18n::tr("Open the download page", &[])).size(12)).on_press(Message::Dk(DkMsg::UpdateOpen)).padding([4, 10]).style(theme::ghost_button(t)));
     }
     let update_actions: Element<'a, Message> = update_actions.into();
     let tag = pane.release.as_ref().map_or("", |r| r.tag.as_str());
     let mut body = column![
-        item(t, TRAY_TITLE, TRAY_TEXT.to_string(), tray_box.into()),
-        item(t, AUTOSTART_TITLE, AUTOSTART_TEXT.into(), checkbox(pane.autostart).on_toggle(|on| Message::Dk(DkMsg::Autostart(on))).into()),
-        item(t, HOTKEY_TITLE, HOTKEY_TEXT.into(), hotkey.into()),
-        item(t, VARIANT_TITLE, VARIANT_TEXT.into(), variants),
-        item(t, LOG_TITLE, log_folder, button(text("Open log folder").size(12)).on_press(Message::Dk(DkMsg::Logs)).padding([4, 10]).style(theme::secondary_button(t)).into()),
-        item(t, UPDATE_TITLE, crate::updates::update_line(&pane.update, env!("CARGO_PKG_VERSION"), tag, pane.pending.as_ref()), update_actions),
-        item(t, BUILD_TITLE, format!("{} Updates fetch the bundle of this build.", pane.variant().label()), Space::new().into()),
-        item(t, UPDATE_AUTO_TITLE, UPDATE_AUTO_TEXT.into(), checkbox(pane.s.check_updates).on_toggle(|on| Message::Dk(DkMsg::UpdateAuto(on))).into()),
-        item(t, SERVER_TITLE, SERVER_TEXT.into(), button(text("Restart server").size(12)).on_press(Message::RestartServer).padding([4, 10]).style(theme::secondary_button(t)).into()),
+        item(t, TRAY_TITLE, TRAY_TEXT, tray_box.into()),
+        item(t, AUTOSTART_TITLE, AUTOSTART_TEXT, checkbox(pane.autostart).on_toggle(|on| Message::Dk(DkMsg::Autostart(on))).into()),
+        item(t, HOTKEY_TITLE, HOTKEY_TEXT, hotkey.into()),
+        item(t, VARIANT_TITLE, VARIANT_TEXT, variants),
+        item_built(t, LOG_TITLE, log_folder, button(text(crate::i18n::tr("Open log folder", &[])).size(12)).on_press(Message::Dk(DkMsg::Logs)).padding([4, 10]).style(theme::secondary_button(t)).into()),
+        item_built(t, UPDATE_TITLE, crate::updates::update_line(&pane.update, env!("CARGO_PKG_VERSION"), tag, pane.pending.as_ref()), update_actions),
+        item_built(t, BUILD_TITLE, crate::i18n::tr("{0} Updates fetch the bundle of this build.", &[pane.variant().label().to_string()]), Space::new().into()),
+        item(t, UPDATE_AUTO_TITLE, UPDATE_AUTO_TEXT, checkbox(pane.s.check_updates).on_toggle(|on| Message::Dk(DkMsg::UpdateAuto(on))).into()),
+        item(t, SERVER_TITLE, SERVER_TEXT, button(text(crate::i18n::tr("Restart server", &[])).size(12)).on_press(Message::RestartServer).padding([4, 10]).style(theme::secondary_button(t)).into()),
     ]
     .spacing(14);
     body = body.push(text(pane.status.as_str()).size(12).color(t.muted));

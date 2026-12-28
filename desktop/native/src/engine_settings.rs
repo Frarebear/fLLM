@@ -5,7 +5,7 @@
 
 use crate::app::Message;
 use crate::models::{card, rule};
-use crate::settings::{segmented, setting};
+use crate::settings::{segmented, setting, setting_owned};
 use crate::theme::Tokens;
 use iced::widget::{button, column, container, row, text, text_input, toggler, Space};
 use iced::{Alignment, Element, Length};
@@ -35,7 +35,7 @@ pub struct Field {
 pub const ANSWERS: &[Field] = &[
     Field { key: "output_cache", id: "engOutputCache", title: "Remember identical answers", help: "When the same request with temperature 0 comes again, the saved answer is returned at once instead of being computed again. Requests with a temperature above 0, with images, tools or streaming never use it.", kind: Kind::Choice(&[("exact", "On"), ("off", "Off")]) },
     Field { key: "output_cache_mb", id: "engCacheMb", title: "Memory for saved answers", help: "The cache never grows beyond this size; the oldest answers go first.", kind: Kind::Number("MB", 1) },
-    Field { key: "output_cache_ttl", id: "engCacheTtl", title: "Keep answers for", help: "After this time a saved answer is dropped.", kind: Kind::Number("seconds", 1) },
+    Field { key: "output_cache_ttl", id: "engCacheTtl", title: "Keep answers for (seconds)", help: "After this time a saved answer is dropped.", kind: Kind::Number("", 1) },
     Field { key: "cache_scope", id: "engCacheScope", title: "Who shares saved answers", help: "“Everyone” shares one cache. “Per key and user” keeps the answers of each API key (and the user field of the request) apart; a request that has neither is not saved. Use it when several people use the server.", kind: Kind::Choice(&[("global", "Everyone"), ("tenant", "Per key and user"), ("off", "Nobody (no saving)")]) },
 ];
 
@@ -58,7 +58,7 @@ pub const DISK: &[Field] = &[
 
 /// *Telemetry*.
 pub const TELEMETRY: &[Field] = &[
-    Field { key: "otel_endpoint", id: "engOtelEndpoint", title: "Send traces to", help: "The address of an OpenTelemetry collector (for example http://127.0.0.1:4318). Nothing is sent while it is empty. Only timings and sizes are sent, never the text of a conversation.", kind: Kind::Text("off") },
+    Field { key: "otel_endpoint", id: "engOtelEndpoint", title: "Send traces to (empty = off)", help: "The address of an OpenTelemetry collector (for example http://127.0.0.1:4318). Nothing is sent while it is empty. Only timings and sizes are sent, never the text of a conversation.", kind: Kind::Text("") },
     Field { key: "otel_service", id: "engOtelService", title: "Name of this server", help: "How the server is called in the traces.", kind: Kind::Text("") },
 ];
 
@@ -397,13 +397,13 @@ fn control<'a>(t: Tokens, f: &'static Field, s: &'a EngineState) -> Element<'a, 
             let now = now.as_str().unwrap_or_default();
             if locked {
                 let label = options.iter().find(|(v, _)| *v == now).map_or(now.to_string(), |(_, l)| l.to_string());
-                return container(text(label).size(13).color(t.muted)).padding([5, 14]).style(crate::theme::chip(t)).into();
+                return container(text(crate::i18n::tr(&label, &[])).size(13).color(t.muted)).padding([5, 14]).style(crate::theme::chip(t)).into();
             }
             segmented(t, options.iter().map(|(v, label)| (*label, *v == now, Message::EngineSet(f.key.into(), json!(v)))).collect())
         }
         Kind::Number(unit, _) | Kind::Text(unit) => {
             let numeric = matches!(f.kind, Kind::Number(..));
-            let mut input = text_input(if numeric { "" } else { unit }, &s.shown(f.key)).size(13).padding([6, 10]).width(if numeric { 110 } else { 200 }).style(move |_, status| text_input::Style {
+            let mut input = text_input(Box::leak(crate::i18n::tr(if numeric { "" } else { unit }, &[]).into_boxed_str()), &s.shown(f.key)).size(13).padding([6, 10]).width(if numeric { 110 } else { 200 }).style(move |_, status| text_input::Style {
                 background: iced::Background::Color(t.surface_2),
                 border: iced::Border { radius: 8.0.into(), width: 1.0, color: if matches!(status, text_input::Status::Focused { .. }) { t.fg_soft } else { t.separator } },
                 icon: t.muted,
@@ -415,7 +415,7 @@ fn control<'a>(t: Tokens, f: &'static Field, s: &'a EngineState) -> Element<'a, 
                 input = input.on_input(move |v| Message::EngineDraft(f.key.into(), v)).on_submit(Message::EngineSubmit(f.key.into()));
             }
             if numeric {
-                row![input, text(unit).size(12).color(t.muted).width(60)].spacing(8).align_y(Alignment::Center).into()
+                row![input, text(crate::i18n::tr(unit, &[])).size(12).color(t.muted).width(60)].spacing(8).align_y(Alignment::Center).into()
             } else {
                 input.into()
             }
@@ -429,7 +429,7 @@ fn group<'a>(t: Tokens, fields: &'static [Field], s: &'a EngineState) -> Element
         if i > 0 {
             list = list.push(rule(t));
         }
-        let help: Element<'a, Message> = if s.locked(f.key) { text("Fixed by the environment of the server.").size(12).color(t.muted).into() } else { Space::new().height(0).into() };
+        let help: Element<'a, Message> = if s.locked(f.key) { text(crate::i18n::tr("Fixed by the environment of the server.", &[])).size(12).color(t.muted).into() } else { Space::new().height(0).into() };
         list = list.push(column![setting(t, f.title, f.help, control(t, f, s)), help].spacing(2));
     }
     list.into()
@@ -445,7 +445,7 @@ fn stats<'a>(t: Tokens, line: &'a str) -> Element<'a, Message> {
 }
 
 fn ghost<'a>(t: Tokens, label: &'a str, msg: Option<Message>) -> Element<'a, Message> {
-    button(text(label).size(13)).on_press_maybe(msg).padding([5, 12]).style(crate::theme::ghost_button(t)).into()
+    button(text(crate::i18n::tr(label, &[])).size(13)).on_press_maybe(msg).padding([5, 12]).style(crate::theme::ghost_button(t)).into()
 }
 
 fn switch<'a>(t: Tokens, on: bool, msg: Option<fn(bool) -> Message>) -> Element<'a, Message> {
@@ -476,8 +476,8 @@ pub fn ask_window<'a>(t: Tokens, ask: Ask) -> Element<'a, Message> {
             text(ask.text()).size(14),
             row![
                 Space::new().width(Length::Fill),
-                button(text("Cancel").size(13)).on_press(Message::EngineAskCancel).padding([6, 12]).style(crate::theme::ghost_button(t)),
-                button(text("OK").size(13)).on_press(Message::EngineAskOk).padding([6, 14]).style(crate::theme::primary_button(t)),
+                button(text(crate::i18n::tr("Cancel", &[])).size(13)).on_press(Message::EngineAskCancel).padding([6, 12]).style(crate::theme::ghost_button(t)),
+                button(text(crate::i18n::tr("OK", &[])).size(13)).on_press(Message::EngineAskOk).padding([6, 14]).style(crate::theme::primary_button(t)),
             ]
             .spacing(8),
         ]
@@ -491,10 +491,10 @@ pub fn ask_window<'a>(t: Tokens, ask: Ask) -> Element<'a, Message> {
 
 pub fn view<'a>(t: Tokens, s: &'a EngineState, connected: bool) -> Element<'a, Message> {
     if !connected {
-        return card(t, "Server", text("Settings of the server appear when it is running.").size(13).color(t.muted).into());
+        return card(t, "Server", text(crate::i18n::tr("Settings of the server appear when it is running.", &[])).size(13).color(t.muted).into());
     }
     if !s.loaded {
-        return card(t, "Server", text(s.error.as_deref().unwrap_or("Looking…")).size(13).color(if s.error.is_some() { t.danger } else { t.muted }).into());
+        return card(t, "Server", text(crate::i18n::tr(s.error.as_deref().unwrap_or("Looking…"), &[])).size(13).color(if s.error.is_some() { t.danger } else { t.muted }).into());
     }
     let live = &s.live;
     let answers = column![group(t, ANSWERS, s), stats(t, &live.cache), row![ghost(t, "Empty the cache now", live.cache_controls.then_some(Message::EngineCacheClear))]].spacing(8);
@@ -507,7 +507,7 @@ pub fn view<'a>(t: Tokens, s: &'a EngineState, connected: bool) -> Element<'a, M
     .spacing(8);
     let telemetry = column![group(t, TELEMETRY, s), stats(t, &live.otel)].spacing(8);
     let admin = column![
-        setting(t, ADMIN.0, ADMIN.1, text("Keys: Server and API").size(12).color(t.muted).into()),
+        setting_owned(t, crate::i18n::tr(ADMIN.0, &[]), crate::i18n::tr("This computer always may. Another computer needs an API key with the {0} right (Settings > Server and API). A key made for chatting never opens these controls.", &["Admin".into()]), text(crate::i18n::tr("Keys: Server and API", &[])).size(12).color(t.muted).into()),
         rule(t),
         setting(
             t,
@@ -535,7 +535,7 @@ pub fn view<'a>(t: Tokens, s: &'a EngineState, connected: bool) -> Element<'a, M
                 value: t.fg,
                 selection: t.primary_soft,
             }),
-            text("minutes").size(12).color(t.muted).width(60)
+            text(crate::i18n::tr("minutes", &[])).size(12).color(t.muted).width(60)
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -547,16 +547,16 @@ pub fn view<'a>(t: Tokens, s: &'a EngineState, connected: bool) -> Element<'a, M
     if let Some(e) = &s.error {
         footer = footer.push(text(e.as_str()).size(13).color(t.danger).width(Length::Fill));
     } else if s.restarting {
-        footer = footer.push(text("Restarting the server…").size(13).color(t.muted).width(Length::Fill));
+        footer = footer.push(text(crate::i18n::tr("Restarting the server…", &[])).size(13).color(t.muted).width(Length::Fill));
     } else if s.restart_needed {
-        footer = footer.push(text("Saved. The changes take effect when the server restarts.").size(13).color(t.fg_soft).width(Length::Fill));
-        footer = footer.push(button(text("Restart the server now").size(13)).on_press(Message::RestartServer).padding([5, 14]).style(crate::theme::primary_button(t)));
+        footer = footer.push(text(crate::i18n::tr("Saved. The changes take effect when the server restarts.", &[])).size(13).color(t.fg_soft).width(Length::Fill));
+        footer = footer.push(button(text(crate::i18n::tr("Restart the server now", &[])).size(13)).on_press(Message::RestartServer).padding([5, 14]).style(crate::theme::primary_button(t)));
     } else if !locked.is_empty() {
         footer = footer.push(text(format!("Set by the environment of the server and not changeable here: {}.", locked.join(", "))).size(12).color(t.muted).width(Length::Fill));
     } else {
         footer = footer.push(Space::new().width(Length::Fill));
     }
-    footer = footer.push(button(text("Back to the defaults").size(13)).on_press(Message::EngineAsk(Ask::Reset)).padding([5, 14]).style(crate::theme::secondary_button(t)));
+    footer = footer.push(button(text(crate::i18n::tr("Back to the defaults", &[])).size(13)).on_press(Message::EngineAsk(Ask::Reset)).padding([5, 14]).style(crate::theme::secondary_button(t)));
 
     column![
         card(t, "Answers that were given before", answers.into()),

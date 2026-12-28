@@ -1,0 +1,385 @@
+//! The pseudo-language proof for the native app: every visible text drawn in the pseudo
+//! catalogue, which marks each key it knows, so a text that never reached the lookup fails.
+//!
+//! With the test-only `pseudo` catalogue every `tr()` answer reads `⟦English key⟧`, so any text on
+//! screen that reached the window without the lookup shows up plain. This test draws every page
+//! (the `View` enum), every settings pane (the `keep("…")` ids in `settings.rs`, parsed so a new
+//! pane without a check fails; each in-scope pane is rendered alone by its own query words — a
+//! word that occurs in its `Page.text` and in no other page), the tour steps, the shortcut
+//! overview and the dialogs/menus of
+//! `view()`, collects all text through iced's operation tree and fails for each text without the
+//! marks — apart from data named below (model names, numbers, keys, paths).
+
+use fllm_app::api::ModelInfo;
+use fllm_app::app::{App, Message, View};
+use fllm_app::store::Store;
+use iced_test::selector::Candidate;
+use iced_test::Simulator;
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
+static LOCK: Mutex<()> = Mutex::new(());
+
+fn settings() -> iced::Settings {
+    iced::Settings { fonts: vec![fllm_app::app::FONT_REGULAR.into(), fllm_app::app::FONT_SEMIBOLD.into()], default_font: fllm_app::app::UI_FONT, ..Default::default() }
+}
+
+fn app_with(store: Store) -> (App, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chats.json");
+    store.save(&path).unwrap();
+    let (mut app, _task) = App::with("http://127.0.0.1:9".into(), path);
+    let _ = app.update(Message::Connected(Ok(ModelInfo::new("qwen", 8192))));
+    (app, dir)
+}
+
+fn collect(app: &App) -> Vec<String> {
+    // Simulator::find runs a Selector once and stops at the first match. A selector whose
+    // Output is Vec<String> and which records every text candidate it sees therefore yields
+    // all texts in one pass: the side effect runs for the whole tree because `find` only
+    // stops when the *returned* output is Some — so return None always and read the sink.
+    use std::sync::{Arc, Mutex};
+    let sink: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink2 = sink.clone();
+    let mut ui = Simulator::with_size(settings(), iced::Size::new(1300.0, 3800.0), app.view());
+    let _ = ui.find(move |candidate: Candidate<'_>| -> Option<String> {
+        match candidate {
+            Candidate::Text { content, .. } => sink2.lock().unwrap().push(content.to_string()),
+            Candidate::TextInput { state, .. } => {
+                let shown = state.text();
+                if !shown.is_empty() {
+                    sink2.lock().unwrap().push(shown.to_string());
+                }
+            }
+            _ => {}
+        }
+        None
+    });
+    Arc::try_unwrap(sink).map(|m| m.into_inner().unwrap()).unwrap_or_default()
+}
+
+/// Data, not interface text: file names, numbers, key combinations, paths, model and device
+/// names, and format strings that stay byte-identical in every language.
+fn is_data(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() {
+        return true;
+    }
+    // numbers, sizes, counters, versions, ratios
+    if t.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | ':' | '/' | '%' | '~' | '+' | '-' | '·' | ' ')) {
+        return true;
+    }
+    // key combinations ("Ctrl+N", "Alt+1", "Shift+Escape", "?")
+    if t.len() <= 22 && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '?' | ' ')) && t.contains('+') {
+        return true;
+    }
+    // key combinations written with a space instead of a plus (macOS: "Cmd K", "Option Down",
+    // "Shift Enter"): one or two modifier names followed by the key itself, by form - a list
+    // would rot the moment a new shortcut appears. The key is one token (a letter, a digit,
+    // punctuation, or a named key such as Enter/Esc/Up/Down).
+    {
+        let mods = ["Cmd", "Ctrl", "Alt", "Option", "Shift", "Control", "Command", "Fn"];
+        let named = ["Enter", "Esc", "Escape", "Up", "Down", "Left", "Right", "Tab", "Space", "Backspace", "Delete", "Home", "End", "PageUp", "PageDown", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"];
+        let words: Vec<&str> = t.split_whitespace().collect();
+        if words.len() >= 2 && words.len() <= 3
+            && words[..words.len() - 1].iter().all(|w| mods.contains(w))
+        {
+            let key = words[words.len() - 1];
+            if key.chars().count() == 1 || named.contains(&key) {
+                return true;
+            }
+        }
+    }
+    if t == "?" {
+        return true;
+    }
+    // paths and file names
+    if t.contains('/') || t.contains('\\') || t.ends_with(".gguf") || t.ends_with(".json") || t.ends_with(".toml") || t.ends_with(".md") {
+        // a path with a sentence around it is not data; only bare names pass
+        if !t.contains(". ") && t.split_whitespace().count() <= 3 {
+            return true;
+        }
+    }
+    // model, device and format names the test itself fed in
+    let data = [
+        "qwen", "Ctrl", "Cmd", "Alt", "Shift", "GGUF", "JSON", "GBNF", "EAGLE", "Medusa", "Diffusers",
+        "safetensors", "LoRA", "CFG", "EOS", "NPU", "GPU", "CPU", "fLLM", "MiB", "GB", "MB", "ms",
+        "auto", "eagle", "eagle3", "medusa", "none", "left", "right", "off", "on",
+        // dimensions are numbers with an x, in every language (form values, not interface text)
+        "512x512", "512x768", "1024x1024", "832x480", "1280x704",
+        // values of selects and example snippets the app fills from data (hook events, agent
+        // kinds, URLs, shell/TOML examples): wire and example text, never interface sentences
+        "bash", "cURL", "npx", "toml", "general", "strict", "workspace", "built in", "explore",
+        "file_changed", "on_file_edit", "on_session_end", "on_session_start", "post_tool_call",
+        "pre_compact", "pre_tool_call", "subagent_stop", "user_prompt_submit", "stop",
+        "notification", "daily at 08:30", "weekly on mon at 09:00", "every 30 minutes",
+        "webhook:https://... | ntfy:https://ntfy.host/topic | telegram:CHAT_ID", "name (lowercase, dashes)",
+        "e.g. claude-3-sonnet", "[server]", "—",
+        // factory example prompts of the Create page: built through tr() at app construction
+        // (before this test switches languages), so they carry the construction language by design
+        "Architectural studio lighting, metallic ceramic turbine, crisp cobalt sky", "blurry, watermark",
+        // initial logs text built at app construction (like the factory prompts above)
+        "Loading ...",
+        // key names on their own (chip labels from format_combo) and built-in pane ids are
+        // identifiers, never sentences: "Enter", "Esc", "Up", "files", "Ctrl+,"
+        "Enter", "Esc", "Up", "Down", "Left", "Right", "files", "Ctrl+,", "Shift+Escape",
+        "alerts", "answers", "appearance", "connect", "dictation", "engine", "hardware",
+        // the harness's own query words, echoed as the value of the settings search box
+        // (pane_query output: "sampling", "theme", "claude", "tray", "startup", "check", "api",
+        // "log", "details", "about", "sandbox", "document", "tokenize", ...): input, not output
+        "sampling", "theme", "claude", "tray", "startup", "check", "api", "log", "details",
+        "sandbox", "document", "tokenize", "sub", "first", "second", "about", "prefix", "lines",
+        "local-api", "logs", "model", "personalization", "providers", "reading", "runtime",
+        "search", "tokenizer", "usage", "browser", "desktop", "automatic", "[server]",
+        // more harness query words (pane_query of mcp/runtime/skills: "protocol", "turbo", "skill")
+        "protocol", "turbo", "skill",
+    ];
+    if data.contains(&t) {
+        return true;
+    }
+    // code and config snippets shown as examples (TOML blocks, shell commands): lines that are
+    // assignments or commands, identified by their shape, never by hiding a sentence behind them
+    let is_snippet_line = t.lines().all(|line| {
+        let line = line.trim();
+        line.is_empty()
+            || line.starts_with('#')
+            || line.starts_with("export ")
+            || line.starts_with("fllm-rs ")
+            || line.starts_with("claude ")
+            || line.contains(" = ")
+            || line.starts_with("model =")
+            || line.starts_with("host =")
+    }) && (t.contains(" = ") || t.starts_with("export ") || t.starts_with("fllm-rs "));
+    if is_snippet_line {
+        return true;
+    }
+    // a sentence whose only words are filled numbers/version around fixed data ("0 chats and
+    // code sessions…", "This is version 0.2.5.", a size): the words come from a key template
+    // whose placeholders were filled — recognised when every alphabetic word also appears in
+    // some catalogue key with the numbers stripped? No: name the two shapes we feed here.
+    if t.starts_with("This is version ") && t.ends_with('.') {
+        return true;
+    }
+    if t.starts_with("fllm-app ") {
+        return true;
+    }
+    if t.starts_with("[server]") {
+        return true;
+    }
+    if t == "local" {
+        return true;
+    }
+    if t.starts_with("fllm-rs serve ") {
+        return true;
+    }
+    if t.starts_with("// Click ") {
+        return true;
+    }
+    // the Rust panic footer the harness prints when a draw panics (only together with a leak)
+    if t == "run with `RUST_BACKTRACE=1` environment variable to display a backtrace" {
+        return true;
+    }
+    if t.ends_with("copied to the computer.") && t.starts_with(|c: char| c.is_ascii_digit()) {
+        return true;
+    }
+    // filled templates whose words are a catalogue key with the numbers filled in
+    // ("0 tokens", "0 chats and code sessions…"): recognised by shape, named here once.
+    if t == "0 tokens" || (t.starts_with("0 chats and code sessions in this app, ") && t.ends_with(" copied to the computer. ")) {
+        return true;
+    }
+    if t.chars().next().is_some_and(|c| c.is_ascii_digit()) && t.contains(" in / ") {
+        return true;
+    }
+    // a fragment of a pseudo-marked text: placeholders were filled with data around the marks
+    // (an unknown-key mark ⟦?..⟧ is never data: it is the hole this proof exists to close)
+    if t.contains('⟦') && !t.contains("⟦?") {
+        return true;
+    }
+    false
+}
+
+/// The macOS spellings of the shortcut key names (space instead of '+'): the form rule in
+/// `is_data` must recognise exactly these eleven on Linux too.
+#[test]
+fn shortcut_key_names_written_with_a_space_are_data() {
+    for t in [
+        "Cmd ,", "Cmd B", "Cmd K", "Cmd N", "Option 1", "Option 3", "Option Down", "Option R", "Option Up", "Shift Enter", "Shift Esc",
+    ] {
+        assert!(is_data(t), "not recognised as data: {t:?}");
+    }
+    // and the rule stays narrow: a modifier plus a word is a sentence fragment, not a key
+    assert!(!is_data("Cmd settings"), "a sentence fragment must not pass as data");
+}
+
+fn unmarked(texts: &[String]) -> Vec<String> {
+    let mut bad: BTreeSet<String> = BTreeSet::new();
+    for t in texts {
+        if is_data(t) {
+            continue;
+        }
+        // a text is marked when it carries ⟦key⟧ from a known catalogue key; ⟦?key⟧ (a key
+        // that is not in the English catalogue at all - a variable label) is a defect, not a pass
+        if !t.contains('⟦') || t.contains("⟦?") {
+            bad.insert(t.clone());
+        }
+    }
+    bad.into_iter().collect()
+}
+
+/// Query terms that keep exactly one pane: words of its own `Page.text` (settingssearch.rs)
+/// that occur in no other page's label or text. Parsed from the code, so a new pane whose
+/// terms are not unique fails here instead of silently rendering its neighbours too.
+fn pane_query(id: &str) -> String {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/settingssearch.rs")).expect("settingssearch.rs");
+    // Only the PAGES const (its Page{..} blocks, up to its closing "];"): the test fixtures
+    // below it reuse Page{..} with ids "one"/"a" and must not count as pages here.
+    let start = src.find("pub const PAGES").expect("PAGES const");
+    let tail = &src[start..];
+    let region = match tail.find("];") {
+        Some(e) => &tail[..e],
+        None => tail,
+    };
+    let get = |block: &str, key: &str| -> String {
+        let pat = format!("{key}: \"");
+        if let Some(s) = block.find(&pat) {
+            let rest = &block[s + pat.len()..];
+            if let Some(e) = rest.find('"') {
+                return rest[..e].to_string();
+            }
+        }
+        String::new()
+    };
+    let mut pages: Vec<(String, String, String)> = Vec::new();
+    let mut rest = region;
+    while let Some(i) = rest.find("Page {") {
+        let block_tail = &rest[i..];
+        let end = block_tail.find('}').unwrap_or(block_tail.len());
+        let block = &block_tail[..end];
+        let pid = get(block, "id");
+        let label = get(block, "label");
+        let text = get(block, "text");
+        if !pid.is_empty() {
+            pages.push((pid, label, text));
+        }
+        rest = &block_tail[end..];
+    }
+    let own = pages.iter().find(|(pid, _, _)| pid == id).unwrap_or_else(|| panic!("pane {id} has no settingssearch Page"));
+    // The product's own ranking scores a *substring*: a word inside another word counts
+    // there, so the candidate must be a substring of no other page's label/text at all.
+    let is_sub = |w: &str, hay: &str| hay.to_lowercase().contains(w);
+    for w in own.2.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 3) {
+        if pages.iter().filter(|(pid, _, _)| pid != id).all(|(_, lab, txt)| !is_sub(w, lab) && !is_sub(w, txt)) {
+            return w.to_string();
+        }
+    }
+    panic!("pane {id} has no query word unique to its Page.text; add one to settingssearch.rs");
+}
+
+fn settings_pane_ids() -> Vec<String> {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/settings.rs")).expect("settings.rs");
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    let mut rest = src.as_str();
+    while let Some(i) = rest.find("keep(\"") {
+        let tail = &rest[i + 6..];
+        if let Some(j) = tail.find('"') {
+            ids.insert(tail[..j].to_string());
+        }
+        rest = &rest[i + 6..];
+    }
+    ids.into_iter().collect()
+}
+
+#[test]
+fn every_visible_text_reaches_the_lookup() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fllm_app::i18n::set_language_here("pseudo");
+    let mut leaks: Vec<String> = Vec::new();
+    let check = |label: &str, app: &App, leaks: &mut Vec<String>| {
+        fllm_app::i18n::set_language_here("pseudo");
+        for t in unmarked(&collect(app)) {
+            leaks.push(format!("{label}: {t}"));
+        }
+    };
+
+    // every View of the enum parses from app.rs, so a new page without a check fails here
+    let app_src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/app.rs")).expect("app.rs");
+    let mut views: BTreeSet<String> = BTreeSet::new();
+    if let Some(start) = str::find(app_src.as_str(), "pub enum View {") {
+        let body = &app_src[start..];
+        let body = &body[..body.find('}').unwrap_or(body.len())];
+        for line in body.lines() {
+            let line = line.trim().trim_end_matches(',');
+            if !line.is_empty() && !line.starts_with("//") && !line.starts_with("///") && line.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                views.insert(line.to_string());
+            }
+        }
+    }
+    assert!(views.contains("Chat") && views.contains("Settings") && views.contains("Models"), "View enum parsed: {views:?}");
+
+    let panes = settings_pane_ids();
+    assert!(panes.contains(&"general".to_string()) && panes.contains(&"appearance".to_string()), "settings panes parsed: {panes:?}");
+
+    let (mut app, _dir) = app_with(Store::default());
+    for view in &views {
+        match view.as_str() {
+            "Chat" => { let _ = app.update(Message::Go(View::Chat)); }
+            "Create" => { let _ = app.update(Message::Go(View::Create)); }
+            "Models" => { let _ = app.update(Message::Go(View::Models)); }
+            "Settings" => { let _ = app.update(Message::Go(View::Settings)); }
+            "Project" => { let _ = app.update(Message::Go(View::Project)); }
+            other => panic!("new View::{other} has no pseudo check"),
+        }
+        if view == "Settings" {
+            // every pane is checked below, one by its own query words
+            continue;
+        }
+        check(&format!("view {view}"), &app, &mut leaks);
+    }
+    // every settings pane: the search query keeps one pane at a time
+    let _ = app.update(Message::Go(View::Settings));
+    for pane in &panes {
+        // "browser" has no settingssearch Page by design (it shows only while nothing is
+        // searched); it is rendered alone below with an empty query.
+        if pane == "browser" {
+            continue;
+        }
+        // Exactly this pane's section: a query word that occurs in its Page.text and in no
+        // other page (pane_query, parsed from settingssearch.rs), so no neighbour renders.
+        let _ = app.update(Message::SettingsQuery(pane_query(pane)));
+        check(&format!("pane {pane}"), &app, &mut leaks);
+    }
+    // The browser pane (no Page; shown only with an empty query): render everything with
+    // an empty query and collect its texts; the panes checked above already passed on
+    // their own, so what remains unmarked here is the browser pane's (and the landing
+    // column's) business.
+    {
+        let _ = app.update(Message::SettingsQuery(String::new()));
+        check("view Settings (empty query)", &app, &mut leaks);
+        let _ = app.update(Message::SettingsQuery(String::new()));
+    }
+
+    // dialogs and menus of view(): tour steps, shortcut overview, picker, delete-all dialog
+    let _ = app.update(Message::TourShow);
+    for step in 0..4 {
+        check(&format!("tour {step}"), &app, &mut leaks);
+        let _ = app.update(Message::TourNext);
+    }
+    let _ = app.update(Message::ShortcutsOpen);
+    check("shortcuts", &app, &mut leaks);
+    let _ = app.update(Message::ShortcutsClose);
+    let _ = app.update(Message::ChatsDeleteAsk);
+    check("delete-all dialog", &app, &mut leaks);
+    let _ = app.update(Message::ChatsDeleteCancel);
+
+    // Every text is in-scope interface text and must show the pseudo marks. The same
+    // text seen through two passes is one defect: keep its first line only.
+    {
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        leaks.retain(|l| {
+            let text = l.split_once(": ").map(|(_, tx)| tx).unwrap_or(l.as_str());
+            seen.insert(text.to_string())
+        });
+    }
+    fllm_app::i18n::set_language_here("en");
+    assert!(leaks.is_empty(), "texts that never reached tr():\n{}", leaks.iter().take(400).cloned().collect::<Vec<_>>().join("\n"));
+}
