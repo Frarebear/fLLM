@@ -126,3 +126,91 @@ fn no_text_carries_align_x() {
     walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut bad);
     assert!(bad.is_empty(), "align_x on a text; align a container around it: {bad:#?}");
 }
+
+/// The sidebar at the normal window size (1280x820), in every language and server state:
+/// the status line is one line and does not run under the theme toggle, and the chat search
+/// placeholder fits its field. Long words (the German toggle, the Russian status) must not
+/// overlap or wrap -- the footer and the search header stack instead of squeezing.
+#[test]
+fn the_sidebar_fits_every_language_at_the_normal_window_size() {
+    use fllm_app::api::ModelInfo;
+    use fllm_app::app::{App, Message};
+    use fllm_app::store::Store;
+    use iced_test::selector::Candidate;
+    use iced_test::Simulator;
+    use std::sync::{Arc, Mutex};
+
+    let settings = iced::Settings { fonts: vec![fllm_app::app::FONT_REGULAR.into(), fllm_app::app::FONT_SEMIBOLD.into()], default_font: fllm_app::app::UI_FONT, ..Default::default() };
+    let mut bad: Vec<String> = Vec::new();
+    for lang in fllm_app::i18n::LANGUAGES {
+        fllm_app::i18n::set_language_here(lang);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chats.json");
+        Store::default().save(&path).unwrap();
+        for (state, key) in [("ready", "Connected"), ("down", "No server"), ("nomodel", "No model loaded")] {
+            let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path.clone());
+            match state {
+                "ready" => { let _ = app.update(Message::Connected(Ok(ModelInfo::new("qwen", 8192)))); }
+                "down" => { let _ = app.update(Message::Connected(Err("no server at http://127.0.0.1:9".into()))); }
+                _ => { let _ = app.update(Message::Connected(Err(fllm_app::models::NO_MODEL.into()))); }
+            }
+            fllm_app::i18n::set_language_here(lang);
+            let texts: Arc<Mutex<Vec<(String, iced::Rectangle)>>> = Arc::new(Mutex::new(Vec::new()));
+            let inputs: Arc<Mutex<Vec<(iced::Rectangle, String)>>> = Arc::new(Mutex::new(Vec::new()));
+            let texts2 = texts.clone();
+            let inputs2 = inputs.clone();
+            let mut ui = Simulator::with_size(settings.clone(), iced::Size::new(1280.0, 820.0), app.view());
+            let _ = ui.find(move |c: Candidate<'_>| -> Option<String> {
+                match c {
+                    Candidate::Text { content, bounds, .. } => texts2.lock().unwrap().push((content.to_string(), bounds)),
+                    Candidate::TextInput { bounds, state, .. } => inputs2.lock().unwrap().push((bounds, state.text().to_string())),
+                    _ => {}
+                }
+                None
+            });
+            let texts = Arc::try_unwrap(texts).map(|m| m.into_inner().unwrap()).unwrap_or_default();
+            let inputs = Arc::try_unwrap(inputs).map(|m| m.into_inner().unwrap()).unwrap_or_default();
+            let want_status = fllm_app::i18n::text_in(lang, key);
+            let want_toggle = fllm_app::i18n::text_in(lang, "Switch to dark");
+            let status = texts.iter().find(|(c, _)| c == &want_status).map(|(_, b)| *b);
+            let toggle = texts.iter().find(|(c, _)| c == &want_toggle).map(|(_, b)| *b);
+            let (Some(status), Some(toggle)) = (status, toggle) else {
+                bad.push(format!("{lang}/{state}: status or toggle text not drawn ({want_status:?} / {want_toggle:?})"));
+                continue;
+            };
+            if status.height > 20.0 {
+                bad.push(format!("{lang}/{state}: the status {want_status:?} wraps (height {})", status.height));
+            }
+            let overlap = status.x < toggle.x + toggle.width && toggle.x < status.x + status.width && status.y < toggle.y + toggle.height && toggle.y < status.y + status.height;
+            if overlap {
+                bad.push(format!("{lang}/{state}: the status {want_status:?} overlaps the toggle {want_toggle:?}"));
+            }
+            // the chat search field: its candidate carries the placeholder as its text while empty
+            let want_ph = fllm_app::i18n::text_in(lang, "Search chats");
+            let search = inputs.iter().find(|(b, v)| b.x < 248.0 && v == &want_ph);
+            match search {
+                Some((field, _)) => {
+                    let ph = fllm_app::i18n::text_in(lang, "Search chats");
+                    let para = Paragraph::with_text(Text {
+                        content: ph.as_str(),
+                        bounds: Size::INFINITE,
+                        size: Pixels(13.0),
+                        line_height: LineHeight::default(),
+                        font: fllm_app::app::UI_FONT,
+                        align_x: Alignment::Default,
+                        align_y: Vertical::Top,
+                        shaping: Shaping::Auto,
+                        wrapping: Wrapping::default(),
+                    });
+                    let w = para.min_bounds().width;
+                    if w > field.width - 24.0 {
+                        bad.push(format!("{lang}/{state}: the search placeholder {ph:?} ({w:.0}px) does not fit its field ({}px)", field.width));
+                    }
+                }
+                None => bad.push(format!("{lang}/{state}: no search field found")),
+            }
+        }
+    }
+    assert!(bad.is_empty(), "sidebar does not fit:\n{}", bad.join("\n"));
+}
+

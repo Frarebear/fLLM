@@ -402,7 +402,13 @@ impl ChatList {
             .on_press(Message::ImportChats)
             .padding([2, 8])
             .style(theme::ghost_button(t));
-        let mut col = column![row![search, mode_button, import_button].spacing(6).align_y(Alignment::Center)].spacing(6);
+        // the search box on its own row: beside the two buttons it shrank to a few
+        // letters of its placeholder in the long languages
+        let mut col = column![
+            search,
+            row![Space::new().width(Length::Fill), mode_button, import_button].spacing(6).align_y(Alignment::Center),
+        ]
+        .spacing(6);
         if self.select {
             let n = self.selected.len();
             col = col.push(

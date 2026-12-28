@@ -7635,21 +7635,31 @@ impl App {
 
         let chats = self.list.view(t, &self.store, self.current, self.hover, self.live.is_none(), chrono::Local::now().timestamp());
 
+        // the status on its own row, the theme switch under it: side by side the long
+        // words of some languages ("Zum Dunkelmodus wechseln") push the status into a
+        // wrap or under the button at the sidebar's width
         let footer = container(
-            row![
-                container(Space::new().width(7).height(7)).style(move |_| container::Style {
-                    background: Some(iced::Background::Color(if matches!(self.server, Server::Ready(_)) { t.ok } else { t.muted })),
-                    border: iced::border::rounded(4),
-                    ..Default::default()
-                }),
-                Space::new().width(8),
-                text(self.status_line()).size(12).color(t.muted).width(Length::Fill),
-                button(text(crate::i18n::tr(if self.dark() { "Switch to light" } else { "Switch to dark" }, &[])).size(12))
-                    .on_press(Message::ToggleTheme)
-                    .padding([3, 8])
-                    .style(theme::ghost_button(t)),
+            column![
+                row![
+                    container(Space::new().width(7).height(7)).style(move |_| container::Style {
+                        background: Some(iced::Background::Color(if matches!(self.server, Server::Ready(_)) { t.ok } else { t.muted })),
+                        border: iced::border::rounded(4),
+                        ..Default::default()
+                    }),
+                    Space::new().width(8),
+                    text(self.status_line()).size(12).color(t.muted).width(Length::Fill),
+                ]
+                .align_y(Alignment::Center),
+                row![
+                    Space::new().width(Length::Fill),
+                    button(text(crate::i18n::tr(if self.dark() { "Switch to light" } else { "Switch to dark" }, &[])).size(12))
+                        .on_press(Message::ToggleTheme)
+                        .padding([3, 8])
+                        .style(theme::ghost_button(t)),
+                ]
+                .align_y(Alignment::Center),
             ]
-            .align_y(Alignment::Center),
+            .spacing(2),
         )
         .padding(Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 10.0 });
 
