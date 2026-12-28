@@ -540,16 +540,26 @@ pub fn assess(
     let (placement, speed_class, speed_detail);
     if machine.backend == "cpu" {
         let budget = machine.budget(utilization);
-        if let Ok(p) = crate::backend::memory::MemoryPlan::plan_for_device(&model, budget, machine.device_total, utilization, Some("auto"), max_tokens, "cpu") {
-            total_layers = p.total_layers;
-            kv_blocks = p.kv_block_count;
-            kv_bytes = p.kv_cache_bytes;
-            // The same expert figures as the device branch, so `plan` with a
-            // CPU helper prints the real split (the stand-in pools are sized
-            // from the host-memory plan exactly like a card's).
-            primary_slots = p.expert_slots;
-            expert_total = p.expert_total;
-            expert_avg_bytes = if p.expert_slots > 0 { p.expert_slot_bytes / p.expert_slots as u64 } else if p.expert_total > 0 { p.expert_bytes_total / p.expert_total as u64 } else { 0 };
+        match crate::backend::memory::MemoryPlan::plan_for_device(&model, budget, machine.device_total, utilization, Some("auto"), max_tokens, "cpu") {
+            Ok(p) => {
+                total_layers = p.total_layers;
+                kv_blocks = p.kv_block_count;
+                kv_bytes = p.kv_cache_bytes;
+                // The same expert figures as the device branch, so `plan` with a
+                // CPU helper prints the real split (the stand-in pools are sized
+                // from the host-memory plan exactly like a card's). A fitting
+                // model takes no slot pool: every expert is resident on the
+                // primary already, which is the number the helper split needs.
+                expert_total = p.expert_total;
+                expert_avg_bytes = if p.expert_slots > 0 { p.expert_slot_bytes / p.expert_slots as u64 } else if p.expert_total > 0 { p.expert_bytes_total / p.expert_total as u64 } else { 0 };
+                primary_slots = if p.uses_slots { p.expert_slots } else { p.expert_total };
+                if !p.uses_slots && p.expert_total > 0 {
+                    notes.push("the whole model fits in memory, so no expert slot pool is planned: every routed expert is resident on the primary (an explicit --gpu-expert-cache size on serve takes a pool instead)".into());
+                }
+            }
+            Err(e) => {
+                notes.push(format!("the CPU plan did not come out ({e}); the expert figures below are absent, not zero"));
+            }
         }
         host_needed = Some(facts.size_bytes);
         if facts.size_bytes <= budget {
@@ -2482,5 +2492,75 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-}
 
+    /// A CPU plan must report the expert figures (or say why it cannot): the
+    /// CPU branch of `assess` used to swallow the planner result and print
+    /// zero primary slots beside a nonzero helper plan.
+    #[test]
+    fn a_cpu_plan_reports_its_expert_figures_or_the_reason() {
+        let gib = 1u64 << 30;
+        let mut m = machine();
+        m.backend = "cpu".into();
+        m.device_free = 16 * gib;
+        m.device_total = 16 * gib;
+        let facts = ModelFacts {
+            title: "t".into(),
+            architecture: "qwen3moe".into(),
+            quantization: None,
+            size_bytes: 64 * gib,
+            trained_context: 4096,
+            tensors: Vec::new(),
+            tensor_names: Vec::new(),
+        };
+        let meta = |extra: &[(&str, serde_json::Value)]| {
+            let mut map = serde_json::Map::new();
+            map.insert("general.architecture".into(), serde_json::json!("qwen3moe"));
+            for (k, v) in extra {
+                map.insert((*k).into(), v.clone());
+            }
+            map
+        };
+        let tensor = |name: &str, dims: Vec<u64>| fllm_gguf_probe::TensorInfo {
+            name: name.into(),
+            dimensions: dims,
+            type_id: 1,
+            data_offset: 0,
+            payload_len: 1 << 20,
+        };
+        let index = fllm_gguf_probe::GgufIndex {
+            version: 3,
+            metadata: meta(&[
+                ("qwen3moe.context_length", serde_json::json!(4096u64)),
+                ("qwen3moe.embedding_length", serde_json::json!(256u64)),
+                ("qwen3moe.block_count", serde_json::json!(2u64)),
+                ("qwen3moe.feed_forward_length", serde_json::json!(512u64)),
+                ("qwen3moe.attention.head_count", serde_json::json!(4u64)),
+                ("qwen3moe.attention.head_count_kv", serde_json::json!(2u64)),
+                ("qwen3moe.expert_count", serde_json::json!(8u64)),
+                ("qwen3moe.expert_used_count", serde_json::json!(2u64)),
+                ("qwen3moe.attention.key_length", serde_json::json!(64u64)),
+                ("qwen3moe.attention.value_length", serde_json::json!(64u64)),
+                ("qwen3moe.rope.dimension_count", serde_json::json!(64u64)),
+                ("qwen3moe.feed_forward_shared_expert", serde_json::json!(0u64)),
+            ]),
+            tensors: vec![
+                tensor("token_embd.weight", vec![256, 1024]),
+                tensor("output_norm.weight", vec![256]),
+                tensor("output.weight", vec![256, 1024]),
+                tensor("blk.0.ffn_gate_exps.weight", vec![256, 512, 8]),
+                tensor("blk.0.ffn_up_exps.weight", vec![256, 512, 8]),
+                tensor("blk.0.ffn_down_exps.weight", vec![512, 256, 8]),
+                tensor("blk.1.ffn_gate_exps.weight", vec![256, 512, 8]),
+                tensor("blk.1.ffn_up_exps.weight", vec![256, 512, 8]),
+                tensor("blk.1.ffn_down_exps.weight", vec![512, 256, 8]),
+            ],
+            data_offset: 0,
+            file_len: 1000,
+        };
+        let report = assess(&facts, &m, 4096, 0.9, 512, 16, index).expect("assess");
+        eprintln!("cpu plan: primary {} total {} avg {} notes {:?}", report.primary_slots, report.expert_total, report.expert_avg_bytes, report.notes);
+        assert!(report.expert_total > 0, "expert total swallowed");
+        assert_eq!(report.primary_slots, report.expert_total, "a fitting model reports every expert resident on the primary: primary {}, notes {:?}", report.primary_slots, report.notes);
+    }
+
+}
