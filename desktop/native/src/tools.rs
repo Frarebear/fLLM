@@ -90,6 +90,10 @@ pub struct Flags {
     pub web: bool,
     pub memory: bool,
     pub chats: bool,
+    /// The skill tool (only when there is a skill to use; decided by the caller).
+    pub skills: bool,
+    /// The schedule tool (only when the last message sounds like a reminder).
+    pub schedule: bool,
 }
 
 /// The tool definitions in the OpenAI format for the flags (`ctDefs`).
@@ -166,6 +170,52 @@ pub fn defs(flags: Flags, compact: bool) -> Value {
     Value::Array(out)
 }
 
+/// The definition of the skill tool (`SK_TOOL` of skills.js, user scope only),
+/// appended by the caller when there is a skill to use.
+pub fn skill_def() -> Value {
+    serde_json::json!({
+        "type": "function",
+        "function": {
+            "name": "skill",
+            "description": "Procedural memory. Skills are saved Markdown procedures. action \"list\" shows the names and descriptions, \"read\" returns one skill, \"create\" saves a new skill, \"update\" replaces an existing one, \"delete\" removes one. Create a skill only for a procedure that is likely to be needed again; content is the complete SKILL.md: a front matter with name, description and when, then numbered steps with exact commands and the pitfalls found.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "read", "create", "update", "delete"] },
+                    "name": { "type": "string", "description": "Skill name: lowercase letters, digits, - and _ (up to 64 characters)." },
+                    "content": { "type": "string", "description": "The complete SKILL.md text for create and update." },
+                    "scope": { "type": "string", "enum": ["user"], "description": "user (the only scope): the skill is kept for every chat." },
+                },
+                "required": ["action"],
+            },
+        }
+    })
+}
+
+/// The definition of the schedule tool (`SC_TOOL` of skills.js, chat tasks only),
+/// appended by the caller when the last message sounds like a reminder.
+pub fn schedule_def() -> Value {
+    serde_json::json!({
+        "type": "function",
+        "function": {
+            "name": "schedule",
+            "description": "Schedule a task that runs later on a clock inside the app, for example \"remind me ...\" or \"every morning summarise ...\". The user confirms before it is saved. The prompt must be complete and self-contained, because it runs without this conversation. when is a schedule such as \"every 30 minutes\", \"hourly\", \"daily at 08:30\", \"weekdays at 09:00\", \"weekly on mon,thu at 18:00\" or a cron line with five fields. Tasks only run while the app is open.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "A short name for the task." },
+                    "prompt": { "type": "string", "description": "The complete instruction the task runs with." },
+                    "when": { "type": "string", "description": "The schedule." },
+                    "mode": { "type": "string", "enum": ["chat"], "description": "chat (the only mode): the task answers from the model." },
+                    "notify": { "type": "boolean", "description": "Show a desktop notification when the result is ready." },
+                    "deliver": { "type": "string", "description": "Optional: send the result also to webhook:URL, ntfy:URL or telegram:CHAT_ID." },
+                },
+                "required": ["name", "prompt", "when"],
+            },
+        }
+    })
+}
+
 /// Arguments of a call: a JSON object, also when wrapped in a code fence; None when unusable
 /// (`ctParseArgs`).
 pub fn parse_args(text: &str) -> Option<Value> {
@@ -202,6 +252,15 @@ pub fn label(name: &str, args: &Value, done: bool) -> String {
         }
         "memory" => if done { "Memory".to_string() } else { "Updating memory".to_string() },
         "search_chats" => format!("{}: {}", if done { "Searched your chats" } else { "Searching your chats" }, short(&arg("query"), 60)),
+        "skill" => {
+            let name = arg("name");
+            if done {
+                format!("Skill: {}", short(&name, 60))
+            } else {
+                format!("Using a skill: {}", short(format!("{} {}", arg("action"), name).trim(), 60))
+            }
+        }
+        "schedule" => format!("{}: {}", if done { "Scheduled" } else { "Scheduling" }, short(&arg("name"), 60)),
         _ => name.to_string(),
     }
 }
@@ -262,6 +321,8 @@ pub struct Resp {
 /// (`/api/studio/web/search` and `/api/studio/web/fetch`).
 pub trait Fetcher: Send + Sync {
     fn post(&self, route: String, body: Value) -> Pin<Box<dyn Future<Output = Result<Resp, String>> + Send>>;
+    fn get(&self, route: String) -> Pin<Box<dyn Future<Output = Result<Resp, String>> + Send>>;
+    fn del(&self, route: String) -> Pin<Box<dyn Future<Output = Result<Resp, String>> + Send>>;
 }
 
 /// What the memory of the window does when the model calls the tool.
@@ -291,7 +352,7 @@ pub async fn run<F: Fetcher>(name: &str, raw_args: &str, env: &mut Env, fetcher:
         card: Card { label: label_of(parsed, true), status: "error", detail: Some(text.clone()), change: None, quiet: false },
         text,
     };
-    if !matches!(name, "web_search" | "web_fetch" | "memory" | "search_chats") {
+    if !matches!(name, "web_search" | "web_fetch" | "memory" | "search_chats" | "skill") {
         // the Studio's own branch: the detail of the card is the literal "unknown tool"
         return Outcome {
             text: format!("Error: unknown tool '{name}'."),
@@ -314,6 +375,10 @@ pub async fn run<F: Fetcher>(name: &str, raw_args: &str, env: &mut Env, fetcher:
 
     if (name == "web_search" || name == "web_fetch") && env.budget.left < 400 {
         return fail_with(Some(&args), "Skipped: the room for web results in this answer is used up. Answer with what you have.".to_string());
+    }
+
+    if name == "skill" {
+        return run_skill(&args, fetcher).await;
     }
 
     if name == "web_search" {
@@ -459,6 +524,158 @@ impl IfEmpty for String {
     }
 }
 
+/// The argument check of the skill tool (`skCheckToolArgs` of `skills.js`, without the
+/// workspace scope, which was removed). '' when the call can run.
+pub fn skill_check(args: &Value) -> &'static str {
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+    if !["list", "read", "create", "update", "delete"].contains(&action) {
+        return "action must be list, read, create, update or delete";
+    }
+    match args.get("scope").and_then(Value::as_str) {
+        Some("workspace") => return "scope \"workspace\" was removed with the coding agent; skills live in the user folder (use scope \"user\")",
+        Some("user") | None => {}
+        Some(_) => return "scope must be user",
+    }
+    if action == "list" {
+        return "";
+    }
+    if !crate::skills::valid_name(args.get("name").and_then(Value::as_str).unwrap_or("")) {
+        return "name must be 1 to 64 characters: lowercase letters, digits, - and _";
+    }
+    if matches!(action, "create" | "update") {
+        let content = args.get("content").and_then(Value::as_str).unwrap_or("");
+        if content.trim().is_empty() {
+            return "content (the complete SKILL.md text) is missing";
+        }
+        if content.len() > 64 * 1024 {
+            return "content is too long (64 KB at most)";
+        }
+    }
+    ""
+}
+
+/// The argument check of the schedule tool (`scCheckToolArgs` of `skills.js`, chat tasks
+/// only). '' when the call can be confirmed and saved.
+pub fn schedule_check(args: &Value) -> &'static str {
+    let filled = |k: &str| !args.get(k).and_then(Value::as_str).unwrap_or("").trim().is_empty();
+    if !filled("name") {
+        return "name is missing";
+    }
+    if !filled("prompt") {
+        return "prompt is missing";
+    }
+    if !filled("when") {
+        return "when is missing";
+    }
+    match args.get("mode").and_then(Value::as_str) {
+        Some("agent") => "mode \"agent\" was removed with the coding agent; scheduled tasks are chat answers now",
+        Some("chat") | None => "",
+        Some(_) => "mode must be chat",
+    }
+}
+
+/// Whether the last thing the user wrote sounds like a reminder (the pattern of
+/// `ctOffered` in `tools.js`): only then is the schedule tool offered at all.
+pub fn sounds_like_a_schedule(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words = ["remind", "schedule", "daily", "weekly", "hourly", "cron", "every day", "every morning", "every evening", "every week", "every hour", "each day", "each morning", "each week"];
+    if words.iter().any(|w| lower.contains(w)) {
+        return true;
+    }
+    // every <n> min…
+    let mut rest = lower.as_str();
+    while let Some(at) = rest.find("every ") {
+        let tail = &rest[at + 6..];
+        let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty() && tail[digits.len()..].trim_start().starts_with("min") {
+            return true;
+        }
+        rest = &rest[at + 6..];
+    }
+    false
+}
+
+/// The skill tool against the server's skill routes (`fllmSkillToolRun` of `skills.js`):
+/// the texts are the page's, so the model hears the same words in both windows.
+async fn run_skill<F: Fetcher>(args: &Value, fetcher: &F) -> Outcome {
+    let fail = |text: String| Outcome {
+        card: Card { label: label("skill", args, true), status: "error", detail: None, change: None, quiet: false },
+        text,
+    };
+    let ok = |text: String| Outcome {
+        card: Card { label: label("skill", args, true), status: "done", detail: None, change: None, quiet: false },
+        text,
+    };
+    let problem = skill_check(args);
+    if !problem.is_empty() {
+        return fail(format!("Error: {problem}"));
+    }
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+    let name = args.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+    let listed = |body: &Value| -> Vec<Value> { body.get("skills").and_then(Value::as_array).cloned().unwrap_or_default() };
+    let server_words = |resp: &Resp| -> String {
+        resp.body.pointer("/error/message").and_then(Value::as_str).map_or_else(|| http_error(resp.status, ""), str::to_string)
+    };
+    match action {
+        "list" => match fetcher.get("/api/studio/skills".to_string()).await {
+            Ok(resp) if resp.status < 400 => {
+                let list = listed(&resp.body);
+                if list.is_empty() {
+                    ok("No skills yet.".to_string())
+                } else {
+                    let text = list
+                        .iter()
+                        .map(|s| {
+                            let n = s.get("name").and_then(Value::as_str).unwrap_or("");
+                            let d = s.get("description").and_then(Value::as_str).unwrap_or("");
+                            let w = s.get("when").and_then(Value::as_str).unwrap_or("");
+                            if w.is_empty() { format!("{n}: {d}") } else { format!("{n}: {d} (use when: {w})") }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ok(text)
+                }
+            }
+            Ok(resp) => fail(format!("Error: {}", server_words(&resp))),
+            Err(e) => fail(format!("Error: {e}")),
+        },
+        "read" => match fetcher.get(format!("/api/studio/skills/read?name={name}")).await {
+            Ok(resp) if resp.status < 400 => match resp.body.get("content").and_then(Value::as_str) {
+                Some(text) => ok(text.to_string()),
+                None => fail(format!("Error: no skill named '{name}'.")),
+            },
+            Ok(_) => fail(format!("Error: no skill named '{name}'.")),
+            Err(e) => fail(format!("Error: {e}")),
+        },
+        "delete" => match fetcher.del(format!("/api/studio/skills?name={name}")).await {
+            Ok(resp) if resp.status < 400 => ok(format!("Deleted the skill '{name}'.")),
+            Ok(resp) => fail(format!("Error: {}", server_words(&resp))),
+            Err(e) => fail(format!("Error: {e}")),
+        },
+        _ => {
+            // create / update: the exists-check first (the page refreshes its list the same way)
+            let list = match fetcher.get("/api/studio/skills".to_string()).await {
+                Ok(resp) if resp.status < 400 => listed(&resp.body),
+                Ok(resp) => return fail(format!("Error: {}", http_error(resp.status, ""))),
+                Err(e) => return fail(format!("Error: {e}")),
+            };
+            let exists = list.iter().any(|s| s.get("name").and_then(Value::as_str) == Some(name.as_str()));
+            if action == "create" && exists {
+                return fail(format!("Error: a skill named '{name}' exists already; use update to replace it."));
+            }
+            if action == "update" && !exists {
+                return fail(format!("Error: no skill named '{name}'; use create."));
+            }
+            let content = args.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+            match fetcher.post("/api/studio/skills".to_string(), serde_json::json!({ "name": name, "content": content })).await {
+                Ok(resp) if resp.status < 400 => ok(format!("Saved the skill '{name}'.")),
+                Ok(resp) => fail(format!("Error: {}", server_words(&resp))),
+                Err(e) => fail(format!("Error: {e}")),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,6 +683,52 @@ mod tests {
 
     fn fixtures() -> Value {
         serde_json::from_str(include_str!("../tests/fixtures/tools_fixtures.json")).expect("the fixtures are json")
+    }
+
+    /// The skill tool runs against the server's skill routes (the Studio's
+    /// `fllmSkillToolRun`): list, read, create/update checks and delete say what the page says.
+    #[test]
+    fn the_skill_tool_is_the_studios() {
+        struct SkillsFetcher;
+        impl Fetcher for SkillsFetcher {
+            fn post(&self, route: String, _body: Value) -> Pin<Box<dyn Future<Output = Result<Resp, String>> + Send>> {
+                let (status, body) = if route == "/api/studio/skills" {
+                    (200, json!({"skills": [{"name": "deploy", "description": "Ship it", "when": "after a release", "scope": "user"}], "user_folder": "/m/skills"}))
+                } else if route == "/api/studio/skills/read" {
+                    (200, json!({"name": "deploy", "scope": "user", "content": "steps"}))
+                } else {
+                    (404, json!({"error": {"message": "no"}}))
+                };
+                Box::pin(async move { Ok(Resp { status, body }) })
+            }
+            fn del(&self, route: String) -> Pin<Box<dyn Future<Output = Result<Resp, String>> + Send>> {
+                let (status, body) = if route.ends_with("name=deploy") { (200, json!({})) } else { (400, json!({"error": {"message": "no skill named 'other'"}})) };
+                Box::pin(async move { Ok(Resp { status, body }) })
+            }
+            fn get(&self, route: String) -> Pin<Box<dyn Future<Output = Result<Resp, String>> + Send>> {
+                let (status, body) = if route.starts_with("/api/studio/skills/read") && route.contains("name=deploy") {
+                    (200, json!({"name": "deploy", "scope": "user", "content": "steps"}))
+                } else if route.starts_with("/api/studio/skills") {
+                    (200, json!({"skills": [{"name": "deploy", "description": "Ship it", "when": "after a release", "scope": "user"}], "user_folder": "/m/skills"}))
+                } else {
+                    (404, json!({"error": {"message": "no"}}))
+                };
+                Box::pin(async move { Ok(Resp { status, body }) })
+            }
+        }
+        let run = |name: &str, args: &str| {
+            let mut env = Env { budget: budget(16384), sources: Vec::new(), memory: None };
+            futures::executor::block_on(run(name, args, &mut env, &SkillsFetcher)).text
+        };
+        assert_eq!(run("skill", "{\"action\":\"list\"}"), "deploy: Ship it (use when: after a release)");
+        assert_eq!(run("skill", "{\"action\":\"read\",\"name\":\"deploy\"}"), "steps");
+        assert_eq!(run("skill", "{\"action\":\"read\",\"name\":\"nope\"}"), "Error: no skill named 'nope'.");
+        assert_eq!(run("skill", "{\"action\":\"read\",\"name\":\"x\",\"scope\":\"workspace\"}"),
+            "Error: scope \"workspace\" was removed with the coding agent; skills live in the user folder (use scope \"user\")");
+        assert_eq!(run("skill", "{\"action\":\"create\",\"name\":\"deploy\",\"content\":\"x\"}"), "Error: a skill named 'deploy' exists already; use update to replace it.");
+        assert_eq!(run("skill", "{\"action\":\"update\",\"name\":\"other\",\"content\":\"x\"}"), "Error: no skill named 'other'; use create.");
+        assert_eq!(run("skill", "{\"action\":\"delete\",\"name\":\"deploy\"}"), "Deleted the skill 'deploy'.");
+        assert_eq!(run("skill", "{\"action\":\"delete\",\"name\":\"other\"}"), "Error: no skill named 'other'");
     }
 
     /// Every helper and every call of `ctRunTool` against the Studio's own output.
@@ -517,7 +780,7 @@ mod tests {
                         let flags = [(true, false, false), (false, true, false), (true, true, true), (false, false, false)];
                         let compacts = [false, false, true, false];
                         for (i, want) in case["outputs"].as_array().expect("defs").iter().enumerate() {
-                            let f = Flags { web: flags[i].0, memory: flags[i].1, chats: flags[i].2 };
+                            let f = Flags { web: flags[i].0, memory: flags[i].1, chats: flags[i].2, skills: false, schedule: false };
                             assert_eq!(defs(f, compacts[i]), *want, "defs for {flags:?} compact={}", compacts[i]);
                         }
                     }
@@ -598,6 +861,12 @@ mod tests {
         // the mock of the fixtures: canned search and pages
         struct SpecFetcher { spec: Value }
         impl Fetcher for SpecFetcher {
+            fn get(&self, _route: String) -> Pin<Box<dyn Future<Output = Result<Resp, String>> + Send>> {
+                Box::pin(async move { Ok(Resp { status: 404, body: json!({}) }) })
+            }
+            fn del(&self, _route: String) -> Pin<Box<dyn Future<Output = Result<Resp, String>> + Send>> {
+                Box::pin(async move { Ok(Resp { status: 404, body: json!({}) }) })
+            }
             fn post(&self, route: String, body: Value) -> Pin<Box<dyn Future<Output = Result<Resp, String>> + Send>> {
                 let spec = self.spec.clone();
                 let body = body.clone();

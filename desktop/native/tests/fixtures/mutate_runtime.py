@@ -33,12 +33,6 @@ MUTATIONS = [
     ),
     (
         "src/runtime.rs",
-        '"This build has no computer use (it was built without the computer-use feature).".into()',
-        '"Computer use is forbidden on this server (FLLM_NO_COMPUTER_USE).".into()',
-        ["cargo", "test", "--locked", "--lib", "the_computer_line_says"],
-    ),
-    (
-        "src/runtime.rs",
         "c.forbidden || !c.compiled",
         "c.forbidden",
         ["cargo", "test", "--locked", "--lib", "the_computer_switch_is_dead"],

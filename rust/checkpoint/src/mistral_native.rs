@@ -12,7 +12,7 @@
 //! (Mistral Large 3, `q_lora_rank` set) are rejected with a precise message.
 use serde_json::{json, Map, Value};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// True for a checkpoint directory in Mistral's layout: `params.json` and no `config.json`.
 pub(crate) fn is_native(root: &Path) -> bool {
@@ -28,6 +28,13 @@ pub(crate) fn read_config(root: &Path) -> Result<Value, String> {
     }
     let params = root.join("params.json");
     if !params.is_file() {
+        // BlinkDL RWKV repositories ship a single .pth (or .bin) and no config.json: derive the
+        // configuration from the tensor shapes (generation from the adapter names present).
+        match rwkv_config_from_weights(root) {
+            Ok(Some(cfg)) => return Ok(cfg),
+            Ok(None) => {}
+            Err(e) => return Err(e),
+        }
         return Err(format!("read config.json: {} has neither config.json nor params.json", root.display()));
     }
     let params: Value = serde_json::from_slice(&fs::read(&params).map_err(|e| format!("read params.json: {e}"))?)
@@ -347,9 +354,87 @@ pub(crate) fn native_row_permutation(arch: &str, name: &str, heads: u64, kv_head
     Ok(Some(inverse))
 }
 
+/// Configuration derived from an original-layout RWKV weights file (`emb.weight`, `blocks.N.…`) in a
+/// directory without `config.json`. Returns `None` when the directory holds no such weights.
+fn rwkv_config_from_weights(root: &Path) -> Result<Option<Value>, String> {
+    let mut weights: Vec<PathBuf> = Vec::new();
+    if root.is_file() {
+        weights.push(root.to_path_buf());
+    } else {
+        for entry in fs::read_dir(root).map_err(|e| format!("read {}: {e}", root.display()))?.flatten() {
+            let path = entry.path();
+            if matches!(path.extension().and_then(|e| e.to_str()), Some("pth" | "bin" | "pt")) {
+                weights.push(path);
+            }
+        }
+    }
+    weights.sort();
+    for path in weights {
+        let tensors = crate::safetensors::read_checkpoint(&path)
+            .map_err(|e| format!("read weights {}: {e}", path.display()))?;
+        let shape = |name: &str| tensors.iter().find(|t| t.name == name).map(|t| t.shape.clone());
+        let Some(emb) = shape("emb.weight") else { continue };
+        if emb.len() != 2 {
+            continue;
+        }
+        let (vocab, hidden) = (emb[0], emb[1]);
+        let mut layers = 0u64;
+        for t in &tensors {
+            if let Some(rest) = t.name.strip_prefix("blocks.") {
+                if let Some((idx, _)) = rest.split_once('.') {
+                    if let Ok(i) = idx.parse::<u64>() {
+                        layers = layers.max(i + 1);
+                    }
+                }
+            }
+        }
+        if layers == 0 {
+            continue;
+        }
+        if let Some(rk) = shape("blocks.0.att.r_k") {
+            // RWKV-7: head size from r_k [heads, head], feed-forward width from ffn.key.weight rows.
+            let head_dim = rk.get(1).copied().unwrap_or(64);
+            let ff = shape("blocks.0.ffn.key.weight").and_then(|s| s.first().copied()).unwrap_or(4 * hidden);
+            return Ok(Some(json!({
+                "model_type": "rwkv7", "architectures": ["RWKV7ForCausalLM"],
+                "hidden_size": hidden, "num_hidden_layers": layers, "head_dim": head_dim,
+                "intermediate_size": ff, "vocab_size": vocab, "norm_eps": 1e-5,
+                "bos_token_id": 0, "eos_token_id": 0, "tie_word_embeddings": false,
+            })));
+        }
+        if shape("blocks.0.att.time_maa_x").is_some() {
+            // RWKV-6: head size from time_first [heads, head], feed-forward from ffn.key.weight rows.
+            let head_size = shape("blocks.0.att.time_first").or_else(|| shape("blocks.0.att.time_faaaa")).and_then(|s| s.get(1).copied()).unwrap_or(64);
+            let ff = shape("blocks.0.ffn.key.weight").and_then(|s| s.first().copied()).unwrap_or(0);
+            return Ok(Some(json!({
+                "model_type": "rwkv6", "architectures": ["Rwkv6ForCausalLM"],
+                "hidden_size": hidden, "num_hidden_layers": layers, "head_size": head_size,
+                "head_size_divisor": 8, "rescale_every": 6, "layer_norm_epsilon": 1e-5,
+                "intermediate_size": if ff > 0 { ff } else { (hidden as f64 * 3.5) as u64 / 32 * 32 },
+                "vocab_size": vocab, "tie_word_embeddings": false,
+            })));
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncated_pth_reports_the_file_and_the_read_error() {
+        // A damaged or half-downloaded .pth must surface its own read error with the file name,
+        // not the generic "config.json is missing" message.
+        let dir = std::env::temp_dir().join(format!("fllm-trunc-pth-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("model.pth"), b"PK\x03\x04not-a-valid-torch-zip-archive").unwrap();
+        let err = read_config(&dir).unwrap_err();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(err.contains("model.pth"), "error must name the file: {err}");
+        assert!(!err.contains("has neither config.json"), "error must not hide behind the missing-config message: {err}");
+    }
 
     #[test]
     fn params_become_a_mistral_config() {
@@ -425,3 +510,4 @@ mod tests {
         assert_eq!(composed, (0..8).collect::<Vec<_>>());
     }
 }
+

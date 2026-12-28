@@ -78,6 +78,7 @@ const SUPPORTED_ARCHITECTURES: &[&str] = &[
     "bailingmoe3",
     "mamba2",
     "rwkv6",
+    "rwkv6qwen2",
     "rwkv7",
     "qwen3next",
     "qwen35",

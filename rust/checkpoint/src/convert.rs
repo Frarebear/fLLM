@@ -413,6 +413,11 @@ pub fn prepare_checkpoint(
                 }
                 Mapped::Expert { name, index } => Some(format!("{name}.exl_expert.{index}")),
                 Mapped::Fused { .. } => None,
+                Mapped::Rwkv6qwen2W1 { .. } | Mapped::Rwkv6qwen2W2 { .. } => {
+                    return Err(format!(
+                        "packed tensor {n}: transposed architecture mappings are unsupported"
+                    ))
+                }
             })
         })?
     } else {
@@ -427,6 +432,11 @@ pub fn prepare_checkpoint(
                 }
                 Mapped::Expert { name, index } => Some(format!("{name}.exl_expert.{index}")),
                 Mapped::Fused { .. } => None,
+                Mapped::Rwkv6qwen2W1 { .. } | Mapped::Rwkv6qwen2W2 { .. } => {
+                    return Err(format!(
+                        "packed tensor {n}: transposed architecture mappings are unsupported"
+                    ))
+                }
             })
         })?
     };
@@ -654,6 +664,105 @@ pub fn prepare_checkpoint(
                 });
                 continue;
             }
+            Mapped::Rwkv6qwen2W2 { layer } => {
+                // `time_maa_w2` is [5, rank, hidden] in r,k,v,w,g order. The shared RWKV-6 kernel
+                // reads five [hidden, rank] matrices as chunks of one flat buffer in w,k,v,r,g
+                // order, each stored transposed (like `time_maa_w1`). Permute and transpose here.
+                let name = format!("blk.{layer}.time_mix_w2.weight");
+                if tie && name == "output.weight" {
+                    skipped.push(t.name);
+                    continue;
+                }
+                let dtype = output_dtype(&t.dtype, options.output_dtype)?;
+                let (batch, rows, cols) = match t.shape[..] {
+                    [batch, rows, cols] => (batch as usize, rows as usize, cols as usize),
+                    _ => return Err(format!("{} is not a stack of matrices", t.name).into()),
+                };
+                if batch != 5 {
+                    return Err(format!("{} has {batch} mixing vectors, expected 5", t.name).into());
+                }
+                let w = match t.dtype.as_str() {
+                    "F32" => 4,
+                    "F16" | "BF16" => 2,
+                    other => return Err(format!("unsupported dtype {other} for {}", t.name).into()),
+                };
+                let data = t.payload.as_slice();
+                let mut bytes = Vec::with_capacity(batch * rows * cols * if dtype == "F32" { 4 } else { 2 });
+                // source order r,k,v,w,g -> kernel order w,k,v,r,g
+                for &b in &[3usize, 1, 2, 0, 4] {
+                    for j in 0..cols {
+                        for i in 0..rows {
+                            let at = ((b * rows + i) * cols + j) * w;
+                            let v = crate::gguf::to_f32(&t.dtype, &data[at..at + w]).map_err(|e| e.to_string())?;
+                            crate::gguf::append_converted(&mut bytes, &dtype, v).map_err(|e| e.to_string())?;
+                        }
+                    }
+                }
+                if !seen.insert(name.clone()) {
+                    return Err(format!("multiple HF tensors map to GGUF name {name}").into());
+                }
+                outs.push(OutTensor {
+                    name,
+                    dims: vec![rows as u64, cols as u64, batch as u64],
+                    source_dtype: dtype.clone(),
+                    dtype,
+                    data: safetensors::Payload::Owned(std::sync::Arc::new(Vec::new()), 0..0),
+                    packed: None,
+                    data_len: bytes.len() as u64,
+                    source_for_output: None,
+                    add: 0.0,
+                    owned: Some(bytes),
+                    parts: Vec::new(),
+                });
+                continue;
+            }
+            Mapped::Rwkv6qwen2W1 { layer } => {
+                // `time_maa_w1` is [hidden, 5*rank] with output blocks in r,k,v,w,g order.
+                // Permute the output blocks to w,k,v,r,g and transpose, like plain RWKV-6 w1.
+                let name = format!("blk.{layer}.time_mix_w1.weight");
+                let dtype = output_dtype(&t.dtype, options.output_dtype)?;
+                let (rows, cols) = match t.shape[..] {
+                    [rows, cols] => (rows as usize, cols as usize),
+                    _ => return Err(format!("{} is not a matrix", t.name).into()),
+                };
+                if cols % 5 != 0 {
+                    return Err(format!("{} has {cols} columns, expected a multiple of 5", t.name).into());
+                }
+                let rank = cols / 5;
+                let w = match t.dtype.as_str() {
+                    "F32" => 4,
+                    "F16" | "BF16" => 2,
+                    other => return Err(format!("unsupported dtype {other} for {}", t.name).into()),
+                };
+                let data = t.payload.as_slice();
+                let mut bytes = Vec::with_capacity(rows * cols * if dtype == "F32" { 4 } else { 2 });
+                for &b in &[3usize, 1, 2, 0, 4] {
+                    for j in 0..rank {
+                        for i in 0..rows {
+                            let at = (i * cols + b * rank + j) * w;
+                            let v = crate::gguf::to_f32(&t.dtype, &data[at..at + w]).map_err(|e| e.to_string())?;
+                            crate::gguf::append_converted(&mut bytes, &dtype, v).map_err(|e| e.to_string())?;
+                        }
+                    }
+                }
+                if !seen.insert(name.clone()) {
+                    return Err(format!("multiple HF tensors map to GGUF name {name}").into());
+                }
+                outs.push(OutTensor {
+                    name,
+                    dims: vec![rows as u64, cols as u64],
+                    source_dtype: dtype.clone(),
+                    dtype,
+                    data: safetensors::Payload::Owned(std::sync::Arc::new(Vec::new()), 0..0),
+                    packed: None,
+                    data_len: bytes.len() as u64,
+                    source_for_output: None,
+                    add: 0.0,
+                    owned: Some(bytes),
+                    parts: Vec::new(),
+                });
+                continue;
+            }
             Mapped::Expert { name, index } => {
                 experts.entry(name).or_default().push((index, t));
                 continue;
@@ -816,7 +925,7 @@ pub fn prepare_checkpoint(
             }
             continue;
         }
-        if name.ends_with("exp_probs_b.bias") || (matches!(arch, "rwkv6" | "rwkv7") && is_rwkv_vector(&name)) {
+        if name.ends_with("exp_probs_b.bias") || (matches!(arch, "rwkv6" | "rwkv7" | "rwkv6qwen2") && is_rwkv_vector(&name)) {
             // some checkpoints store the selection bias as [1, experts]; RWKV keeps its mixing vectors as [1, 1, hidden]
             dims = vec![count];
         }
@@ -1435,6 +1544,42 @@ pub fn prepare_checkpoint(
             continue;
         }
         if plan.family == Family::Mamba {
+            if arch == "rwkv6qwen2" {
+                // QRWKV: RWKV-6 time-mix tensors plus the Qwen2 MLP; the gate is required only
+                // when the config asks for one (gate_rank_type != 0).
+                let mut tensors: Vec<&str> = vec![
+                    "attn_norm.weight",
+                    "ffn_norm.weight",
+                    "time_mix_receptance.weight",
+                    "time_mix_key.weight",
+                    "time_mix_value.weight",
+                    "time_mix_output.weight",
+                    "time_mix_w1.weight",
+                    "time_mix_w2.weight",
+                    "time_mix_decay.weight",
+                    "time_mix_decay_w1.weight",
+                    "time_mix_decay_w2.weight",
+                    "time_mix_lerp_x.weight",
+                    "time_mix_lerp_r.weight",
+                    "time_mix_lerp_k.weight",
+                    "time_mix_lerp_v.weight",
+                    "time_mix_lerp_w.weight",
+                    "time_mix_lerp_g.weight",
+                    "ffn_gate.weight",
+                    "ffn_up.weight",
+                    "ffn_down.weight",
+                ];
+                if meta.iter().any(|(k, v)| k.ends_with(".rwkv.gated") && matches!(v, Meta::Bool(true))) {
+                    tensors.push("time_mix_gate.weight");
+                }
+                for n in tensors {
+                    let key = format!("blk.{i}.{n}");
+                    if !byname.contains_key(key.as_str()) {
+                        return Err(format!("missing required tensor {key}").into());
+                    }
+                }
+                continue;
+            }
             let tensors: &[&str] = if arch == "mamba" {
                 &[
                     "attn_norm.weight",

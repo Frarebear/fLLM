@@ -8,16 +8,15 @@ use axum::{
 use std::sync::OnceLock;
 
 const SHELL: &str = include_str!("webui/shell.html");
-const STYLE: [&str; 5] = [
+const STYLE: [&str; 4] = [
     include_str!("webui/style.css"),
     include_str!("webui/chat.css"),
-    include_str!("webui/code.css"),
     // the design system v2 refines the older sheets without rewriting every selector, v3 ("calm native") refines v2
     include_str!("webui/theme.css"),
     include_str!("webui/refine.css"),
 ];
 /// The script parts, joined in this order inside one function scope.
-const SCRIPT: [&str; 44] = [
+const SCRIPT: [&str; 35] = [
     include_str!("webui/core.js"),
     include_str!("webui/prompts.js"),
     include_str!("webui/markdown.js"),
@@ -28,23 +27,14 @@ const SCRIPT: [&str; 44] = [
     include_str!("webui/projects.js"),
     include_str!("webui/research.js"),
     include_str!("webui/tools.js"),
-    include_str!("webui/codeprompts.js"),
-    include_str!("webui/code.js"),
-    include_str!("webui/computer.js"),
     include_str!("webui/panels.js"),
     include_str!("webui/mcp.js"),
-    include_str!("webui/hooks.js"),
-    include_str!("webui/agents.js"),
     include_str!("webui/usage.js"),
-    include_str!("webui/plugins.js"),
-    include_str!("webui/inbox.js"),
     include_str!("webui/runtime.js"),
-    include_str!("webui/browser.js"),
     include_str!("webui/searchengines.js"),
     include_str!("webui/skilllibrary.js"),
     include_str!("webui/providers.js"),
     include_str!("webui/skills.js"),
-    include_str!("webui/learn.js"),
     include_str!("webui/sessions.js"),
     include_str!("webui/npu.js"),
     include_str!("webui/amdnpu.js"),
@@ -83,14 +73,14 @@ fn dev_file(dir: &std::path::Path, name: &str) -> Option<String> {
 fn dev_page(dir: &std::path::Path) -> Option<String> {
     let shell = dev_file(dir, "shell.html")?;
     let mut style = String::new();
-    for name in ["style.css", "chat.css", "code.css", "theme.css", "refine.css"] {
+    for name in ["style.css", "chat.css", "theme.css", "refine.css"] {
         style.push_str(&dev_file(dir, name)?);
     }
     let mut script = String::new();
     for name in [
         "core.js", "prompts.js", "markdown.js", "sampler.js", "chat.js", "artifacts.js", "rag.js",
-        "projects.js", "research.js", "tools.js", "codeprompts.js", "code.js", "computer.js", "panels.js", "mcp.js",
-        "hooks.js", "agents.js", "usage.js", "plugins.js", "inbox.js", "runtime.js", "browser.js", "searchengines.js", "skilllibrary.js", "providers.js", "skills.js", "learn.js", "sessions.js", "npu.js", "amdnpu.js", "gpucheck.js", "connect.js", "models.js", "modelpicker.js", "engine.js", "create.js", "listeners-panels.js",
+        "projects.js", "research.js", "tools.js", "panels.js", "mcp.js",
+        "usage.js", "runtime.js", "searchengines.js", "skilllibrary.js", "providers.js", "skills.js", "sessions.js", "npu.js", "amdnpu.js", "gpucheck.js", "connect.js", "models.js", "modelpicker.js", "engine.js", "create.js", "listeners-panels.js",
         "settingssearch.js", "desktop.js", "voice.js", "widgets.js", "palette.js", "dialogs.js", "boot.js",
     ] {
         script.push_str(&dev_file(dir, name)?);

@@ -54,12 +54,12 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "env-filter", "json", "ansi"] }
 
-# the Windows sandbox for agent commands (job object, restricted token); already in the lock file through other crates, so nothing new is built
+# process and memory counters for the live telemetry (host.rs); already in the lock file through other crates, so nothing new is built
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = { version = "0.6", optional = true }
@@ -75,7 +75,7 @@ tokio-tungstenite = { version = "0.29", default-features = false }
 [features]
 # The x86-64 AVX-512 / AMX kernels are compiled in by default: they are #[target_feature] functions chosen at run time by CPUID,
 # so the binary still runs on any x86-64 CPU (docs/cpu-kernels.md, "Building with the avx512 feature"). `--no-default-features` leaves them out.
-default = ["avx512", "npu-openvino", "npu-xdna-native", "computer-use"]
+default = ["avx512", "npu-openvino", "npu-xdna-native"]
 rust-gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 cuda = []
 # NVML telemetry needs no feature: libloading is always linked and the library is opened at
@@ -99,10 +99,6 @@ npu-ane = []
 tpu-pjrt = []
 arm-simd = []
 avx512 = []
-# Computer use for the coding agent (screenshots, mouse, keyboard): a thin layer over the operating system written against X11 (Linux),
-# GDI/SendInput (Windows) and CoreGraphics (macOS) with no extra crates. It is compiled in by default but off at run time until the user
-# switches it on in Settings > Runtime. docs/user/studio.md, "Computer use".
-computer-use = []
 
 [lib]
 name = "fllm_engine"

@@ -316,6 +316,14 @@ pub struct RwkvConfig {
     /// llama.cpp files of RWKV-6 hold weights pre-divided by `2^(layer / n)`: the residual stream is halved after every `n`-th layer
     /// (`0`: no rescaling).
     pub rescale_every: usize,
+    /// QRWKV (`rwkv6qwen2`): key/value head count when the GQA width differs from the hidden size (`hidden` for plain RWKV-6/7).
+    pub kv_width: usize,
+    /// QRWKV: scale the keys by `1 - exp(w)` before the recurrence (`balance_state`).
+    pub balance_state: bool,
+    /// QRWKV: group-norm the time-mix output (`groupnorm_att`); plain RWKV-6/7 always do.
+    pub groupnorm_att: bool,
+    /// QRWKV: apply the sigmoid gate to the time-mix output (`gate_rank_type != 0`).
+    pub gated: bool,
 }
 
 /// Multi-head latent attention (DeepSeek-V2/V3, Kimi-K2): keys and values are rebuilt from a
@@ -884,7 +892,7 @@ impl ModelConfig {
         let hidden = muint(mapping, a, "embedding_length").ok_or("missing embedding_length")?;
         let phys_layers = muint(mapping, a, "block_count").ok_or("missing block_count")?;
         // state-space models have no attention; a one-head dummy keeps the cache tiny
-        let state_space = matches!(a, "mamba2" | "mamba" | "rwkv6" | "rwkv7");
+        let state_space = matches!(a, "mamba2" | "mamba" | "rwkv6" | "rwkv7" | "rwkv6qwen2");
         let heads = if state_space {
             1
         } else {
@@ -1502,7 +1510,19 @@ impl ModelConfig {
             rope,
             qk_norm,
             activation: match a {
-                _ if gemma || a == "recurrent_gemma" => {
+                _ if a == "recurrent_gemma" => {
+                    match mkey(mapping, a, "activation").and_then(Value::as_str) {
+                        Some("silu") => Activation::Silu,
+                        _ => {
+                            if fllm_checkpoint::gguf_layout::written_by_llama_cpp(meta) {
+                                Activation::GeluTanhTable
+                            } else {
+                                Activation::GeluTanh
+                            }
+                        }
+                    }
+                }
+                _ if gemma => {
                     // llama.cpp's CPU GELU rounds through its F16 table (GGML_GELU_FP16 in
                     // ggml-cpu/vec.h); its converter's files get that rounding, this
                     // converter's files keep the exact tanh form.
@@ -1628,14 +1648,19 @@ impl ModelConfig {
             xlstm: (a == "xlstm").then(|| XlstmConfig { gate_cap: mfloat(mapping, a, "gate_soft_cap").unwrap_or(15.0), eps: mfloat(mapping, a, "cell_epsilon").unwrap_or(1e-6) }),
             delta: parse_delta(meta, a),
             mamba: parse_mamba(meta, a),
-            rwkv: matches!(a, "rwkv6" | "rwkv7")
+            rwkv: matches!(a, "rwkv6" | "rwkv7" | "rwkv6qwen2")
                 .then(|| {
                     let head_size = muint(mapping, a, "wkv.head_size").unwrap_or(64);
+                    let kv_heads = muint(mapping, a, "attention.head_count_kv").unwrap_or(0);
                     Some(RwkvConfig {
                         v7: a == "rwkv7",
                         head_size,
                         group_eps: mfloat(mapping, a, "attention.group_norm_epsilon").unwrap_or(1e-5 * 64.0),
                         rescale_every: muint(mapping, a, "rescale_every_n_layers").unwrap_or(0),
+                        kv_width: if kv_heads > 0 { kv_heads * head_size } else { muint(mapping, a, "embedding_length").unwrap_or(0) },
+                        balance_state: mkey(mapping, a, "rwkv.balance_state").and_then(Value::as_bool).unwrap_or(false),
+                        groupnorm_att: mkey(mapping, a, "rwkv.groupnorm_att").and_then(Value::as_bool).unwrap_or(true),
+                        gated: mkey(mapping, a, "rwkv.gated").and_then(Value::as_bool).unwrap_or(true),
                     })
                 })
                 .flatten(),

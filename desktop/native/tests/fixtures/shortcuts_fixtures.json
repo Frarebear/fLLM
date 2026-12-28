@@ -184,15 +184,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    }
   ],
   [
@@ -206,15 +203,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    }
   ],
   [
@@ -228,15 +222,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    }
   ],
   [
@@ -250,15 +241,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    }
   ],
   [
@@ -273,15 +261,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "no",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    }
   ]
  ],
@@ -294,15 +279,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "newChat",
    "Mod+N",
@@ -319,15 +301,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "newChat",
    "Mod+J",
@@ -344,15 +323,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "newChat",
    "Q",
@@ -369,15 +345,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "newChat",
    "Shift+Q",
@@ -394,15 +367,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "newChat",
    "Enter",
@@ -419,15 +389,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "newChat",
    "Mod+Enter",
@@ -444,21 +411,18 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "newChat",
    "Escape",
    {
     "ok": false,
-    "error": "Esc is already used for: Stop the answer or the agent, close a window."
+    "error": "Esc is already used for: Stop the answer, close a window."
    }
   ],
   [
@@ -469,15 +433,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "newChat",
    "Shift+Escape",
@@ -494,15 +455,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "newChat",
    "ArrowUp",
@@ -519,15 +477,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "newChat",
    "Mod+ArrowUp",
@@ -544,15 +499,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "newChat",
    "Mod+N",
@@ -569,21 +521,18 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "stop",
    "Mod+N",
    {
     "ok": false,
-    "error": "Ctrl+N is already used for: New chat (new session in Code)."
+    "error": "Ctrl+N is already used for: New chat."
    }
   ],
   [
@@ -594,15 +543,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "stop",
    "Alt+1",
@@ -619,15 +565,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "shortcuts",
    "Mod+/",
@@ -644,15 +587,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "shortcuts",
    "?",
@@ -669,15 +609,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "search",
    "",
@@ -694,15 +631,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "newChat",
    "Mod+N",
@@ -719,15 +653,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "toggleSidebar",
    "mod+b",
@@ -746,15 +677,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "Mod+N",
    "newChat"
@@ -767,15 +695,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "mod+n",
    ""
@@ -788,15 +713,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "Escape",
    "stop"
@@ -809,15 +731,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "Alt+ArrowDown",
    "nextChat"
@@ -830,15 +749,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "Alt+9",
    ""
@@ -851,15 +767,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "Mod+J",
    "newChat"
@@ -872,15 +785,12 @@
     "toggleSidebar": "Mod+B",
     "stop": "Escape",
     "surfaceChat": "Alt+1",
-    "surfaceCode": "Alt+2",
     "openModels": "Alt+3",
     "openSettings": "Mod+,",
     "nextChat": "Alt+ArrowDown",
     "prevChat": "Alt+ArrowUp",
     "regenerate": "Alt+R",
-    "shortcuts": "Mod+/",
-    "codeAgent": "Alt+B",
-    "codeSessions": "Alt+L"
+    "shortcuts": "Mod+/"
    },
    "Mod+N",
    ""
