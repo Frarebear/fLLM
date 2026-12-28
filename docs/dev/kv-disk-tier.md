@@ -1,8 +1,11 @@
 # KV tiering: memory and disk, writes and reads both work
 
 `mem/kv_tier.rs` exists and is tested: one file per block, named after the block's chain hash, `FLLM_KV_DISK_DIR` /
-`FLLM_KV_DISK_BYTES`, an LRU budget, atomic writes (temporary name + rename, so a crash cannot leave a half block under a
-valid name), and a header check that throws away foreign or truncated files instead of reading garbage as KV.
+`FLLM_KV_DISK_BYTES`, an LRU budget, atomic writes (temporary name + rename, so a reader never sees a half block under a
+valid name), and a CRC-32 over header, tokens and KV that throws away foreign, truncated or damaged files instead of reading
+garbage as KV. A write does not wait for the device (no `fsync`): after a power cut the checksum finds the blocks that never
+got there, and each costs one computation. With `fsync` a slow or busy disk took up to a second per block. A listing (`peek`)
+reads only header and tokens; the checksum is verified when the KV is loaded.
 
 **The write path is wired.** When the prefix cache registers a block (`Scheduler::insert_full_blocks`), the scheduler
 queues `(chain_hash, block)` in `pending_spills`; the runtime drains that queue at the start of `step()` and writes the KV
@@ -13,14 +16,14 @@ plus a 4096-byte block).
 Write-through was chosen over write-on-evict for exactly one reason: at eviction the block is already on the free list, and
 a block that can be reused at any moment must not be read.
 
-The file carries what a rebuild needs: `FLLMKV02 | payload_len | hash | parent_hash | token_count | tokens… | KV`. Live
-output from one request, four blocks in one chain:
+The file carries what a rebuild needs: `FLLMKV03 | crc32 | payload_len | hash | parent_hash | token_count | tokens… | KV`. Live
+output from one request, four blocks in one chain (files of `FLLMKV02`, which had no checksum, are not read any more):
 
 ```
-FLLMKV02 block=fcd9942a8e0fa217 parent=0000000000000000 tokens=16 payload=4096
-FLLMKV02 block=3c8f3fefe704c31e parent=fcd9942a8e0fa217 tokens=16 payload=4096
-FLLMKV02 block=0548d93b79d17bb0 parent=3c8f3fefe704c31e tokens=16 payload=4096
-FLLMKV02 block=ee0a3bf3d74020fc parent=0548d93b79d17bb0 tokens=16 payload=4096
+FLLMKV03 block=fcd9942a8e0fa217 parent=0000000000000000 tokens=16 payload=4096
+FLLMKV03 block=3c8f3fefe704c31e parent=fcd9942a8e0fa217 tokens=16 payload=4096
+FLLMKV03 block=0548d93b79d17bb0 parent=3c8f3fefe704c31e tokens=16 payload=4096
+FLLMKV03 block=ee0a3bf3d74020fc parent=0548d93b79d17bb0 tokens=16 payload=4096
 ```
 
 **Reading back works.** `Runtime::warm_prefix_cache` runs once, on the first step: it groups the stored blocks by parent,
