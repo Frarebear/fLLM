@@ -151,6 +151,10 @@ behaviour between versions).
   whose recurrent layers sit on a later card could answer wrongly after a rejected
   draft. Both are fixed; if a card fails mid-run the requests fail with an error,
   `/health` and `/ready` turn red and the process ends so a supervisor restarts it.
+- **A repeated request with another setting no longer gets the old answer.** At temperature 0 the answer cache ignored
+  `min_tokens`, `stop_token_ids`, `ignore_eos`, `logit_bias`, the DRY settings and changes made in the Studio, and it mixed
+  up chat and plain completions. The key now covers everything the engine receives. See
+  [output-cache.md](docs/output-cache.md).
 - **The disk tier for KV blocks notices damaged files and no longer waits for the disk.** A block had no checksum, so a changed byte was
   read as KV; now such a file is a miss and is removed. The writer called `fsync` for every block, which took up to a second each on a
   busy disk and let the queue fill up; with the checksum that is unnecessary, also for state checkpoints. A block that was written
