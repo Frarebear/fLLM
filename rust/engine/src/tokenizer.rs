@@ -1373,8 +1373,8 @@ fn plain_call_markers(grammar_bytes: &mut [Vec<u8>], literals: &[&str]) {
 type EosBosIds = (Vec<u32>, Vec<u32>, Vec<u32>, bool);
 
 /// Resolves `(eos_ids, eot_ids, bos_ids, add_eos)` from GGUF metadata, token strings, and special token IDs.
-/// `eos_ids` stop every generation; `eot_ids` (the end-of-turn token) stop chat requests only, so a raw
-/// completion never ends at a blank line (RWKV) or an end-of-turn marker the base model writes past.
+/// `eos_ids` stop every generation; `eot_ids` holds only ordinary-text end-of-turn tokens (RWKV's
+/// blank line), which stop chat requests only, so a raw completion never ends at a paragraph break.
 fn resolve_eos_bos(
     metadata: &serde_json::Map<String, Value>,
     tokens: &[String],
@@ -1385,13 +1385,21 @@ fn resolve_eos_bos(
         .filter_map(|key| metadata.get(key).and_then(Value::as_u64))
         .filter_map(|id| u32::try_from(id).ok())
         .collect::<Vec<_>>();
-    let mut eot_ids: Vec<u32> = metadata
+    let mut eot_ids: Vec<u32> = Vec::new();
+    if let Some(id) = metadata
         .get("tokenizer.ggml.eot_token_id")
         .and_then(Value::as_u64)
         .and_then(|id| u32::try_from(id).ok())
         .filter(|id| !eos_ids.contains(id))
-        .into_iter()
-        .collect();
+    {
+        // A special/control end-of-turn token stops every generation (completions included, as on
+        // main and in llama.cpp); only an ordinary-text one (RWKV's "\n\n") is chat-only.
+        if special_ids.contains(&id) {
+            eos_ids.push(id);
+        } else {
+            eot_ids.push(id);
+        }
+    }
     if let Some(value) = metadata.get("tokenizer.huggingface.eos_token_ids") {
         let ids = value
             .as_array()
@@ -1426,10 +1434,11 @@ fn resolve_eos_bos(
                         continue;
                     }
                     // A token the chat template itself ends turns with stays an EOS (the template's
-                    // own stop rule). Other end-of-generation tokens beside an explicit EOS are
-                    // end-of-turn only (chat), so raw completions do not stop on them; without an
-                    // explicit EOS they are the only stop tokens the file names.
-                    if template_uses || !had_explicit_eos {
+                    // own stop rule), as does any special/control token; other end-of-generation
+                    // tokens beside an explicit EOS are end-of-turn only (chat), so raw completions
+                    // do not stop on them. Without an explicit EOS they are the only stop tokens
+                    // the file names.
+                    if template_uses || !had_explicit_eos || special_ids.contains(&id) {
                         if !eos_ids.contains(&id) {
                             eos_ids.push(id);
                         }
@@ -1769,6 +1778,37 @@ mod tests {
         let bundle = TokenizerBundle::from_metadata(&metadata).unwrap();
         assert_eq!(bundle.eos_ids(), &[0], "completion stop set must not contain the blank-line token");
         assert_eq!(bundle.eot_ids(), &[261], "chat stop set keeps the end-of-turn token");
+    }
+
+    #[test]
+    fn special_eot_stays_an_eos_for_completions() {
+        // A control/special end-of-turn token (Gemma `<end_of_turn>`, ChatML `<|im_end|>`,
+        // Llama 3 `<|eot_id|>`) stops every generation, completions included — many programs send
+        // ready-made chat prompts to /v1/completions. Only an ordinary-text token (RWKV "\n\n")
+        // becomes chat-only. Token types: 1 normal, 3 control.
+        let mut tokens: Vec<String> = (0..300).map(|i| format!("t{i}")).collect();
+        tokens[1] = "<eos>".into();
+        tokens[106] = "<end_of_turn>".into();
+        tokens[128] = "<|im_end|>".into();
+        tokens[129] = "<|eot_id|>".into();
+        let types: Vec<i32> = (0..300).map(|i| if [1, 106, 128, 129].contains(&i) { 3 } else { 1 }).collect();
+        for (name, eot, template) in [
+            ("gemma", 106, "<start_of_turn>model\n"),
+            ("chatml", 128, "<|im_start|>assistant\n"),
+            ("llama3", 129, "<|start_header_id|>assistant<|end_header_id|>\n\n"),
+        ] {
+            let metadata = serde_json::from_value(json!({
+                "tokenizer.ggml.model": "llama",
+                "tokenizer.ggml.tokens": tokens,
+                "tokenizer.ggml.token_type": types,
+                "tokenizer.ggml.eos_token_id": 1,
+                "tokenizer.ggml.eot_token_id": eot,
+                "tokenizer.chat_template": template,
+            })).unwrap();
+            let (eos, eot_ids, _, _) = resolve_eos_bos(&metadata, &tokens, &[1, 106, 128, 129]).unwrap();
+            assert!(eos.contains(&eot), "{name}: special end-of-turn token {eot} must stop completions too, eos={eos:?}");
+            assert!(!eot_ids.contains(&eot), "{name}: special end-of-turn token must not be chat-only");
+        }
     }
 
     #[test]
