@@ -184,6 +184,23 @@ pub(crate) fn cpu_activate_code(mode: i32, x: f32) -> Result<f32, BackendError> 
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Epsilons seen by the fused add-norm ops on the CPU stream since the last take
+    /// (test proof that the joined device path ran, and with which epsilon).
+    static FUSED_NORM_EPS: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn record_fused_norm_eps(eps: f32) {
+    FUSED_NORM_EPS.with(|v| v.borrow_mut().push(eps));
+}
+
+#[cfg(test)]
+pub(crate) fn take_fused_norm_eps() -> Vec<f32> {
+    FUSED_NORM_EPS.with(|v| std::mem::take(&mut *v.borrow_mut()))
+}
+
 /// Host CPU backend device.
 pub struct CpuBackend {
     capabilities: BackendCapabilities,
@@ -1650,6 +1667,57 @@ impl Stream for CpuStream {
         })?
     }
 
+    /// Fused residual add + RMSNorm on the CPU stream: the same two passes in one call, so the
+    /// joined device path the decoder prefers runs here too (the activation format of `next` is
+    /// F32 on this stream, so no conversion is owed).
+    #[allow(clippy::too_many_arguments)]
+    fn add_rms_norm(
+        &mut self,
+        x: &mut DeviceBuffer,
+        branch: &DeviceBuffer,
+        scale: f32,
+        weight: &DeviceBuffer,
+        eps: f32,
+        out: &mut DeviceBuffer,
+        _next: Option<&DeviceWeight>,
+    ) -> Result<bool, BackendError> {
+        #[cfg(test)]
+        crate::backend::cpu::record_fused_norm_eps(eps);
+        self.residual_add(x, branch, scale)?;
+        self.rms_norm(out, x, weight, eps)?;
+        Ok(true)
+    }
+
+    /// `quantized_linear_add_norm` on the CPU stream, composed from its own GEMM, residual add
+    /// and norm (see `add_rms_norm`).
+    #[allow(clippy::too_many_arguments)]
+    fn quantized_linear_add_norm(
+        &mut self,
+        residual: &mut DeviceBuffer,
+        x: &DeviceBuffer,
+        weight: &DeviceWeight,
+        bias: Option<&DeviceBuffer>,
+        scale: f32,
+        norm: &DeviceBuffer,
+        eps: f32,
+        out: &mut DeviceBuffer,
+        _next: Option<&DeviceWeight>,
+    ) -> Result<bool, BackendError> {
+        #[cfg(test)]
+        crate::backend::cpu::record_fused_norm_eps(eps);
+        let rows = read_f32(x)?.len() / weight.cols.max(1);
+        let mut branch = DeviceBuffer::new(
+            0,
+            weight.rows * rows * 4,
+            0,
+            std::sync::Arc::new(CpuBufferInner::new(weight.rows * rows * 4)),
+        );
+        self.quantized_linear(&mut branch, x, weight, bias)?;
+        self.residual_add(residual, &branch, scale)?;
+        self.rms_norm(out, residual, norm, eps)?;
+        Ok(true)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn attn_encoder(
         &mut self,
@@ -2517,6 +2585,117 @@ fn attention_paged(
             ),
         };
         write_f32(out, &attn_out, "attention_paged")
+    }
+
+    /// Doge's dynamic mask attention on the CPU backend (the reference the selftest compares
+    /// devices against): `dt` packs `A` (one decay per query head) and the dt projection
+    /// (`heads x kv_heads * value_dim`). The decay of a key for query head `h` is
+    /// `exp(A[h] * softplus(w[h] . value row of all key heads))`; it is added to the score and
+    /// a query keeps only the `keep` keys with the largest decay (ties: the lower position).
+    /// `supports_doge` stays false here, so the decoder keeps its host path; this exists so the
+    /// CPU reference in the backend selftest is a real computation, not an unsupported error.
+    #[allow(clippy::too_many_arguments)]
+    fn doge_attention(
+        &mut self,
+        out: &mut DeviceBuffer,
+        q: &DeviceBuffer,
+        kv: &DeviceKvCache,
+        block_tables: &[i64],
+        lengths: &[i64],
+        layer_idx: usize,
+        params: &AttentionParams,
+        dt: &std::sync::Arc<Vec<f32>>,
+        keep: usize,
+    ) -> Result<(), BackendError> {
+        params.validate(kv, block_tables, lengths, layer_idx)?;
+        let (dk, dv, heads, kv_heads) = (params.head_dim, params.value_dim, params.num_heads, params.num_kv_heads);
+        let rows = lengths.len();
+        if rows == 0 {
+            return Ok(());
+        }
+        if keep == 0 || kv_heads == 0 || heads == 0 || !heads.is_multiple_of(kv_heads) {
+            return Err(invalid("Doge attention needs a keep window and heads that are a multiple of the key heads"));
+        }
+        if dt.len() < heads + heads * kv_heads * dv {
+            return Err(invalid("Doge decay weights shorter than the layer needs"));
+        }
+        let q_data = read_f32(q)?;
+        if q_data.len() < rows * heads * dk {
+            return Err(invalid("Doge attention query smaller than rows x heads x head_dim"));
+        }
+        let key_words = with_typed_mut::<u16, _>(&kv.key_pool, |s| s.to_vec())?;
+        let value_words = with_typed_mut::<u16, _>(&kv.value_pool, |s| s.to_vec())?;
+        let (k_off, v_off) = (kv.layer_key_offset(layer_idx), kv.layer_value_offset(layer_idx));
+        let (words_k, words_v) = (kv.layer_key_words(layer_idx), kv.layer_value_words(layer_idx));
+        if key_words.len() < k_off + words_k || value_words.len() < v_off + words_v {
+            return Err(invalid("KV pools smaller than their layer geometry"));
+        }
+        let key = LayerCache::new(&key_words[k_off..k_off + words_k], kv, true);
+        let value = LayerCache::new(&value_words[v_off..v_off + words_v], kv, false);
+        let kvdv = kv_heads * dv;
+        let group = heads / kv_heads;
+        let mut result = vec![0.0f32; rows * heads * dv];
+        let mut decays = Vec::new();
+        let mut scores = Vec::new();
+        for (r, &len) in lengths.iter().enumerate() {
+            let n = (len as usize).max(1);
+            let slot_of = |pos: usize| {
+                block_tables[r * params.stride + pos / params.block_size] as usize * params.block_size + pos % params.block_size
+            };
+            for h in 0..heads {
+                let kh = h / group;
+                decays.clear();
+                for pos in 0..n {
+                    let slot = slot_of(pos);
+                    let mut logit = 0.0f32;
+                    for c in 0..kvdv {
+                        logit += dt[heads + h * kvdv + c] * value.value(slot, c);
+                    }
+                    let sp = if logit > 20.0 { logit } else { (1.0 + logit.exp()).ln() };
+                    decays.push((dt[h] * sp).exp());
+                }
+                scores.clear();
+                for (pos, &decay) in decays.iter().enumerate() {
+                    let slot = slot_of(pos);
+                    let mut s = 0.0f32;
+                    for (d, &qv) in q_data[(r * heads + h) * dk..(r * heads + h + 1) * dk].iter().enumerate() {
+                        s += qv * key.value(slot, kh * dk + d);
+                    }
+                    scores.push(s * params.scale + decay);
+                }
+                if n > keep {
+                    let mut order: Vec<usize> = (0..n).collect();
+                    order.sort_by(|&a, &b| decays[b].total_cmp(&decays[a]).then(a.cmp(&b)));
+                    let kept: Vec<bool> = {
+                        let mut kept = vec![false; n];
+                        for &i in &order[..keep] {
+                            kept[i] = true;
+                        }
+                        kept
+                    };
+                    for (pos, s) in scores.iter_mut().enumerate() {
+                        if !kept[pos] {
+                            *s = f32::NEG_INFINITY;
+                        }
+                    }
+                }
+                let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let mut sum = 0.0f32;
+                for s in &mut scores {
+                    *s = (*s - max).exp();
+                    sum += *s;
+                }
+                let head_out = &mut result[(r * heads + h) * dv..(r * heads + h + 1) * dv];
+                for (pos, &w) in scores.iter().enumerate() {
+                    let slot = slot_of(pos);
+                    let w = w / sum;
+                    for (d, o) in head_out.iter_mut().enumerate() {
+                        *o += w * value.value(slot, kh * dv + d);
+                    }
+                }
+            }
+        }
+        write_f32(out, &result, "doge_attention")
     }
 
     fn supports_dsa(&self, _params: &DsaParams, _key_dim: usize, _kv_kind: i32) -> bool {

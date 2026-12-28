@@ -1324,7 +1324,51 @@ mod tests {
         run("rwkv6-f32", Arch::Rwkv6, Encoding::F32, 1e-3);
     }
 
-    /// The recurrent state of RWKV layers that run on the device (WKV matrices and token-shift vectors in one device buffer per sequence) is
+    /// The joined device path (residual add + final norm in one fused call on the last layer)
+/// must use the output-norm epsilon, not the layer epsilon: with the two far apart
+/// (1e-6 here, 0.1 there) the fused call would silently norm with the wrong one. The CPU
+/// stream computes the fused ops itself and records the epsilon it was handed, so the test
+/// proves both that the joined path ran and which epsilon it used; host logits are the
+/// reference.
+#[test]
+fn fused_final_norm_on_the_device_uses_the_output_epsilon() {
+    use crate::backend::cpu::{take_fused_norm_eps, CpuBackend};
+    let dir = scratch("fused-final-norm");
+    let gguf = build_gguf(&dir, Arch::Llama, Encoding::F32, 0x5eed_0011u64);
+    let view = fllm_gguf_probe::MappedGguf::open(&gguf)
+        .unwrap()
+        .with_metadata("llama.attention.layer_norm_rms_epsilon", serde_json::json!(1e-6))
+        .with_metadata("llama.attention.output_norm_epsilon", serde_json::json!(0.1));
+    let model = GgufModel::from_mapping(view, 128, 1, 2).unwrap();
+    assert_eq!(model.config().eps, 1e-6, "layer epsilon from the file");
+    assert_eq!(model.config().output_eps, 0.1, "output epsilon from the file");
+
+    let prompt: Vec<i64> = (0..12i64).map(|i| 1 + (i * 7) % 100).collect();
+    let host = RustDecoder::load(&model, "cpu").unwrap();
+    let reference = decode(&host, &model, &prompt, 4, None).unwrap();
+
+    let _ = take_fused_norm_eps();
+    let mut dec = RustDecoder::load(&model, "cpu").unwrap();
+    dec.init_backend(Arc::new(CpuBackend::new())).unwrap();
+    let got = decode(&dec, &model, &prompt, 4, Some(&reference.tokens)).unwrap();
+    let eps_seen = take_fused_norm_eps();
+    assert!(
+        eps_seen.contains(&0.1f32),
+        "the joined final-norm call must run with the output epsilon 0.1, saw {eps_seen:?}"
+    );
+    let scale = reference.logits.iter().flatten().fold(0f32, |m, v| m.max(v.abs())).max(1e-6);
+    let worst = got
+        .logits
+        .iter()
+        .flatten()
+        .zip(reference.logits.iter().flatten())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    assert!(worst / scale <= 1e-4, "device logits differ from host by {worst} of the largest {scale}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The recurrent state of RWKV layers that run on the device (WKV matrices and token-shift vectors in one device buffer per sequence) is
     /// copied out and back by `snapshot_state` / `restore_state`: decoding two tokens, restoring the snapshot taken after the prompt and decoding the
     /// same tokens again gives the same logits (speculative rollback and prefix reuse rely on this).
     #[test]
@@ -1459,6 +1503,9 @@ mod tests {
 
     #[test]
     fn ergo_end_to_end_matches_hf_reference() {
+        // The device decode feeds host-expert timings into the process-wide CPU
+        // price fit; it must not run beside a test that pins that fit.
+        let _one = crate::gpu_expert_cache::test_lock();
         // Tiny Ergo fixture matching Amazon-FMR/Ergo (`modular_ergo.py`):
         // layer 0: sliding_attention (SWA=3, RoPE) + 2-matrix ReLU^2 dense MLP (width DENSE_FF=48)
         // layer 1: full_attention (NoPE, global_attention_scale=1.75) + 2-matrix ReLU^2 MoE (3D transposed experts,

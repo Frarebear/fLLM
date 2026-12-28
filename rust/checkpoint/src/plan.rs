@@ -582,11 +582,23 @@ impl Plan {
             u("ssm.time_step_rank", m_heads),
             u("ssm.group_count", num(cfg, "n_groups").unwrap_or(1)),
             u("ssm.norm_groups", num(cfg, "n_groups").unwrap_or(1)),
-            (
-                format!("{arch}.ssm.time_step_min"),
-                Meta::F32(flt(cfg, "time_step_min").unwrap_or(0.0) as f32),
-            ),
         ];
+        // The dt clamp follows transformers: only `time_step_limit` (default (0, inf)) bounds
+        // dt; `time_step_min`/`time_step_max` in the config only seed the dt bias init.
+        let dt_limit: [f64; 2] = cfg
+            .get("time_step_limit")
+            .and_then(Value::as_array)
+            .map(|a| {
+                [
+                    a.first().and_then(Value::as_f64).unwrap_or(0.0),
+                    a.get(1).and_then(Value::as_f64).unwrap_or(f64::INFINITY),
+                ]
+            })
+            .unwrap_or([0.0, f64::INFINITY]);
+        meta.push((format!("{arch}.ssm.time_step_min"), Meta::F32(dt_limit[0] as f32)));
+        if dt_limit[1].is_finite() {
+            meta.push((format!("{arch}.ssm.time_step_max"), Meta::F32(dt_limit[1] as f32)));
+        }
         if let Some(nextn) = num(cfg, "num_nextn_predict_layers").or_else(|| num(cfg, "num_mtp_layers")).filter(|&n| n > 0) {
             meta.push(u("nextn_predict_layers", nextn));
         }
@@ -2136,6 +2148,16 @@ impl Plan {
         }
         if family == Family::Qwen3Next || arch == "olmo_hybrid" {
             if arch == "olmo_hybrid" {
+                // transformers builds no rotary embedding when the config names no theta
+                // (the released checkpoints set rope_theta to None): no layer rotates then.
+                let theta_named = rope_params(cfg, None).theta.is_some();
+                if !theta_named {
+                    set_meta(
+                        &mut meta,
+                        &format!("{arch}.rope.layer_flags"),
+                        Meta::Bools(vec![false; layers as usize]),
+                    );
+                }
                 f!(
                     "ssm.beta_scale",
                     if cfg.get("linear_allow_neg_eigval").and_then(Value::as_bool) == Some(true) {
@@ -3265,6 +3287,7 @@ impl Plan {
             }
             "model.final_norm.weight" if self.arch == "recurrent_gemma" => return Ok(norm("output_norm.weight")),
             "model.embed_tokens.weight"
+            | "model.word_embed.weight"
             | "model.word_embeddings.weight"
             | "transformer.wte.weight"
             | "transformer.embedding.word_embeddings.weight" => return Ok(plain("token_embd.weight")),
@@ -3748,6 +3771,88 @@ mod tests {
                 add: 0.0
             }
         );
+    }
+
+    /// transformers' OlmoHybrid model builds no rotary embedding when the config names no
+    /// theta ("Released ckpt don't use any ROPE") — the released checkpoints set it to None,
+    /// so their attention layers must not rotate.
+    #[test]
+    fn olmo_hybrid_without_a_theta_does_not_rotate() {
+        let mut cfg = base("olmo_hybrid");
+        cfg["layer_types"] = json!(["linear_attention", "linear_attention", "linear_attention", "full_attention"]);
+        cfg["linear_num_key_heads"] = json!(4);
+        cfg["linear_num_value_heads"] = json!(4);
+        cfg["linear_key_head_dim"] = json!(8);
+        cfg["linear_value_head_dim"] = json!(8);
+        cfg["linear_conv_kernel_dim"] = json!(4);
+        cfg["rope_parameters"] = json!({"rope_theta": null, "rope_type": "default"});
+        let flags = |cfg: &Value| {
+            let plan = Plan::from_config(cfg).unwrap();
+            plan.meta
+                .iter()
+                .find(|(k, _)| k == "olmo_hybrid.rope.layer_flags")
+                .map(|(_, v)| v.clone())
+        };
+        assert!(
+            matches!(flags(&cfg), Some(Meta::Bools(f)) if !f.is_empty() && f.iter().all(|v| !*v)),
+            "no theta must switch rotation off for every layer"
+        );
+        cfg["rope_parameters"] = json!({"rope_theta": 500000.0, "rope_type": "default"});
+        assert!(
+            !matches!(flags(&cfg), Some(Meta::Bools(f)) if f.iter().all(|v| !*v)),
+            "a named theta must keep rotation on"
+        );
+        // the older top-level spelling, as a float and as an integer, must also count
+        cfg.as_object_mut().unwrap().remove("rope_parameters");
+        cfg["rope_theta"] = json!(500000.0);
+        assert!(
+            !matches!(flags(&cfg), Some(Meta::Bools(f)) if f.iter().all(|v| !*v)),
+            "a top-level float rope_theta must keep rotation on"
+        );
+        cfg["rope_theta"] = json!(500000);
+        assert!(
+            !matches!(flags(&cfg), Some(Meta::Bools(f)) if f.iter().all(|v| !*v)),
+            "a top-level integer rope_theta must keep rotation on"
+        );
+        cfg["rope_theta"] = Value::Null;
+        assert!(
+            matches!(flags(&cfg), Some(Meta::Bools(f)) if !f.is_empty() && f.iter().all(|v| !*v)),
+            "a null top-level rope_theta must switch rotation off"
+        );
+        cfg.as_object_mut().unwrap().remove("rope_theta");
+        assert!(
+            matches!(flags(&cfg), Some(Meta::Bools(f)) if !f.is_empty() && f.iter().all(|v| !*v)),
+            "an absent rope_theta must switch rotation off"
+        );
+    }
+
+    /// transformers' Nemotron-H clamps dt only to `time_step_limit` (default (0, inf));
+    /// `time_step_min`/`time_step_max` in the config only seed the dt bias init.
+    #[test]
+    fn nemotron_h_dt_clamp_comes_from_time_step_limit_not_min_max() {
+        let mut cfg = base("nemotron_h");
+        cfg["mamba_num_heads"] = json!(4);
+        cfg["mamba_head_dim"] = json!(8);
+        cfg["ssm_state_size"] = json!(16);
+        cfg["n_groups"] = json!(2);
+        cfg["hybrid_override_pattern"] = json!("M");
+        cfg["time_step_min"] = json!(0.001);
+        cfg["time_step_max"] = json!(0.1);
+        let find = |cfg: &Value, key: &str| {
+            let plan = Plan::from_config(cfg).unwrap();
+            plan.meta.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+        };
+        assert!(
+            !matches!(find(&cfg, "nemotron_h.ssm.time_step_min"), Some(Meta::F32(v)) if v > 0.0),
+            "time_step_min is init-only and must not become the dt floor"
+        );
+        assert!(
+            find(&cfg, "nemotron_h.ssm.time_step_max").is_none(),
+            "time_step_max is init-only and must not become the dt ceiling"
+        );
+        cfg["time_step_limit"] = json!([0.001, 0.1]);
+        assert!(matches!(find(&cfg, "nemotron_h.ssm.time_step_min"), Some(Meta::F32(v)) if v == 0.001_f32));
+        assert!(matches!(find(&cfg, "nemotron_h.ssm.time_step_max"), Some(Meta::F32(v)) if v == 0.1_f32));
     }
 
     #[test]
@@ -4446,6 +4551,91 @@ mod tests {
         let p_nem = Plan::from_config(&nemotron35).unwrap();
         assert_eq!(p_nem.arch, "nemotron_h_moe");
         assert_eq!(p_nem.kinds, b"ME*E");
+    }
+
+    /// The released Nemotron-H repositories (fetched configs, December 2026): the plan must
+    /// derive the same block kinds, architecture name and head geometry from each config.
+    /// Three gated repositories (Nemotron-H-8B/47B/56B) could not be fetched anonymously.
+    #[test]
+    #[allow(clippy::type_complexity)]
+    fn released_nemotron_h_configs_plan_with_their_real_values() {
+        // (repo, pattern, arch, heads, kv, head_dim, mamba_num_heads, mamba_head_dim, experts, per_tok)
+        // (repo, pattern, arch, heads, kv, head_dim, mamba_num_heads, mamba_head_dim, experts, per_tok,
+        //  hidden, intermediate, moe_intermediate, moe_shared_intermediate)
+        let cases: &[(&str, &str, &str, u64, u64, u64, u64, u64, u64, u64, u64, u64, Option<u64>, Option<u64>)] = &[
+            (
+                "NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
+                "MEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEMEM*EMEMEMEME",
+                "nemotron_h_moe", 32, 2, 128, 64, 64, 128, 6, 2688, 1856, Some(1856), Some(3712),
+            ),
+            (
+                "NVIDIA-Nemotron-3-Super-120B-A12B-BF16",
+                "MEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEMEM*EMEMEMEM*EMEMEMEMEM*EMEMEMEMEM*EMEMEMEMEM*EMEMEMEM*EMEMEMEME",
+                "nemotron_h_moe", 32, 2, 128, 128, 64, 512, 22, 4096, 2688, Some(2688), Some(5376),
+            ),
+            (
+                "NVIDIA-Nemotron-Nano-9B-v2",
+                "M-M-M-MM-M-M-M*-M-M-M*-M-M-M-M*-M-M-M-M*-M-MM-M-M-M-M-M-",
+                "nemotron_h", 40, 8, 128, 128, 80, 0, 0, 4480, 15680, None, None,
+            ),
+        ];
+        for (repo, pattern, arch, heads, kv, head_dim, m_heads, m_dim, experts, per_tok, hidden, intermediate, moe_ff, moe_shared_ff) in cases {
+            let mut cfg = json!({
+                "model_type": "nemotron_h",
+                "hidden_size": hidden,
+                "intermediate_size": intermediate,
+                "num_attention_heads": heads,
+                "num_key_value_heads": kv,
+                "head_dim": head_dim,
+                "mamba_num_heads": m_heads,
+                "mamba_head_dim": m_dim,
+                "ssm_state_size": 128,
+                "n_routed_experts": experts,
+                "num_experts_per_tok": per_tok,
+                "vocab_size": 131072,
+                "hybrid_override_pattern": pattern,
+            });
+            if let Some(v) = moe_ff {
+                cfg["moe_intermediate_size"] = json!(v);
+            }
+            if let Some(v) = moe_shared_ff {
+                cfg["moe_shared_expert_intermediate_size"] = json!(v);
+            }
+            let plan = Plan::from_config(&cfg).unwrap_or_else(|e| panic!("{repo}: {e}"));
+            assert_eq!(plan.arch, *arch, "{repo}");
+            assert_eq!(&plan.kinds, pattern.as_bytes(), "{repo}: block kinds");
+            let get = |k: &str| {
+                plan.meta
+                    .iter()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_else(|| panic!("{repo}: missing {k}"))
+            };
+            assert!(matches!(get(&format!("{arch}.attention.head_count")), Meta::U32(v) if v as u64 == *heads), "{repo}");
+            assert!(matches!(get(&format!("{arch}.attention.head_count_kv")), Meta::U32(v) if v as u64 == *kv), "{repo}");
+            assert!(matches!(get(&format!("{arch}.attention.key_length")), Meta::U32(v) if v as u64 == *head_dim), "{repo}");
+        }
+        // NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4 names the blocks in layers_block_type.
+        let lightning = json!({
+            "model_type": "nemotron_h",
+            "hidden_size": 2688,
+            "intermediate_size": 1856,
+            "num_attention_heads": 32,
+            "num_key_value_heads": 2,
+            "head_dim": 128,
+            "mamba_num_heads": 64,
+            "mamba_head_dim": 64,
+            "ssm_state_size": 128,
+            "n_routed_experts": 128,
+            "num_experts_per_tok": 6,
+            "moe_intermediate_size": 1856,
+            "moe_shared_expert_intermediate_size": 1856,
+            "vocab_size": 131072,
+            "layers_block_type": ["mamba", "moe", "mamba", "moe", "mamba", "attention", "moe"],
+        });
+        let plan = Plan::from_config(&lightning).unwrap();
+        assert_eq!(plan.arch, "nemotron_h_moe");
+        assert_eq!(plan.kinds, b"MEMEM*E");
     }
 
     #[test]

@@ -5194,7 +5194,130 @@ impl<'a> Tester<'a> {
             let r = self.attention(&case);
             self.record(&label, &shape, r);
         }
+        // Doge dynamic mask attention with heads != kv_heads and a different decay per query head
+        // (the layout every backend must share: A per query head, then heads x kv_heads x dv weights).
+        {
+            let label = "attention doge f16";
+            let shape = "heads=4 kv=2 dk=dv=32 keep=8 lengths=[20, 9]".to_string();
+            let r = self.doge_attention_case();
+            self.record(label, &shape, r);
+        }
         self.run_kv_formats();
+    }
+
+    /// Doge's `doge_attention` on an f16 cache against the f64 reference (decay bias added to the
+    /// scores, only the `keep` keys with the largest decay per query head attended to).
+    fn doge_attention_case(&mut self) -> Result<Outcome, BackendError> {
+        let (dk, dv, heads, kv_heads, block_size, stride, pool_blocks) = (32usize, 32usize, 4usize, 2usize, 16usize, 8usize, 16usize);
+        let kind = 1;
+        let lengths: Vec<i64> = vec![20, 9];
+        let rows = lengths.len();
+        let keep = 8usize;
+        let case = AttnCase { heads, kv_heads, block_size, stride, pool_blocks, ..AttnCase::new(kind, dk, &lengths.iter().map(|&n| n as usize).collect::<Vec<_>>()) };
+        let batch = self.batch(&case);
+        let cached = batch.cached.len();
+        let k = self.rng.vector(cached * kv_heads * dk, 1.0);
+        let v = self.rng.vector(cached * kv_heads * dv, 1.0);
+        let q = self.rng.vector(rows * heads * dk, 1.0);
+        // Distinct decay per query head: A[h] = 0.2 * (h + 1), weights vary per head too.
+        let mut dt: Vec<f32> = (0..heads).map(|h| 0.2 * (h as f32 + 1.0)).collect();
+        dt.extend(self.rng.vector(heads * kv_heads * dv, 0.3));
+        let dt = Arc::new(dt);
+        let params = AttentionParams { num_heads: heads, num_kv_heads: kv_heads, head_dim: dk, value_dim: dv, stride, block_size, scale: 1.0 / (dk as f32).sqrt(), softcap: None, window: None, chunk: None, sinks: None, alibi_slopes: None, prefix_unresident: false };
+        let layers = 2usize;
+        let layer = 1usize;
+        let slot_list: Vec<usize> = batch.cached.iter().map(|c| c.0).collect();
+        let cpu_cache = self.cpu.allocate_kv_cache(layers, pool_blocks, block_size, kv_heads, dk, dv, kind)?;
+        {
+            let mut s = self.cpu.create_stream()?;
+            let kb = put(&self.cpu, s.as_mut(), &k)?;
+            let vb = put(&self.cpu, s.as_mut(), &v)?;
+            s.kv_cache_write(&cpu_cache, layer, &slot_list, &kb, &vb)?;
+        }
+        let mut pool_bytes = Vec::new();
+        {
+            let mut s = self.cpu.create_stream()?;
+            for pool in [&cpu_cache.key_pool, &cpu_cache.value_pool] {
+                let mut bytes = vec![0u8; pool.size];
+                s.download(&mut bytes, pool)?;
+                pool_bytes.push(bytes);
+            }
+        }
+        let words: Vec<Vec<u16>> = pool_bytes.iter().map(|b| b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect()).collect();
+        let key_view = PoolView { words: &words[0], layer_words: cpu_cache.words_per_layer_k, slots: pool_blocks * block_size, kv: kv_heads * dk, group: kv_quant_group(dk), q8: false, layout: None };
+        let value_view = PoolView { words: &words[1], layer_words: cpu_cache.words_per_layer_v, slots: pool_blocks * block_size, kv: kv_heads * dv, group: kv_quant_group(dv), q8: false, layout: None };
+        let group = heads / kv_heads;
+        let mut want = vec![0.0f64; rows * heads * dv];
+        let mut scale = vec![0.0f64; rows * heads * dv];
+        let sp = f64::from(params.scale);
+        for r in 0..rows {
+            let n = lengths[r] as usize;
+            let table = &batch.tables[r * stride..(r + 1) * stride];
+            let slot_of = |p: usize| table[p / block_size] as usize * block_size + p % block_size;
+            for h in 0..heads {
+                let kh = h / group;
+                let query = &q[(r * heads + h) * dk..(r * heads + h + 1) * dk];
+                // decays of this query head over all keys
+                let decays: Vec<f64> = (0..n)
+                    .map(|p| {
+                        let slot = slot_of(p);
+                        let mut logit = 0.0f64;
+                        for c in 0..kv_heads * dv {
+                            let w = f64::from(dt[heads + h * kv_heads * dv + c]);
+                            logit += w * value_view.value(layer, slot, c);
+                        }
+                        let spv = if logit > 20.0 { logit } else { (1.0 + logit.exp()).ln() };
+                        (f64::from(dt[h]) * spv).exp()
+                    })
+                    .collect();
+                let kept: Vec<bool> = if n > keep {
+                    let mut order: Vec<usize> = (0..n).collect();
+                    order.sort_by(|&a, &b| decays[b].total_cmp(&decays[a]).then(a.cmp(&b)));
+                    let mut kept = vec![false; n];
+                    order[..keep].iter().for_each(|&i| kept[i] = true);
+                    kept
+                } else {
+                    vec![true; n]
+                };
+                let mut scores: Vec<f64> = Vec::with_capacity(n);
+                for p in 0..n {
+                    let slot = slot_of(p);
+                    let mut dot = 0.0f64;
+                    for (d, &qv) in query.iter().enumerate() {
+                        dot += f64::from(qv) * key_view.value(layer, slot, kh * dk + d);
+                    }
+                    scores.push(if kept[p] { dot * sp + decays[p] } else { f64::NEG_INFINITY });
+                }
+                let max = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let total: f64 = scores.iter().map(|&s| (s - max).exp()).sum();
+                for (i, &s) in scores.iter().enumerate() {
+                    if !s.is_finite() {
+                        continue;
+                    }
+                    let slot = slot_of(i);
+                    for d in 0..dv {
+                        let x = value_view.value(layer, slot, kh * dv + d);
+                        want[(r * heads + h) * dv + d] += (s - max).exp() / total * x;
+                        scale[(r * heads + h) * dv + d] = scale[(r * heads + h) * dv + d].max(x.abs());
+                    }
+                }
+            }
+        }
+        let op = |backend: &dyn Backend, stream: &mut dyn Stream, ms: &mut f64| -> Result<Vec<f32>, BackendError> {
+            let cache = backend.allocate_kv_cache(layers, pool_blocks, block_size, kv_heads, dk, dv, kind)?;
+            for (mut pool, bytes) in [cache.key_pool.clone(), cache.value_pool.clone()].into_iter().zip(&pool_bytes) {
+                let mut padded = bytes.clone();
+                padded.resize(pool.size.max(bytes.len()), 0);
+                stream.upload(&mut pool, &padded)?;
+            }
+            let qb = put(backend, stream, &q)?;
+            let mut out = backend.allocate_buffer(rows * heads * dv * 4)?;
+            timed(ms, stream, |s| s.doge_attention(&mut out, &qb, &cache, &batch.tables, &batch.lengths, layer, &params, &dt, keep))?;
+            get(stream, &out, rows * heads * dv)
+        };
+        let (device, cpu, _) = self.both(&op)?;
+        let tol = 2e-3;
+        Ok(Outcome { device: worst(&device, &want, &scale), cpu: worst(&cpu, &want, &scale), tol, cpu_tol: tol, ms: 0.0 })
     }
 
     fn linear(

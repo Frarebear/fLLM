@@ -684,7 +684,7 @@ impl RustDecoder {
         }
 
         cur = ink2_mix_host(&blocks, &cur, &model.output_res_query, rows, 1, cfg.hidden, 1e-6).pop().unwrap();
-        self.norm(&mut cur, self.final_norm.as_ref().expect("Inkling 2 files carry an output norm"));
+        self.norm_final(&mut cur, self.final_norm.as_ref().expect("Inkling 2 files carry an output norm"));
         self.record_layer_tap_host(visit, &cur, rows);
         Ok(cur)
     }

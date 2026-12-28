@@ -15,9 +15,12 @@ fn num(cfg: &Value, key: &str) -> Option<u64> {
 pub(crate) fn config(cfg: &Value) -> Result<Value, String> {
     let hidden = num(cfg, "hidden_size").ok_or("config.json requires hidden_size")?;
     let kv_heads = num(cfg, "num_key_value_heads").ok_or("config.json requires num_key_value_heads")?;
-    let top_k = num(cfg, "num_experts_per_tok").ok_or("config.json requires num_experts_per_tok")?;
+    // The released jetmoe-8b config uses the older key names; transformers maps them onto
+    // num_experts_per_tok / num_local_experts / intermediate_size.
+    let top_k = num(cfg, "num_experts_per_tok").or_else(|| num(cfg, "moe_top_k")).ok_or("config.json requires num_experts_per_tok")?;
     let head_dim = num(cfg, "kv_channels").ok_or("config.json requires kv_channels")?;
-    let experts = num(cfg, "num_local_experts").ok_or("config.json requires num_local_experts")?;
+    let experts = num(cfg, "num_local_experts").or_else(|| num(cfg, "moe_num_experts")).ok_or("config.json requires num_local_experts")?;
+    let intermediate = num(cfg, "intermediate_size").or_else(|| num(cfg, "ffn_hidden_size")).ok_or("config.json requires intermediate_size")?;
     let mut out = json!({
         "model_type": "mixtral",
         "architectures": ["MixtralForCausalLM"],
@@ -26,7 +29,7 @@ pub(crate) fn config(cfg: &Value) -> Result<Value, String> {
         "num_key_value_heads": kv_heads,
         "head_dim": head_dim,
         "num_hidden_layers": num(cfg, "num_hidden_layers").ok_or("config.json requires num_hidden_layers")?,
-        "intermediate_size": num(cfg, "intermediate_size").ok_or("config.json requires intermediate_size")?,
+        "intermediate_size": intermediate,
         "vocab_size": num(cfg, "vocab_size").ok_or("config.json requires vocab_size")?,
         "rms_norm_eps": cfg.get("rms_norm_eps").cloned().unwrap_or(1e-6.into()),
         "rope_theta": cfg.get("rope_theta").cloned().or_else(|| cfg.get("rope_parameters").and_then(|r| r.get("rope_theta")).cloned()).unwrap_or(10000.0.into()),
@@ -46,16 +49,24 @@ pub(crate) fn config(cfg: &Value) -> Result<Value, String> {
 
 pub(crate) fn plan(cfg: &Value) -> Result<Plan, String> {
     let normalized = config(cfg)?;
-    let top_k = num(cfg, "num_experts_per_tok").unwrap_or(2);
-    let experts = num(cfg, "num_local_experts").unwrap_or(0);
+    let top_k = num(&normalized, "num_experts_per_tok").unwrap_or(2);
+    let experts = num(&normalized, "num_local_experts").unwrap_or(0);
     let mut plan = Plan::from_config(&normalized)?;
+    // transformers builds the JetMoE layer norms as JetMoeRMSNorm(hidden) — the class default
+    // epsilon 1e-6, whatever rms_norm_eps the config carries; only the final norm takes the
+    // config value. Rewrite the layer epsilon and carry the output epsilon separately.
+    let output_eps = normalized["rms_norm_eps"].as_f64().unwrap_or(1e-6) as f32;
     for (key, value) in &mut plan.meta {
         *key = key.replace("llama.", "jetmoe.");
+        if *key == "jetmoe.attention.layer_norm_rms_epsilon" {
+            *value = Meta::F32(1e-6);
+        }
         if key == "general.architecture" || (key == "general.name" && cfg.get("_name_or_path").is_none()) {
             *value = Meta::Str("jetmoe".into());
         }
     }
     plan.arch = "jetmoe".into();
+    plan.meta.push(("jetmoe.attention.output_norm_epsilon".into(), Meta::F32(output_eps)));
     plan.meta.push(("jetmoe.attention.expert_count".into(), Meta::U32(experts as u32)));
     plan.meta.push(("jetmoe.attention.expert_used_count".into(), Meta::U32(top_k as u32)));
     Ok(plan)
@@ -95,4 +106,50 @@ pub(crate) fn layer_requirements() -> [&'static str; 11] {
         "ffn_up_exps.weight",
         "ffn_down_exps.weight",
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The released jetmoe-8b config names the MoE sizes `moe_num_experts` / `moe_top_k` and the
+    /// FFN width `ffn_hidden_size`; transformers maps them onto its own fields. The normalised
+    /// config must carry the same values those keys give there.
+    #[test]
+    fn released_jetmoe_keys_are_read() {
+        let cfg = json!({
+            "hidden_size": 4096, "num_key_value_heads": 16, "kv_channels": 128,
+            "moe_num_experts": 8, "moe_top_k": 2, "ffn_hidden_size": 5632,
+            "num_hidden_layers": 32, "vocab_size": 32000, "activation_function": "silu",
+        });
+        let out = config(&cfg).expect("released jetmoe config keys");
+        assert_eq!(out["num_local_experts"], 8);
+        assert_eq!(out["num_experts_per_tok"], 2);
+        assert_eq!(out["intermediate_size"], 5632);
+        assert_eq!(out["num_attention_heads"], 32);
+    }
+
+    /// transformers' JetMoE layer norms are built as `JetMoeRMSNorm(hidden)` — the class
+    /// default epsilon 1e-6, whatever rms_norm_eps the config carries; only the final norm
+    /// takes the config value. The plan must carry both.
+    #[test]
+    fn jetmoe_layer_norm_epsilon_is_the_class_default() {
+        let cfg = json!({
+            "hidden_size": 64, "num_key_value_heads": 2, "kv_channels": 128,
+            "num_local_experts": 4, "num_experts_per_tok": 2, "intermediate_size": 128,
+            "num_hidden_layers": 2, "vocab_size": 32000, "rms_norm_eps": 1e-5,
+            "activation_function": "silu", "tie_word_embeddings": true,
+        });
+        let plan = plan(&cfg).expect("jetmoe plan");
+        let get = |k: &str| plan.meta.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        assert!(
+            matches!(get("jetmoe.attention.layer_norm_rms_epsilon"), Some(Meta::F32(e)) if e == 1e-6_f32),
+            "layer epsilon must be the JetMoeRMSNorm default 1e-6"
+        );
+        assert!(
+            matches!(get("jetmoe.attention.output_norm_epsilon"), Some(Meta::F32(e)) if e == 1e-5_f32),
+            "output epsilon must be the config rms_norm_eps"
+        );
+    }
 }
