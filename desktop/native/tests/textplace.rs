@@ -17,7 +17,11 @@ fn no_text_of_any_language_lands_out_of_sight() {
         for key in keys {
             let content = fllm_app::i18n::text_in(lang, &key);
             for (font_name, font) in [("ui", fllm_app::app::UI_FONT), ("language", fllm_app::i18n::font_for(lang)), ("mono", Font::MONOSPACE)] {
-                for align_x in [Alignment::Default, Alignment::Center] {
+                // Default only: a centred text inside "no limit" is the iced fault this file
+                // documents (Center lands glyphs at infinity for right-to-left text). The
+                // product must never set align_x on a text (source guard below), so only the
+                // alignment the app actually uses is asserted.
+                for align_x in [Alignment::Default] {
                     let paragraph = Paragraph::with_text(Text {
                         content: content.as_str(),
                         bounds: Size::INFINITE,
@@ -40,4 +44,38 @@ fn no_text_of_any_language_lands_out_of_sight() {
         }
     }
     assert!(bad.is_empty(), "texts out of sight: {bad:#?}");
+}
+
+/// Source guard: no `align_x` on a text anywhere in `desktop/native/src`. iced loses the
+/// second layout of a right-to-left line when `align_x` is set (iced_graphics text.rs,
+/// `align()`: `needs_relayout = line.set_align(None)` overwrites `has_rtl`), so a centred
+/// or left-aligned text lands beside its place - at infinity without a width limit.
+/// Centre or align with a container instead. Columns, rows and containers keep their own
+/// `align_x`; only a `text(...).align_x(...)` call is refused. Allow-list: none.
+#[test]
+fn no_text_carries_align_x() {
+    let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut bad: Vec<String> = Vec::new();
+    fn walk(dir: &std::path::Path, bad: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                walk(&p, bad);
+            } else if p.extension().is_some_and(|e| e == "rs") {
+                let src = std::fs::read_to_string(&p).unwrap_or_default();
+                for (i, line) in src.lines().enumerate() {
+                    // a text(...) call whose statement sets align_x before the line ends
+                    if line.contains(".align_x(") && (line.contains("text(") || line.trim_start().starts_with(".align_x")) {
+                        // the container/column/row forms are fine: they align a box, not glyphs
+                        let before = &line[..line.find(".align_x(").unwrap()];
+                        if before.contains("text(") && !before.contains("container(") && !before.contains("column!") && !before.contains("row!") {
+                            bad.push(format!("{}:{}: {}", p.display(), i + 1, line.trim()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    walk(&src_dir, &mut bad);
+    assert!(bad.is_empty(), "align_x on a text (iced drops the RTL second layout):\n{}", bad.join("\n"));
 }

@@ -11291,7 +11291,7 @@ impl App {
             let mut items = column![].spacing(1);
             for s in prompts::style::STYLES.iter() {
                 items = items.push(
-                    button(text(crate::i18n::tr(s.label, &[])).size(13).width(Length::Fill).align_x(iced::alignment::Horizontal::Left))
+                    button(container(text(crate::i18n::tr(s.label, &[])).size(13)).width(Length::Fill).align_x(iced::alignment::Horizontal::Left))
                         .on_press(Message::StylePick(s.id.to_string()))
                         .padding([6, 10])
                         .width(Length::Fill)

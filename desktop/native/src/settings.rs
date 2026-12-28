@@ -1515,7 +1515,7 @@ pub fn page<'a>(
             );
         } else {
             let mut line = row![
-                button(text(m.text.clone()).size(13).width(Length::Fill).align_x(iced::alignment::Horizontal::Left))
+                button(container(text(m.text.clone()).size(13)).width(Length::Fill).align_x(iced::alignment::Horizontal::Left))
                     .on_press(Message::MemEditStart(m.id.clone()))
                     .padding([5, 8])
                     .style(theme::plain_button(t)),
