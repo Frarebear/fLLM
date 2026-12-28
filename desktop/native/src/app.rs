@@ -10412,7 +10412,7 @@ impl App {
         let root = crate::firststart::engine_root(&self.data_file);
         let binary = preferred.filter(|p| p.is_file())
             .or_else(|| crate::firststart::stored_engine(&root, std::env::consts::OS, std::env::consts::ARCH).map(|(_, p)| p).filter(|p| p.is_file()))
-            .or_else(|| crate::sidecar::locate());
+            .or_else(crate::sidecar::locate);
         let log = self.data_file.with_file_name("server.log");
         let chosen = crate::sidecar::choose_from(std::env::var("FLLM_URL").ok().filter(|u| !u.trim().is_empty()).map(|u| u.trim_end_matches('/').to_string()), false, binary, &log);
         self.base = chosen.url.clone();
