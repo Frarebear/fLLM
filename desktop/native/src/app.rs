@@ -11766,9 +11766,14 @@ impl App {
                 ])
             }
             Some("build") => {
-                // the free space next to the stage folder belongs to the offer
+                // the second half (machine or release) just arrived: build the
+                // offer now, with the free space next to the stage folder
+                let _ = self.fs.on(E::Build);
                 if let Some(o) = &mut self.fs.offer {
                     o.free_bytes = crate::selfupdate::free_bytes(&self.fs_stage_root);
+                }
+                if matches!(self.fs.state, crate::firststart::FsState::Offer | crate::firststart::FsState::NothingNeeded) {
+                    self.fs_offer_pending = false;
                 }
                 Task::none()
             }
