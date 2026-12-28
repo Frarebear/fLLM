@@ -80,6 +80,6 @@ mod tests {
         let status = status();
         assert!(status.get("sandbox").is_none(), "no sandbox in the status any more");
         assert!(status.get("computer").is_none());
-        assert!(status.get("turbo").is_boolean());
+        assert!(status.get("turbo").is_some_and(Value::is_boolean));
     }
 }
