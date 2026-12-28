@@ -191,7 +191,7 @@ fn chat(id: u64, title: &str, text: &str) -> ChatRecord {
 fn the_card_has_the_words_of_the_page_and_finds_a_chat() {
     let (mut app, _dir) = app_with(vec![chat(1, "Borrow checker", "why does the borrow checker complain"), chat(2, "Docker", "compose up")]);
     let mut ui = sim(&app);
-    for words in ["Search of past chats", pastsearch::HELP, "Keep a searchable copy on this computer", "Search chats and code sessions", "Copy everything now", "Delete the copy", "2 chats and code sessions in this app, 0 copied to the computer. "] {
+    for words in ["Search of past chats", pastsearch::HELP, "Keep a searchable copy on this computer", "Search chats", "Copy everything now", "Delete the copy", "2 chats in this app, 0 copied to the computer. "] {
         assert!(ui.find(words).is_ok(), "{words}");
     }
     drop(ui);
@@ -229,7 +229,7 @@ fn the_switch_the_push_and_the_deletion_of_the_copy() {
     assert!(app.store().prefs.session_index);
     let _ = app.update(Message::PastIndexOn(false));
     assert!(!app.store().prefs.session_index);
-    assert!(sim(&app).find("1 chats and code sessions in this app, 0 copied to the computer. The copy is switched off.").is_ok());
+    assert!(sim(&app).find("1 chats in this app, 0 copied to the computer. The copy is switched off.").is_ok());
     assert_eq!(app.update(Message::PastPush).units(), 0, "switched off, nothing is sent");
     let _ = app.update(Message::PastIndexOn(true));
     let mut sent = BTreeMap::new();
