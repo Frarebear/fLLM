@@ -441,7 +441,7 @@ pub fn run_limited(program: &str, args: &[&str], secs: u64) -> Option<std::proce
     let mut child = std::process::Command::new(program).args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
     // a reader thread drains the pipe while we wait: reading only after the
     // child ends deadlocks once the output passes the pipe size (a desktop's
-    // `ldconfig -p` alone is already past 52,926 bytes on the small wl-03)
+    // `ldconfig -p` alone is already past 52,926 bytes on a small server)
     let mut pipe = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
