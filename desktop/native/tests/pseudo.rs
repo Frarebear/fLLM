@@ -749,9 +749,7 @@ fn every_worded_literal_is_classed() {
                     // a fragment of a string that continues on the next line:
                     // the full literal starts earlier and was classed there
                     let continues = line.trim_end().ends_with('\\');
-                    let class = if continues {
-                        "lookup"
-                    } else if is_tr_arg {
+                    let class = if continues || is_tr_arg {
                         "lookup"
                     } else if pre.contains("eprintln!") || pre.contains("println!") || pre.contains("print!") || pre.contains("dbg!") {
                         "log"
