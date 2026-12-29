@@ -413,6 +413,15 @@ impl FetchError {
         }
     }
 
+    /// The English line of the error, untranslated: what goes to the model
+    /// (a tool answer) keeps the words of main in every language.
+    pub fn raw(&self) -> String {
+        match self {
+            FetchError::NoServer { base, inner } => format!("no server at {base}: {inner}"),
+            FetchError::RequestFailed(s) | FetchError::Msg(s) => s.clone(),
+        }
+    }
+
     pub fn no_server(base: &str, inner: String) -> FetchError {
         FetchError::NoServer { base: base.to_string(), inner }
     }
@@ -644,7 +653,7 @@ pub async fn chat_once(
         let status = resp.status().as_u16();
         let detail = resp.text().await.unwrap_or_default();
         let detail: String = detail.chars().take(200).collect();
-        return Err(if detail.is_empty() { crate::i18n::tr("The server answered with error {0}", std::slice::from_ref(&status.to_string())) } else { crate::i18n::tr("{0} (error {1})", &[detail.clone(), status.to_string()]) });
+        return Err(if detail.is_empty() { format!("The server answered with error {status}") } else { format!("{detail} (error {status})") });
     }
     let data: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
     let text = data.pointer("/choices/0/message/content").and_then(|c| c.as_str()).unwrap_or("").to_string();
@@ -658,7 +667,7 @@ pub async fn complete_title(base: String, model: String, messages: Vec<(&'static
     let body = serde_json::json!({ "model": model, "messages": wire, "stream": false, "temperature": 0.3, "max_tokens": 40, "chat_template_kwargs": { "enable_thinking": false } });
     let resp = reqwest::Client::new().post(format!("{base}/v1/chat/completions")).json(&body).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
-        return Err(crate::i18n::tr("The server answered with error {0}", std::slice::from_ref(&resp.status().as_u16().to_string())));
+        return Err(format!("The server answered with error {}", resp.status().as_u16()));
     }
     let data: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
     Ok(data.pointer("/choices/0/message/content").and_then(|c| c.as_str()).unwrap_or("").to_string())

@@ -1072,33 +1072,33 @@ pub async fn fetch_schedule(base: String) -> Result<crate::skills::ScheduleAnswe
 pub async fn save_schedule(
     base: String,
     body: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    mcp_request(&base, reqwest::Method::POST, "/api/studio/schedule", Some(body)).await.map_err(|e| e.shown())
+) -> Result<serde_json::Value, crate::api::FetchError> {
+    mcp_request(&base, reqwest::Method::POST, "/api/studio/schedule", Some(body)).await
 }
 
 /// `DELETE /api/studio/schedule?id=`.
-pub async fn delete_schedule(base: String, id: String) -> Result<serde_json::Value, String> {
+pub async fn delete_schedule(base: String, id: String) -> Result<serde_json::Value, crate::api::FetchError> {
     let path = format!("/api/studio/schedule?{}", sk_query(&[("id", &id)]));
-    mcp_request(&base, reqwest::Method::DELETE, &path, None).await.map_err(|e| e.shown())
+    mcp_request(&base, reqwest::Method::DELETE, &path, None).await
 }
 
 /// `POST /api/studio/schedule/run {id}` — *Run now*.
-pub async fn run_schedule(base: String, id: String) -> Result<serde_json::Value, String> {
+pub async fn run_schedule(base: String, id: String) -> Result<serde_json::Value, crate::api::FetchError> {
     mcp_request(
         &base,
         reqwest::Method::POST,
         "/api/studio/schedule/run",
         Some(serde_json::json!({ "id": id })),
     )
-    .await.map_err(|e| e.shown())
+    .await
 }
 
 /// `GET /api/studio/schedule/results?id=` — what a task answered the last times.
-pub async fn schedule_results(base: String, id: String) -> Result<crate::skills::ResultsAnswer, String> {
+pub async fn schedule_results(base: String, id: String) -> Result<crate::skills::ResultsAnswer, crate::api::FetchError> {
     let path = format!("/api/studio/schedule/results?{}", sk_query(&[("id", &id)]));
     mcp_request(&base, reqwest::Method::GET, &path, None)
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string())))
 }
 
 /// `GET /api/studio/schedule/check?when=` — whether a schedule means what it says, and when the
@@ -1107,7 +1107,10 @@ pub async fn check_schedule(base: String, when: String) -> Result<crate::skills:
     let path = format!("/api/studio/schedule/check?{}", sk_query(&[("when", &when)]));
     match mcp_request(&base, reqwest::Method::GET, &path, None).await {
         Ok(v) => serde_json::from_value(v).map_err(|e| e.to_string()),
-        Err(e) => Ok(crate::skills::CheckAnswer { ok: false, next: Vec::new(), error: Some(e.shown()) }),
+        // the words of the server, untranslated: the check answer goes to
+        // the model as a tool answer and to the screen in the form the
+        // page writes it (see `ScPreviewed`)
+        Err(e) => Ok(crate::skills::CheckAnswer { ok: false, next: Vec::new(), error: Some(e.raw()) }),
     }
 }
 

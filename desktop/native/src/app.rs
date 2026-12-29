@@ -1188,7 +1188,7 @@ pub enum Message {
     ScheduleToolCancel,
     /// The when-check of a confirmed schedule call, and its save.
     ScheduleToolChecked(u64, Result<crate::skills::CheckAnswer, String>),
-    ScheduleToolSaved(u64, Result<serde_json::Value, String>),
+    ScheduleToolSaved(u64, Result<serde_json::Value, crate::api::FetchError>),
     Dk(crate::desktopcards::DkMsg),
     /// The clock the hotkey and the tray are looked at with.
     ShellTick,
@@ -1212,12 +1212,12 @@ pub enum Message {
     ScLoaded(Result<crate::skills::ScheduleAnswer, String>),
     /// Run now, Results, Edit and Delete — with the id of the row they stand for.
     ScAction(String, String),
-    ScSaved(Result<serde_json::Value, String>),
-    ScRan(String, Result<serde_json::Value, String>),
-    ScResultsLoaded(String, Result<crate::skills::ResultsAnswer, String>),
+    ScSaved(Result<serde_json::Value, crate::api::FetchError>),
+    ScRan(String, Result<serde_json::Value, crate::api::FetchError>),
+    ScResultsLoaded(String, Result<crate::skills::ResultsAnswer, crate::api::FetchError>),
     ScDeleteOk,
     ScDeleteCancel,
-    ScDeleted(Result<serde_json::Value, String>),
+    ScDeleted(Result<serde_json::Value, crate::api::FetchError>),
     /// *Skills that come with the app*: its list, *Install from the list* and *Import from URL*.
     LibLoaded(Result<crate::skills::LibraryAnswer, String>),
     LibUrl(String),
@@ -4705,7 +4705,7 @@ impl App {
             }
             Message::SkillsIndexLoaded(Err(_)) => Task::none(),
             Message::ScheduleToolCancel => match self.schedule_asks.front().filter(|ask| !ask.busy).map(|ask| ask.serial) {
-                Some(serial) => self.schedule_answered(serial, crate::i18n::tr("The user declined to schedule the task.", &[]), false),
+                Some(serial) => self.schedule_answered(serial, "The user declined to schedule the task.".to_string(), false),
                 None => Task::none(),
             },
             Message::ScheduleToolOk => match self.schedule_asks.front_mut().filter(|ask| !ask.busy) {
@@ -4724,7 +4724,7 @@ impl App {
                 };
                 let problem = match result {
                     Ok(check) if check.ok => None,
-                    Ok(check) => Some(check.error.unwrap_or_else(|| crate::i18n::tr("the schedule does not work", &[]))),
+                    Ok(check) => Some(check.error.unwrap_or_else(|| "the schedule does not work".to_string())),
                     Err(e) => Some(e),
                 };
                 if let Some(problem) = problem {
@@ -4745,14 +4745,14 @@ impl App {
             Message::ScheduleToolSaved(serial, Ok(_)) => {
                 let line = self.schedule_asks.iter().find(|ask| ask.serial == serial).map(|ask| {
                     let text = |key: &str| ask.args.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
-                    crate::i18n::tr("Scheduled \"{0}\" ({1}).", &[text("name").to_string(), text("when").to_string()])
+                    format!("Scheduled \"{}\" ({}).", text("name"), text("when"))
                 });
                 match line {
                     Some(line) => self.schedule_answered(serial, line, true),
                     None => Task::none(),
                 }
             }
-            Message::ScheduleToolSaved(serial, Err(e)) => self.schedule_answered(serial, format!("Error: {e}"), false),
+            Message::ScheduleToolSaved(serial, Err(e)) => self.schedule_answered(serial, format!("Error: {}", e.raw()), false),
             Message::Dk(crate::desktopcards::DkMsg::EngineRollback) => self.engine_rollback_from_card(),
             Message::Dk(m) => self.dk.update(m, self.shell.as_mut()),
             Message::ShellTick => {
@@ -4896,7 +4896,7 @@ impl App {
                 self.sc_refresh()
             }
             Message::ScSaved(Err(e)) => {
-                self.toast = Some(e);
+                self.toast = Some(e.shown());
                 Task::none()
             }
             Message::ScAction(action, id) => match action.as_str() {
@@ -4940,7 +4940,7 @@ impl App {
                 )
             }
             Message::ScRan(_, Err(e)) => {
-                self.toast = Some(e);
+                self.toast = Some(e.shown());
                 Task::none()
             }
             Message::ScRunTick => self.sc_refresh(),
@@ -4960,7 +4960,7 @@ impl App {
             Message::ScResultsLoaded(id, Err(e)) => {
                 self.sc_results.insert(
                     id,
-                    crate::skills::ResultsState { shown: true, filled: Some(Err(e)) },
+                    crate::skills::ResultsState { shown: true, filled: Some(Err(e.shown())) },
                 );
                 Task::none()
             }
@@ -4976,7 +4976,7 @@ impl App {
             },
             Message::ScDeleted(Ok(_)) => self.sc_refresh(),
             Message::ScDeleted(Err(e)) => {
-                self.toast = Some(e);
+                self.toast = Some(e.shown());
                 Task::none()
             }
             Message::LibLoaded(Ok(answer)) => {
@@ -12646,6 +12646,126 @@ mod tests {
 
     fn tool_answers(app: &App) -> Vec<(String, String)> {
         app.messages.iter().filter(|m| matches!(m.role, Role::Tool)).map(|m| (m.tool_call_id.clone().unwrap_or_default(), m.content.clone())).collect()
+    }
+
+    /// Drives one tool round the way `after_calls` does and puts the answers
+    /// of the round through `driver`; returns the `Role::Tool` texts the
+    /// model got (call id, text) from `wire_messages`. The language is set
+    /// after the app is built: `App::with` sets it from the store, and the
+    /// thread-local of the test must win for the round itself.
+    fn round_answers(dir: &std::path::Path, lang: &str, question: &str, call: (&str, &str, &str), mut driver: impl FnMut(&mut App)) -> Vec<(String, String)> {
+        let mut app = after_calls(dir, question, &[call]);
+        crate::i18n::set_language_here(lang);
+        if app.schedule_asks.len() == 1 {
+            driver(&mut app);
+        }
+        app.wire_messages()
+            .into_iter()
+            .filter(|m| m.role == "tool")
+            .map(|m| (m.tool_call_id.unwrap_or_default(), m.content))
+            .collect()
+    }
+
+    /// A fetcher that refuses every route with the same words in every
+    /// language, for the rounds that run beside the window.
+    struct RefusingFetcher;
+    impl crate::tools::Fetcher for RefusingFetcher {
+        fn get(&self, _route: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::tools::Resp, String>> + Send>> {
+            Box::pin(async { Err("refused".to_string()) })
+        }
+        fn del(&self, _route: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::tools::Resp, String>> + Send>> {
+            Box::pin(async { Err("refused".to_string()) })
+        }
+        fn post(&self, _route: String, _body: serde_json::Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::tools::Resp, String>> + Send>> {
+            Box::pin(async { Err("refused".to_string()) })
+        }
+    }
+
+    /// Every text that reaches the model through a tool round is the
+    /// English one of main, in every interface language: the card may say
+    /// it in German, the wire never does. Runs the same rounds in English
+    /// and in German and compares the tool answers byte for byte. The
+    /// rounds that run beside the window (web, skill) are driven through
+    /// `tools::run` with a refusing fetcher, the same code the round runs.
+    #[test]
+    fn tool_answers_are_the_same_in_english_and_in_german() {
+        let dir = tempfile::tempdir().unwrap();
+        let run_all = |lang: &str| -> Vec<Vec<(String, String)>> {
+            crate::i18n::set_language_here(lang);
+            let nobody = |_app: &mut App| {};
+            // schedule declined by the user
+            let declined = round_answers(dir.path(), lang, "remind me every day", ("c1", "schedule", TEA), |app| {
+                let _ = app.update(Message::ScheduleToolCancel);
+            });
+            // schedule not valid: the server's check says no (with a sentence)
+            let invalid = round_answers(dir.path(), lang, "remind me every day", ("c1", "schedule", TEA), |app| {
+                let serial = app.schedule_asks[0].serial;
+                let check: crate::skills::CheckAnswer = serde_json::from_value(serde_json::json!({"ok": false, "next": [], "error": "that weekday does not exist"})).unwrap();
+                let _ = app.update(Message::ScheduleToolChecked(serial, Ok(check)));
+            });
+            // schedule not valid: the check gives no sentence
+            let invalid_bare = round_answers(dir.path(), lang, "remind me every day", ("c1", "schedule", TEA), |app| {
+                let serial = app.schedule_asks[0].serial;
+                let check: crate::skills::CheckAnswer = serde_json::from_value(serde_json::json!({"ok": false, "next": []})).unwrap();
+                let _ = app.update(Message::ScheduleToolChecked(serial, Ok(check)));
+            });
+            // schedule saved
+            let saved = round_answers(dir.path(), lang, "remind me every day", ("c1", "schedule", TEA), |app| {
+                let serial = app.schedule_asks[0].serial;
+                let _ = app.update(Message::ScheduleToolSaved(serial, Ok(serde_json::json!({}))));
+            });
+            // schedule save failed (no server)
+            let save_failed = round_answers(dir.path(), lang, "remind me every day", ("c1", "schedule", TEA), |app| {
+                let serial = app.schedule_asks[0].serial;
+                let _ = app.update(Message::ScheduleToolSaved(serial, Err(crate::api::FetchError::no_server("http://127.0.0.1:9", "refused".into()))));
+            });
+            // a tool this chat does not have (the schedule question of a chat
+            // whose last message is no reminder)
+            let unknown = round_answers(dir.path(), lang, "what is a compiler", ("c1", "schedule", TEA), nobody);
+            // memory add and remove (answered in the window itself)
+            let mem_add = round_answers(dir.path(), lang, "remember that the pump runs", ("m1", "memory", r#"{"action":"add","text":"the pump runs at 40k rpm"}"#), nobody);
+            let mem_remove = {
+                let mut app = after_calls(dir.path(), lang_question(), &[("m1", "memory", r#"{"action":"add","text":"the pump runs at 40k rpm"}"#)]);
+                crate::i18n::set_language_here(lang);
+                let id = app.store.prefs.personal.memories[0].id.clone();
+                let chat = app.live.as_ref().unwrap().chat;
+                let _ = app.update(Message::Stream(chat, crate::api::StreamEvent::ToolCall { index: 0, id: Some("m2".into()), name: Some("memory".into()), arguments: format!(r#"{{"action":"remove","id":"{id}"}}"#) }));
+                let _ = app.update(Message::Stream(chat, crate::api::StreamEvent::Done));
+                app.wire_messages().into_iter().filter(|m| m.role == "tool").map(|m| (m.tool_call_id.unwrap_or_default(), m.content)).collect::<Vec<(String, String)>>().into_iter().filter(|(id, _)| id == "m2").collect()
+            };
+            // the rounds beside the window, through the same `tools::run`
+            let fetcher = RefusingFetcher;
+            let env = || crate::tools::Env { budget: crate::tools::budget(32768), sources: Vec::new(), memory: None };
+            let direct = |name: &str, args: &str| -> String {
+                crate::i18n::set_language_here(lang);
+                futures::executor::block_on(crate::tools::run(name, args, &mut env(), &fetcher)).text
+            };
+            let bad_args = vec![("s1".to_string(), direct("skill", "not json"))];
+            let skill_missing = vec![("s1".to_string(), direct("skill", r#"{"action":"read","name":"missing"}"#))];
+            let web_failed = vec![("w1".to_string(), direct("web_search", r#"{"query":"tea"}"#))];
+            let mcp_unknown = vec![("x1".to_string(), direct("mcp", "{}"))];
+            vec![declined, invalid, invalid_bare, saved, save_failed, unknown, mem_add, mem_remove, bad_args, skill_missing, web_failed, mcp_unknown]
+        };
+        fn lang_question() -> &'static str {
+            "remember that the pump runs"
+        }
+        let english = run_all("en");
+        let german = run_all("de");
+        crate::i18n::set_language_here("en");
+        assert_eq!(english, german, "a tool answer differs between English and German");
+        // the English words of main, so a change on both sides is seen too
+        assert_eq!(english[0], [("c1".to_string(), DECLINED.to_string())], "declined");
+        assert_eq!(english[1], [("c1".to_string(), "Error: that weekday does not exist".to_string())], "invalid");
+        assert_eq!(english[2], [("c1".to_string(), "Error: the schedule does not work".to_string())], "invalid without a sentence");
+        assert_eq!(english[3], [("c1".to_string(), "Scheduled \"Tea\" (daily 8:00).".to_string())], "saved");
+        assert_eq!(english[4], [("c1".to_string(), "Error: no server at http://127.0.0.1:9: refused".to_string())], "save failed");
+        assert_eq!(english[5], [("c1".to_string(), "Error: unknown tool 'schedule'.".to_string())], "unknown tool");
+        assert_eq!(english[6], [("m1".to_string(), "Saved.".to_string())], "memory add");
+        assert_eq!(english[7], [("m2".to_string(), "Removed.".to_string())], "memory remove");
+        assert!(english[8][0].1.starts_with("Error: the arguments of skill are not valid JSON."), "bad arguments: {:?}", english[8]);
+        assert_eq!(english[9], [("s1".to_string(), "Error: refused".to_string())], "skill read without a server");
+        assert_eq!(english[10], [("w1".to_string(), "Error: the web search failed: refused".to_string())], "web search without a server");
+        assert_eq!(english[11], [("x1".to_string(), "Error: unknown tool 'mcp'.".to_string())], "mcp is no chat tool here");
     }
 
     const TEA: &str = r#"{"name":"Tea","prompt":"Remind me of the tea","when":"daily 8:00"}"#;
