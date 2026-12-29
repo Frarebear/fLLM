@@ -244,7 +244,7 @@ fn unmarked(texts: &[String]) -> Vec<String> {
 /// that occur in no other page's label or text. Parsed from the code, so a new pane whose
 /// terms are not unique fails here instead of silently rendering its neighbours too.
 fn pane_query(id: &str) -> String {
-    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/settingssearch.rs")).expect("settingssearch.rs");
+    let src = read_source(concat!(env!("CARGO_MANIFEST_DIR"), "/src/settingssearch.rs")).expect("settingssearch.rs");
     // Only the PAGES const (its Page{..} blocks, up to its closing "];"): the test fixtures
     // below it reuse Page{..} with ids "one"/"a" and must not count as pages here.
     let start = src.find("pub const PAGES").expect("PAGES const");
@@ -290,7 +290,7 @@ fn pane_query(id: &str) -> String {
 }
 
 fn settings_pane_ids() -> Vec<String> {
-    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/settings.rs")).expect("settings.rs");
+    let src = read_source(concat!(env!("CARGO_MANIFEST_DIR"), "/src/settings.rs")).expect("settings.rs");
     let mut ids: BTreeSet<String> = BTreeSet::new();
     let mut rest = src.as_str();
     while let Some(i) = rest.find("keep(\"") {
@@ -316,7 +316,7 @@ fn every_visible_text_reaches_the_lookup() {
     };
 
     // every View of the enum parses from app.rs, so a new page without a check fails here
-    let app_src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/app.rs")).expect("app.rs");
+    let app_src = read_source(concat!(env!("CARGO_MANIFEST_DIR"), "/src/app.rs")).expect("app.rs");
     let mut views: BTreeSet<String> = BTreeSet::new();
     if let Some(start) = str::find(app_src.as_str(), "pub enum View {") {
         let body = &app_src[start..];
@@ -449,7 +449,7 @@ fn every_visible_text_reaches_the_lookup() {
     {
         use fllm_app::firststart::{FsEvent, FsState};
         use fllm_app::selfupdate::Phase;
-        let fs_src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/firststart.rs")).expect("firststart.rs");
+        let fs_src = read_source(concat!(env!("CARGO_MANIFEST_DIR"), "/src/firststart.rs")).expect("firststart.rs");
         let mut states: BTreeSet<String> = BTreeSet::new();
         if let Some(start) = fs_src.find("pub enum FsState {") {
             let body = &fs_src[start..];
@@ -526,7 +526,7 @@ fn every_visible_text_reaches_the_lookup() {
 #[test]
 fn no_visible_literal_skips_the_lookup() {
     let src_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
-    let en = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../rust/engine/src/webui/i18n/en.json")).expect("en.json");
+    let en = read_source(concat!(env!("CARGO_MANIFEST_DIR"), "/../../rust/engine/src/webui/i18n/en.json")).expect("en.json");
     let is_key = |lit: &str| {
         let escaped = lit.replace('\\', "\\\\").replace('"', "\\\"");
         en.contains(&format!("\"{escaped}\""))
@@ -538,7 +538,7 @@ fn no_visible_literal_skips_the_lookup() {
     let mut entries: Vec<_> = std::fs::read_dir(src_dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rs")).collect();
     entries.sort();
     for path in entries {
-        let text_all = std::fs::read_to_string(&path).expect("source");
+        let text_all = read_source(&path).expect("source");
         // from the first #[cfg(test)] on, the file holds its own tests, not drawn text
         let body = text_all.split("\n#[cfg(test)]").next().unwrap_or(&text_all);
         let file = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -577,7 +577,7 @@ fn no_visible_literal_skips_the_lookup() {
         }
     }
     // the asst_* helpers route their label/placeholder through the lookup themselves
-    let app_src = std::fs::read_to_string(src_dir.join("app.rs")).expect("app.rs");
+    let app_src = read_source(src_dir.join("app.rs")).expect("app.rs");
     for helper in ["fn asst_label", "fn asst_text_input", "fn asst_area"] {
         let at = app_src.find(helper).unwrap_or_else(|| panic!("{helper} not found"));
         let tail = &app_src[at..];
@@ -630,6 +630,12 @@ struct Tok {
     end: usize,
     line: usize,
     seg: Seg,
+}
+
+/// A source file with the line ends the compiler sees: a Windows checkout has CRLF, and Rust reads
+/// that as LF, also inside a string that goes on in the next line.
+fn read_source(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
+    std::fs::read_to_string(path).map(|text| text.replace("\r\n", "\n"))
 }
 
 /// Lexes Rust source into code/string/comment segments. String segments
@@ -1288,7 +1294,7 @@ fn no_leak_outside_the_named_list() {
             continue;
         }
         let file = path.file_name().unwrap().to_string_lossy().into_owned();
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = read_source(&path).unwrap();
         let toks = lex_rs(&text);
         // function spans by brace matching over code segments
         let mut spans: Vec<(String, usize, usize)> = Vec::new();
@@ -1377,7 +1383,7 @@ fn in_code(toks: &[Tok], pos: usize) -> bool {
 #[test]
 fn every_worded_literal_is_classed() {
     let src_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
-    let en_raw = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../rust/engine/src/webui/i18n/en.json")).expect("en.json");
+    let en_raw = read_source(concat!(env!("CARGO_MANIFEST_DIR"), "/../../rust/engine/src/webui/i18n/en.json")).expect("en.json");
     // catalogue keys: top-level JSON string keys (the file is pretty-printed
     // with two-space indent; a key line starts with two spaces + quote)
     let mut en_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -1418,7 +1424,7 @@ fn every_worded_literal_is_classed() {
     // draws or sets a toast
     for (file, name) in tables.model.iter().chain(tables.protocol.iter()) {
         let path = src_dir.join(file);
-        let src = std::fs::read_to_string(&path).unwrap_or_default();
+        let src = read_source(&path).unwrap_or_default();
         let toks = lex_rs(&src);
         let mut masked: Vec<u8> = src.bytes().collect();
         for t in &toks {
@@ -1454,7 +1460,7 @@ fn every_worded_literal_is_classed() {
     let mut dump: Vec<String> = Vec::new();
     for path in &entries {
         let file = path.file_name().unwrap().to_string_lossy().into_owned();
-        let src = std::fs::read_to_string(path).expect("source");
+        let src = read_source(path).expect("source");
         let (classified, bad) = classify_source(&file, &src, &en_keys, &tables);
         for c in &classified {
             *counts.entry(c.class.clone()).or_insert(0) += 1;
