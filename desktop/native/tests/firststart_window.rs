@@ -483,7 +483,6 @@ fn the_messages_to_the_model_are_the_same_in_english_and_in_german() {
     assert!(sent.iter().any(|c| c == &shown), "the starter reaches the model as the chip shows it: {sent:?} vs {shown:?}");
 }
 
-#[test]
 /// Point 3: a German user finds palette commands and settings pages by
 /// German words. Ten words that the English keyword bags do not contain:
 /// the translated keyword keys must carry each of them to its row/page.

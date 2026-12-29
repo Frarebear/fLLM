@@ -134,7 +134,7 @@ fn no_text_carries_align_x() {
 #[test]
 fn the_sidebar_fits_every_language_at_the_normal_window_size() {
     use fllm_app::api::ModelInfo;
-    use fllm_app::app::{App, Message};
+    use fllm_app::app::{App, Message, View};
     use fllm_app::store::Store;
     use iced_test::selector::Candidate;
     use iced_test::Simulator;
@@ -214,3 +214,69 @@ fn the_sidebar_fits_every_language_at_the_normal_window_size() {
     assert!(bad.is_empty(), "sidebar does not fit:\n{}", bad.join("\n"));
 }
 
+/// The toast is a layer over the page (bottom right, like the Studio's
+/// toast-stack), not a row under it: its whole box stands inside the
+/// window at 1280x800 and at the smallest size, on the chat page and on
+/// a settings page, and the text is drawn there.
+#[test]
+fn the_toast_stands_inside_the_window_on_every_page() {
+    use fllm_app::api::ModelInfo;
+    use fllm_app::app::{App, Message, View};
+    use iced_test::selector::Candidate;
+    use iced_test::Simulator;
+    use std::sync::{Arc, Mutex};
+    let _ = fllm_app::i18n::clean_font_database();
+    let mut system = font_system().write().unwrap_or_else(|e| e.into_inner());
+    system.load_font(fllm_app::app::FONT_REGULAR.into());
+    drop(system);
+    let settings = iced::Settings {
+        fonts: vec![fllm_app::app::FONT_REGULAR.into(), fllm_app::app::FONT_SEMIBOLD.into()],
+        default_font: fllm_app::app::UI_FONT,
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chats.json");
+    let toast_line = "Saved to your downloads.";
+    for (label, size) in [("1280x800", iced::Size::new(1280.0, 800.0)), ("smallest", iced::Size::new(1024.0, 640.0))] {
+        for page in ["chat", "settings"] {
+            let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path.clone());
+            let _ = app.update(Message::Connected(Ok(ModelInfo::new("qwen", 8192))));
+            if page == "settings" {
+                let _ = app.update(Message::Go(View::Settings));
+            }
+            let _ = app.update(Message::CopyWithToast("x".into(), "Saved to your downloads."));
+            assert_eq!(app.toast(), Some(toast_line), "{label}/{page}: the toast stands");
+            let texts: Arc<Mutex<Vec<(String, iced::Rectangle)>>> = Arc::new(Mutex::new(Vec::new()));
+            let texts2 = texts.clone();
+            let mut ui = Simulator::with_size(settings.clone(), size, app.view());
+            let _ = ui.find(move |c: Candidate<'_>| -> Option<String> {
+                if let Candidate::Text { content, bounds, .. } = c {
+                    texts2.lock().unwrap().push((content.to_string(), bounds));
+                }
+                None
+            });
+            let texts = Arc::try_unwrap(texts).map(|m| m.into_inner().unwrap()).unwrap_or_default();
+            let hit = texts.iter().find(|(c, _)| c == toast_line).map(|(_, b)| *b);
+            let hit = hit.unwrap_or_else(|| panic!("{label}/{page}: the toast text is drawn (got {:?})", texts.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>()));
+            assert!(
+                hit.x >= 0.0 && hit.y >= 0.0 && hit.x + hit.width <= size.width && hit.y + hit.height <= size.height,
+                "{label}/{page}: the toast box {hit:?} stands inside {}x{}",
+                size.width, size.height
+            );
+            // the Studio's place: a card at the bottom right, at most 360 wide --
+            // not a full-width row under the page (which the small window clips)
+            assert!(hit.width <= 380.0, "{label}/{page}: the toast is a card, not a row (width {})", hit.width);
+            assert!(
+                hit.y + hit.height >= size.height - 60.0,
+                "{label}/{page}: the toast hugs the bottom (box {hit:?} of {})",
+                size.height
+            );
+            // the dismiss button of the card stands inside too
+            let dismiss = texts.iter().find(|(c, _)| c == "Dismiss").map(|(_, b)| *b).expect("the dismiss text is drawn");
+            assert!(
+                dismiss.y + dismiss.height <= size.height && dismiss.x + dismiss.width <= size.width,
+                "{label}/{page}: the dismiss box {dismiss:?} stands inside"
+            );
+        }
+    }
+}

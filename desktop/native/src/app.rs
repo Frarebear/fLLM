@@ -7420,18 +7420,6 @@ impl App {
     pub fn view(&self) -> Element<'_, Message> {
         let t = self.tokens();
         let mut main = column![self.main(t)];
-        if let Some(line) = &self.toast {
-            main = main.push(
-                container(
-                    button(row![text(line.as_str()).size(13).color(t.fg_soft).width(Length::Fill), text(crate::i18n::tr("Dismiss", &[])).size(12).color(t.muted)].spacing(12).align_y(Alignment::Center))
-                        .on_press(Message::DismissToast)
-                        .padding([8, 14])
-                        .width(Length::Fill)
-                        .style(theme::secondary_button(t)),
-                )
-                .padding([6, 24]),
-            );
-        }
         if let Some((hidden, _)) = self.rewind_notice {
             main = main.push(
                 container(
@@ -7452,6 +7440,27 @@ impl App {
         // built — and cover the sidebar too.
         let base = container(body).width(Length::Fill).height(Length::Fill).style(theme::page(t));
         let mut layers = stack![base];
+        if let Some(line) = &self.toast {
+            // the toast card of the Studio (`.toast-stack`): a layer over the page at the
+            // bottom right, at most 360 wide -- not a row under the page, which a small
+            // window clips. Only the card takes presses; the layer around it does not.
+            let card = container(
+                button(row![text(line.as_str()).size(13).color(t.fg_soft), text(crate::i18n::tr("Dismiss", &[])).size(12).color(t.muted)].spacing(12).align_y(Alignment::Center))
+                    .on_press(Message::DismissToast)
+                    .padding([10, 14])
+                    .style(theme::secondary_button(t)),
+            )
+            .max_width(360.0)
+            .style(theme::card(t, 9.0, false));
+            layers = layers.push(
+                container(card)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::End)
+                    .align_y(Alignment::End)
+                    .padding(18),
+            );
+        }
         if self.art.as_ref().is_some_and(|p| p.large) {
             // the large view of the panel: dimmed over the chat, the panel itself in the middle
             // (the fixed inset of `.art-panel.is-large`, whose `box-shadow` is this colour)
