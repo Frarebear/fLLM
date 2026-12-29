@@ -646,6 +646,10 @@ fn every_worded_literal_is_classed() {
         ("localapi.rs", "server_card"), ("localapi.rs", "keys_card"), ("localapi.rs", "tester_card"),
         ("localapi.rs", "token_card"), ("localapi.rs", "jinja_card"),
         ("npu.rs", "NPU_SUMMARIES"), ("npu.rs", "DEVICE_BACKEND_NAMES"), ("npu.rs", "NPU_VENDOR_NAMES"), ("npu.rs", "NPU_WARNING"),
+        ("mcp.rs", "TOOLS_HELP"), ("mcp.rs", "WARNING"), ("mcp.rs", "FIND_HELP"), ("mcp.rs", "section"),
+        ("modelpicker.rs", "load_label"), ("modelpicker.rs", "fact_rows"),
+        ("providers.rs", "LIST_HELP"), ("providers.rs", "NETWORK_HELP"), ("providers.rs", "PRIVACY_HELP"),
+        ("providers.rs", "list_card"), ("providers.rs", "form_card"), ("selfupdate.rs", "label"),
         ("skills.rs", "task_form_card"), ("skills.rs", "finder_card"), ("skills.rs", "library_card"),
         ("tour.rs", "WELCOME"),
     ];

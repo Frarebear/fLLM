@@ -251,6 +251,14 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
     ' (platform {0})': 'a parenthetical tag in the NPU ready line',
     ' ({0} of {1} MB)': 'a parenthetical tag on the download progress',
     ' {0}{1}.': 'the continuation that ends the NPU ready summary',
+    ' an MCP server runs with your user rights and can read, change and delete what you can. Only add servers you trust, and check the command and arguments.': 'the span after the bold Warning:',
+    ' and {0} more': 'a trailing tag on the found-models line',
+    ' in {0} files': 'a trailing tag on the model size',
+    ' or ': 'the span between the two registry links',
+    '. \u201cUse\u201d fills in the form below; read the command, fill in the values it asks for, and save. Anybody can publish to these lists: only run what you trust.': 'the span after the second registry link',
+    'Search the ': 'the span before the first registry link',
+    'Still to do: {0}. ': 'the middle span of the filled-in status line',
+    'fill this in': 'the placeholder description of a form variable',
     ' · no prices entered, so no dollar amount': 'a trailing tag on the usage totals line',
     ' · prompt {0} tokens/s': 'a trailing tag on the tokens-per-second line',
     'and {0} more on the Models page': 'a continuation after the models already shown, not a glued sentence',
@@ -336,6 +344,7 @@ test('no multiword entry equals English unless allow-listed with a reason', () =
     '{0} (error {1})', // error is the same word in Spanish
     '{0} ({1})', '{0} · {1}', // two values joined: the same in every language
     'NPU (experimental)', 'Tokens: {0}\nIDs: [{1}]\n\n{2}', // the same words in Spanish
+    '{0} GB', '{0}: {1}', // a size and a colon join: the same in German
     '{0} tokens/s · {1} tokens{2}', ' · prompt {0} tokens/s', // unit lines: tokens per second reads the same in these languages
     // endpoint and format labels: the same wire text in every language
     'Format (apng / avi)', 'Format (chatml | alpaca | sharegpt)', 'Quant (auto/q4_k/q8_0/bf16/f32)',

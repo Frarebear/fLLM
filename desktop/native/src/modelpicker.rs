@@ -19,23 +19,15 @@ pub fn mtp_summary(facts: Option<&Facts>) -> String {
         return f.speculation_blocked.clone();
     }
     match f.mtp {
-        Some(true) => "Built-in multi-token prediction heads were found. They can make answers faster (Load options, Speculative decoding), on the processor or a CUDA graphics card.".into(),
-        Some(false) => "This model has no multi-token prediction heads (MTP), so that option cannot speed it up. Prompt lookup and a draft model work without them. Heads are part of the model files: a model converted without them cannot get them back.".into(),
-        None => "Whether it has multi-token prediction heads (MTP) is known once the files are on this computer.".into(),
+        Some(true) => crate::i18n::tr("Built-in multi-token prediction heads were found. They can make answers faster (Load options, Speculative decoding), on the processor or a CUDA graphics card.", &[]),
+        Some(false) => crate::i18n::tr("This model has no multi-token prediction heads (MTP), so that option cannot speed it up. Prompt lookup and a draft model work without them. Heads are part of the model files: a model converted without them cannot get them back.", &[]),
+        None => crate::i18n::tr("Whether it has multi-token prediction heads (MTP) is known once the files are on this computer.", &[]),
     }
 }
 
-/// `1234567` as `1,234,567` (`toLocaleString('en-US')`).
+/// `grouped` of the page (`toLocaleString`): the count in the language of the interface.
 fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    crate::i18n::format_count(crate::i18n::current(), n as i64)
 }
 
 /// The facts of an inspection as label and value pairs (empty values are left out).
@@ -43,12 +35,12 @@ pub fn fact_rows(facts: &Facts) -> Vec<(&'static str, String)> {
     if !facts.ok {
         return Vec::new();
     }
-    let gb = |n: u64| if n >= 1_073_741_824 { format!("{:.1} GB", n as f64 / 1_073_741_824.0) } else { format!("{} MB", ((n as f64 / 1_048_576.0).round() as u64).max(1)) };
-    let size = if facts.size_bytes > 0 { format!("{}{}", gb(facts.size_bytes), if facts.files > 1 { format!(" in {} files", facts.files) } else { String::new() }) } else { String::new() };
+    let gb = |n: u64| if n >= 1_073_741_824 { crate::i18n::tr("{0} GB", std::slice::from_ref(&crate::i18n::format_fixed(crate::i18n::current(), n as f64 / 1_073_741_824.0, 1))) } else { crate::i18n::tr("{0} MB", std::slice::from_ref(&crate::i18n::format_count(crate::i18n::current(), ((n as f64 / 1_048_576.0).round() as u64).max(1) as i64))) };
+    let size = if facts.size_bytes > 0 { format!("{}{}", gb(facts.size_bytes), if facts.files > 1 { crate::i18n::tr(" in {0} files", std::slice::from_ref(&grouped(facts.files))) } else { String::new() }) } else { String::new() };
     let fit = match facts.fits {
-        Some(true) => "Fits into the free memory",
-        Some(false) => "May not fit into the free memory",
-        None => "",
+        Some(true) => crate::i18n::tr("Fits into the free memory", &[]),
+        Some(false) => crate::i18n::tr("May not fit into the free memory", &[]),
+        None => String::new(),
     };
     let rows = [
         ("Format", facts.format.clone()),
@@ -56,7 +48,7 @@ pub fn fact_rows(facts: &Facts) -> Vec<(&'static str, String)> {
         ("Architecture", facts.architecture.clone()),
         ("Quantization", facts.quantization.clone()),
         ("Context length", if facts.context_length > 0 { format!("{} tokens", grouped(facts.context_length)) } else { String::new() }),
-        ("Memory", fit.to_string()),
+        ("Memory", fit),
     ];
     rows.into_iter().filter(|(_, v)| !v.is_empty()).collect()
 }
@@ -317,19 +309,19 @@ pub async fn inspect(base: String, path: String) -> Result<Facts, String> {
     // an error body is a finding too, with the words the page gives it
     match post(&base, "/api/studio/models/inspect", json!({ "path": path })).await {
         Ok(v) => Ok(parse_facts(&v)),
-        Err(e) if e.starts_with("no server at") => Err(e),
-        Err(e) => Ok(Facts { ok: false, kind: "not_a_model".into(), problem: e, fix: "Try again, or restart fLLM if this keeps happening.".into(), ..Default::default() }),
+        Err(e) if crate::api::no_server(&e) => Err(e),
+        Err(e) => Ok(Facts { ok: false, kind: "not_a_model".into(), problem: e, fix: crate::i18n::tr("Try again, or restart fLLM if this keeps happening.", &[]), ..Default::default() }),
     }
 }
 
 /// The system's file or folder dialog (`browse(kind)`): `Ok(None)` when it was closed.
 pub async fn pick(base: String, kind: &'static str) -> Result<Option<String>, String> {
-    let v = post(&base, "/api/studio/pick-file", json!({ "kind": kind })).await.map_err(|e| if e.is_empty() { "The file dialog could not be opened.".to_string() } else { e })?;
+    let v = post(&base, "/api/studio/pick-file", json!({ "kind": kind })).await.map_err(|e| if e.is_empty() { crate::i18n::tr("The file dialog could not be opened.", &[]) } else { e })?;
     Ok(v.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).map(str::to_string))
 }
 
 pub async fn browse(base: String, dir: String) -> Result<Listing, String> {
-    let v = crate::models::get_json_any(&base, &format!("/api/studio/fs/browse?path={}", urlencode(&dir))).await.map_err(|e| if e.is_empty() { "The folder could not be read.".to_string() } else { e })?;
+    let v = crate::models::get_json_any(&base, &format!("/api/studio/fs/browse?path={}", urlencode(&dir))).await.map_err(|e| if e.is_empty() { crate::i18n::tr("The folder could not be read.", &[]) } else { e })?;
     if let Some(e) = v.pointer("/error/message").and_then(Value::as_str) {
         return Err(e.to_string());
     }
@@ -351,13 +343,13 @@ pub fn urlencode(s: &str) -> String {
 
 /// `models/local`: the model is added to the list of this computer; the answer is its reference.
 pub async fn add_local(base: String, path: String) -> Result<Option<String>, String> {
-    let v = post(&base, "/api/studio/models/local", json!({ "path": path })).await.map_err(|e| if e.is_empty() { "The model could not be added.".to_string() } else { e })?;
+    let v = post(&base, "/api/studio/models/local", json!({ "path": path })).await.map_err(|e| if e.is_empty() { crate::i18n::tr("The model could not be added.", &[]) } else { e })?;
     Ok(v.get("added").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str).map(str::to_string))
 }
 
 /// `models/pull` for a Hugging Face name: the id of the download, which is waited for.
 pub async fn pull_id(base: String, model: String) -> Result<u64, String> {
-    let v = post(&base, "/api/studio/models/pull", json!({ "model": model, "quant": "" })).await.map_err(|e| if e.is_empty() { "The download could not be started.".to_string() } else { e })?;
+    let v = post(&base, "/api/studio/models/pull", json!({ "model": model, "quant": "" })).await.map_err(|e| if e.is_empty() { crate::i18n::tr("The download could not be started.", &[]) } else { e })?;
     Ok(v.get("id").and_then(Value::as_u64).unwrap_or(0))
 }
 
@@ -407,7 +399,7 @@ pub fn view<'a>(t: Tokens, p: &'a Picker) -> Element<'a, Message> {
     if p.browsing {
         let mut list = column![].spacing(2);
         match &p.listing {
-            None => list = list.push(text(if p.list_note.is_empty() { "Reading the folder ..." } else { p.list_note.as_str() }).size(12).color(t.muted)),
+            None => list = list.push(text(if p.list_note.is_empty() { crate::i18n::tr("Reading the folder ...", &[]) } else { p.list_note.clone() }).size(12).color(t.muted)),
             Some(l) => {
                 let mut roots = row![].spacing(6);
                 for r in &l.roots {
@@ -416,7 +408,7 @@ pub fn view<'a>(t: Tokens, p: &'a Picker) -> Element<'a, Message> {
                 list = list.push(scrollable(roots).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(4).scroller_width(4))));
                 list = list.push(text(l.path.as_str()).size(12).font(Font::MONOSPACE).color(t.fg_soft));
                 if let Some(parent) = &l.parent {
-                    list = list.push(entry_button(t, "..", "Up one folder".into(), Space::new().into(), mp(MpMsg::Dir(parent.clone()))));
+                    list = list.push(entry_button(t, "..", crate::i18n::tr("Up one folder", &[]), Space::new().into(), mp(MpMsg::Dir(parent.clone()))));
                 }
                 for e in &l.entries {
                     list = list.push(if e.folder {
@@ -457,7 +449,7 @@ pub fn view<'a>(t: Tokens, p: &'a Picker) -> Element<'a, Message> {
         if f.ok {
             let mut found = column![text(f.title.as_str()).size(14).font(Font { weight: iced::font::Weight::Bold, ..Font::default() })].spacing(4);
             for (k, v) in fact_rows(f) {
-                found = found.push(row![text(k).size(12).color(t.muted).width(110), text(v).size(12).font(Font::MONOSPACE)].spacing(8));
+                found = found.push(row![text(crate::i18n::tr(k, &[])).size(12).color(t.muted).width(110), text(v).size(12).font(Font::MONOSPACE)].spacing(8));
             }
             found = found.push(text(mtp_summary(Some(f))).size(12).color(t.muted));
             for n in &f.notes {
@@ -504,7 +496,7 @@ pub fn view<'a>(t: Tokens, p: &'a Picker) -> Element<'a, Message> {
                             row![
                                 text(label).size(12).font(Font::MONOSPACE).color(if selected { t.primary } else { t.fg }).width(Length::Fill),
                                 text(meta).size(11).color(t.muted),
-                                text(fit_txt).size(11).color(fit_col),
+                                text(crate::i18n::tr(fit_txt, &[])).size(11).color(fit_col),
                             ]
                             .spacing(8)
                             .align_y(Alignment::Center),

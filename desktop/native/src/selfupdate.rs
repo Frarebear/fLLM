@@ -126,10 +126,10 @@ pub fn deb_plan(release: &crate::updates::Release) -> Result<Plan, String> {
 
 fn installer_plan(release: &crate::updates::Release, name: &str) -> Result<Plan, String> {
     let Some(file) = release.asset(name) else {
-        return Err(format!("Version {} has no installer file ({name}). Open the download page.", release.tag.trim_start_matches('v')));
+        return Err(crate::i18n::tr("Version {0} has no installer file ({1}). Open the download page.", &[release.tag.trim_start_matches('v').to_string(), name.to_string()]));
     };
     let Some(sum) = release.asset(&format!("{name}.sha256")) else {
-        return Err(format!("Version {} has no checksum for {name}, so the download could not be checked. Open the download page.", release.tag.trim_start_matches('v')));
+        return Err(crate::i18n::tr("Version {0} has no checksum for {1}, so the download could not be checked. Open the download page.", &[release.tag.trim_start_matches('v').to_string(), name.to_string()]));
     };
     Ok(Plan { name: name.to_string(), url: file.url.clone(), sum_url: sum.url.clone(), size: file.size })
 }
@@ -146,14 +146,19 @@ pub struct Plan {
 /// The bundle of `release` for this system and build, with its checksum file.
 pub fn plan(release: &crate::updates::Release, os: &str, arch: &str, variant: Variant) -> Result<Plan, String> {
     let Some(name) = asset_name(os, arch, variant) else {
-        return Err(format!("There is no ready-made {} bundle of the app for this system. Open the download page.", variant.label()));
+        return Err(crate::i18n::tr("There is no ready-made {0} bundle of the app for this system. Open the download page.", std::slice::from_ref(&crate::i18n::tr(variant.label(), &[]))));
     };
     let Some(file) = release.asset(&name) else {
-        let again = if variant == Variant::Base { String::new() } else { format!(" Your {} app is not replaced by a different build.", variant.label()) };
-        return Err(format!("Version {} has no {} bundle of the app ({name}).{again} Open the download page.", release.tag.trim_start_matches('v'), variant.label()));
+        let version = release.tag.trim_start_matches('v').to_string();
+        let label = crate::i18n::tr(variant.label(), &[]);
+        return Err(if variant == Variant::Base {
+            crate::i18n::tr("Version {0} has no {1} bundle of the app ({2}). Open the download page.", &[version, label, name.to_string()])
+        } else {
+            crate::i18n::tr("Version {0} has no {1} bundle of the app ({2}). Your {3} app is not replaced by a different build. Open the download page.", &[version, label.clone(), name.to_string(), label])
+        });
     };
     let Some(sum) = release.asset(&format!("{name}.sha256")) else {
-        return Err(format!("Version {} has no checksum for {name}, so the download could not be checked. Open the download page.", release.tag.trim_start_matches('v')));
+        return Err(crate::i18n::tr("Version {0} has no checksum for {1}, so the download could not be checked. Open the download page.", &[release.tag.trim_start_matches('v').to_string(), name.to_string()]));
     };
     Ok(Plan { name, url: file.url.clone(), sum_url: sum.url.clone(), size: file.size })
 }
@@ -176,26 +181,26 @@ pub fn parse_sum(text: &str) -> Option<String> {
 pub async fn stage(plan: &Plan, root: &Path, version: &str, mut progress: impl FnMut(Phase)) -> Result<PathBuf, String> {
     let dest = root.join(version);
     let archive = root.join(&plan.name);
-    tokio::fs::create_dir_all(root).await.map_err(|e| format!("The folder for the update could not be made: {e}"))?;
+    tokio::fs::create_dir_all(root).await.map_err(|e| crate::i18n::tr("The folder for the update could not be made: {0}", std::slice::from_ref(&e.to_string())))?;
     let client = reqwest::Client::builder().user_agent(concat!("fllm-app/", env!("CARGO_PKG_VERSION"))).connect_timeout(std::time::Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
 
     let want = {
-        let resp = client.get(&plan.sum_url).send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("The checksum could not be fetched: {e}"))?;
-        parse_sum(&resp.text().await.map_err(|e| e.to_string())?).ok_or("The checksum file of the release is not readable.")?
+        let resp = client.get(&plan.sum_url).send().await.and_then(|r| r.error_for_status()).map_err(|e| crate::i18n::tr("The checksum could not be fetched: {0}", std::slice::from_ref(&e.to_string())))?;
+        parse_sum(&resp.text().await.map_err(|e| e.to_string())?).ok_or(crate::i18n::tr("The checksum file of the release is not readable.", &[]))?
     };
 
-    let resp = client.get(&plan.url).send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("The download failed: {e}"))?;
+    let resp = client.get(&plan.url).send().await.and_then(|r| r.error_for_status()).map_err(|e| crate::i18n::tr("The download failed: {0}", std::slice::from_ref(&e.to_string())))?;
     let total = resp.content_length().unwrap_or(plan.size);
-    let mut file = tokio::fs::File::create(&archive).await.map_err(|e| format!("The download could not be saved: {e}"))?;
+    let mut file = tokio::fs::File::create(&archive).await.map_err(|e| crate::i18n::tr("The download could not be saved: {0}", std::slice::from_ref(&e.to_string())))?;
     let mut hash = Sha256::new();
     let mut written = 0u64;
     let mut last = 0u64;
     let mut body = resp.bytes_stream();
     use tokio::io::AsyncWriteExt;
     while let Some(chunk) = body.next().await {
-        let chunk = chunk.map_err(|e| format!("The download broke off: {e}"))?;
+        let chunk = chunk.map_err(|e| crate::i18n::tr("The download broke off: {0}", std::slice::from_ref(&e.to_string())))?;
         hash.update(&chunk);
-        file.write_all(&chunk).await.map_err(|e| format!("The download could not be saved: {e}"))?;
+        file.write_all(&chunk).await.map_err(|e| crate::i18n::tr("The download could not be saved: {0}", std::slice::from_ref(&e.to_string())))?;
         written += chunk.len() as u64;
         // about a hundred steps, not one for every piece
         if written - last >= (total / 100).max(65_536) {
@@ -211,7 +216,7 @@ pub async fn stage(plan: &Plan, root: &Path, version: &str, mut progress: impl F
     let got = format!("{:x}", hash.finalize());
     if got != want {
         let _ = tokio::fs::remove_file(&archive).await;
-        return Err("The download does not match the checksum of the release, so it was thrown away. Try again.".into());
+        return Err(crate::i18n::tr("The download does not match the checksum of the release, so it was thrown away. Try again.", &[]));
     }
 
     progress(Phase::Unpack);
@@ -229,7 +234,7 @@ pub async fn stage(plan: &Plan, root: &Path, version: &str, mut progress: impl F
     let _ = tokio::fs::remove_file(&archive).await;
     unpacked.map_err(|e| {
         let _ = std::fs::remove_dir_all(&dest);
-        format!("The download could not be unpacked: {e}")
+        crate::i18n::tr("The download could not be unpacked: {0}", std::slice::from_ref(&e.to_string()))
     })?;
     Ok(dest)
 }
@@ -237,25 +242,25 @@ pub async fn stage(plan: &Plan, root: &Path, version: &str, mut progress: impl F
 /// Fetches one installer file (an AppImage or a deb) into `root`, checked
 /// against its `.sha256`, without unpacking it: the file itself is the update.
 pub async fn stage_file_download(plan: &Plan, root: &Path, mut progress: impl FnMut(Phase)) -> Result<PathBuf, String> {
-    tokio::fs::create_dir_all(root).await.map_err(|e| format!("The folder for the update could not be made: {e}"))?;
+    tokio::fs::create_dir_all(root).await.map_err(|e| crate::i18n::tr("The folder for the update could not be made: {0}", std::slice::from_ref(&e.to_string())))?;
     let dest = root.join(&plan.name);
     let client = reqwest::Client::builder().user_agent(concat!("fllm-app/", env!("CARGO_PKG_VERSION"))).connect_timeout(std::time::Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
     let want = {
-        let resp = client.get(&plan.sum_url).send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("The checksum could not be fetched: {e}"))?;
-        parse_sum(&resp.text().await.map_err(|e| e.to_string())?).ok_or("The checksum file of the release is not readable.")?
+        let resp = client.get(&plan.sum_url).send().await.and_then(|r| r.error_for_status()).map_err(|e| crate::i18n::tr("The checksum could not be fetched: {0}", std::slice::from_ref(&e.to_string())))?;
+        parse_sum(&resp.text().await.map_err(|e| e.to_string())?).ok_or(crate::i18n::tr("The checksum file of the release is not readable.", &[]))?
     };
-    let resp = client.get(&plan.url).send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("The download failed: {e}"))?;
+    let resp = client.get(&plan.url).send().await.and_then(|r| r.error_for_status()).map_err(|e| crate::i18n::tr("The download failed: {0}", std::slice::from_ref(&e.to_string())))?;
     let total = resp.content_length().unwrap_or(plan.size);
-    let mut file = tokio::fs::File::create(&dest).await.map_err(|e| format!("The download could not be saved: {e}"))?;
+    let mut file = tokio::fs::File::create(&dest).await.map_err(|e| crate::i18n::tr("The download could not be saved: {0}", std::slice::from_ref(&e.to_string())))?;
     let mut hash = Sha256::new();
     let mut written = 0u64;
     let mut last = 0u64;
     let mut body = resp.bytes_stream();
     use tokio::io::AsyncWriteExt;
     while let Some(chunk) = body.next().await {
-        let chunk = chunk.map_err(|e| format!("The download broke off: {e}"))?;
+        let chunk = chunk.map_err(|e| crate::i18n::tr("The download broke off: {0}", std::slice::from_ref(&e.to_string())))?;
         hash.update(&chunk);
-        file.write_all(&chunk).await.map_err(|e| format!("The download could not be saved: {e}"))?;
+        file.write_all(&chunk).await.map_err(|e| crate::i18n::tr("The download could not be saved: {0}", std::slice::from_ref(&e.to_string())))?;
         written += chunk.len() as u64;
         if written - last >= (total / 100).max(65_536) {
             last = written;
@@ -268,7 +273,7 @@ pub async fn stage_file_download(plan: &Plan, root: &Path, mut progress: impl Fn
     let got = format!("{:x}", hash.finalize());
     if got != want {
         let _ = tokio::fs::remove_file(&dest).await;
-        return Err("The download does not match the checksum of the release, so it was thrown away. Try again.".into());
+        return Err(crate::i18n::tr("The download does not match the checksum of the release, so it was thrown away. Try again.", &[]));
     }
     progress(Phase::Download { written, total: total.max(written) });
     Ok(dest)
@@ -281,7 +286,7 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<(), String> {
         let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
-            let Some(rel) = entry.enclosed_name() else { return Err(format!("the archive has a file outside its folder: {}", entry.name().map(|n| n.to_string()).unwrap_or_default())) };
+            let Some(rel) = entry.enclosed_name() else { return Err(crate::i18n::tr("the archive has a file outside its folder: {0}", std::slice::from_ref(&entry.name().map(|n| n.to_string()).unwrap_or_default()))) };
             let out = dest.join(rel);
             if entry.is_dir() {
                 std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
@@ -307,7 +312,7 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<(), String> {
             let mut entry = entry.map_err(|e| e.to_string())?;
             // `unpack_in` leaves out what would land outside `dest` and says so with `false`
             if !entry.unpack_in(dest).map_err(|e| e.to_string())? {
-                return Err(format!("the archive has a file outside its folder: {}", entry.path().map(|p| p.display().to_string()).unwrap_or_default()));
+                return Err(crate::i18n::tr("the archive has a file outside its folder: {0}", std::slice::from_ref(&entry.path().map(|p| p.display().to_string()).unwrap_or_default())));
             }
         }
         Ok(())

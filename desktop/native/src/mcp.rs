@@ -100,8 +100,8 @@ pub fn ready_tools(s: &Server) -> String {
 /// server found one (`mcpFileInfo` of `mcp.js`).
 pub fn file_info(answer: &ServersAnswer) -> String {
     match &answer.config_error {
-        Some(problem) => format!("Saved in {} - problem: {}", answer.config_file, problem),
-        None => format!("Saved in {}", answer.config_file),
+        Some(problem) => crate::i18n::tr("Saved in {0} - problem: {1}", &[answer.config_file.clone(), problem.to_string()]),
+        None => crate::i18n::tr("Saved in {0}", std::slice::from_ref(&answer.config_file)),
     }
 }
 
@@ -115,8 +115,7 @@ pub fn env_lines_for_edit(s: &Server) -> String {
 pub fn env_hint(editing: Option<&Server>) -> String {
     match editing {
         Some(s) if !s.env_keys.is_empty() => {
-            "Saved values are not shown. A variable left without a value keeps its saved value."
-                .into()
+            crate::i18n::tr("Saved values are not shown. A variable left without a value keeps its saved value.", &[])
         }
         _ => String::new(),
     }
@@ -161,7 +160,7 @@ pub fn env_pairs(
         let i = t.find('=');
         let i = match i {
             Some(i) if i >= 1 => i,
-            _ => return Err(format!("Environment line \"{t}\" needs the form NAME=value")),
+            _ => return Err(crate::i18n::tr("Environment line \"{0}\" needs the form NAME=value", std::slice::from_ref(&t.to_string()))),
         };
         let key = t[..i].trim().to_string();
         let value = t[i + 1..].to_string();
@@ -186,7 +185,7 @@ pub fn save_body(
     let env = env_pairs(env_text, editing)?;
     let headers = match header_pairs(headers_text) {
         Some(headers) => headers,
-        None => return Err("Header lines need the form NAME=value".into()),
+        None => return Err(crate::i18n::tr("Header lines need the form NAME=value", &[]).into()),
     };
     let name = name.trim().to_string();
     let body = serde_json::json!({
@@ -273,7 +272,7 @@ pub struct FormFill {
 /// The `{name}: {description}` line of a value the person still has to fill in
 /// (`${h.name}: ${h.description || 'fill this in'}`).
 fn note(v: &Variable) -> String {
-    format!("{}: {}", v.name, if v.description.is_empty() { "fill this in" } else { &v.description })
+    crate::i18n::tr("{0}: {1}", &[v.name.clone(), if v.description.is_empty() { crate::i18n::tr("fill this in", &[]) } else { v.description.clone() }])
 }
 
 /// *Use* on a candidate of the registry: the form it fills and the line it writes
@@ -314,7 +313,7 @@ pub fn use_fill(entry: &RegServer, index: usize) -> Option<FormFill> {
             }
         }
         if candidate.args.iter().any(|a| is_angle(a)) {
-            notes.push("replace the <...> arguments with real values".into());
+            notes.push(crate::i18n::tr("replace the <...> arguments with real values", &[]));
         }
         (
             String::new(),
@@ -331,15 +330,17 @@ pub fn use_fill(entry: &RegServer, index: usize) -> Option<FormFill> {
         args,
         env,
         headers,
-        status: format!(
-            "Filled in the form below with \u{201c}{}\u{201d}. {}Check it, then press Save.",
-            entry.title,
-            if notes.is_empty() {
+        status: {
+            let todo = if notes.is_empty() {
                 String::new()
             } else {
-                format!("Still to do: {}. ", notes.join("; "))
-            }
-        ),
+                crate::i18n::tr("Still to do: {0}. ", std::slice::from_ref(&notes.join("; ")))
+            };
+            crate::i18n::tr(
+                "Filled in the form below with \u{201c}{0}\u{201d}. {1}Check it, then press Save.",
+                &[entry.title.clone(), todo],
+            )
+        },
     };
     Some(fill)
 }
@@ -399,7 +400,7 @@ pub struct ResourcesState {
 
 /// The question before a server is removed (`confirmDialog` of `mcp.js`), with its name.
 pub fn remove_window<'a>(t: Tokens, name: &str) -> Element<'a, Message> {
-    let question = format!("Remove the MCP server \"{name}\"?");
+    let question = crate::i18n::tr("Remove the MCP server \"{0}\"?", std::slice::from_ref(&name.to_string()));
     let window = container(
         column![
             text(question).size(16).font(bold()),
@@ -460,40 +461,40 @@ pub fn source_label(id: &str) -> Option<&'static str> {
 
 /// The name in the request for a label of the select.
 pub fn source_id(label: &str) -> &'static str {
-    SOURCES.iter().find(|(_, name)| *name == label).map(|(id, _)| *id).unwrap_or("official")
+    SOURCES
+        .iter()
+        .find(|(_, name)| *name == label || crate::i18n::tr(name, &[]) == label)
+        .map(|(id, _)| *id)
+        .unwrap_or("official")
 }
 
 fn warning_spans() -> Vec<Span<'static, String>> {
     vec![
-        Span::new("Warning:"),
-        Span::new(
-            " an MCP server runs with your user rights and can read, change and delete what you can. Only add servers you trust, and check the command and arguments.",
-        ),
+        Span::new(crate::i18n::tr("Warning:", &[])),
+        Span::new(crate::i18n::tr(" an MCP server runs with your user rights and can read, change and delete what you can. Only add servers you trust, and check the command and arguments.", &[])),
     ]
 }
 
 fn find_spans(link_colour: Option<iced::Color>) -> Vec<Span<'static, String>> {
     // the two links are underlined in the colour of the theme, the way `<a>` of the page is
-    let registry = Span::new("official MCP registry");
+    let registry = Span::new(crate::i18n::tr("official MCP registry", &[]));
     let smithery = Span::new("Smithery");
     vec![
-        Span::new("Search the "),
+        Span::new(crate::i18n::tr("Search the ", &[])),
         Span {
             link: Some("https://registry.modelcontextprotocol.io/".into()),
             underline: true,
             color: link_colour,
             ..registry
         },
-        Span::new(" or "),
+        Span::new(crate::i18n::tr(" or ", &[])),
         Span {
             link: Some("https://smithery.ai/servers".into()),
             underline: true,
             color: link_colour,
             ..smithery
         },
-        Span::new(
-            ". \u{201c}Use\u{201d} fills in the form below; read the command, fill in the values it asks for, and save. Anybody can publish to these lists: only run what you trust.",
-        ),
+        Span::new(crate::i18n::tr(". \u{201c}Use\u{201d} fills in the form below; read the command, fill in the values it asks for, and save. Anybody can publish to these lists: only run what you trust.", &[])),
     ]
 }
 
@@ -824,9 +825,9 @@ pub fn section<'a>(t: Tokens, v: McpView<'a>) -> Element<'a, Message> {
     find = find.push(
         row![
             pick_list(
-                SOURCES.iter().map(|(_, label)| *label).collect::<Vec<_>>(),
-                source_label(v.reg_source),
-                |label: &'static str| Message::RegSource(source_id(label).to_string()),
+                SOURCES.iter().map(|(_, label)| crate::i18n::tr(label, &[])).collect::<Vec<String>>(),
+                source_label(v.reg_source).map(|l| crate::i18n::tr(l, &[])),
+                |label: String| Message::RegSource(source_id(&label).to_string()),
             )
             .padding([6, 10]),
             input(t, "Search (for example github, postgres, files)", v.reg_query, Message::RegQuery, Some(Message::RegSearch)),
@@ -1104,7 +1105,7 @@ mod tests {
             "the environment is read first: {bad_env}"
         );
         let bad_header = save_body("a", "", "b", "", "", "no equals", None).unwrap_err();
-        assert_eq!(bad_header, "Header lines need the form NAME=value");
+        assert_eq!(bad_header, crate::i18n::tr("Header lines need the form NAME=value", &[]));
     }
 
     /// *Use* fills the form of the candidate and writes the line under the list — a remote one

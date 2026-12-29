@@ -182,24 +182,23 @@ pub fn provider_key_link(preset: &Preset) -> Option<(String, String)> {
 /// (`providerTestSummary` of `providers.js`).
 pub fn provider_test_summary(r: Option<&TestAnswer>) -> String {
     let Some(r) = r else {
-        return "The test failed.".into();
+        return crate::i18n::tr("The test failed.", &[]);
     };
     if !r.ok {
-        return r.error.clone().unwrap_or_else(|| "The test failed.".into());
+        return r.error.clone().unwrap_or_else(|| crate::i18n::tr("The test failed.", &[]));
     }
     let models = r.models.clone().unwrap_or_default();
     let count = r.count.unwrap_or(models.len() as u64);
     if count == 0 {
-        return "Connected, but the service lists no models for this key.".into();
+        return crate::i18n::tr("Connected, but the service lists no models for this key.", &[]);
     }
     let shown: Vec<&str> = models.iter().take(8).map(String::as_str).collect();
     let shown = shown.join(", ");
-    let more = if count > 8 { format!(" and {} more", count - 8) } else { String::new() };
-    let plural = if count == 1 { "" } else { "s" };
+    let more = if count > 8 { crate::i18n::tr(" and {0} more", std::slice::from_ref(&crate::app::group(count - 8))) } else { String::new() };
     if shown.is_empty() {
-        format!("Connected. {count} model{plural} found.")
+        crate::i18n::tr_plural("Connected. {0} model found.", count as i64, &[])
     } else {
-        format!("Connected. {count} model{plural} found: {shown}{more}.")
+        crate::i18n::tr_plural("Connected. {0} model found: {1}{2}.", count as i64, &[shown, more])
     }
 }
 
@@ -219,7 +218,7 @@ pub struct TestAnswer {
 /// What the label of the picker shows for a selection (`modelLabel` of `providers.js`).
 pub fn model_label(selected: &str, remote_models: &[ProviderModel]) -> String {
     if selected.is_empty() {
-        return "Choose a model".into();
+        return crate::i18n::tr("Choose a model", &[]);
     }
     let Some(r) = parse_remote_model_id(selected) else {
         return selected.to_string();
@@ -329,11 +328,11 @@ pub struct Provider {
 pub fn provider_line(p: &Provider) -> String {
     let mut parts = vec![p.kind.clone()];
     if p.local {
-        parts.push("this computer or network".into());
+        parts.push(crate::i18n::tr("this computer or network", &[]));
     }
-    parts.push(if p.has_key { "key saved" } else { "no key" }.into());
+    parts.push(crate::i18n::tr(if p.has_key { "key saved" } else { "no key" }, &[]));
     if !p.models.is_empty() {
-        parts.push(format!("{} model{}", p.models.len(), if p.models.len() == 1 { "" } else { "s" }));
+        parts.push(crate::i18n::tr_plural("providers.models.count", p.models.len() as i64, &[]));
     }
     parts.join(", ")
 }
@@ -744,7 +743,7 @@ pub async fn fetch_provider_models(base: String, refresh: bool) -> Result<ModelL
 /// `POST /api/studio/providers` with the body of `provFormBody`: adds or updates a provider, and
 /// answers with the saved one (`{status: "saved", provider}`).
 pub async fn post_provider(base: String, body: Value) -> Result<Value, String> {
-    crate::models::post_fallback(&base, "/api/studio/providers", body, "Could not save it.").await
+    crate::models::post_fallback(&base, "/api/studio/providers", body, &crate::i18n::tr("Could not save it.", &[])).await
 }
 
 /// `POST /api/studio/providers/test` with `{id}` or the fields of the form: lists the models of
@@ -757,7 +756,7 @@ pub async fn test_provider(base: String, body: Value) -> Result<TestAnswer, Stri
 
 /// `DELETE /api/studio/providers` with `{id}`.
 pub async fn delete_provider(base: String, id: String) -> Result<Value, String> {
-    crate::models::delete_json(&base, "/api/studio/providers", json!({ "id": id }), "Could not remove it.").await
+    crate::models::delete_json(&base, "/api/studio/providers", json!({ "id": id }), &crate::i18n::tr("Could not remove it.", &[])).await
 }
 
 /// The window's own line under the list: `Testing...` while a test runs, then the summary or the

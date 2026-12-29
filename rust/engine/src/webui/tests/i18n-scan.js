@@ -240,8 +240,12 @@ function usedKeys() {
   };
   for (const file of nativeFiles) {
     const src = fs.readFileSync(file, 'utf8');
-    for (const m of src.matchAll(/\btr(?:_plural)?\s*\("((?:[^"\\]|\\.)*)"/g)) used.add(JSON.parse(`"${m[1]}"`));
-    for (const m of src.matchAll(/\btext_in\([^,]+,\s*"((?:[^"\\]|\\.)*)"/g)) used.add(JSON.parse(`"${m[1]}"`));
+    const parseRust = (raw) => {
+      const key = raw.replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_, h) => String.fromCodePoint(parseInt(h, 16)));
+      try { return JSON.parse('"' + key + '"'); } catch { return key; }
+    };
+    for (const m of src.matchAll(/\btr(?:_plural)?\s*\("((?:[^"\\]|\\.)*)"/g)) used.add(parseRust(m[1]));
+    for (const m of src.matchAll(/\btext_in\([^,]+,\s*"((?:[^"\\]|\\.)*)"/g)) used.add(parseRust(m[1]));
     for (const h of trHelpers) {
       for (const lit of helperLiterals(src, h)) {
         if (enKeysForHelpers.has(lit)) used.add(lit);
