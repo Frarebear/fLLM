@@ -300,11 +300,24 @@ mod tests {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let port = free_port();
         assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
-        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let busy = l.local_addr().unwrap().port();
-        assert!(answers(&format!("http://127.0.0.1:{busy}")));
-        drop(l);
-        assert!(!answers(&format!("http://127.0.0.1:{busy}/")));
+        // A released port need not stay free: a parallel test (search.rs
+        // binds port 0 in the same binary) can take the same ephemeral
+        // port at once, and on macOS a process started in that moment can
+        // inherit the listening socket before exec. So try a fresh port
+        // each time; one of ten must be silent, while an `answers` that
+        // always says yes still fails every try.
+        let mut silent = false;
+        for _ in 0..10 {
+            let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let busy = l.local_addr().unwrap().port();
+            assert!(answers(&format!("http://127.0.0.1:{busy}")));
+            drop(l);
+            if !answers(&format!("http://127.0.0.1:{busy}/")) {
+                silent = true;
+                break;
+            }
+        }
+        assert!(silent, "a released port stayed taken ten times: answers always says yes, or every port was retaken");
         assert!(!answers("not a url"));
     }
 }
