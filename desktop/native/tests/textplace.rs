@@ -236,47 +236,68 @@ fn the_toast_stands_inside_the_window_on_every_page() {
     };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chats.json");
-    let toast_line = "Saved to your downloads.";
+    // the longest toast a user gets: the export line with a long path, in German
+    fllm_app::i18n::set_language_here("de");
+    let long_path = "/home/example/Documents/fllm-Unterhaltung-mit-einem-sehr-langen-Titel-2026-12-29.md";
+    let toast_line = fllm_app::i18n::tr("Saved to {0}", std::slice::from_ref(&long_path.to_string()));
+    let pages: [(&str, View); 5] = [("chat", View::Chat), ("create", View::Create), ("models", View::Models), ("settings", View::Settings), ("project", View::Project)];
     for (label, size) in [("1280x800", iced::Size::new(1280.0, 800.0)), ("smallest", iced::Size::new(1024.0, 640.0))] {
-        for page in ["chat", "settings"] {
+        for (page_name, page) in pages {
             let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path.clone());
             let _ = app.update(Message::Connected(Ok(ModelInfo::new("qwen", 8192))));
-            if page == "settings" {
-                let _ = app.update(Message::Go(View::Settings));
+            // App::with set the language from the store; this test thread wins
+            fllm_app::i18n::set_language_here("de");
+            // a fresh store opens the first-start language layer over
+            // every page; dismiss it the way a click beside it does
+            let _ = app.update(Message::LangFirstStartDone);
+            if page == View::Project {
+                let _ = app.update(Message::PrjNew);
+                let _ = app.update(Message::PrjNewInput("Work notes".into()));
+                let _ = app.update(Message::PrjNewEnd(true));
+            } else {
+                let _ = app.update(Message::Go(page));
             }
-            let _ = app.update(Message::CopyWithToast("x".into(), "Saved to your downloads."));
-            assert_eq!(app.toast(), Some(toast_line), "{label}/{page}: the toast stands");
+            assert_eq!(app.page(), page, "{label}/{page_name}: the page stands");
+            // CopyWithToast looks its key up; an already-German line is not a
+            // key and comes back unchanged, exactly as a long export line does
+            let key: &'static str = Box::leak(toast_line.clone().into_boxed_str());
+            let _ = app.update(Message::CopyWithToast("x".into(), key));
+            assert_eq!(app.toast(), Some(toast_line.as_str()), "{label}/{page_name}: the toast stands");
             let texts: Arc<Mutex<Vec<(String, iced::Rectangle)>>> = Arc::new(Mutex::new(Vec::new()));
             let texts2 = texts.clone();
-            let mut ui = Simulator::with_size(settings.clone(), size, app.view());
-            let _ = ui.find(move |c: Candidate<'_>| -> Option<String> {
-                if let Candidate::Text { content, bounds, .. } = c {
-                    texts2.lock().unwrap().push((content.to_string(), bounds));
-                }
-                None
-            });
+            {
+                let mut ui = Simulator::with_size(settings.clone(), size, app.view());
+                let _ = ui.find(move |c: Candidate<'_>| -> Option<String> {
+                    if let Candidate::Text { content, bounds, .. } = c {
+                        texts2.lock().unwrap().push((content.to_string(), bounds));
+                    }
+                    None
+                });
+            }
             let texts = Arc::try_unwrap(texts).map(|m| m.into_inner().unwrap()).unwrap_or_default();
-            let hit = texts.iter().find(|(c, _)| c == toast_line).map(|(_, b)| *b);
-            let hit = hit.unwrap_or_else(|| panic!("{label}/{page}: the toast text is drawn (got {:?})", texts.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>()));
+            let hit = texts.iter().find(|(c, _)| c.starts_with("Gespeichert nach")).map(|(_, b)| *b);
+            let hit = hit.unwrap_or_else(|| panic!("{label}/{page_name}: the toast text is drawn (got {:?})", texts.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>()));
             assert!(
                 hit.x >= 0.0 && hit.y >= 0.0 && hit.x + hit.width <= size.width && hit.y + hit.height <= size.height,
-                "{label}/{page}: the toast box {hit:?} stands inside {}x{}",
-                size.width, size.height
-            );
-            // the Studio's place: a card at the bottom right, at most 360 wide --
-            // not a full-width row under the page (which the small window clips)
-            assert!(hit.width <= 380.0, "{label}/{page}: the toast is a card, not a row (width {})", hit.width);
-            assert!(
-                hit.y + hit.height >= size.height - 60.0,
-                "{label}/{page}: the toast hugs the bottom (box {hit:?} of {})",
-                size.height
-            );
-            // the dismiss button of the card stands inside too
-            let dismiss = texts.iter().find(|(c, _)| c == "Dismiss").map(|(_, b)| *b).expect("the dismiss text is drawn");
-            assert!(
-                dismiss.y + dismiss.height <= size.height && dismiss.x + dismiss.width <= size.width,
-                "{label}/{page}: the dismiss box {dismiss:?} stands inside"
-            );
+                "{label}/{page_name}: the toast box {hit:?} stands inside {}x{}", size.width, size.height);
+            assert!(hit.width <= 380.0, "{label}/{page_name}: the toast is a card, not a row (width {})", hit.width);
+            assert!(hit.y + hit.height >= size.height - 60.0, "{label}/{page_name}: the toast hugs the bottom (box {hit:?} of {})", size.height);
+            let dismiss = texts.iter().find(|(c, _)| c == "Schließen" || c == "Dismiss").map(|(_, b)| *b).expect("the dismiss text is drawn");
+            assert!(dismiss.y + dismiss.height <= size.height && dismiss.x + dismiss.width <= size.width, "{label}/{page_name}: the dismiss box {dismiss:?} stands inside");
+            // a press beside the toast reaches the page: the sidebar's
+            // New chat button (far from the bottom-right card) answers
+            // after the click, and the toast is still standing
+            let new_chat = texts.iter().find(|(c, _)| c == "Neue Unterhaltung").map(|(_, b)| b.center()).expect("the new-chat button is drawn");
+            let mut ui = Simulator::with_size(settings.clone(), size, app.view());
+            ui.point_at(new_chat);
+            let _ = ui.simulate(iced_test::simulator::click());
+            let pressed: Vec<Message> = ui.into_messages().collect();
+            assert!(pressed.iter().any(|m| matches!(m, Message::NewChat)), "{label}/{page_name}: a press beside the toast reaches the page (got {pressed:?})");
+            for m in pressed {
+                let _ = app.update(m);
+            }
+            assert_eq!(app.toast(), Some(toast_line.as_str()), "{label}/{page_name}: the toast still stands after the press beside it");
         }
     }
+    fllm_app::i18n::set_language_here("en");
 }
