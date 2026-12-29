@@ -1,7 +1,7 @@
 //! All window and logic tests of the app in one program. Every file in `tests/` used to be a program of its own, and each of them linked the
 //! whole app: that was most of the time of the CI job. A new test file gets a `mod` line here (the test below fails when it is missing).
 //!
-//! Three files stay programs of their own (`[[test]]` in Cargo.toml): they set `FLLM_EXPORT_DIR`, which belongs to the whole process. The stand-in engine (`fake_engine`, a `[[bin]]`) is a program of its own the same way: the window tests copy it into the variant folders.
+//! Three files stay programs of their own (`[[test]]` in Cargo.toml): they set `FLLM_EXPORT_DIR`, which belongs to the whole process. `german_store` is one because it opens the app with a saved language, which belongs to the whole process too. The stand-in engine (`fake_engine`, a `[[bin]]`) is a program of its own the same way: the window tests copy it into the variant folders.
 
 #[path = "i18n.rs"]
 mod i18n;
@@ -140,7 +140,7 @@ mod window_state;
 mod dialog_dim;
 
 /// The files with a program of their own, see above.
-const OWN_PROGRAM: [&str; 4] = ["chatlist", "rich_blocks", "sessions_window", "fake_engine"];
+const OWN_PROGRAM: [&str; 5] = ["chatlist", "rich_blocks", "sessions_window", "fake_engine", "german_store"];
 
 #[test]
 fn every_test_file_is_part_of_a_test_program() {
@@ -156,4 +156,29 @@ fn every_test_file_is_part_of_a_test_program() {
             assert!(listed.lines().any(|l| l == format!("mod {name};")), "tests/{file} is not run: add `mod {name};` to tests/all.rs");
         }
     }
+}
+
+/// All tests of this program share one process, and an app that opens with a saved language, or
+/// changes it, sets it for the whole process: a test beside it then reads its own texts in that
+/// language. Such tests are in `german_store.rs`, a program of its own; here a test sets the
+/// language of its thread (`set_language_here`).
+#[test]
+fn no_test_of_this_program_changes_the_language_of_the_process() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let own: Vec<String> = OWN_PROGRAM.iter().map(|n| format!("{n}.rs")).collect();
+    let mut wrong = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if !file.ends_with(".rs") || file == "all.rs" || own.contains(&file) {
+            continue;
+        }
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            if code.contains("set_language(") || code.contains("Message::LookLang(") || code.contains("ui_lang =") || code.contains("ui_lang:") {
+                wrong.push(format!("{file}:{}: {}", n + 1, code.trim()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "these set the language of the whole process: {wrong:#?}");
 }
