@@ -134,7 +134,7 @@ fn no_text_carries_align_x() {
 #[test]
 fn the_sidebar_fits_every_language_at_the_normal_window_size() {
     use fllm_app::api::ModelInfo;
-    use fllm_app::app::{App, Message, View};
+    use fllm_app::app::{App, Message};
     use fllm_app::store::Store;
     use iced_test::selector::Candidate;
     use iced_test::Simulator;

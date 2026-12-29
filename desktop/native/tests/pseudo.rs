@@ -825,11 +825,7 @@ fn lex_rs(src: &str) -> Vec<Tok> {
                 // token after, with the middle as a Comment-like mask.
                 push_code(&mut toks, code_start, i, code_line);
                 let sline = line;
-                for x in i..end {
-                    if b[x] == b'\n' {
-                        line += 1;
-                    }
-                }
+                line += b[i..end].iter().filter(|&&c| c == b'\n').count();
                 toks.push(Tok { start: i, end, line: sline, seg: Seg::Comment });
                 i = end;
                 code_start = i;
@@ -1031,17 +1027,17 @@ fn classify_source(file: &str, src: &str, en_keys: &std::collections::BTreeSet<S
     for t in &toks {
         match &t.seg {
             Seg::Comment => {
-                for x in t.start..t.end {
-                    if masked[x] != b'\n' {
-                        masked[x] = b' ';
+                for m in &mut masked[t.start..t.end] {
+                    if *m != b'\n' {
+                        *m = b' ';
                     }
                 }
             }
             Seg::Str(_) => {
                 strings.push(t);
-                for x in t.start..t.end {
-                    if masked[x] != b'\n' {
-                        masked[x] = b' ';
+                for m in &mut masked[t.start..t.end] {
+                    if *m != b'\n' {
+                        *m = b' ';
                     }
                 }
                 // keep a marker quote at the start so lookups can find it
@@ -1157,7 +1153,7 @@ fn classify_source(file: &str, src: &str, en_keys: &std::collections::BTreeSet<S
         for (name, a, b) in &fns {
             if pos >= *a && pos < *b {
                 let len = b - a;
-                if best_fn.as_ref().map_or(true, |(_, l)| len < *l) {
+                if best_fn.as_ref().is_none_or(|(_, l)| len < *l) {
                     best_fn = Some((name.clone(), len));
                 }
             }
@@ -1166,7 +1162,7 @@ fn classify_source(file: &str, src: &str, en_keys: &std::collections::BTreeSet<S
         for (name, a, b) in &consts {
             if pos >= *a && pos < *b {
                 let len = b - a;
-                if best_const.as_ref().map_or(true, |(_, l)| len < *l) {
+                if best_const.as_ref().is_none_or(|(_, l)| len < *l) {
                     best_const = Some((name.clone(), len));
                 }
             }
@@ -1265,10 +1261,10 @@ fn classify_source(file: &str, src: &str, en_keys: &std::collections::BTreeSet<S
 
 fn scan_tables() -> Tables {
     Tables {
-        model: &MODEL_TABLE,
-        protocol: &PROTOCOL_TABLE,
-        suppliers: &KEY_SUPPLIER_TABLE,
-        exemptions: &EXEMPTION_TABLE,
+        model: MODEL_TABLE,
+        protocol: PROTOCOL_TABLE,
+        suppliers: KEY_SUPPLIER_TABLE,
+        exemptions: EXEMPTION_TABLE,
     }
 }
 
@@ -1321,9 +1317,9 @@ fn every_worded_literal_is_classed() {
         let mut masked: Vec<u8> = src.bytes().collect();
         for t in &toks {
             if !matches!(t.seg, Seg::Code) {
-                for x in t.start..t.end {
-                    if masked[x] != b'\n' {
-                        masked[x] = b' ';
+                for m in &mut masked[t.start..t.end] {
+                    if *m != b'\n' {
+                        *m = b' ';
                     }
                 }
             }

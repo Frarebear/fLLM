@@ -531,6 +531,7 @@ fn german_words_find_the_palette_commands_and_the_settings_pages() {
     check("herunterladen", "models");
 }
 
+#[test]
 fn a_request_failure_is_named_in_german_and_other_errors_pass_through() {
     // The compared error texts: the typed FetchError decides by variant
     // (request failed, no server), never by the translated wording, so the
