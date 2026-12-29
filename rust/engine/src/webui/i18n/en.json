@@ -2335,5 +2335,7 @@
   "Korean": "Korean",
   "Chinese (Mandarin)": "Chinese (Mandarin)",
   "Hindi": "Hindi",
-  "Arabic": "Arabic"
+  "Arabic": "Arabic",
+  "{0} answered {1}": "{0} answered {1}",
+  "{0} is neither a .zip nor a .tar.gz": "{0} is neither a .zip nor a .tar.gz"
 }

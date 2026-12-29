@@ -76,7 +76,7 @@ async fn fetch_text(base: &str, path: &str) -> Result<String, String> {
     let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
     let resp = client.get(format!("{base}{path}")).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("{path} answered {}", resp.status()));
+        return Err(crate::i18n::tr("{0} answered {1}", &[path.to_string(), resp.status().to_string()]));
     }
     resp.text().await.map_err(|e| e.to_string())
 }

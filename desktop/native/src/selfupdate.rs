@@ -317,7 +317,7 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<(), String> {
         }
         Ok(())
     } else {
-        Err(format!("{name} is neither a .zip nor a .tar.gz"))
+        Err(crate::i18n::tr("{0} is neither a .zip nor a .tar.gz", std::slice::from_ref(&name.to_string())))
     }
 }
 

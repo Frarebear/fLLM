@@ -2335,5 +2335,7 @@
   "Korean": "한국어",
   "Chinese (Mandarin)": "중국어 (만다린)",
   "Hindi": "힌디어",
-  "Arabic": "아랍어"
+  "Arabic": "아랍어",
+  "{0} answered {1}": "{0}가 {1}로 응답했습니다",
+  "{0} is neither a .zip nor a .tar.gz": "{0}은(는) .zip도 아니고 .tar.gz도 아닙니다"
 }

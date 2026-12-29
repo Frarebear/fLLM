@@ -1038,7 +1038,7 @@
   "Web search engines": "Веб-поисковые движки",
   "When memory runs out": "Когда память заканчивается",
   "Who shares saved answers": "Кто делится сохранёнными ответами",
-  "name (optional)": "Имя (необязательно)",
+  "name (optional)": "Название (необязательно)",
   "off (type a full folder path)": "выкл. (введите полный путь к папке)",
   "strict": "строгий",
   "vercel env pull": "vercel env pull",
@@ -2383,5 +2383,7 @@
   "Korean": "Корейский",
   "Chinese (Mandarin)": "Китайский (мандаринский)",
   "Hindi": "Хинди",
-  "Arabic": "Арабский"
+  "Arabic": "Арабский",
+  "{0} answered {1}": "{0} ответил {1}",
+  "{0} is neither a .zip nor a .tar.gz": "{0} — не .zip и не .tar.gz"
 }

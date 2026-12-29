@@ -1036,7 +1036,7 @@
   "Web search engines": "Moteurs de recherche web",
   "When memory runs out": "Quand la mémoire manque",
   "Who shares saved answers": "Qui partage les réponses enregistrées",
-  "name (optional)": "Nom (optionnel)",
+  "name (optional)": "Nom (facultatif)",
   "off (type a full folder path)": "désactivé (tape un chemin de dossier complet)",
   "strict": "strict",
   "vercel env pull": "vercel env pull",
@@ -2335,5 +2335,7 @@
   "Korean": "Coréen",
   "Chinese (Mandarin)": "Chinois (mandarin)",
   "Hindi": "Hindi",
-  "Arabic": "Arabe"
+  "Arabic": "Arabe",
+  "{0} answered {1}": "{0} a répondu {1}",
+  "{0} is neither a .zip nor a .tar.gz": "{0} n’est ni un .zip ni un .tar.gz"
 }

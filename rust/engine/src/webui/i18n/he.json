@@ -2383,5 +2383,7 @@
   "Korean": "קוריאנית",
   "Chinese (Mandarin)": "סינית (מנדרינית)",
   "Hindi": "הינדי",
-  "Arabic": "ערבית"
+  "Arabic": "ערבית",
+  "{0} answered {1}": "{0} השיב {1}",
+  "{0} is neither a .zip nor a .tar.gz": "{0} אינו .zip ואינו .tar.gz"
 }

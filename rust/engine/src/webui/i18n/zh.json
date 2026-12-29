@@ -2335,5 +2335,7 @@
   "Korean": "韩语",
   "Chinese (Mandarin)": "汉语（普通话）",
   "Hindi": "印地语",
-  "Arabic": "阿拉伯语"
+  "Arabic": "阿拉伯语",
+  "{0} answered {1}": "{0} 返回 {1}",
+  "{0} is neither a .zip nor a .tar.gz": "{0} 既不是 .zip 也不是 .tar.gz"
 }
