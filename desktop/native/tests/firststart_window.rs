@@ -426,8 +426,8 @@ fn a_press_right_after_the_swap_page_closes_by_itself_does_nothing() {
 
 #[test]
 fn the_messages_to_the_model_are_the_same_in_english_and_in_german() {
-    // Text for the model stays English: a translated tool result, memory
-    // block or starter question would change the answers. Build the same
+    // Prompts of ours stay English: a translated system prompt, tool
+    // result or memory block would change the answers. Build the same
     // app (about-me, memory, project instructions, an assistant appending
     // its system text, rich answers on, a tool round in the chat) in both
     // languages and compare everything that would be sent.
@@ -473,11 +473,14 @@ fn the_messages_to_the_model_are_the_same_in_english_and_in_german() {
     let en_wire: Vec<String> = en.wire_messages().iter().map(serde_json::to_string).collect::<Result<_, _>>().unwrap();
     let de_wire: Vec<String> = de.wire_messages().iter().map(serde_json::to_string).collect::<Result<_, _>>().unwrap();
     assert_eq!(en_wire, de_wire, "the wire messages are byte for byte the same");
-    // a clicked starter goes to the model in English, whatever the language
+    // a clicked starter is sent as it is read: the chip shows the German
+    // sentence, so the German sentence is the user message (a user message
+    // is the words of the user, not a prompt of ours)
     let (mut de2, _d3) = build("de");
+    let shown = de2.starter_list()[0].clone();
     let _ = de2.update(Message::Starter(0));
     let sent: Vec<String> = de2.wire_messages().iter().map(|m| m.content.clone()).collect();
-    assert!(sent.iter().any(|c| c.contains("Explain in simple words how a language model writes a text word by word.")), "the starter reaches the model in English: {sent:?}");
+    assert!(sent.iter().any(|c| c == &shown), "the starter reaches the model as the chip shows it: {sent:?} vs {shown:?}");
 }
 
 #[test]

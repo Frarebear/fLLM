@@ -10126,14 +10126,11 @@ impl App {
         }
     }
 
-    /// What a clicked suggestion sends to the model: the assistant's own
-    /// words as they stand, the built-in ones in English (the screen shows
-    /// them translated; the model must not see the translation).
+    /// What a clicked suggestion sends to the model: exactly what the chip
+    /// shows. A user message is the words of the user, not a prompt of
+    /// ours, so a German click sends the German sentence the user read.
     fn starter_to_send(&self, i: usize) -> Option<String> {
-        match self.active_assistant() {
-            Some(a) => assistants::starters(&a).get(i).cloned(),
-            None => STARTERS.get(i).map(|s| (*s).to_string()),
-        }
+        self.starter_list().get(i).cloned()
     }
 
     /// Choose an assistant: it becomes the choice for new chats and for this chat when one is open, and
