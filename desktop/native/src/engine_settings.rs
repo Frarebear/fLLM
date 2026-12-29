@@ -110,11 +110,11 @@ pub enum Ask {
 }
 
 impl Ask {
-    pub fn text(self) -> &'static str {
-        match self {
+    pub fn text(self) -> String {
+        crate::i18n::tr(match self {
             Ask::Reset => "Set every option on this page back to its default?",
             Ask::KvClear => "Delete every prompt block that is saved on disk?",
-        }
+        }, &[])
     }
 }
 
@@ -154,64 +154,66 @@ pub fn live_texts(l: &Live) -> LiveTexts {
     match &l.config {
         Some(data) => {
             let cache = data.get("output_cache").cloned().unwrap_or(Value::Null);
-            out.cache = format!(
-                "now: {} saved answers, {} · answered from the cache {} times, computed {} times, {} prompt tokens saved{}",
-                n(&cache, "entries"),
-                bytes(&cache, "bytes"),
-                n(&cache, "hits"),
-                n(&cache, "misses"),
-                n(&cache, "saved_prompt_tokens"),
-                match data.get("coalescing").filter(|c| !c.is_null() && c.as_bool() != Some(false)) {
-                    Some(c) => format!(" · identical requests shared: {}", n(c, "followers")),
-                    None => String::new(),
-                }
+            out.cache = crate::i18n::tr(
+                "now: {0} saved answers, {1} · answered from the cache {2} times, computed {3} times, {4} prompt tokens saved{5}",
+                &[
+                    crate::app::group(n(&cache, "entries")),
+                    bytes(&cache, "bytes"),
+                    crate::app::group(n(&cache, "hits")),
+                    crate::app::group(n(&cache, "misses")),
+                    crate::app::group(n(&cache, "saved_prompt_tokens")),
+                    match data.get("coalescing").filter(|c| !c.is_null() && c.as_bool() != Some(false)) {
+                        Some(c) => crate::i18n::tr(" · identical requests shared: {0}", std::slice::from_ref(&crate::app::group(n(c, "followers")))),
+                        None => String::new(),
+                    },
+                ],
             );
             let t = data.get("telemetry").cloned().unwrap_or(Value::Null);
-            out.otel = if t.get("enabled").and_then(Value::as_bool).unwrap_or(false) { format!("sending traces · {} batches sent, {} dropped", n(&t, "sent"), n(&t, "dropped")) } else { "telemetry is off".into() };
+            out.otel = if t.get("enabled").and_then(Value::as_bool).unwrap_or(false) { crate::i18n::tr("sending traces · {0} batches sent, {1} dropped", &[crate::app::group(n(&t, "sent")), crate::app::group(n(&t, "dropped"))]) } else { crate::i18n::tr("telemetry is off", &[]) };
             out.draining = data.get("draining").and_then(Value::as_bool).unwrap_or(false);
             out.cache_controls = true;
         }
-        None => out.cache = "Load a model to see the live numbers of the cache.".into(),
+        None => out.cache = crate::i18n::tr("Load a model to see the live numbers of the cache.", &[]),
     }
     match &l.kv {
         Some(t) => {
             out.kv = if t.get("enabled").and_then(Value::as_bool) == Some(false) {
-                "The disk copy is off.".into()
+                crate::i18n::tr("The disk copy is off.", &[])
             } else {
-                let disk = if t.get("dir").and_then(Value::as_str).is_some_and(|d| !d.is_empty()) { format!("{} of {} on disk", bytes(t, "used_bytes"), bytes(t, "max_bytes")) } else { "no folder".into() };
+                let disk = if t.get("dir").and_then(Value::as_str).is_some_and(|d| !d.is_empty()) { crate::i18n::tr("{0} of {1} on disk", &[bytes(t, "used_bytes"), bytes(t, "max_bytes")]) } else { crate::i18n::tr("no folder", &[]) };
                 let ram = if n(t, "ram_max_bytes") > 0 {
-                    format!(" · {} of {} in memory ({} blocks, {} read from there)", bytes(t, "ram_used_bytes"), bytes(t, "ram_max_bytes"), n(t, "ram_blocks"), n(t, "ram_hits"))
+                    crate::i18n::tr(" · {0} of {1} in memory ({2} blocks, {3} read from there)", &[bytes(t, "ram_used_bytes"), bytes(t, "ram_max_bytes"), crate::app::group(n(t, "ram_blocks")), crate::app::group(n(t, "ram_hits"))])
                 } else {
                     String::new()
                 };
-                format!("now: {disk}{ram} · {} blocks read back, {} written, {} skipped", n(t, "hits"), n(t, "spills"), n(t, "drops"))
+                crate::i18n::tr("now: {0}{1} · {2} blocks read back, {3} written, {4} skipped", &[disk.clone(), ram.clone(), crate::app::group(n(t, "hits")), crate::app::group(n(t, "spills")), crate::app::group(n(t, "drops"))])
             };
             out.kv_controls = true;
             let st = l.prefix.as_ref().and_then(|p| p.get("state_checkpoints").filter(|s| !s.is_null()).or(Some(p)));
             out.state = match st {
                 None => String::new(),
                 Some(st) if st.get("enabled").and_then(Value::as_bool) == Some(false) => {
-                    "This model does not need copies of its state (or they are off).".into()
+                    crate::i18n::tr("This model does not need copies of its state (or they are off).", &[])
                 }
                 Some(st) => {
-                    let budget = if n(st, "budget_bytes") > 0 { format!(" of {}", bytes(st, "budget_bytes")) } else { String::new() };
+                    let budget = if n(st, "budget_bytes") > 0 { crate::i18n::tr(" of {0}", std::slice::from_ref(&bytes(st, "budget_bytes"))) } else { String::new() };
                     let ratio = st
                         .get("compression_ratio")
                         .and_then(Value::as_f64)
                         .filter(|r| *r > 0.0)
-                        .map(|r| format!(" · {r:.2}× compressed"))
+                        .map(|r| crate::i18n::tr(" · {0}× compressed", std::slice::from_ref(&crate::i18n::format_fixed(crate::i18n::current(), r, 2))))
                         .unwrap_or_default();
                     let tier = st
                         .get("tier")
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
-                        .map(|s| format!(" · tier={s}"))
+                        .map(|s| crate::i18n::tr(" · tier={0}", std::slice::from_ref(&s.to_string())))
                         .unwrap_or_default();
-                    format!("now: {} copies, {}{}{}{} · {} hits", n(st, "entries"), bytes(st, "bytes"), budget, ratio, tier, n(st, "hits"))
+                    crate::i18n::tr("now: {0} copies, {1}{2}{3}{4} · {5} hits", &[crate::app::group(n(st, "entries")), bytes(st, "bytes"), budget.clone(), ratio.clone(), tier.clone(), crate::app::group(n(st, "hits"))])
                 }
             };
         }
-        None => out.kv = "Load a model to see the live numbers.".into(),
+        None => out.kv = crate::i18n::tr("Load a model to see the live numbers.", &[]),
     }
     out
 }
@@ -321,10 +323,10 @@ pub fn value_from_text(field: &Field, text: &str) -> Result<Value, String> {
     match field.kind {
         Kind::Number(unit, min) => match text.trim().parse::<u64>() {
             Ok(n) if n >= min => Ok(json!(n)),
-            _ => Err(format!("{} must be a whole number of {unit}, {min} or more.", field.title)),
+            _ => Err(crate::i18n::tr("{0} must be a whole number of {1}, {2} or more.", &[crate::i18n::tr(field.title, &[]), unit.to_string(), min.to_string()])),
         },
         Kind::Text(_) => Ok(json!(text.trim())),
-        Kind::Switch | Kind::Choice(_) => Err("not a text field".into()),
+        Kind::Switch | Kind::Choice(_) => Err(crate::i18n::tr("not a text field", &[])),
     }
 }
 
@@ -339,7 +341,7 @@ async fn get_json(base: &str, path: &str) -> Result<Value, String> {
 }
 
 async fn post(base: &str, path: &str, body: Value) -> Result<(), String> {
-    let resp = reqwest::Client::new().post(format!("{base}{path}")).json(&body).send().await.map_err(|e| format!("no server at {base}: {e}"))?;
+    let resp = reqwest::Client::new().post(format!("{base}{path}")).json(&body).send().await.map_err(|e| format!("{}{base}: {e}", crate::api::NO_SERVER_PREFIX))?;
     let status = resp.status();
     if status.is_success() {
         return Ok(());
@@ -399,7 +401,7 @@ fn control<'a>(t: Tokens, f: &'static Field, s: &'a EngineState) -> Element<'a, 
                 let label = options.iter().find(|(v, _)| *v == now).map_or(now.to_string(), |(_, l)| l.to_string());
                 return container(text(crate::i18n::tr(&label, &[])).size(13).color(t.muted)).padding([5, 14]).style(crate::theme::chip(t)).into();
             }
-            segmented(t, options.iter().map(|(v, label)| (*label, *v == now, Message::EngineSet(f.key.into(), json!(v)))).collect())
+            segmented(t, options.iter().map(|(v, label)| (Box::leak(crate::i18n::tr(label, &[]).into_boxed_str()) as &str, *v == now, Message::EngineSet(f.key.into(), json!(v)))).collect())
         }
         Kind::Number(unit, _) | Kind::Text(unit) => {
             let numeric = matches!(f.kind, Kind::Number(..));

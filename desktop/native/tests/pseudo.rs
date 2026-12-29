@@ -614,6 +614,9 @@ fn every_worded_literal_is_classed() {
         ("app.rs", "system_prompt"), ("app.rs", "wire_messages"), ("app.rs", "TOOL_WEB_FAILED"), ("app.rs", "run_tool_round"),
         ("skills.rs", "index_text"), ("localapi.rs", "route_sample"), ("create.rs", "default"),
         ("models.rs", "speed_test"),
+        ("engine_settings.rs", "ANSWERS"), ("engine_settings.rs", "SPEED"), ("engine_settings.rs", "DISK"),
+        ("engine_settings.rs", "TELEMETRY"), ("engine_settings.rs", "ADMIN"), ("engine_settings.rs", "DRAIN"),
+        ("engine_settings.rs", "group"), ("engine_settings.rs", "view"),
     ];
     const MODEL_FN: &[(&str, &str)] = &[
         ("research.rs", "prompt"), ("research.rs", "plan_"), ("assistants.rs", "system"),
@@ -634,6 +637,7 @@ fn every_worded_literal_is_classed() {
         ("models.rs", "NO_MODEL"), ("models.rs", "get_json"), ("models.rs", "get_text"),
         ("models.rs", "post"), ("models.rs", "get_json_any"), ("models.rs", "delete_json"),
         ("models.rs", "test_embed"), ("models.rs", "test_search"),
+        ("engine_settings.rs", "get_json"), ("engine_settings.rs", "post"),
         ("connect.rs", "SDKS"), ("connect.rs", "snippet"),
     ];
     // functions that hand catalogue keys to a draw site that looks them up

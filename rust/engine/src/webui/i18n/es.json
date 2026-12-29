@@ -2039,5 +2039,28 @@
   "conversation memory {1} ({2} tokens × {0} chat)": {
     "one": "memoria de conversación {1} ({2} tokens × {0} chat)",
     "other": "memoria de conversación {1} ({2} tokens × {0} chats)"
-  }
+  },
+  "Set every option on this page back to its default?": "¿Restablecer todas las opciones de esta página a su valor predeterminado?",
+  "Delete every prompt block that is saved on disk?": "¿Eliminar cada bloque de prompt guardado en el disco?",
+  "now: {0} saved answers, {1} · answered from the cache {2} times, computed {3} times, {4} prompt tokens saved{5}": "ahora: {0} respuestas guardadas, {1} · {2} respondidas desde la caché, {3} calculadas, {4} tokens de prompt ahorrados{5}",
+  " · identical requests shared: {0}": " · solicitudes idénticas compartidas: {0}",
+  "sending traces · {0} batches sent, {1} dropped": "enviando trazas · {0} lotes enviados, {1} descartados",
+  "telemetry is off": "la telemetría está desactivada",
+  "The disk copy is off.": "La copia en disco está desactivada.",
+  "{0} of {1} on disk": "{0} de {1} en el disco",
+  "no folder": "sin carpeta",
+  " · {0} of {1} in memory ({2} blocks, {3} read from there)": " · {0} de {1} en memoria ({2} bloques, {3} leídos de allí)",
+  "now: {0}{1} · {2} blocks read back, {3} written, {4} skipped": "ahora: {0}{1} · {2} bloques releídos, {3} escritos, {4} omitidos",
+  "This model does not need copies of its state (or they are off).": "Este modelo no necesita copias de su estado (o están desactivadas).",
+  " of {0}": " de {0}",
+  " · {0}× compressed": " · comprimido ×{0}",
+  " · tier={0}": " · nivel={0}",
+  "now: {0} copies, {1}{2}{3}{4} · {5} hits": "ahora: {0} copias, {1}{2}{3}{4} · {5} aciertos",
+  "{0} must be a whole number of {1}, {2} or more.": "{0} debe ser un número entero de {1}, {2} o más.",
+  "not a text field": "no es un campo de texto",
+  "Recompute": "Recalcular",
+  "Move to RAM": "Mover a la RAM",
+  "Load the last model at start": "Cargar el último modelo al iniciar",
+  "The server loads the model you used last when it starts.": "El servidor carga al iniciar el modelo que usaste por última vez.",
+  "Frees the memory after this many minutes without a request. 0 means never.": "Libera la memoria tras tantos minutos sin solicitudes. 0 significa nunca."
 }
