@@ -2175,6 +2175,7 @@ const EXEMPTION_TABLE: &[(&str, &str, &str, &str)] = &[
     ("selfupdate.rs", "label", "standard", "a variant name; drawn translated, written to the journal and folder names as-is"),
     ("selfupdate.rs", "label", "CUDA", "a variant name; drawn translated, written to the journal and folder names as-is"),
     ("selfupdate.rs", "label", "AMD (HIP)", "a variant name; drawn translated, written to the journal and folder names as-is"),
+    ("selfupdate.rs", "from_marker", "amd (hip)", "the lower-case journal form of the AMD label, read back"),
     ("localapi.rs", "ROUTES", "POST:/v1/chat/completions", "the route id of a tester row"),
     ("localapi.rs", "ROUTES", "POST:/v1/chat/completions/render", "the route id of a tester row"),
     ("localapi.rs", "ROUTES", "POST:/v1/messages", "the route id of a tester row"),

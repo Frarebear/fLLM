@@ -1431,10 +1431,15 @@ struct ScheduleAsk {
 /// never exchanged under a running process.
 pub fn start(data_file: std::path::PathBuf, explicit_url: Option<String>, eighty_answers: bool) -> (App, Task<Message>) {
     // `with` recovers interrupted swaps and collects every pending one;
-    // the engine is started only after that.
-    let (mut app, task) = App::with(String::new(), data_file);
+    // the engine is started only after that. The first server question
+    // waits for the chosen URL: `with`'s own ask against the empty base
+    // would only say "no server" and must not stand in for the swap
+    // engine's answer, so the task it returns is dropped here.
+    let (mut app, _task) = App::with(String::new(), data_file);
     app.server_inputs = (explicit_url.clone(), eighty_answers);
     app.start_engine_with(explicit_url, eighty_answers);
+    let base = app.base.clone();
+    let task = Task::perform(async move { api::fetch_model(&base).await }, Message::Connected);
     (app, task)
 }
 
