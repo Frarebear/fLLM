@@ -1360,7 +1360,7 @@ fn every_worded_literal_is_classed() {
         }
         all_bad.extend(bad);
     }
-    if std::env::var_os("FLLM_CLASSES_DUMP").is_some() {
+    if std::env::var_os("CLASSES_DUMP").is_some() {
         // the slot does not sync new files back: print the dump to stdout
         for line in &dump {
             println!("CLASSES_DUMP {line}");
@@ -1472,7 +1472,6 @@ const MODEL_TABLE: &[(&str, &str)] = &[
     ("skills.rs", "template"),
     ("skills.rs", "compose"),
     // engine-settings lines that travel as the server's own texts
-    ("engine_settings.rs", "live_texts"),
     // the default assistant's system text and example conversations
     ("assistants.rs", "draft"),
     ("assistants.rs", "sanitize"),
@@ -1850,6 +1849,7 @@ const PROTOCOL_TABLE: &[(&str, &str)] = &[
     ("localapi.rs", "render_template_ids"),
     ("selfupdate.rs", "recover"),
     ("generalcards.rs", "VERSION_PREFIX"),
+    ("engine_settings.rs", "live_texts"),
 ];
 
 const KEY_SUPPLIER_TABLE: &[(&str, &str)] = &[
