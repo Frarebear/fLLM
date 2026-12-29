@@ -2713,7 +2713,7 @@ impl App {
                     self.toast = Some(match &project {
                         Some(pid) => {
                             let name = self.store.projects.iter().find(|p| p.id == *pid).map(|p| p.name.clone()).unwrap_or_default();
-                            crate::i18n::tr_plural("chats.moved", n as i64, &[name.clone()])
+                            crate::i18n::tr_plural("chats.moved", n as i64, std::slice::from_ref(&name))
                         }
                         None => crate::i18n::tr_plural("chats.taken_out", n as i64, &[]),
                     });
@@ -9751,7 +9751,7 @@ impl App {
                 async move {
                     let bytes = std::fs::read(&path).map_err(|e| crate::i18n::tr("The file could not be read: {0}", &[e.to_string()]))?;
                     if bytes.len() as u64 > RAG_MAX_UPLOAD {
-                        return Err(crate::i18n::tr("{0} is too large (more than 50 MB).", &[name.clone()]));
+                        return Err(crate::i18n::tr("{0} is too large (more than 50 MB).", std::slice::from_ref(&name)));
                     }
                     let size = bytes.len() as u64;
                     let (text, pages, truncated) = api::extract_file(base, name.clone(), bytes).await?;

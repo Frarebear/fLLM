@@ -232,7 +232,7 @@ pub fn test_text(a: &TestAnswer) -> String {
         Some(serde_json::Value::Object(map)) => map
             .get("message")
             .and_then(serde_json::Value::as_str)
-            .unwrap_or(&crate::i18n::tr("No answer.", &[]).leak())
+            .unwrap_or(crate::i18n::tr("No answer.", &[]).leak())
             .to_string(),
         Some(serde_json::Value::String(s)) => s.clone(),
         _ => crate::i18n::tr("No answer.", &[]),
