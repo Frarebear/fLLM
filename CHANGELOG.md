@@ -35,6 +35,9 @@ behaviour between versions).
 - **Interface in ten languages (en, de, fr, es, pt, ru, zh, ja, ko, he)** in the desktop app and the web Studio.
   The first start follows the system language; Settings > Appearance changes it at once, without a restart.
   Translations other than English and German are not checked by native speakers.
+  Sizes and rates use the number format of the language, the command palette and the settings search also find
+  words of that language, and a suggestion is sent in the words it shows. What fLLM itself tells the model
+  (system prompts, tool results) and the error answers of the server stay English.
 - **Seven dense families run from their Hub folder as-is:** point `fllm-rs serve --model owner/repo` at a baichuan (incl. M1), cwm, ministral, helium, hyperclovax, nanochat (both layouts) or vaultgemma checkpoint and it starts — no conversion step for you to run first. Each family reads its settings from the checkpoint's own config. Tiny recorded-logit fixtures for each family run in CI. See [docs/model-coverage.md](docs/model-coverage.md).
 - **Seven mixture and hybrid families start directly, with no conversion:** FlexOlmo, JetMoE, LFM2-MoE, Doge, Nemotron-H, OLMo Hybrid and Jamba load from their safetensors folders (`fllm-rs serve --model <folder or owner/repo>`).
   Before this change Nemotron-H answered wrongly from the released files, released Doge checkpoints were refused, and Jamba Reasoning was refused; all three now match transformers (first layers measured; see [docs/model-coverage.md](docs/model-coverage.md)).
