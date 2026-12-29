@@ -1328,7 +1328,7 @@ fn every_worded_literal_is_classed() {
         // find fn NAME { ... } (first definition)
         let needle = format!("fn {name}");
         if let Some(at) = masked.find(&needle) {
-            let after_ok = masked[at + needle.len()..].chars().next().map_or(true, |c| !(c.is_alphanumeric() || c == '_'));
+            let after_ok = masked[at + needle.len()..].chars().next().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
             if after_ok {
                 if let Some(brace) = masked[at..].find('{') {
                     let open = at + brace;
