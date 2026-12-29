@@ -281,8 +281,19 @@ fn the_toast_stands_inside_the_window_on_every_page() {
                 hit.x >= 0.0 && hit.y >= 0.0 && hit.x + hit.width <= size.width && hit.y + hit.height <= size.height,
                 "{label}/{page_name}: the toast box {hit:?} stands inside {}x{}", size.width, size.height);
             assert!(hit.width <= 380.0, "{label}/{page_name}: the toast is a card, not a row (width {})", hit.width);
-            assert!(hit.y + hit.height >= size.height - 60.0, "{label}/{page_name}: the toast hugs the bottom (box {hit:?} of {})", size.height);
-            let dismiss = texts.iter().find(|(c, _)| c == "Schließen" || c == "Dismiss").map(|(_, b)| *b).expect("the dismiss text is drawn");
+            let foot = if page == View::Chat { 220.0 } else { 60.0 };
+            assert!(hit.y + hit.height >= size.height - foot, "{label}/{page_name}: the toast stands near the bottom (box {hit:?} of {})", size.height);
+            // the word beside the text: the project page has a "Schließen" of its own
+            let dismiss = texts.iter().find(|(c, b)| (c == "Schließen" || c == "Dismiss") && b.center_y() > hit.y && b.center_y() < hit.y + hit.height).map(|(_, b)| *b).expect("the dismiss text is drawn");
+            // the word itself needs this room at its size; a box squeezed by a long path is narrower
+            // and the word is drawn out of the card and the window
+            assert!(dismiss.width >= 45.0 && dismiss.height <= 20.0, "{label}/{page_name}: the dismiss word does not fit its box {dismiss:?}");
+            assert!(hit.x + hit.width <= dismiss.x, "{label}/{page_name}: the text {hit:?} runs into the dismiss word {dismiss:?}");
+            if page == View::Chat {
+                // the send button stands at the bottom right of the composer: the card is above the composer
+                let hint = texts.iter().find(|(c, _)| c.starts_with("Enter sendet")).map(|(_, b)| *b).expect("the hint of the composer is drawn");
+                assert!(hit.y + hit.height < hint.y - 30.0, "{label}: the toast {hit:?} covers the composer (its hint {hint:?})");
+            }
             assert!(dismiss.y + dismiss.height <= size.height && dismiss.x + dismiss.width <= size.width, "{label}/{page_name}: the dismiss box {dismiss:?} stands inside");
             // a press beside the toast reaches the page: the sidebar's
             // New chat button (far from the bottom-right card) answers

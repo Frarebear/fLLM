@@ -7449,21 +7449,32 @@ impl App {
             // the toast card of the Studio (`.toast-stack`): a layer over the page at the
             // bottom right, at most 360 wide -- not a row under the page, which a small
             // window clips. Only the card takes presses; the layer around it does not.
+            // The word to close it keeps its width; a long path wraps, also inside a word.
             let card = container(
-                button(row![text(line.as_str()).size(13).color(t.fg_soft), text(crate::i18n::tr("Dismiss", &[])).size(12).color(t.muted)].spacing(12).align_y(Alignment::Center))
-                    .on_press(Message::DismissToast)
-                    .padding([10, 14])
-                    .style(theme::secondary_button(t)),
+                button(
+                    row![
+                        text(line.as_str()).size(13).color(t.fg_soft).width(Length::Fill).wrapping(text::Wrapping::WordOrGlyph),
+                        text(crate::i18n::tr("Dismiss", &[])).size(12).color(t.muted).wrapping(text::Wrapping::None)
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::DismissToast)
+                .padding([10, 14])
+                .style(theme::ghost_button(t)),
             )
             .max_width(360.0)
             .style(theme::card(t, 9.0, false));
+            // the composer of the chat fills its row, so the card stands above it and leaves
+            // the send button free
+            let foot = if self.page() == View::Chat { 140.0 } else { 18.0 };
             layers = layers.push(
                 container(card)
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .align_x(Alignment::End)
                     .align_y(Alignment::End)
-                    .padding(18),
+                    .padding(Padding { top: 18.0, right: 18.0, bottom: foot, left: 18.0 }),
             );
         }
         if self.art.as_ref().is_some_and(|p| p.large) {
