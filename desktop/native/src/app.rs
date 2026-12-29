@@ -33,6 +33,9 @@ use std::time::Duration;
 /// The tool result of a web call the server never answered: text for the model.
 const TOOL_WEB_FAILED: &str = "Error: the web request failed.";
 
+/// The prefix of a tool result that reports a failure: text for the model.
+const TOOL_ERROR_PREFIX: &str = "Error: ";
+
 const STARTERS: [&str; 4] = [
     "Explain in simple words how a language model writes a text word by word.",
     "Write a fast Rust function for the dot product of two f32 slices.",
@@ -1042,7 +1045,7 @@ pub enum Message {
     CpuRepack(bool),
     /// One of the two engine settings was written; the flag says whether the hardware report is
     /// asked again too (the instruction set changes it, the repack switch does not).
-    ConfigSaved { result: Result<serde_json::Value, String>, toast: &'static str, hardware: bool },
+    ConfigSaved { result: Result<serde_json::Value, String>, toast: String, hardware: bool },
     /// The *Measure memory speed* button (`refreshHardware(true)` of `panels.js`).
     MeasureBandwidth,
     /// The *Check the processor* button (`btnRunSimdSelftest`).
@@ -1589,7 +1592,7 @@ impl App {
             new_key: None,
             route: "POST:/v1/chat/completions".into(),
             route_req: iced::widget::text_editor::Content::new(),
-            route_res: "// Click \"Send Request\" to inspect response".into(),
+            route_res: crate::i18n::tr("// Click \"Send Request\" to inspect response", &[]),
             metrics: crate::i18n::tr("Loading /metrics...", &[]),
             metrics_open: false,
             tok_text: iced::widget::text_editor::Content::with_text(crate::localapi::TOKEN_TEXT),
@@ -3843,7 +3846,7 @@ impl App {
                     models::post_config(base, serde_json::json!({ "cpu_tier_cap": value })),
                     move |result| Message::ConfigSaved {
                         result,
-                        toast: "CPU instruction set changed",
+                        toast: crate::i18n::tr("CPU instruction set changed", &[]),
                         hardware: true,
                     },
                 )
@@ -3854,7 +3857,7 @@ impl App {
                     models::post_config(base, serde_json::json!({ "cpu_repack": on })),
                     move |result| Message::ConfigSaved {
                         result,
-                        toast: "Weight repacking changed",
+                        toast: crate::i18n::tr("Weight repacking changed", &[]),
                         hardware: false,
                     },
                 )
@@ -3864,7 +3867,7 @@ impl App {
                     // the Studio says nothing when the setting could not be written
                     return Task::none();
                 }
-                self.toast = Some(crate::i18n::tr(toast, &[]));
+                self.toast = Some(toast);
                 let status =
                     Task::perform(models::fetch_status(self.base.clone()), Message::HeroStatus);
                 if hardware {
@@ -4720,7 +4723,7 @@ impl App {
                     Err(e) => Some(e),
                 };
                 if let Some(problem) = problem {
-                    return self.schedule_answered(serial, format!("Error: {problem}"), false);
+                    return self.schedule_answered(serial, format!("{TOOL_ERROR_PREFIX}{problem}"), false);
                 }
                 let text = |key: &str| ask.args.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
                 let body = serde_json::json!({
@@ -4883,7 +4886,7 @@ impl App {
                 Task::perform(models::save_schedule(self.base.clone(), body), Message::ScSaved)
             }
             Message::ScSaved(Ok(_)) => {
-                self.toast = Some("Task saved".into());
+                self.toast = Some(crate::i18n::tr("Task saved", &[]));
                 self.clear_sc_form();
                 self.sc_refresh()
             }
@@ -4924,7 +4927,7 @@ impl App {
                 _ => Task::none(),
             },
             Message::ScRan(_, Ok(_)) => {
-                self.toast = Some("Task started".into());
+                self.toast = Some(crate::i18n::tr("Task started", &[]));
                 // the page waits 400 ms and reads the list again
                 Task::perform(
                     async { tokio::time::sleep(std::time::Duration::from_millis(400)).await; },
@@ -5014,7 +5017,7 @@ impl App {
             Message::LibImport => {
                 let url = self.lib_url.trim().to_string();
                 if url.is_empty() {
-                    self.lib_status = "Give the address of a SKILL.md.".into();
+                    self.lib_status = crate::i18n::tr("Give the address of a SKILL.md.", &[]);
                     return Task::none();
                 }
                 self.lib_status = "Fetching ...".into();

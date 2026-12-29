@@ -613,7 +613,9 @@ fn every_worded_literal_is_classed() {
         ("research.rs", "reflect_user"), ("research.rs", "report_user"),
         ("app.rs", "system_prompt"), ("app.rs", "wire_messages"), ("app.rs", "TOOL_WEB_FAILED"), ("app.rs", "run_tool_round"),
         ("skills.rs", "index_text"), ("localapi.rs", "route_sample"), ("create.rs", "default"),
-        ("models.rs", "speed_test"),
+        ("models.rs", "speed_test"), ("app.rs", "TOOL_ERROR_PREFIX"),
+        ("app.rs", "prj_sidebar"), ("app.rs", "project_page"), ("app.rs", "asst_editor"),
+        ("app.rs", "SYS"), ("app.rs", "message"), ("app.rs", "palette_build"),
         ("engine_settings.rs", "ANSWERS"), ("engine_settings.rs", "SPEED"), ("engine_settings.rs", "DISK"),
         ("engine_settings.rs", "TELEMETRY"), ("engine_settings.rs", "ADMIN"), ("engine_settings.rs", "DRAIN"),
         ("engine_settings.rs", "group"), ("engine_settings.rs", "view"),
@@ -638,6 +640,7 @@ fn every_worded_literal_is_classed() {
         ("models.rs", "post"), ("models.rs", "get_json_any"), ("models.rs", "delete_json"),
         ("models.rs", "test_embed"), ("models.rs", "test_search"),
         ("engine_settings.rs", "get_json"), ("engine_settings.rs", "post"),
+        ("app.rs", "model_pill_width"), ("settings.rs", "OPTIONS"),
         ("connect.rs", "SDKS"), ("connect.rs", "snippet"),
     ];
     // functions that hand catalogue keys to a draw site that looks them up
@@ -730,7 +733,7 @@ fn every_worded_literal_is_classed() {
                         }
                     }
                     let prev_line = if idx > 0 { lines[idx - 1].trim_end() } else { "" };
-                    let is_tr_arg = pre.ends_with("tr(") || pre.ends_with("trn(") || prev_line.ends_with("tr(") || prev_line.ends_with("trn(") || (pre.contains("i18n::tr(") && is_key(&lit));
+                    let is_tr_arg = pre.ends_with("tr(") || pre.ends_with("trn(") || prev_line.ends_with("tr(") || prev_line.ends_with("trn(") || prev_line.ends_with("tr_plural(") || (pre.contains("i18n::tr(") && is_key(&lit));
                     let class = if is_tr_arg {
                         "lookup"
                     } else if pre.contains("eprintln!") || pre.contains("println!") || pre.contains("print!") || pre.contains("dbg!") {

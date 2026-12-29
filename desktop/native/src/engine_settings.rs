@@ -401,7 +401,7 @@ fn control<'a>(t: Tokens, f: &'static Field, s: &'a EngineState) -> Element<'a, 
                 let label = options.iter().find(|(v, _)| *v == now).map_or(now.to_string(), |(_, l)| l.to_string());
                 return container(text(crate::i18n::tr(&label, &[])).size(13).color(t.muted)).padding([5, 14]).style(crate::theme::chip(t)).into();
             }
-            segmented(t, options.iter().map(|(v, label)| (Box::leak(crate::i18n::tr(label, &[]).into_boxed_str()) as &str, *v == now, Message::EngineSet(f.key.into(), json!(v)))).collect())
+            segmented(t, options.iter().map(|(v, label)| (*label, *v == now, Message::EngineSet(f.key.into(), json!(v)))).collect())
         }
         Kind::Number(unit, _) | Kind::Text(unit) => {
             let numeric = matches!(f.kind, Kind::Number(..));

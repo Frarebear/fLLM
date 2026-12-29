@@ -402,7 +402,7 @@ fn a_setting_that_was_written_says_what_the_studio_says() {
 
     let _ = app.update(Message::ConfigSaved {
         result: Ok(json!({})),
-        toast: "CPU instruction set changed",
+        toast: "CPU instruction set changed".to_string(),
         hardware: true,
     });
     assert_eq!(app.toast(), Some("CPU instruction set changed"));
@@ -410,7 +410,7 @@ fn a_setting_that_was_written_says_what_the_studio_says() {
     // the Studio shows nothing when the setting could not be written: the last words stay
     let _ = app.update(Message::ConfigSaved {
         result: Err(String::from("the server answered 500")),
-        toast: "Weight repacking changed",
+        toast: "Weight repacking changed".to_string(),
         hardware: false,
     });
     assert_eq!(
