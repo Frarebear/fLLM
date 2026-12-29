@@ -358,7 +358,7 @@ pub fn card<'a>(t: Tokens, v: PastView<'a>) -> Element<'a, Message> {
             toggler(v.enabled).on_toggle(Message::PastIndexOn).size(22),
         ]
         .align_y(Alignment::Center),
-        text_input(Box::leak(crate::i18n::tr("Search chats", &[]).into_boxed_str()), v.query).on_input(Message::PastQuery).size(13).padding([8, 12]),
+        text_input(&crate::i18n::tr("Search chats", &[]), v.query).on_input(Message::PastQuery).size(13).padding([8, 12]),
     ]
     .spacing(10);
     if v.query.trim().is_empty() {

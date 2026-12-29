@@ -592,7 +592,7 @@ fn input<'a>(
     typed: fn(String) -> Message,
 ) -> Element<'a, Message> {
     let shown_placeholder = if placeholder.is_empty() { String::new() } else { crate::i18n::tr(placeholder, &[]) };
-    text_input(Box::leak(shown_placeholder.into_boxed_str()), value)
+    text_input(&shown_placeholder, value)
         .on_input(typed)
         .size(13)
         .padding([6, 10])
@@ -870,7 +870,7 @@ fn area<'a>(
 ) -> Element<'a, Message> {
     text_editor(content)
         .on_action(action)
-        .placeholder(&*Box::leak(crate::i18n::tr(placeholder, &[]).into_boxed_str()))
+        .placeholder(crate::i18n::tr(placeholder, &[]))
         .padding(8)
         .size(13)
         .font(Font::MONOSPACE)

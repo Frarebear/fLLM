@@ -1862,7 +1862,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     // search Hugging Face (`models/search`): a hit opens the dialog that lists its files
     let mut found = column![
         row![
-            text_input(Box::leak(crate::i18n::tr("Search Hugging Face for GGUF models, e.g. qwen3 4b", &[]).into_boxed_str()), &s.hf_query)
+            text_input(&crate::i18n::tr("Search Hugging Face for GGUF models, e.g. qwen3 4b", &[]), &s.hf_query)
                 .on_input(|v| Message::ModelsTool(ModelsToolMsg::HfQuery(v)))
                 .on_submit(Message::ModelsTool(ModelsToolMsg::HfSearch))
                 .size(13)
@@ -1883,7 +1883,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     let local = column![
         text(crate::i18n::tr("Already have one? Choose a GGUF file, a Hugging Face model folder (config.json with .safetensors files), or type a Hugging Face name such as owner/name. Files stay where they are; fLLM shows what it found before anything is loaded.", &[])).size(12).color(t.muted),
         row![
-            text_input(Box::leak(crate::i18n::tr("C:\\Models\\model.gguf, a model folder, or owner/name", &[]).into_boxed_str()), &s.local_path)
+            text_input(&crate::i18n::tr("C:\\Models\\model.gguf, a model folder, or owner/name", &[]), &s.local_path)
                 .on_input(Message::LocalPath)
                 .on_submit(Message::Mp(crate::modelpicker::MpMsg::Open(s.local_path.clone())))
                 .font(Font::MONOSPACE)
@@ -1917,7 +1917,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     let mut hf = column![
         text(status_line).size(13).color(t.muted),
         row![
-            text_input(Box::leak(crate::i18n::tr("Paste an access token (hf_...)", &[]).into_boxed_str()), &s.hf_token)
+            text_input(&crate::i18n::tr("Paste an access token (hf_...)", &[]), &s.hf_token)
                 .on_input(Message::HfToken)
                 .on_submit_maybe(can_send.then_some(Message::HfSignIn))
                 .secure(true)
@@ -1952,7 +1952,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     content = content.push(card(t, "Hugging Face account", hf.into()));
 
     // the catalog
-    let search = text_input(Box::leak(crate::i18n::tr("Search the catalog", &[]).into_boxed_str()), &s.filter)
+    let search = text_input(&crate::i18n::tr("Search the catalog", &[]), &s.filter)
         .on_input(Message::Filter)
         .size(14)
         .padding([8, 12])
@@ -2000,7 +2000,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     }
     content = content.push(card(t, "Catalog", shop.into()));
 
-    let opt_input = |ph: &'static str, val: &str, key: &'static str| -> Element<'_, Message> {
+    let opt_input = |ph: &str, val: &str, key: &'static str| -> Element<'_, Message> {
         text_input(ph, val)
             .on_input(move |v| Message::ModelsTool(ModelsToolMsg::OptField(key, v)))
             .size(13)
@@ -2008,7 +2008,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
             .width(Length::Fill)
             .into()
     };
-    let conv_input = |ph: &'static str, val: &str, key: &'static str| -> Element<'_, Message> {
+    let conv_input = |ph: &str, val: &str, key: &'static str| -> Element<'_, Message> {
         text_input(ph, val)
             .on_input(move |v| Message::ModelsTool(ModelsToolMsg::ConvField(key, v)))
             .size(13)
@@ -2017,6 +2017,15 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
             .into()
     };
 
+    let ph_all_auto = crate::i18n::tr("all / auto", &[]);
+    let ph_device = crate::i18n::tr("auto / cuda:0 / cpu", &[]);
+    let ph_spec = crate::i18n::tr("off / mtp / lookup", &[]);
+    let ph_opt_path = crate::i18n::tr("optional path", &[]);
+    let ph_opt_adapter = crate::i18n::tr("optional adapter", &[]);
+    let ph_auto_off = crate::i18n::tr("auto / off", &[]);
+    let ph_off_auto = crate::i18n::tr("off / auto / DEVICE", &[]);
+    let ph_direct = crate::i18n::tr("auto / direct / cache", &[]);
+    let ph_npu = crate::i18n::tr("auto / prefill / full", &[]);
     let mut opt_col = column![
         row![
             small_button(t, if s.show_options { "Hide options" } else { "Load options & Auto-Tune…" }, Some(Message::ModelsTool(ModelsToolMsg::ToggleOptions)), false),
@@ -2041,25 +2050,25 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
         opt_col = opt_col
             .push(row![
                 column![text(crate::i18n::tr("Context", &[])).size(11).color(t.muted), opt_input("auto", &s.opts.context, "context")].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("GPU layers", &[])).size(11).color(t.muted), opt_input(Box::leak(crate::i18n::tr("all / auto", &[]).into_boxed_str()), &s.opts.gpu_layers, "gpu_layers")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("GPU layers", &[])).size(11).color(t.muted), opt_input(&ph_all_auto, &s.opts.gpu_layers, "gpu_layers")].spacing(4).width(Length::Fill),
                 column![text(crate::i18n::tr("KV cache", &[])).size(11).color(t.muted), opt_input("f16 / q8_0 / q4_0", &s.opts.kv_cache_type, "kv_cache_type")].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("Device", &[])).size(11).color(t.muted), opt_input(Box::leak(crate::i18n::tr("auto / cuda:0 / cpu", &[]).into_boxed_str()), &s.opts.device, "device")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Device", &[])).size(11).color(t.muted), opt_input(&ph_device, &s.opts.device, "device")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(row![
-                column![text(crate::i18n::tr("Speculative", &[])).size(11).color(t.muted), opt_input(Box::leak(crate::i18n::tr("off / mtp / lookup", &[]).into_boxed_str()), &s.opts.speculative, "speculative")].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("Draft model", &[])).size(11).color(t.muted), row![opt_input(Box::leak(crate::i18n::tr("optional path", &[]).into_boxed_str()), &s.opts.draft_model, "draft_model"), small_button(t, "…", Some(Message::ModelsTool(ModelsToolMsg::PickField("draft_model", "model"))), false)].spacing(4)].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("LoRA", &[])).size(11).color(t.muted), row![opt_input(Box::leak(crate::i18n::tr("optional adapter", &[]).into_boxed_str()), &s.opts.lora, "lora"), small_button(t, "…", Some(Message::ModelsTool(ModelsToolMsg::PickField("lora", "file"))), false)].spacing(4)].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Speculative", &[])).size(11).color(t.muted), opt_input(&ph_spec, &s.opts.speculative, "speculative")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Draft model", &[])).size(11).color(t.muted), row![opt_input(&ph_opt_path, &s.opts.draft_model, "draft_model"), small_button(t, "…", Some(Message::ModelsTool(ModelsToolMsg::PickField("draft_model", "model"))), false)].spacing(4)].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("LoRA", &[])).size(11).color(t.muted), row![opt_input(&ph_opt_adapter, &s.opts.lora, "lora"), small_button(t, "…", Some(Message::ModelsTool(ModelsToolMsg::PickField("lora", "file"))), false)].spacing(4)].spacing(4).width(Length::Fill),
                 column![text(crate::i18n::tr("Max seqs", &[])).size(11).color(t.muted), opt_input("auto", &s.opts.max_seqs, "max_seqs")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(row![
                 column![text(crate::i18n::tr("GPU mem util", &[])).size(11).color(t.muted), opt_input("0.92", &s.opts.gpu_memory_utilization, "gpu_memory_utilization")].spacing(4).width(Length::Fill),
                 column![text(crate::i18n::tr("Tensor parallel", &[])).size(11).color(t.muted), opt_input("auto", &s.opts.tensor_parallel, "tensor_parallel")].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("MoE expert cache (MB)", &[])).size(11).color(t.muted), opt_input(Box::leak(crate::i18n::tr("auto / off", &[]).into_boxed_str()), &s.opts.expert_cache_mb, "expert_cache_mb")].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("Expert helper", &[])).size(11).color(t.muted), opt_input(Box::leak(crate::i18n::tr("off / auto / DEVICE", &[]).into_boxed_str()), &s.opts.expert_helper, "expert_helper")].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("Direct load", &[])).size(11).color(t.muted), opt_input(Box::leak(crate::i18n::tr("auto / direct / cache", &[]).into_boxed_str()), &s.opts.direct_load, "direct_load")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("MoE expert cache (MB)", &[])).size(11).color(t.muted), opt_input(&ph_auto_off, &s.opts.expert_cache_mb, "expert_cache_mb")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Expert helper", &[])).size(11).color(t.muted), opt_input(&ph_off_auto, &s.opts.expert_helper, "expert_helper")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Direct load", &[])).size(11).color(t.muted), opt_input(&ph_direct, &s.opts.direct_load, "direct_load")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(row![
-                column![text(crate::i18n::tr("NPU mode", &[])).size(11).color(t.muted), opt_input(Box::leak(crate::i18n::tr("auto / prefill / full", &[]).into_boxed_str()), &s.opts.npu_mode, "npu_mode")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("NPU mode", &[])).size(11).color(t.muted), opt_input(&ph_npu, &s.opts.npu_mode, "npu_mode")].spacing(4).width(Length::Fill),
                 column![text(crate::i18n::tr("Draft tokens", &[])).size(11).color(t.muted), opt_input("auto", &s.opts.speculative_tokens, "speculative_tokens")].spacing(4).width(Length::Fill),
                 column![text(crate::i18n::tr("Lookup window", &[])).size(11).color(t.muted), opt_input("auto", &s.opts.speculative_window, "speculative_window")].spacing(4).width(Length::Fill),
                 column![text(crate::i18n::tr("Multi-step", &[])).size(11).color(t.muted), opt_input("auto / 1..8", &s.opts.multi_step, "multi_step")].spacing(4).width(Length::Fill),
@@ -2067,6 +2076,9 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
     }
     content = content.push(card(t, "Load options & Auto-Tune", opt_col.into()));
 
+    let ph_out = crate::i18n::tr("auto-named in models dir", &[]);
+    let ph_quant = crate::i18n::tr("q4_k_m / q8_0 / iq4_xs", &[]);
+    let ph_head = crate::i18n::tr("none / eagle3 / medusa", &[]);
     let mut conv_col = column![
         row![
             small_button(t, if s.show_convert { "Hide GGUF converter" } else { "Convert / Quantize GGUF…" }, Some(Message::ModelsTool(ModelsToolMsg::ToggleConvert)), false),
@@ -2079,11 +2091,11 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
         conv_col = conv_col
             .push(row![
                 column![text(crate::i18n::tr("Source folder or GGUF", &[])).size(11).color(t.muted), row![conv_input("/path/to/hf-model-or.gguf", &s.convert.source, "source"), small_button(t, "File…", Some(Message::ModelsTool(ModelsToolMsg::PickField("source", "model"))), false), small_button(t, "Dir…", Some(Message::ModelsTool(ModelsToolMsg::PickField("source", "folder"))), false)].spacing(4)].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("Output GGUF (optional)", &[])).size(11).color(t.muted), conv_input(Box::leak(crate::i18n::tr("auto-named in models dir", &[]).into_boxed_str()), &s.convert.output, "output")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Output GGUF (optional)", &[])).size(11).color(t.muted), conv_input(&ph_out, &s.convert.output, "output")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(row![
-                column![text(crate::i18n::tr("Quant preset", &[])).size(11).color(t.muted), conv_input(Box::leak(crate::i18n::tr("q4_k_m / q8_0 / iq4_xs", &[]).into_boxed_str()), &s.convert.quant, "quant")].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("Spec head (optional)", &[])).size(11).color(t.muted), conv_input(Box::leak(crate::i18n::tr("none / eagle3 / medusa", &[]).into_boxed_str()), &s.convert.spec_head, "spec_head")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Quant preset", &[])).size(11).color(t.muted), conv_input(&ph_quant, &s.convert.quant, "quant")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Spec head (optional)", &[])).size(11).color(t.muted), conv_input(&ph_head, &s.convert.spec_head, "spec_head")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(small_button(t, if s.convert.busy { "Converting…" } else { "Start Convert / Quantize" }, (!s.convert.busy && !s.convert.source.trim().is_empty()).then_some(Message::ModelsTool(ModelsToolMsg::StartConvert)), true));
     }

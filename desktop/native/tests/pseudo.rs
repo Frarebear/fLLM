@@ -1268,6 +1268,112 @@ fn scan_tables() -> Tables {
     }
 }
 
+/// The one `leak()` outside the tests that may stay: the once-per-pattern
+/// compiled regexes of `speech::re` (each distinct pattern is built once
+/// and cached for the life of the program).
+const LEAK_ALLOWED: &[(&str, &str)] = &[("speech.rs", "re")];
+
+/// No `leak()` in the shipped sources outside `LEAK_ALLOWED`: the view
+/// runs at every message, and iced copies every placeholder it is handed,
+/// so a leaked placeholder per redraw is memory lost for ever.
+#[test]
+fn no_leak_outside_the_named_list() {
+    let src_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+    let mut found: Vec<String> = Vec::new();
+    let mut entries: Vec<_> = std::fs::read_dir(src_dir).unwrap().flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let toks = lex_rs(&text);
+        // function spans by brace matching over code segments
+        let mut spans: Vec<(String, usize, usize)> = Vec::new();
+        let bytes = text.as_bytes();
+        let mut i = 0usize;
+        while i + 2 < bytes.len() {
+            if bytes[i] == b'f' && bytes[i + 1] == b'n' && !bytes[i + 2].is_ascii_alphanumeric() && !bytes[i + 2].is_ascii_alphanumeric() {
+                // `fn name` with spaces/tabs between
+                let mut j = i + 2;
+                while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+                    j += 1;
+                }
+                let name_start = j;
+                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                    j += 1;
+                }
+                if j > name_start {
+                    let name = &text[name_start..j];
+                    // the opening brace of the body: codesegments only
+                    let mut depth = 0i32;
+                    let mut open = None;
+                    let mut k = j;
+                    while k < bytes.len() {
+                        if in_code(&toks, k) {
+                            if bytes[k] == b'{' {
+                                if depth == 0 {
+                                    open = Some(k);
+                                    break;
+                                }
+                                depth += 1;
+                            } else if bytes[k] == b'}' {
+                                depth -= 1;
+                            }
+                        }
+                        k += 1;
+                    }
+                    if let Some(open) = open {
+                        let mut depth = 0i32;
+                        let mut end = open;
+                        let mut m = open;
+                        while m < bytes.len() {
+                            if in_code(&toks, m) {
+                                if bytes[m] == b'{' {
+                                    depth += 1;
+                                } else if bytes[m] == b'}' {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        end = m;
+                                        break;
+                                    }
+                                }
+                            }
+                            m += 1;
+                        }
+                        spans.push((name.to_string(), open, end));
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+            i += 1;
+        }
+        for tok in &toks {
+            let Seg::Code = tok.seg else { continue };
+            let code = &text[tok.start..tok.end];
+            for needle in ["Box::leak", ".leak()"] {
+                let mut from = 0usize;
+                while let Some(at) = code[from..].find(needle) {
+                    let pos = tok.start + from + at;
+                    let owner = spans.iter().rfind(|(_, s, e)| pos >= *s && pos <= *e).map(|(n, _, _)| n.as_str()).unwrap_or("?");
+                    if !LEAK_ALLOWED.contains(&(file.as_str(), owner)) {
+                        found.push(format!("{file}:{} [{owner}] {needle}", tok.line));
+                    }
+                    from += at + needle.len();
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "leak() outside the named list:\n{}", found.join("\n"));
+}
+
+fn in_code(toks: &[Tok], pos: usize) -> bool {
+    toks.iter().any(|t| matches!(t.seg, Seg::Code) && pos >= t.start && pos < t.end)
+}
+
 #[test]
 fn every_worded_literal_is_classed() {
     let src_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));

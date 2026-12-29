@@ -636,7 +636,7 @@ fn field<'a>(t: Tokens, title: &'a str, control: Element<'a, Message>) -> Elemen
 
 /// A text box of the form.
 fn box_input<'a>(t: Tokens, placeholder: &'a str, value: &'a str, typed: fn(String) -> Message, mono: bool) -> Element<'a, Message> {
-    let mut b = text_input(Box::leak(crate::i18n::tr(placeholder, &[]).into_boxed_str()), value).on_input(typed).size(13).padding([6, 10]);
+    let mut b = text_input(&crate::i18n::tr(placeholder, &[]), value).on_input(typed).size(13).padding([6, 10]);
     if mono {
         b = b.font(Font::MONOSPACE);
     }

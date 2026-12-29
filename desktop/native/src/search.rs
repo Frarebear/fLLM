@@ -232,7 +232,7 @@ pub fn test_text(a: &TestAnswer) -> String {
         Some(serde_json::Value::Object(map)) => map
             .get("message")
             .and_then(serde_json::Value::as_str)
-            .unwrap_or(crate::i18n::tr("No answer.", &[]).leak())
+            .unwrap_or("")
             .to_string(),
         Some(serde_json::Value::String(s)) => s.clone(),
         _ => crate::i18n::tr("No answer.", &[]),
@@ -396,7 +396,7 @@ fn input<'a>(
     value: &'a str,
     typed: fn(String) -> Message,
 ) -> Element<'a, Message> {
-    text_input(Box::leak(crate::i18n::tr(placeholder, &[]).into_boxed_str()), value)
+    text_input(&crate::i18n::tr(placeholder, &[]), value)
         .on_input(typed)
         .size(13)
         .padding([6, 10])

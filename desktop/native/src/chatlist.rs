@@ -381,7 +381,8 @@ impl ChatList {
     /// The part of the sidebar under "Chats": search box, groups, rows.
     pub fn view<'a>(&'a self, t: Tokens, store: &'a Store, current: Option<u64>, hover: Option<u64>, can_act: bool, now: i64) -> Element<'a, Message> {
         let (groups, archived_count) = self.groups(store, now);
-        let search = text_input(Box::leak(crate::i18n::tr("Search chats", &[]).into_boxed_str()), &self.search)
+        let search_ph = crate::i18n::tr("Search chats", &[]);
+        let search = text_input(&search_ph, &self.search)
             .on_input(|s| Message::List(ListMsg::Search(s)))
             .size(13)
             .padding([6, 10])

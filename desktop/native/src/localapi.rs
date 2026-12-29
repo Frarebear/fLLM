@@ -567,7 +567,7 @@ pub fn server_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
 
 /// One of the two boxes of the limits (`inpGlobalRpm` and `inpGlobalTpm`).
 fn number_box<'a>(t: Tokens, value: &'a str, typed: fn(String) -> Message, hint: &'a str) -> Element<'a, Message> {
-    text_input(Box::leak(crate::i18n::tr(hint, &[]).into_boxed_str()), value)
+    text_input(&crate::i18n::tr(hint, &[]), value)
         .on_input(typed)
         .on_submit(Message::RateApply)
         .size(13)
@@ -606,7 +606,7 @@ pub fn keys_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
 
     // the row above the table: name, the two limits, admin rights, and the button
     let form = row![
-        text_input(Box::leak(crate::i18n::tr("Name, for example Cursor or Claude Code", &[]).into_boxed_str()), v.label)
+        text_input(&crate::i18n::tr("Name, for example Cursor or Claude Code", &[]), v.label)
             .on_input(Message::KeyLabel)
             .size(13)
             .padding([6, 10])

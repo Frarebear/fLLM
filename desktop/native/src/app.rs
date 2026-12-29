@@ -8544,7 +8544,7 @@ impl App {
     /// groups with the active one marked, and the foot with its help and count.
     fn palette_window(&self, t: Tokens) -> Element<'_, Message> {
         let field = text_input(
-            Box::leak(crate::i18n::tr("Type a command, or search chats and settings", &[]).into_boxed_str()),
+            &crate::i18n::tr("Type a command, or search chats and settings", &[]),
             &self.palette_query,
         )
         .on_input(Message::PaletteQuery)

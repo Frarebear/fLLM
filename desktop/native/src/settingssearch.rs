@@ -237,7 +237,7 @@ pub fn keep(id: &'static str, query: &str) -> bool {
 
 /// The box over the settings pages with the line under it (`settings-search` of the page).
 pub fn search_box<'a>(t: Tokens, query: &'a str, showing_empty: bool) -> Element<'a, Message> {
-    let mut body = column![text_input(Box::leak(crate::i18n::tr("Search settings", &[]).into_boxed_str()), query)
+    let mut body = column![text_input(&crate::i18n::tr("Search settings", &[]), query)
         .on_input(Message::SettingsQuery)
         .on_submit(Message::SettingsEnter)
         .size(13)

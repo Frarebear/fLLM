@@ -405,7 +405,7 @@ fn control<'a>(t: Tokens, f: &'static Field, s: &'a EngineState) -> Element<'a, 
         }
         Kind::Number(unit, _) | Kind::Text(unit) => {
             let numeric = matches!(f.kind, Kind::Number(..));
-            let mut input = text_input(Box::leak(crate::i18n::tr(if numeric { "" } else { unit }, &[]).into_boxed_str()), &s.shown(f.key)).size(13).padding([6, 10]).width(if numeric { 110 } else { 200 }).style(move |_, status| text_input::Style {
+            let mut input = text_input(&crate::i18n::tr(if numeric { "" } else { unit }, &[]), &s.shown(f.key)).size(13).padding([6, 10]).width(if numeric { 110 } else { 200 }).style(move |_, status| text_input::Style {
                 background: iced::Background::Color(t.surface_2),
                 border: iced::Border { radius: 8.0.into(), width: 1.0, color: if matches!(status, text_input::Status::Focused { .. }) { t.fg_soft } else { t.separator } },
                 icon: t.muted,

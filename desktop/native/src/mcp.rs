@@ -519,7 +519,7 @@ fn input<'a>(
     typed: fn(String) -> Message,
     submit: Option<Message>,
 ) -> Element<'a, Message> {
-    let mut field = text_input(Box::leak(crate::i18n::tr(placeholder, &[]).into_boxed_str()), value).on_input(typed).size(13).padding([6, 10]).font(Font::MONOSPACE);
+    let mut field = text_input(&crate::i18n::tr(placeholder, &[]), value).on_input(typed).size(13).padding([6, 10]).font(Font::MONOSPACE);
     if let Some(submit) = submit {
         field = field.on_submit(submit);
     }
@@ -557,7 +557,7 @@ fn editor_style<'a>(t: Tokens) -> impl Fn(&iced::Theme, text_editor::Status) -> 
 fn area<'a>(
     t: Tokens,
     content: &'a text_editor::Content,
-    placeholder: &'a str,
+    placeholder: impl iced::widget::text::IntoFragment<'a>,
     action: fn(text_editor::Action) -> Message,
     height: f32,
 ) -> Element<'a, Message> {
@@ -888,7 +888,7 @@ pub fn section<'a>(t: Tokens, v: McpView<'a>) -> Element<'a, Message> {
     form = form.push(field(
         t,
         "HTTP headers for a remote server (NAME=value, one per line)",
-        area(t, v.headers, Box::leak(crate::i18n::tr("Authorization=Bearer ", &[]).into_boxed_str()), Message::McpHeaders, 56.0),
+        area(t, v.headers, crate::i18n::tr("Authorization=Bearer ", &[]), Message::McpHeaders, 56.0),
     ));
     form = form.push(
         text(crate::i18n::tr("A value may reference an environment variable as ${NAME}, so a token does not have to be written into the file.", &[]))

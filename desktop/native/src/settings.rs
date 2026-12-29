@@ -229,8 +229,8 @@ pub struct PersonalView<'a> {
 }
 
 /// A box for a text of the personalization (the input of a memory row, the field to add one).
-fn mem_input<'a>(t: Tokens, placeholder: &'a str, value: &'a str, on_input: fn(String) -> Message, on_submit: Message) -> Element<'a, Message> {
-    text_input(placeholder, value)
+fn mem_input<'a>(t: Tokens, placeholder: impl std::borrow::Borrow<str>, value: &'a str, on_input: fn(String) -> Message, on_submit: Message) -> Element<'a, Message> {
+    text_input(placeholder.borrow(), value)
         .on_input(on_input)
         .on_submit(on_submit)
         .size(14)
@@ -1402,7 +1402,8 @@ pub fn page<'a>(
         answers = answers.push(text(crate::i18n::tr("An empty text leaves the automatic prompt as it is.", &[])).size(12).color(t.muted));
     }
     answers = answers.push(rule(t));
-    let limit = text_input(Box::leak(crate::i18n::tr("automatic", &[]).into_boxed_str()), max_tokens_text)
+    let ph_auto = crate::i18n::tr("automatic", &[]);
+    let limit = text_input(&ph_auto, max_tokens_text)
         .on_input(Message::MaxTokensText)
         .on_submit(Message::SavePrefs)
         .size(14)
@@ -1543,7 +1544,7 @@ pub fn page<'a>(
     }
     pers = pers.push(
         row![
-            mem_input(t, Box::leak(crate::i18n::tr("Add something to remember", &[]).into_boxed_str()), personal.new_text, Message::MemNewInput, Message::MemAddNow),
+            mem_input(t, crate::i18n::tr("Add something to remember", &[]), personal.new_text, Message::MemNewInput, Message::MemAddNow),
             button(text(crate::i18n::tr("Add", &[])).size(13)).on_press(Message::MemAddNow).padding([5, 12]).style(theme::secondary_button(t)),
         ]
         .spacing(6)
@@ -1606,7 +1607,7 @@ pub fn page<'a>(
                                 selection: t.primary_soft,
                             }),
                         text_editor(held)
-                            .placeholder(&*Box::leak(crate::i18n::tr("Prompt", &[]).into_boxed_str()))
+                            .placeholder(crate::i18n::tr("Prompt", &[]))
                             .on_action(move |a| Message::PromptText(text_of.clone(), a))
                             .size(13)
                             .padding([6, 8])

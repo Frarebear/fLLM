@@ -1233,11 +1233,11 @@ pub fn page<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
 
 fn input_field<'a>(
     _t: Tokens,
-    placeholder: &'a str,
+    placeholder: impl std::borrow::Borrow<str>,
     val: &'a str,
     on_change: impl Fn(String) -> CreateMsg + 'a,
 ) -> Element<'a, Message> {
-    text_input(placeholder, val)
+    text_input(placeholder.borrow(), val)
         .on_input(move |s| Message::Create(on_change(s)))
         .size(14)
         .padding([8, 10])
@@ -1259,13 +1259,18 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
             preset_btn(crate::i18n::tr("HD 1280×704 · 33f", &[]), "wan_1280x704"),
         ]
         .spacing(6);
+        let ph_prompt = crate::i18n::tr("Describe the video scene and motion…", &[]);
+        let ph_neg = crate::i18n::tr("Negative prompt (optional)", &[]);
+        let ph_seed = crate::i18n::tr("random", &[]);
+        let ph_second = crate::i18n::tr("Second file (Wan2.2 A14B low noise, optional)", &[]);
+        let ph_start = crate::i18n::tr("Optional start image path (PNG/JPEG/WebP for Wan2.2-TI2V I2V)", &[]);
         let mut controls = column![
             text(crate::i18n::tr("Prompt", &[])).size(12).color(t.muted),
-            input_field(t, Box::leak(crate::i18n::tr("Describe the video scene and motion…", &[]).into_boxed_str()), &state.prompt, CreateMsg::Prompt),
+            input_field(t, ph_prompt, &state.prompt, CreateMsg::Prompt),
             presets,
             text(crate::i18n::tr("Negative Prompt & Wan Checkpoint (local dir, HF repo id, or owner/repo:file.gguf)", &[])).size(12).color(t.muted),
             row![
-                input_field(t, Box::leak(crate::i18n::tr("Negative prompt (optional)", &[]).into_boxed_str()), &state.negative_prompt, CreateMsg::NegativePrompt),
+                input_field(t, ph_neg, &state.negative_prompt, CreateMsg::NegativePrompt),
                 input_field(t, "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", &state.checkpoint_path, CreateMsg::CheckpointPath),
                 button(text(crate::i18n::tr("Browse…", &[])).size(12).color(t.fg_soft))
                     .on_press(Message::Create(CreateMsg::PickCheckpoint))
@@ -1280,7 +1285,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
                 column![text(crate::i18n::tr("FPS", &[])).size(11).color(t.muted), input_field(t, "16", &state.fps, CreateMsg::Fps)].spacing(4).width(64),
                 column![text(crate::i18n::tr("Steps", &[])).size(11).color(t.muted), input_field(t, "20", &state.steps, CreateMsg::Steps)].spacing(4).width(68),
                 column![text(crate::i18n::tr("Guidance", &[])).size(11).color(t.muted), input_field(t, "5.0", &state.cfg_scale, CreateMsg::Cfg)].spacing(4).width(74),
-                column![text(crate::i18n::tr("Seed", &[])).size(11).color(t.muted), input_field(t, Box::leak(crate::i18n::tr("random", &[]).into_boxed_str()), &state.seed, CreateMsg::Seed)].spacing(4).width(100),
+                column![text(crate::i18n::tr("Seed", &[])).size(11).color(t.muted), input_field(t, ph_seed, &state.seed, CreateMsg::Seed)].spacing(4).width(100),
             ]
             .spacing(10),
             row![
@@ -1290,8 +1295,8 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
             ]
             .spacing(10),
             row![
-                input_field(t, Box::leak(crate::i18n::tr("Second file (Wan2.2 A14B low noise, optional)", &[]).into_boxed_str()), &state.video_low_noise, CreateMsg::VideoLowNoise),
-                input_field(t, Box::leak(crate::i18n::tr("Optional start image path (PNG/JPEG/WebP for Wan2.2-TI2V I2V)", &[]).into_boxed_str()), &state.video_start_image, CreateMsg::VideoStartImage),
+                input_field(t, ph_second, &state.video_low_noise, CreateMsg::VideoLowNoise),
+                input_field(t, ph_start, &state.video_start_image, CreateMsg::VideoStartImage),
                 button(text(crate::i18n::tr("Pick Image…", &[])).size(12).color(t.fg_soft))
                     .on_press(Message::Create(CreateMsg::PickVideoStartImage))
                     .padding([8, 12])
@@ -1379,14 +1384,22 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         preset_btn(crate::i18n::tr("Quality 20 steps", &[]), "quality"),
     ]
     .spacing(6);
+    let ph_prompt = crate::i18n::tr("Describe what to generate…", &[]);
+    let ph_neg = crate::i18n::tr("Negative prompt (optional; ignored at CFG 0)", &[]);
+    let ph_ckpt = crate::i18n::tr("Diffusers directory or Tongyi-MAI/Z-Image-Turbo", &[]);
+    let ph_seed = crate::i18n::tr("random", &[]);
+    let ph_te = crate::i18n::tr("text_encoder (Qwen3-4B / clip_l)", &[]);
+    let ph_te2 = crate::i18n::tr("text_encoder_2 (T5-XXL for FLUX)", &[]);
+    let ph_vae = crate::i18n::tr("vae (ae.safetensors)", &[]);
+    let ph_lora = crate::i18n::tr("LoRA .safetensors (diffusers / ComfyUI / kohya)", &[]);
     let mut controls = column![
         text(crate::i18n::tr("Prompt", &[])).size(12).color(t.muted),
-        input_field(t, Box::leak(crate::i18n::tr("Describe what to generate…", &[]).into_boxed_str()), &state.prompt, CreateMsg::Prompt),
+        input_field(t, ph_prompt, &state.prompt, CreateMsg::Prompt),
         presets,
         text(crate::i18n::tr("Negative Prompt & Diffusers Checkpoint (required local directory or HF repo id, e.g. Tongyi-MAI/Z-Image-Turbo)", &[])).size(12).color(t.muted),
         row![
-            input_field(t, Box::leak(crate::i18n::tr("Negative prompt (optional; ignored at CFG 0)", &[]).into_boxed_str()), &state.negative_prompt, CreateMsg::NegativePrompt),
-            input_field(t, Box::leak(crate::i18n::tr("Diffusers directory or Tongyi-MAI/Z-Image-Turbo", &[]).into_boxed_str()), &state.checkpoint_path, CreateMsg::CheckpointPath),
+            input_field(t, ph_neg, &state.negative_prompt, CreateMsg::NegativePrompt),
+            input_field(t, ph_ckpt, &state.checkpoint_path, CreateMsg::CheckpointPath),
             button(text(crate::i18n::tr("Browse…", &[])).size(12).color(t.fg_soft))
                 .on_press(Message::Create(CreateMsg::PickCheckpoint))
                 .padding([8, 12])
@@ -1399,18 +1412,18 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
             column![text(crate::i18n::tr("Steps", &[])).size(11).color(t.muted), input_field(t, "8", &state.steps, CreateMsg::Steps)].spacing(4).width(80),
             column![text("CFG").size(11).color(t.muted), input_field(t, "0.0", &state.cfg_scale, CreateMsg::Cfg)].spacing(4).width(80),
             column![text(crate::i18n::tr("Step cache", &[])).size(11).color(t.muted), input_field(t, "off", &state.step_cache, CreateMsg::StepCache)].spacing(4).width(80),
-            column![text(crate::i18n::tr("Seed", &[])).size(11).color(t.muted), input_field(t, Box::leak(crate::i18n::tr("random", &[]).into_boxed_str()), &state.seed, CreateMsg::Seed)].spacing(4).width(120),
+            column![text(crate::i18n::tr("Seed", &[])).size(11).color(t.muted), input_field(t, ph_seed, &state.seed, CreateMsg::Seed)].spacing(4).width(120),
         ]
         .spacing(10),
         text(crate::i18n::tr("Optional Component Overrides & LoRA (leave blank for ungated defaults)", &[])).size(11).color(t.muted),
         row![
-            input_field(t, Box::leak(crate::i18n::tr("text_encoder (Qwen3-4B / clip_l)", &[]).into_boxed_str()), &state.text_encoder, CreateMsg::TextEncoder),
-            input_field(t, Box::leak(crate::i18n::tr("text_encoder_2 (T5-XXL for FLUX)", &[]).into_boxed_str()), &state.text_encoder_2, CreateMsg::TextEncoder2),
-            input_field(t, Box::leak(crate::i18n::tr("vae (ae.safetensors)", &[]).into_boxed_str()), &state.vae, CreateMsg::Vae),
+            input_field(t, ph_te, &state.text_encoder, CreateMsg::TextEncoder),
+            input_field(t, ph_te2, &state.text_encoder_2, CreateMsg::TextEncoder2),
+            input_field(t, ph_vae, &state.vae, CreateMsg::Vae),
         ]
         .spacing(10),
         row![
-            input_field(t, Box::leak(crate::i18n::tr("LoRA .safetensors (diffusers / ComfyUI / kohya)", &[]).into_boxed_str()), &state.lora_path, CreateMsg::LoraPath),
+            input_field(t, ph_lora, &state.lora_path, CreateMsg::LoraPath),
             input_field(t, "1.0", &state.lora_strength, CreateMsg::LoraStrength),
         ]
         .spacing(10),
@@ -1569,7 +1582,7 @@ fn arena_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         t,
         "Side-by-Side Model & Sampling Arena",
         column![
-            input_field(t, Box::leak(crate::i18n::tr("Enter prompt to race Side A vs Side B…", &[]).into_boxed_str()), &state.arena_prompt, CreateMsg::ArenaPrompt),
+            input_field(t, crate::i18n::tr("Enter prompt to race Side A vs Side B…", &[]), &state.arena_prompt, CreateMsg::ArenaPrompt),
             row![
                 column![
                     text(crate::i18n::tr("Side A Model ('default', local id, or provider:id:model)", &[])).size(11).color(t.muted),
@@ -1672,6 +1685,8 @@ fn recipe_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
     .spacing(8)
     .align_y(Alignment::Center);
 
+    let ph_sys = crate::i18n::tr("You are a helpful assistant.", &[]);
+    let ph_recipe = crate::i18n::tr("Q: ... / A: ... or prompt<TAB>completion (blank line separates blocks)", &[]);
     let mut form_col = column![
         row![
             column![text(crate::i18n::tr("Format (chatml | alpaca | sharegpt)", &[])).size(11).color(t.muted), input_field(t, "chatml", &state.recipe_format, CreateMsg::RecipeFormat)].spacing(4).width(Length::Fill),
@@ -1679,7 +1694,7 @@ fn recipe_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         ]
         .spacing(10),
         text(crate::i18n::tr("Optional System Prompt", &[])).size(11).color(t.muted),
-        input_field(t, Box::leak(crate::i18n::tr("You are a helpful assistant.", &[]).into_boxed_str()), &state.recipe_system, CreateMsg::RecipeSystem),
+        input_field(t, ph_sys, &state.recipe_system, CreateMsg::RecipeSystem),
         text(crate::i18n::tr("Optional Input File Path (.pdf, .docx, .md, .txt, .json — click Extract text to inspect or leave blank to use text below)", &[])).size(11).color(t.muted),
         path_row,
     ]
@@ -1689,7 +1704,7 @@ fn recipe_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
     }
     form_col = form_col
         .push(text(crate::i18n::tr("Source Q&A / TAB Pairs / Knowledge Blocks (blank line separates examples)", &[])).size(11).color(t.muted))
-        .push(input_field(t, Box::leak(crate::i18n::tr("Q: ... / A: ... or prompt<TAB>completion (blank line separates blocks)", &[]).into_boxed_str()), &state.recipe_text, CreateMsg::RecipeText))
+        .push(input_field(t, ph_recipe, &state.recipe_text, CreateMsg::RecipeText))
         .push(
             button(text(crate::i18n::tr(if state.recipe_busy { "Building Dataset…" } else { "Build .jsonl Dataset Recipe" }, &[])).size(14).color(t.on_primary))
                 .on_press_maybe((!state.recipe_busy).then_some(Message::Create(CreateMsg::BuildRecipe)))
