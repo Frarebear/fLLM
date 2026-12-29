@@ -207,7 +207,7 @@ pub fn size_text(bytes: u64) -> String {
     if bytes == 0 {
         String::new()
     } else if bytes >= 1_000_000_000 {
-        format!("{:.1} GB", bytes as f64 / 1e9)
+        format!("{} GB", crate::i18n::format_fixed(crate::i18n::current(), bytes as f64 / 1e9, 1))
     } else {
         format!("{} MB", (bytes as f64 / 1e6).round() as u64)
     }

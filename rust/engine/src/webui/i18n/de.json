@@ -2151,5 +2151,10 @@
   "none / eagle3 / medusa": "none / eagle3 / medusa",
   "Authorization=Bearer ": "Authorization=Bearer ",
   "*/15 9-17 * * mon-fri": "*/15 9-17 * * Mo-Fr",
-  "Run now": "Jetzt ausführen"
+  "Run now": "Jetzt ausführen",
+  "{0} % · {1} of {2} · {3} MB/s{4}": "{0} % · {1} von {2} · {3} MB/s{4}",
+  " · about {0}": " · noch etwa {0}",
+  "{0} · {1} · {2} tokens of context": "{0} · {1} · {2} Token Kontext",
+  "{0} vector(s), {1} numbers each{2}. Similarity of two similar sentences: {3}.": "{0} Vektor(en), je {1} Zahlen{2}. Ähnlichkeit zweier ähnlicher Sätze: {3}.",
+  ", model {0}": ", Modell {0}"
 }

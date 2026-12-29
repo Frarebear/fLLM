@@ -2151,5 +2151,10 @@
   "none / eagle3 / medusa": "none / eagle3 / medusa",
   "Authorization=Bearer ": "Authorization=Bearer ",
   "*/15 9-17 * * mon-fri": "*/15 9-17 * * 月-金",
-  "Run now": "今すぐ実行"
+  "Run now": "今すぐ実行",
+  "{0} % · {1} of {2} · {3} MB/s{4}": "{0} % · {2} 中 {1} · {3} MB/s{4}",
+  " · about {0}": " · あと約 {0}",
+  "{0} · {1} · {2} tokens of context": "{0} · {1} · コンテキスト {2} トークン",
+  "{0} vector(s), {1} numbers each{2}. Similarity of two similar sentences: {3}.": "{0} ベクトル、各 {1} 個の数{2}。似た2文の類似度：{3}。",
+  ", model {0}": "、モデル {0}"
 }

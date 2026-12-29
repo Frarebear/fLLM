@@ -152,7 +152,7 @@ impl State {
 }
 
 fn megabytes(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    format!("{} MB", crate::i18n::format_fixed(crate::i18n::current(), bytes as f64 / 1_000_000.0, 1))
 }
 
 /// The line under the *Updates* title; with a pending update it says what rolling back does.

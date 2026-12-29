@@ -251,6 +251,8 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
     ' · {0} passes from the step cache': 'a trailing tag on the generated-media line',
     ' of {0}': 'a trailing tag on the state-copies line',
     ' · fits in memory': 'a trailing tag on the model line',
+    ' · about {0}': 'a trailing tag on the download line',
+    ', model {0}': 'a trailing tag on the embed line',
     ' · too big for this computer': 'a trailing tag on the model line',
     'Authorization=Bearer ': 'the start of an example header the user completes',
     ' · identical requests shared: {0}': 'a trailing tag on the cache line',

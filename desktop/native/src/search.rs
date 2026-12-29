@@ -162,15 +162,17 @@ pub fn embed_line(v: &Vectors) -> String {
     } else {
         0.0
     };
-    format!(
-        "{} vector(s), {} numbers each{}. Similarity of two similar sentences: {:.3}.",
-        v.vectors.len(),
-        v.dims.unwrap_or(0),
-        match &v.model {
-            Some(model) => format!(", model {model}"),
-            None => String::new(),
-        },
-        close
+    crate::i18n::tr(
+        "{0} vector(s), {1} numbers each{2}. Similarity of two similar sentences: {3}.",
+        &[
+            crate::app::group(v.vectors.len() as u64),
+            crate::app::group(v.dims.unwrap_or(0) as u64),
+            match &v.model {
+                Some(model) => crate::i18n::tr(", model {0}", std::slice::from_ref(model)),
+                None => String::new(),
+            },
+            crate::i18n::format_fixed(crate::i18n::current(), close, 3),
+        ],
     )
 }
 

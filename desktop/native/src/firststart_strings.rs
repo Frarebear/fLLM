@@ -38,7 +38,7 @@ pub fn needs_download_no_card() -> String {
 }
 /// The offer line's size part, from the release (the name stands before it).
 pub fn engine_offer(megabytes: f64) -> String {
-    crate::i18n::tr("{0} MB", &[format!("{:.1}", megabytes)])
+    crate::i18n::tr("{0} MB", &[crate::i18n::format_fixed(crate::i18n::current(), megabytes, 1)])
 }
 /// Re-checks the free space after the user freed some.
 pub fn check_again() -> String {
@@ -136,7 +136,7 @@ pub fn downloading() -> String {
 }
 /// The progress line: how much of how much, in percent.
 pub fn progress_line(written_mb: f64, total_mb: f64, percent: u64) -> String {
-    crate::i18n::tr("{0} MB of {1} MB ({2} %)", &[format!("{:.1}", written_mb), format!("{:.1}", total_mb), crate::i18n::format_number(crate::i18n::current(), percent as i64)])
+    crate::i18n::tr("{0} MB of {1} MB ({2} %)", &[crate::i18n::format_fixed(crate::i18n::current(), written_mb, 1), crate::i18n::format_fixed(crate::i18n::current(), total_mb, 1), crate::i18n::format_number(crate::i18n::current(), percent as i64)])
 }
 /// Under the bar while paused or after the window was closed.
 pub fn paused_line() -> String {
@@ -184,7 +184,7 @@ pub fn details() -> String {
 }
 /// Not enough room for the download and its unpacked copy.
 pub fn no_space(need_mb: f64, free_mb: f64) -> String {
-    crate::i18n::tr("The engine needs about {0} MB of free space and only {1} MB is free. Free some space, then try again.", &[format!("{:.1}", need_mb), format!("{:.1}", free_mb)])
+    crate::i18n::tr("The engine needs about {0} MB of free space and only {1} MB is free. Free some space, then try again.", &[crate::i18n::format_fixed(crate::i18n::current(), need_mb, 1), crate::i18n::format_fixed(crate::i18n::current(), free_mb, 1)])
 }
 /// The file is not the one the release published.
 pub fn wrong_checksum() -> String {

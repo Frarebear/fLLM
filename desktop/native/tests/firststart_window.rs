@@ -506,6 +506,23 @@ fn a_request_failure_is_named_in_german_and_other_errors_pass_through() {
 }
 
 #[test]
+fn sizes_and_rates_take_the_decimal_of_the_language() {
+    // Point 4: "0.2 MB" was written with a point in German while "8.192" was
+    // right. Every size and rate the app shows takes the decimal separator
+    // of the interface language.
+    fllm_app::i18n::set_language_here("de");
+    assert_eq!(fllm_app::firststart_strings::engine_offer(0.2), "0,2 MB");
+    assert_eq!(fllm_app::firststart_strings::progress_line(0.2, 420.0, 0), "0,2 MB von 420,0 MB (0 %)");
+    assert!(fllm_app::firststart_strings::no_space(0.2, 1.5).contains("0,2 MB"), "no_space: {}", fllm_app::firststart_strings::no_space(0.2, 1.5));
+    assert_eq!(fllm_app::models::size(4_900_000_000), "4,9 GB");
+    assert_eq!(fllm_app::models::size(420_000_000), "420 MB");
+    assert_eq!(fllm_app::hero::size_text(1_500_000_000), "1,5 GB");
+    fllm_app::i18n::set_language_here("en");
+    assert_eq!(fllm_app::firststart_strings::engine_offer(0.2), "0.2 MB");
+    assert_eq!(fllm_app::models::size(4_900_000_000), "4.9 GB");
+}
+
+#[test]
 fn a_broken_engine_survives_two_starts_and_never_deletes_the_previous_engine() {
     // (b): the started engine never answers (Down): the page stands on the
     // first start and on the second, and the previous engine file stays.

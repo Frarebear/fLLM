@@ -2175,5 +2175,10 @@
   "none / eagle3 / medusa": "none / eagle3 / medusa",
   "Authorization=Bearer ": "Authorization=Bearer ",
   "*/15 9-17 * * mon-fri": "*/15 9-17 * * ב׳-ו׳",
-  "Run now": "הפעלה עכשיו"
+  "Run now": "הפעלה עכשיו",
+  "{0} % · {1} of {2} · {3} MB/s{4}": "{0} % · {1} מתוך {2} · {3} MB/s{4}",
+  " · about {0}": " · נותרו כ־{0}",
+  "{0} · {1} · {2} tokens of context": "{0} · {1} · {2} טוקני הקשר",
+  "{0} vector(s), {1} numbers each{2}. Similarity of two similar sentences: {3}.": "{0} וקטורים, {1} מספרים כל אחד{2}. דמיון של שני משפטים דומים: {3}.",
+  ", model {0}": ", מודל {0}"
 }

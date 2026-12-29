@@ -165,7 +165,7 @@ pub fn parse_hf_hits(v: &Value) -> Vec<HfHit> {
 
 /// The words under a hit: how often it was downloaded and liked.
 pub fn hit_facts(h: &HfHit) -> String {
-    let short = |n: u64| if n >= 1_000_000 { format!("{:.1}M", n as f64 / 1e6) } else if n >= 1_000 { format!("{:.1}k", n as f64 / 1e3) } else { n.to_string() };
+    let short = |n: u64| if n >= 1_000_000 { format!("{}M", crate::i18n::format_fixed(crate::i18n::current(), n as f64 / 1e6, 1)) } else if n >= 1_000 { format!("{}k", crate::i18n::format_fixed(crate::i18n::current(), n as f64 / 1e3, 1)) } else { n.to_string() };
     crate::i18n::tr("{0} downloads · {1} likes", &[short(h.downloads), short(h.likes)])
 }
 
@@ -552,11 +552,11 @@ pub fn parse_downloads(v: &Value) -> Vec<Download> {
 pub fn size(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= 1e9 {
-        format!("{:.1} GB", b / 1e9)
+        format!("{} GB", crate::i18n::format_fixed(crate::i18n::current(), b / 1e9, 1))
     } else if b >= 1e6 {
-        format!("{:.0} MB", b / 1e6)
+        format!("{} MB", crate::i18n::format_fixed(crate::i18n::current(), b / 1e6, 0))
     } else {
-        format!("{} KB", bytes / 1000)
+        format!("{} KB", crate::app::group(bytes / 1000))
     }
 }
 
@@ -1774,7 +1774,16 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
             }
             let label = match d.state.as_str() {
                 "queued" => "Waiting".to_string(),
-                "running" if d.total > 0 => format!("{:.0}% · {} of {} · {:.1} MB/s{}", d.ratio() * 100.0, size(d.written), size(d.total), d.mb_per_s, if d.eta_seconds > 0 { format!(" · about {}", duration(d.eta_seconds)) } else { String::new() }),
+                "running" if d.total > 0 => crate::i18n::tr(
+                    "{0} % · {1} of {2} · {3} MB/s{4}",
+                    &[
+                        crate::i18n::format_fixed(crate::i18n::current(), d.ratio() as f64 * 100.0, 0),
+                        size(d.written),
+                        size(d.total),
+                        crate::i18n::format_fixed(crate::i18n::current(), d.mb_per_s, 1),
+                        if d.eta_seconds > 0 { crate::i18n::tr(" · about {0}", std::slice::from_ref(&duration(d.eta_seconds))) } else { String::new() },
+                    ],
+                ),
                 "running" => "Starting…".to_string(),
                 "paused" => "Paused".to_string(),
                 "failed" => format!("Failed: {}", d.error),
@@ -1963,7 +1972,10 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
         let downloading = s.downloads.iter().any(|d| d.active() && d.model == e.id);
         let installed = s.overview.installed.iter().any(|i| i.name.to_lowercase().starts_with(&e.id.to_lowercase()));
         let fits = e.variants.iter().find(|v| v.quant == quant).map_or(e.fits, |v| v.fits);
-        let mut facts = format!("{} · {} · {} tokens of context", if e.parameters_b > 0.0 { format!("{:.1}B", e.parameters_b) } else { "?".into() }, size(bytes), crate::app::group(e.context));
+        let mut facts = crate::i18n::tr(
+            "{0} · {1} · {2} tokens of context",
+            &[if e.parameters_b > 0.0 { format!("{}B", crate::i18n::format_fixed(crate::i18n::current(), e.parameters_b, 1)) } else { "?".to_string() }, size(bytes), crate::app::group(e.context)],
+        );
         if e.vision {
             facts.push_str(&crate::i18n::tr(" · sees images", &[]));
         }
