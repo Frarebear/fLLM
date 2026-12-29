@@ -608,6 +608,9 @@ fn every_worded_literal_is_classed() {
         ("tools.rs", ""), ("prompts.rs", ""), ("memory.rs", ""), ("rich.rs", "INSTRUCTIONS"),
         ("rag.rs", "prefix"), ("store.rs", "BUILT_IN_SYSTEM_PROMPT"),
         ("assistants.rs", "BUILTIN_PRESETS"), ("assistants.rs", "starters"),
+        ("research.rs", "PLAN_SYSTEM"), ("research.rs", "REFLECT_SYSTEM"), ("research.rs", "REPORT_SYSTEM"),
+        ("research.rs", "CONDENSE_SYSTEM"), ("research.rs", "note_system"),
+        ("research.rs", "reflect_user"), ("research.rs", "report_user"),
     ];
     const MODEL_FN: &[(&str, &str)] = &[
         ("research.rs", "prompt"), ("research.rs", "plan_"), ("assistants.rs", "system"),
@@ -622,7 +625,7 @@ fn every_worded_literal_is_classed() {
         ("desktop.rs", "autostart_entry"), ("gpudetect.rs", "windows_present_vendors"),
         ("generalcards.rs", "snippets"), ("speech.rs", "tag"), ("speech.rs", "notify"),
         ("speech.rs", "can_notify"), ("speech.rs", "voice_args"), ("speech.rs", "LANGUAGES"),
-        ("updates.rs", "CHECK_PREFIX"), ("updates.rs", "GITHUB_PREFIX"),
+        ("updates.rs", "CHECK_PREFIX"), ("updates.rs", "GITHUB_PREFIX"), ("research.rs", "NOTES_FAILED_PREFIX"),
         ("connect.rs", "SDKS"), ("connect.rs", "snippet"),
     ];
     // functions that hand catalogue keys to a draw site that looks them up

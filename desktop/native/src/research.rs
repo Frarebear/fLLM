@@ -348,18 +348,22 @@ pub const CONDENSE_SYSTEM: &str = "You shorten research notes. Keep the numbers,
 
 /// The line of the log summary of one page (`researchLogHtml`).
 pub fn log_summary(queries: usize, ok: usize, bad: usize, seconds: u64) -> String {
-    format!(
-        "Research log · {queries} {}, {ok} {} read{}, {seconds} s",
-        if queries == 1 { "query" } else { "queries" },
-        if ok == 1 { "page" } else { "pages" },
-        if bad > 0 { format!(", {bad} failed") } else { String::new() }
+    let pages = crate::i18n::tr_plural("research.pages", ok as i64, &[]);
+    let failed = if bad > 0 { crate::i18n::tr(" ({0} failed)", std::slice::from_ref(&crate::app::group(bad as u64))) } else { String::new() };
+    crate::i18n::tr_plural(
+        "research.log.line",
+        queries as i64,
+        &[pages, failed, crate::app::group(seconds)],
     )
 }
 
 /// The progress line above the answer while the research runs (`researchProgressHtml`).
 pub fn progress_line(round: u32, step: u32, steps: u32, phase: &str, done: usize, total: usize) -> String {
-    let count = if total > 0 { format!(" ({done}/{total})") } else { String::new() };
-    format!("Research · round {round} of {MAX_ROUNDS} · step {step} of {steps}: {phase}{count}")
+    let count = if total > 0 { crate::i18n::tr(" ({0}/{1})", &[crate::app::group(done as u64), crate::app::group(total as u64)]) } else { String::new() };
+    crate::i18n::tr(
+        "Research · round {0} of {1} · step {2} of {3}: {4}{5}",
+        &[round.to_string(), MAX_ROUNDS.to_string(), step.to_string(), steps.to_string(), phase.to_string(), count],
+    )
 }
 
 /// The section of the log that the sources of the report add (`researchSourcesMarkdown`).
@@ -465,7 +469,7 @@ impl ResearchUi {
             return progress_line(self.round, self.step, self.steps, &self.phase, self.done, self.total);
         }
         if self.stopped {
-            return "Research stopped.".to_string();
+            return crate::i18n::tr("Research stopped.", &[]);
         }
         String::new()
     }
@@ -496,6 +500,13 @@ pub struct Prepared {
     pub no_schema: bool,
 }
 
+/// Whether a refused web request means the server has no web tools at all
+/// (403 blocked, 404 route missing): the run then gives up asking and falls
+/// back. Compared on the status, never on the wording of the line.
+pub fn web_blocked(status: u16) -> bool {
+    status == 403 || status == 404
+}
+
 /// The error line of a refused web request in a research run (the Studio's `ragWebError`).
 pub fn web_error(status: u16, detail: &str) -> String {
     match status {
@@ -507,6 +518,21 @@ pub fn web_error(status: u16, detail: &str) -> String {
 
 fn wire(role: &str, content: String) -> crate::api::WireMessage {
     crate::api::WireMessage { role: role.into(), content, parts: None, tool_calls: None, tool_call_id: None }
+}
+
+/// The canonical prefix of a note failure (`Page.error`): compared before
+/// the line is shown translated in the failures list.
+const NOTES_FAILED_PREFIX: &str = "notes failed";
+
+/// The user message of the sufficiency check: text for the model (English in
+/// every language, like every wire message of the run).
+fn reflect_user(question: &str, digest: &str) -> String {
+    format!("Question: {question}\n\nNotes:\n{digest}")
+}
+
+/// The user message of the report: text for the model.
+fn report_user(question: &str, notes: &str) -> String {
+    format!("Question: {question}\n\nNotes:\n\n{notes}\n\nWrite the report.")
 }
 
 pub fn now_ms() -> u64 {
@@ -548,7 +574,7 @@ pub async fn prepare(
     };
     let fetcher = crate::api::EngineFetcher { base: base.to_string() };
 
-    push_event(&mut ui, "Planning the search queries.".to_string());
+    push_event(&mut ui, crate::i18n::tr("Planning the search queries.", &[]));
     let mut queries: Vec<String> = Vec::new();
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let plan_system = format!("{PLAN_SYSTEM} Today is {today}.");
@@ -558,7 +584,7 @@ pub async fn prepare(
             no_schema |= refused;
             queries = parse_plan(&text, 6);
         }
-        Err(e) => push_event(&mut ui, format!("Planning: {e}")),
+        Err(e) => push_event(&mut ui, crate::i18n::tr("Planning: {0}", std::slice::from_ref(&e.to_string()))),
     }
     if tx.is_closed() {
         return None;
@@ -566,7 +592,7 @@ pub async fn prepare(
     if queries.is_empty() {
         let cut: String = question.chars().take(200).collect();
         queries = vec![cut];
-        push_event(&mut ui, "The plan was unreadable: the question itself is searched.".to_string());
+        push_event(&mut ui, crate::i18n::tr("The plan was unreadable: the question itself is searched.", &[]));
     }
     ui.queries.extend(queries.iter().cloned());
     push_progress(&ui);
@@ -580,7 +606,7 @@ pub async fn prepare(
         let wanted = if round == 1 { if ctx <= 8192 { 4 } else { 6 } } else { 3 };
         // ---- search the web for this round's queries (researchRound) ----
         let mut search_done = 0;
-        ui.phase = "searching the web".into();
+        ui.phase = crate::i18n::tr("searching the web", &[]);
         ui.done = 0;
         ui.total = round_queries.len();
         push_progress(&ui);
@@ -594,14 +620,12 @@ pub async fn prepare(
                     async move {
                         let resp = match fetcher.post("/api/studio/web/search".to_string(), serde_json::json!({ "query": q, "limit": 8 })).await {
                             Ok(r) => r,
-                            Err(e) => return (q, Err(e), Vec::new()),
+                            // a transport error carries status 0: not a refusal of the server
+                            Err(e) => return (q, Err((0, e)), Vec::new()),
                         };
-                        if resp.status == 404 || resp.status == 403 {
-                            return (q, Err(web_error(resp.status, "")), Vec::new());
-                        }
                         if resp.status >= 400 {
                             // a refused search is a problem of the log, not the end of the run
-                            return (q, Err(web_error(resp.status, "")), Vec::new());
+                            return (q, Err((resp.status, web_error(resp.status, ""))), Vec::new());
                         }
                         let hits = resp.body.get("results").and_then(|r| r.as_array()).cloned().unwrap_or_default();
                         (q, Ok(()), hits)
@@ -610,11 +634,11 @@ pub async fn prepare(
                 .collect();
             for (q, verdict, hits) in futures::future::join_all(futures).await {
                 match verdict {
-                    Err(msg) if msg.contains("Web access is blocked") || msg.contains("no web tools") => {
+                    Err((status, msg)) if crate::research::web_blocked(status) => {
                         // the server has no web tools: the research cannot run at all
-                        let notice = format!("Research could not run: {msg} The model answers on its own instead.");
-                        push_event(&mut ui, format!("Fell back to a normal answer: {msg}"));
-                        over(&mut ui, "Fell back to a normal answer.");
+                        let notice = crate::i18n::tr("Research could not run: {0} The model answers on its own instead.", std::slice::from_ref(&msg));
+                        push_event(&mut ui, crate::i18n::tr("Fell back to a normal answer: {0}", std::slice::from_ref(&msg)));
+                        over(&mut ui, &crate::i18n::tr("Fell back to a normal answer.", &[]));
                         ui.notice = Some(notice.clone());
                         return Some(Prepared {
                             system: String::new(),
@@ -626,8 +650,8 @@ pub async fn prepare(
                             no_schema,
                         });
                     }
-                    Err(msg) => {
-                        ui.failures.push(format!("Search \"{q}\": {msg}"));
+                    Err((_, msg)) => {
+                        ui.failures.push(crate::i18n::tr("Search \"{0}\": {1}", &[q.clone(), msg]));
                         results.push(Vec::new());
                     }
                     Ok(()) => results.push(hits),
@@ -642,7 +666,7 @@ pub async fn prepare(
         }
         let total_results: usize = results.iter().map(|r| r.len()).sum();
         let picks = select_urls(&results, wanted, 2, &seen);
-        push_event(&mut ui, format!("Round {round}: {total_results} results, {} new pages chosen.", picks.len()));
+        push_event(&mut ui, crate::i18n::tr("Round {0}: {1} results, {2} new pages chosen.", &[round.to_string(), crate::app::group(total_results as u64), crate::app::group(picks.len() as u64)]));
         if picks.is_empty() {
             break;
         }
@@ -651,7 +675,7 @@ pub async fn prepare(
         }
 
         // ---- read the pages and take their passages (researchRound) ----
-        ui.phase = "reading pages".into();
+        ui.phase = crate::i18n::tr("reading pages", &[]);
         ui.done = 0;
         ui.total = picks.len();
         push_progress(&ui);
@@ -675,7 +699,7 @@ pub async fn prepare(
                                 let page = resp.body.get("text").and_then(|t| t.as_str()).unwrap_or("").trim().to_string();
                                 if page.is_empty() {
                                     if p.snippet.is_empty() {
-                                        entry.error = "the page has no readable text".into();
+                                        entry.error = crate::i18n::tr("the page has no readable text", &[]);
                                         return (entry, String::new(), None);
                                     }
                                     text = format!("{}\n\n{}", p.title, p.snippet);
@@ -716,7 +740,7 @@ pub async fn prepare(
                         let passages: Vec<&str> = found.iter().map(|p| p.text.as_str()).collect();
                         entry.ok = !passages.is_empty();
                         if !entry.ok {
-                            entry.error = "no passage matched the question".into();
+                            entry.error = crate::i18n::tr("no passage matched the question", &[]);
                         }
                         (entry, passages.join("\n\n"), failure)
                     }
@@ -739,7 +763,7 @@ pub async fn prepare(
 
         // ---- take notes of the readable pages ----
         let readable: Vec<Page> = entries.into_iter().filter(|e| e.ok).collect();
-        ui.phase = "taking notes".into();
+        ui.phase = crate::i18n::tr("taking notes", &[]);
         ui.done = 0;
         ui.total = readable.len();
         push_progress(&ui);
@@ -764,7 +788,7 @@ pub async fn prepare(
                             }
                             Err(err) => {
                                 e.ok = false;
-                                e.error = format!("notes failed: {err}");
+                                e.error = format!("{NOTES_FAILED_PREFIX}: {err}");
                             }
                         }
                         e
@@ -772,8 +796,9 @@ pub async fn prepare(
                 })
                 .collect();
             for e in futures::future::join_all(futures).await {
-                if !e.ok && e.error.starts_with("notes failed") {
-                    ui.failures.push(format!("{}: {}", e.url, e.error));
+                if !e.ok && e.error.starts_with(NOTES_FAILED_PREFIX) {
+                    let rest = e.error[NOTES_FAILED_PREFIX.len()..].trim_start_matches(':').trim();
+                    ui.failures.push(crate::i18n::tr("{0}: notes failed: {1}", &[e.url.clone(), rest.to_string()]));
                 }
                 note_done += 1;
                 ui.done = note_done;
@@ -797,7 +822,7 @@ pub async fn prepare(
         }
         // ---- ask whether the notes are enough (researchRun) ----
         ui.step = 3;
-        ui.phase = "checking whether the notes are enough".into();
+        ui.phase = crate::i18n::tr("checking whether the notes are enough", &[]);
         ui.done = 0;
         ui.total = 0;
         push_progress(&ui);
@@ -816,7 +841,7 @@ pub async fn prepare(
         match crate::api::chat_once(
             base,
             model,
-            vec![wire("system", REFLECT_SYSTEM.to_string()), wire("user", format!("Question: {question}\n\nNotes:\n{digest}"))],
+            vec![wire("system", REFLECT_SYSTEM.to_string()), wire("user", reflect_user(question, &digest))],
             200,
             Some(REFLECT_SCHEMA),
             no_schema,
@@ -827,7 +852,7 @@ pub async fn prepare(
                 no_schema |= refused;
                 verdict = parse_reflection(&text);
             }
-            Err(e) => push_event(&mut ui, format!("Reflection: {e}")),
+            Err(e) => push_event(&mut ui, crate::i18n::tr("Reflection: {0}", std::slice::from_ref(&e.to_string()))),
         }
         if tx.is_closed() {
             return None;
@@ -838,10 +863,10 @@ pub async fn prepare(
             .filter(|q| !ui.queries.iter().any(|x| x.to_lowercase() == q.to_lowercase()))
             .collect();
         if enough || fresh.is_empty() {
-            push_event(&mut ui, "The notes are enough.".to_string());
+            push_event(&mut ui, crate::i18n::tr("The notes are enough.", &[]));
             break;
         }
-        push_event(&mut ui, format!("Gaps found, one more round: {}", fresh.join("; ")));
+        push_event(&mut ui, crate::i18n::tr("Gaps found, one more round: {0}", std::slice::from_ref(&fresh.join("; "))));
         ui.queries.extend(fresh.iter().cloned());
         round_queries = fresh;
         round += 1;
@@ -851,10 +876,10 @@ pub async fn prepare(
     // ---- write the report (researchRun) ----
     let any_usable = ui.pages.iter().any(|p| p.ok && !p.notes.is_empty());
     if !any_usable {
-        let why = if ui.pages.is_empty() { "the web search found no usable pages." } else { "none of the pages had anything relevant to the question." };
-        let notice = format!("Research could not run: {why} The model answers on its own instead.");
-        push_event(&mut ui, format!("Fell back to a normal answer: {why}"));
-        over(&mut ui, "Fell back to a normal answer.");
+        let why = if ui.pages.is_empty() { crate::i18n::tr("the web search found no usable pages.", &[]) } else { crate::i18n::tr("none of the pages had anything relevant to the question.", &[]) };
+        let notice = crate::i18n::tr("Research could not run: {0} The model answers on its own instead.", std::slice::from_ref(&why));
+        push_event(&mut ui, crate::i18n::tr("Fell back to a normal answer: {0}", std::slice::from_ref(&why)));
+        over(&mut ui, &crate::i18n::tr("Fell back to a normal answer.", &[]));
         ui.notice = Some(notice.clone());
         return Some(Prepared {
             system: String::new(),
@@ -881,7 +906,7 @@ pub async fn prepare(
     let fixed = system.chars().count().div_ceil(4) + question.chars().count().div_ceil(4) + 60;
     let budget = note_budget(&list, ctx, fixed, 1200);
     if budget.needs_condense {
-        push_event(&mut ui, format!("Notes take {} of {} allowed tokens: condensing.", budget.total, budget.limit));
+        push_event(&mut ui, crate::i18n::tr("Notes take {0} of {1} allowed tokens: condensing.", &[crate::app::group(budget.total as u64), crate::app::group(budget.limit as u64)]));
         let mut order: Vec<usize> = (0..list.len()).collect();
         order.sort_by_key(|&i| std::cmp::Reverse(list[i].1.chars().count()));
         let mut total = budget.total;
@@ -893,7 +918,7 @@ pub async fn prepare(
                 break;
             }
         }
-        ui.phase = "condensing notes".into();
+        ui.phase = crate::i18n::tr("condensing notes", &[]);
         ui.done = 0;
         ui.total = targets.len();
         push_progress(&ui);
@@ -940,10 +965,11 @@ pub async fn prepare(
     if fit.cut {
         push_event(
             &mut ui,
-            format!(
-                "Notes were cut to fit the context{}.",
-                if fit.dropped > 0 { format!(" and {} were left out", fit.dropped) } else { String::new() }
-            ),
+            if fit.dropped > 0 {
+                crate::i18n::tr("Notes were cut to fit the context and {0} were left out.", std::slice::from_ref(&crate::app::group(fit.dropped as u64)))
+            } else {
+                crate::i18n::tr("Notes were cut to fit the context.", &[])
+            },
         );
     }
     list = fit.notes;
@@ -955,11 +981,11 @@ pub async fn prepare(
         }
     }
     ui.step = 5;
-    ui.phase = "writing the report".into();
+    ui.phase = crate::i18n::tr("writing the report", &[]);
     ui.done = 0;
     ui.total = 0;
     push_progress(&ui);
-    push_event(&mut ui, "Writing the report.".to_string());
+    push_event(&mut ui, crate::i18n::tr("Writing the report.", &[]));
     let notes_text: Vec<String> = list
         .iter()
         .map(|(n, text)| {
@@ -967,8 +993,8 @@ pub async fn prepare(
             format!("[{n}] {} ({})\n{text}", page.title, page.url)
         })
         .collect();
-    let user = format!("Question: {question}\n\nNotes:\n\n{}\n\nWrite the report.", notes_text.join("\n\n"));
-    over(&mut ui, "Done.");
+    let user = report_user(question, &notes_text.join("\n\n"));
+    over(&mut ui, &crate::i18n::tr("Done.", &[]));
     let sources: Vec<(u32, String, String, String)> = ui
         .pages
         .iter()

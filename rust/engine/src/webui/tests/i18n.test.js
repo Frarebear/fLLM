@@ -236,6 +236,11 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
   // with reasons; everything else is red.
   const KEEP = {
     ' · saved to {0}': 'a trailing tag on the built-records line',
+    '\nShowing the first {0} of {1} rows.': 'a caption whose newline is content, not glue',
+    ' (no prices entered)': 'a trailing tag on the usage totals line',
+    ' ({0}/{1})': 'a count tag after the research phase',
+    ' ({0} failed)': 'a trailing tag in the research log line',
+    ' · no prices entered, so no dollar amount': 'a trailing tag on the usage totals line',
     ' · prompt {0} tokens/s': 'a trailing tag on the tokens-per-second line',
     'and {0} more on the Models page': 'a continuation after the models already shown, not a glued sentence',
     'About me and how to answer': 'a settings tab title (begins with a capitalised heading word)',
@@ -317,6 +322,7 @@ test('no multiword entry equals English unless allow-listed with a reason', () =
     'Tie', 'Top K', 'Top P', 'Min P', 'Top-k', 'Top-p', 'Typical P', 'ShareGPT (conversations)',
     'AMD (HIP)', 'NVIDIA (CUDA)', // product names for the two GPU builds, spelled the same in every language
     '{0} MB', // a size with no words of its own, spelled the same in every language
+    '{0} (error {1})', // error is the same word in Spanish
     '{0} tokens/s · {1} tokens{2}', ' · prompt {0} tokens/s', // unit lines: tokens per second reads the same in these languages
     // endpoint and format labels: the same wire text in every language
     'Format (apng / avi)', 'Format (chatml | alpaca | sharegpt)', 'Quant (auto/q4_k/q8_0/bf16/f32)',

@@ -130,8 +130,13 @@ impl Thinking {
             _ => "",
         }, &[]);
         let label = if level == "off" || name.is_empty() { crate::i18n::tr("Thinking", &[]) } else { crate::i18n::tr("Thinking: {0}", std::slice::from_ref(&name)) };
-        let budgets = if self.control == ThinkControl::Toggle { crate::i18n::tr(" Low and Medium stop the thinking after about 512 and 2048 tokens and let the model answer.", &[]) } else { String::new() };
-        (label, crate::i18n::tr("Thinking: {0}. Click to change.{1}", &[if name.is_empty() { crate::i18n::tr("default", &[]) } else { name.clone() }, budgets]))
+        let shown = if name.is_empty() { crate::i18n::tr("default", &[]) } else { name.clone() };
+        let help = if self.control == ThinkControl::Toggle {
+            crate::i18n::tr("Thinking: {0}. Click to change. Low and Medium stop the thinking after about 512 and 2048 tokens and let the model answer.", std::slice::from_ref(&shown))
+        } else {
+            crate::i18n::tr("Thinking: {0}. Click to change.", std::slice::from_ref(&shown))
+        };
+        (label, help)
     }
 }
 
@@ -448,7 +453,7 @@ pub async fn pick_file_with_text(base: String) -> Result<(String, Option<String>
             .or_else(|| data.get("error"))
             .and_then(serde_json::Value::as_str)
             .map(str::to_string)
-            .unwrap_or_else(|| format!("the server answered {status}"));
+            .unwrap_or_else(|| crate::i18n::tr("the server answered {0}", std::slice::from_ref(&status.to_string())));
         return Err(message);
     }
     let Some(path) = data.get("path").and_then(serde_json::Value::as_str).map(str::to_string) else {
@@ -531,7 +536,7 @@ pub fn chat_stream_with_tools(base: String, model: String, messages: Vec<WireMes
                         let msg = serde_json::from_str::<serde_json::Value>(&text)
                             .ok()
                             .and_then(|v| v.pointer("/error/message").and_then(|m| m.as_str()).map(str::to_string))
-                            .unwrap_or_else(|| format!("the server answered {status}"));
+                            .unwrap_or_else(|| crate::i18n::tr("the server answered {0}", std::slice::from_ref(&status.to_string())));
                         st.queue.push_back(StreamEvent::Error(msg));
                     }
                     Err(e) => st.queue.push_back(StreamEvent::Error(crate::i18n::tr("the server could not be reached: {0}", std::slice::from_ref(&e.to_string())))),
