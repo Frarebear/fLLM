@@ -243,6 +243,16 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
     '; a run that was missed while it was closed is not made up.': 'the last span of the tasks help sentence',
     'Skills are folders with a SKILL.md in a GitHub repository, for example anthropics/skills or vercel-labs/skills. Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it. ': 'the span before the skills.sh link; the space joins the spans',
     ' (no prices entered)': 'a trailing tag on the usage totals line',
+    ' · URL: {0}': 'a trailing tag on the generated-video line',
+    ' · URL: {0} · AVI: {1}': 'a trailing tag on the generated-video line',
+    ' · cpu_fallbacks=[{0}]': 'a trailing tag on the generated-media line',
+    ' · files=[{0}]': 'a trailing tag on the generated-media line',
+    ' · {0} passes from the step cache': 'a trailing tag on the generated-media line',
+    'Blind A/B: On': 'a switch state, not a sentence fragment',
+    ' · URL: {0}': 'a URL tag: the same in German',
+    ' · URL: {0} · AVI: {1}': 'a URL tag: the same in German',
+    ' · cpu_fallbacks=[{0}]': 'a field tag: the same in German',
+    'Blind A/B: Off': 'a switch state, not a sentence fragment',
     ' ({0}/{1})': 'a count tag after the research phase',
     ' ({0} failed)': 'a trailing tag in the research log line',
     ' (a download of about {0} MB)': 'a parenthetical tag on the runtime line',
@@ -378,6 +388,9 @@ test('no multiword entry equals English unless allow-listed with a reason', () =
     '{0} tokens · {1} bytes',
     // shell program names and a command template: identical by definition
     'bash / zsh', 'cmd', 'fllm-rs connect TOOL',
+    // URL and field tags of a generated-media line: identical in German
+    ' · URL: {0}', ' · URL: {0} · AVI: {1}', ' · cpu_fallbacks=[{0}]',
+    '{0} page(s)', '{0} tok · {1} tok/s · {2} ms', // the same words in French/Spanish/Portuguese
   ]);
   const decode = (s) => s.replace(/&amp;/g, '&').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
   for (const lang of LANGS.filter((l) => l !== 'en')) {

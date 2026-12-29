@@ -346,11 +346,11 @@ pub fn update(state: &mut CreateState, base: &str, msg: CreateMsg) -> Task<Messa
             Task::perform(cancel_video_job(b), |r| Message::Create(CreateMsg::VideoCancelled(r)))
         }
         CreateMsg::VideoCancelled(Ok(true)) => {
-            state.video_progress = Some("Cancellation requested…".into());
+            state.video_progress = Some(crate::i18n::tr("Cancellation requested…", &[]));
             Task::none()
         }
         CreateMsg::VideoCancelled(Ok(false)) => {
-            state.video_progress = Some("No active video job".into());
+            state.video_progress = Some(crate::i18n::tr("No active video job", &[]));
             Task::none()
         }
         CreateMsg::VideoCancelled(Err(e)) => {
@@ -371,9 +371,9 @@ pub fn update(state: &mut CreateState, base: &str, msg: CreateMsg) -> Task<Messa
             }
             if state.busy {
                 state.video_progress = Some(if stage == "denoise" && total > 0 {
-                    format!("Denoising step {step}/{total}")
+                    crate::i18n::tr("Denoising step {0}/{1}", &[crate::app::group(step as u64), crate::app::group(total as u64)])
                 } else if !stage.is_empty() {
-                    format!("Stage: {stage}")
+                    crate::i18n::tr("Stage: {0}", std::slice::from_ref(&stage))
                 } else {
                     "Running…".into()
                 });
@@ -410,9 +410,9 @@ pub fn update(state: &mut CreateState, base: &str, msg: CreateMsg) -> Task<Messa
             let is_video = state.tab == CreateTab::Video;
             if state.checkpoint_path.trim().is_empty() {
                 state.error = Some(if is_video {
-                    "Specify a local Wan diffusers directory, single file, or Hugging Face repo id (e.g. Wan-AI/Wan2.1-T2V-1.3B-Diffusers).".into()
+                    crate::i18n::tr("Specify a local Wan diffusers directory, single file, or Hugging Face repo id (e.g. Wan-AI/Wan2.1-T2V-1.3B-Diffusers).", &[])
                 } else {
-                    "Specify a local diffusers directory path or Hugging Face repo id (e.g. Tongyi-MAI/Z-Image-Turbo).".into()
+                    crate::i18n::tr("Specify a local diffusers directory path or Hugging Face repo id (e.g. Tongyi-MAI/Z-Image-Turbo).", &[])
                 });
                 return Task::none();
             }
@@ -426,7 +426,7 @@ pub fn update(state: &mut CreateState, base: &str, msg: CreateMsg) -> Task<Messa
             state.busy = true;
             state.error = None;
             state.media_status = None;
-            state.video_progress = is_video.then(|| "Starting Wan pipeline…".into());
+            state.video_progress = is_video.then(|| crate::i18n::tr("Starting Wan pipeline…", &[]));
             let req = build_media_body(state);
             let url = base.to_owned();
             let gen_task = Task::perform(run_generate(url.clone(), is_video, req), |r| Message::Create(CreateMsg::Generated(r)));
@@ -453,8 +453,8 @@ pub fn update(state: &mut CreateState, base: &str, msg: CreateMsg) -> Task<Messa
                     state.preview_bytes = (!out.png_bytes.is_empty()).then_some(out.png_bytes);
                     state.preview_file = out.file;
                     let extra = match (&out.gif_url, &out.avi_url) {
-                        (Some(g), Some(a)) => format!(" · URL: {g} · AVI: {a}"),
-                        (Some(g), None) => format!(" · URL: {g}"),
+                        (Some(g), Some(a)) => crate::i18n::tr(" · URL: {0} · AVI: {1}", &[g.clone(), a.clone()]),
+                        (Some(g), None) => crate::i18n::tr(" · URL: {0}", std::slice::from_ref(g)),
                         _ => String::new(),
                     };
                     state.preview_info = Some(format!("{}{}", out.summary, extra));
@@ -537,9 +537,9 @@ pub fn update(state: &mut CreateState, base: &str, msg: CreateMsg) -> Task<Messa
         CreateMsg::ArenaModelsLoaded(Ok(models)) => {
             state.arena_models_busy = false;
             state.arena_models_note = Some(if models.is_empty() {
-                "No cloud/external provider models configured. Configure them in Settings -> Providers or use 'default' for the loaded local model.".into()
+                crate::i18n::tr("No cloud/external provider models configured. Configure them in Settings -> Providers or use 'default' for the loaded local model.", &[])
             } else {
-                format!("{} external provider model(s) ready — click a chip below to assign Side A or Side B.", models.len())
+                crate::i18n::tr("{0} external provider model(s) ready — click a chip below to assign Side A or Side B.", std::slice::from_ref(&crate::app::group(models.len() as u64)))
             });
             state.arena_providers = models;
             Task::none()
@@ -822,10 +822,10 @@ pub fn save_media_bytes(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Resu
         .file_name()
         .and_then(|n| n.to_str())
         .filter(|s| !s.is_empty() && !s.contains(".."))
-        .ok_or_else(|| "invalid filename".to_owned())?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create folder {}: {e}", dir.display()))?;
+        .ok_or_else(|| crate::i18n::tr("invalid filename", &[]))?;
+    std::fs::create_dir_all(dir).map_err(|e| crate::i18n::tr("cannot create folder {0}: {1}", &[dir.display().to_string(), e.to_string()]))?;
     let path = dir.join(clean);
-    std::fs::write(&path, bytes).map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+    std::fs::write(&path, bytes).map_err(|e| crate::i18n::tr("cannot save {0}: {1}", &[path.display().to_string(), e.to_string()]))?;
     Ok(path.display().to_string())
 }
 
@@ -839,9 +839,9 @@ async fn fetch_bytes(base: String, rel_path: String) -> Result<Vec<u8>, String> 
         .get(url)
         .send()
         .await
-        .map_err(|e| format!("no server at {base}: {e}"))?;
+        .map_err(|e| crate::i18n::tr("no server at {0}: {1}", &[base.clone(), e.to_string()]))?;
     if !resp.status().is_success() {
-        return Err(format!("the server answered {}", resp.status()));
+        return Err(crate::i18n::tr("the server answered {0}", std::slice::from_ref(&resp.status().to_string())));
     }
     resp.bytes().await.map(|b| b.to_vec()).map_err(|e| e.to_string())
 }
@@ -856,13 +856,13 @@ async fn run_generate(base: String, video: bool, body: Value) -> Result<Generate
     let v = crate::models::post(&base, endpoint, body).await?;
     let first = v
         .pointer("/data/0")
-        .ok_or("server returned no generated media")?;
+        .ok_or_else(|| crate::i18n::tr("server returned no generated media", &[]))?;
     let url_str = first.get("url").and_then(Value::as_str).map(str::to_owned);
     let container = first.get("container").and_then(Value::as_str).unwrap_or_default();
     let png_bytes = if video {
         if container == "apng" {
             if let Some(ref u) = url_str {
-                fetch_bytes(base.clone(), u.clone()).await.map_err(|e| format!("the video is finished, but could not be fetched: {e}"))?
+                fetch_bytes(base.clone(), u.clone()).await.map_err(|e| crate::i18n::tr("the video is finished, but could not be fetched: {0}", std::slice::from_ref(&e.to_string())))?
             } else {
                 Vec::new()
             }
@@ -873,10 +873,10 @@ async fn run_generate(base: String, video: bool, body: Value) -> Result<Generate
         let b64 = first
             .get("b64_json")
             .and_then(Value::as_str)
-            .ok_or("missing PNG preview bytes from server")?;
+            .ok_or_else(|| crate::i18n::tr("missing PNG preview bytes from server", &[]))?;
         base64::engine::general_purpose::STANDARD
             .decode(b64)
-            .map_err(|e| format!("base64 decode error: {e}"))?
+            .map_err(|e| crate::i18n::tr("base64 decode error: {0}", std::slice::from_ref(&e.to_string())))?
     };
     let (png_bytes, frames) = if video && !png_bytes.is_empty() {
         tokio::task::spawn_blocking(move || {
@@ -905,10 +905,10 @@ async fn run_generate(base: String, video: bool, body: Value) -> Result<Generate
     let fb_note = if fallbacks.is_empty() {
         String::new()
     } else {
-        format!(" · cpu_fallbacks=[{fallbacks}]")
+        crate::i18n::tr(" · cpu_fallbacks=[{0}]", std::slice::from_ref(&fallbacks))
     };
     let reused = first.get("steps_reused").and_then(Value::as_u64).unwrap_or(0);
-    let fb_note = if reused > 0 { format!("{fb_note} · {reused} passes from the step cache") } else { fb_note };
+    let fb_note = if reused > 0 { format!("{fb_note}{}", crate::i18n::tr(" · {0} passes from the step cache", std::slice::from_ref(&crate::app::group(reused)))) } else { fb_note };
     let ms = first
         .get("elapsed_ms")
         .and_then(Value::as_u64)
@@ -932,14 +932,14 @@ async fn run_generate(base: String, video: bool, body: Value) -> Result<Generate
     let files_note = if files_used.is_empty() {
         String::new()
     } else {
-        format!(" · files=[{files_used}]")
+        crate::i18n::tr(" · files=[{0}]", std::slice::from_ref(&files_used))
     };
     let summary = if video {
         let nf = first.get("num_frames").and_then(Value::as_u64).unwrap_or(0);
         let fps = first.get("fps").and_then(Value::as_u64).unwrap_or(0);
-        format!("Video · {family} ({container}, {quant}) · {nf}f @ {fps}fps · {dev}{fb_note} · seed {seed} · {ms} ms")
+        crate::i18n::tr("Video · {0} ({1}, {2}) · {3}f @ {4}fps · {5}{6} · seed {7} · {8} ms", &[family.to_string(), container.to_string(), quant.to_string(), crate::app::group(nf), crate::app::group(fps), dev.to_string(), fb_note.clone(), crate::app::group(seed), crate::app::group(ms)])
     } else {
-        format!("Image · {family} ({source}, {quant}) · {dev}{fb_note} · seed {seed} · {ms} ms{files_note}")
+        crate::i18n::tr("Image · {0} ({1}, {2}) · {3}{4} · seed {5} · {6} ms{7}", &[family.to_string(), source.to_string(), quant.to_string(), dev.to_string(), fb_note.clone(), crate::app::group(seed), crate::app::group(ms), files_note.clone()])
     };
     Ok(GeneratedMedia {
         kind: if video { "video".into() } else { "image".into() },
@@ -979,7 +979,7 @@ async fn fetch_gallery(base: String) -> Result<Vec<GalleryItem>, String> {
 async fn delete_gallery_item(base: String, file: String) -> Result<Vec<GalleryItem>, String> {
     let client = reqwest::Client::new();
     let url = format!("{base}/api/studio/media/file/{}", crate::modelpicker::urlencode(&file));
-    let resp = client.delete(url).send().await.map_err(|e| format!("no server at {base}: {e}"))?;
+    let resp = client.delete(url).send().await.map_err(|e| crate::i18n::tr("no server at {0}: {1}", &[base.clone(), e.to_string()]))?;
     let status = resp.status();
     if !status.is_success() {
         let data: Value = resp.json().await.unwrap_or(Value::Null);
@@ -1076,8 +1076,8 @@ async fn run_arena(
     tb: f64,
 ) -> Result<(ArenaSide, ArenaSide), String> {
     let (ra, rb) = tokio::join!(
-        call_arena_one(base.clone(), format!("Side A ({ma}, T={ta:.2})"), ma, ta, prompt.clone()),
-        call_arena_one(base, format!("Side B ({mb}, T={tb:.2})"), mb, tb, prompt),
+        call_arena_one(base.clone(), crate::i18n::tr("Side A ({0}, T={1})", &[ma.clone(), crate::i18n::format_fixed(crate::i18n::current(), ta, 2)]), ma, ta, prompt.clone()),
+        call_arena_one(base, crate::i18n::tr("Side B ({0}, T={1})", &[mb.clone(), crate::i18n::format_fixed(crate::i18n::current(), tb, 2)]), mb, tb, prompt),
     );
     Ok((ra?, rb?))
 }
@@ -1087,18 +1087,18 @@ pub fn format_extract_status(name: &str, v: &Value) -> String {
     let pages = v.get("pages").and_then(Value::as_u64);
     let truncated = v.get("truncated").and_then(Value::as_bool).unwrap_or(false);
     let chars = v.get("text").and_then(Value::as_str).map(|s| s.len()).unwrap_or(0);
-    let mut parts = vec![format!("Extracted {chars} chars from {name}")];
+    let mut parts = vec![crate::i18n::tr("Extracted {0} chars from {1}", &[crate::app::group(chars as u64), name.to_string()])];
     if let Some(p) = pages {
-        parts.push(format!("{p} page(s)"));
+        parts.push(crate::i18n::tr("{0} page(s)", std::slice::from_ref(&crate::app::group(p))));
     }
     if truncated {
-        parts.push("truncated to server limit".into());
+        parts.push(crate::i18n::tr("truncated to server limit", &[]));
     }
     parts.join(" · ")
 }
 
 async fn extract_recipe_file(base: String, path: String) -> Result<(String, String), String> {
-    let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let bytes = std::fs::read(&path).map_err(|e| crate::i18n::tr("cannot read {0}: {1}", &[path.clone(), e.to_string()]))?;
     let name = std::path::Path::new(&path)
         .file_name()
         .and_then(|n| n.to_str())
@@ -1110,7 +1110,7 @@ async fn extract_recipe_file(base: String, path: String) -> Result<(String, Stri
         .body(bytes)
         .send()
         .await
-        .map_err(|e| format!("no server at {base}: {e}"))?;
+        .map_err(|e| crate::i18n::tr("no server at {0}: {1}", &[base.clone(), e.to_string()]))?;
     let status = resp.status();
     let data: Value = resp.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
@@ -1118,11 +1118,11 @@ async fn extract_recipe_file(base: String, path: String) -> Result<(String, Stri
             .pointer("/error/message")
             .and_then(Value::as_str)
             .or_else(|| data.get("error").and_then(Value::as_str));
-        return Err(msg.map(str::to_string).unwrap_or_else(|| format!("extract failed ({status})")));
+        return Err(msg.map(str::to_string).unwrap_or_else(|| crate::i18n::tr("extract failed ({0})", std::slice::from_ref(&status.to_string()))));
     }
     let text = data.get("text").and_then(Value::as_str).unwrap_or_default().to_owned();
     if text.trim().is_empty() {
-        return Err(format!("no text could be extracted from {name}"));
+        return Err(crate::i18n::tr("no text could be extracted from {0}", std::slice::from_ref(&name)));
     }
     Ok((text, format_extract_status(&name, &data)))
 }
@@ -1156,18 +1156,18 @@ async fn fetch_datasets(base: String) -> Result<Vec<DatasetItem>, String> {
 
 async fn load_dataset_text(base: String, name: String) -> Result<String, String> {
     let url = format!("{base}/api/studio/tune/datasets/{}", crate::modelpicker::urlencode(&name));
-    let resp = reqwest::Client::new().get(url).send().await.map_err(|e| format!("no server at {base}: {e}"))?;
+    let resp = reqwest::Client::new().get(url).send().await.map_err(|e| crate::i18n::tr("no server at {0}: {1}", &[base.clone(), e.to_string()]))?;
     if !resp.status().is_success() {
-        return Err(format!("the server answered {}", resp.status()));
+        return Err(crate::i18n::tr("the server answered {0}", std::slice::from_ref(&resp.status().to_string())));
     }
     resp.text().await.map_err(|e| e.to_string())
 }
 
 async fn delete_dataset_item(base: String, name: String) -> Result<Vec<DatasetItem>, String> {
     let url = format!("{base}/api/studio/tune/datasets/{}", crate::modelpicker::urlencode(&name));
-    let resp = reqwest::Client::new().delete(url).send().await.map_err(|e| format!("no server at {base}: {e}"))?;
+    let resp = reqwest::Client::new().delete(url).send().await.map_err(|e| crate::i18n::tr("no server at {0}: {1}", &[base.clone(), e.to_string()]))?;
     if !resp.status().is_success() {
-        return Err(format!("the server answered {}", resp.status()));
+        return Err(crate::i18n::tr("the server answered {0}", std::slice::from_ref(&resp.status().to_string())));
     }
     fetch_datasets(base).await
 }
@@ -1261,11 +1261,11 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         .spacing(6);
         let mut controls = column![
             text(crate::i18n::tr("Prompt", &[])).size(12).color(t.muted),
-            input_field(t, "Describe the video scene and motion…", &state.prompt, CreateMsg::Prompt),
+            input_field(t, Box::leak(crate::i18n::tr("Describe the video scene and motion…", &[]).into_boxed_str()), &state.prompt, CreateMsg::Prompt),
             presets,
             text(crate::i18n::tr("Negative Prompt & Wan Checkpoint (local dir, HF repo id, or owner/repo:file.gguf)", &[])).size(12).color(t.muted),
             row![
-                input_field(t, "Negative prompt (optional)", &state.negative_prompt, CreateMsg::NegativePrompt),
+                input_field(t, Box::leak(crate::i18n::tr("Negative prompt (optional)", &[]).into_boxed_str()), &state.negative_prompt, CreateMsg::NegativePrompt),
                 input_field(t, "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", &state.checkpoint_path, CreateMsg::CheckpointPath),
                 button(text(crate::i18n::tr("Browse…", &[])).size(12).color(t.fg_soft))
                     .on_press(Message::Create(CreateMsg::PickCheckpoint))
@@ -1290,8 +1290,8 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
             ]
             .spacing(10),
             row![
-                input_field(t, "Second file (Wan2.2 A14B low noise, optional)", &state.video_low_noise, CreateMsg::VideoLowNoise),
-                input_field(t, "Optional start image path (PNG/JPEG/WebP for Wan2.2-TI2V I2V)", &state.video_start_image, CreateMsg::VideoStartImage),
+                input_field(t, Box::leak(crate::i18n::tr("Second file (Wan2.2 A14B low noise, optional)", &[]).into_boxed_str()), &state.video_low_noise, CreateMsg::VideoLowNoise),
+                input_field(t, Box::leak(crate::i18n::tr("Optional start image path (PNG/JPEG/WebP for Wan2.2-TI2V I2V)", &[]).into_boxed_str()), &state.video_start_image, CreateMsg::VideoStartImage),
                 button(text(crate::i18n::tr("Pick Image…", &[])).size(12).color(t.fg_soft))
                     .on_press(Message::Create(CreateMsg::PickVideoStartImage))
                     .padding([8, 12])
@@ -1302,7 +1302,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         ]
         .spacing(10);
 
-        let go_btn = button(text(if state.busy { "Generating Video…" } else { "Generate Video" }).size(14).color(t.on_primary))
+        let go_btn = button(text(crate::i18n::tr(if state.busy { "Generating Video…" } else { "Generate Video" }, &[])).size(14).color(t.on_primary))
             .on_press_maybe((!state.busy).then_some(Message::Create(CreateMsg::Generate)))
             .padding([10, 18])
             .style(theme::primary_button(t));
@@ -1337,7 +1337,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
                 column![
                     img_widget(handle.clone()).width(Length::Fixed(440.0)),
                     row![
-                        text(info).size(12).color(t.muted).width(Length::Fill),
+                        text(crate::i18n::tr(info, &[])).size(12).color(t.muted).width(Length::Fill),
                         button(text(crate::i18n::tr("Save / Export", &[])).size(12).color(t.fg_soft))
                             .on_press(Message::Create(CreateMsg::ExportPreview))
                             .padding([6, 12])
@@ -1381,11 +1381,11 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
     .spacing(6);
     let mut controls = column![
         text(crate::i18n::tr("Prompt", &[])).size(12).color(t.muted),
-        input_field(t, "Describe what to generate…", &state.prompt, CreateMsg::Prompt),
+        input_field(t, Box::leak(crate::i18n::tr("Describe what to generate…", &[]).into_boxed_str()), &state.prompt, CreateMsg::Prompt),
         presets,
         text(crate::i18n::tr("Negative Prompt & Diffusers Checkpoint (required local directory or HF repo id, e.g. Tongyi-MAI/Z-Image-Turbo)", &[])).size(12).color(t.muted),
         row![
-            input_field(t, "Negative prompt (optional; ignored at CFG 0)", &state.negative_prompt, CreateMsg::NegativePrompt),
+            input_field(t, Box::leak(crate::i18n::tr("Negative prompt (optional; ignored at CFG 0)", &[]).into_boxed_str()), &state.negative_prompt, CreateMsg::NegativePrompt),
             input_field(t, Box::leak(crate::i18n::tr("Diffusers directory or Tongyi-MAI/Z-Image-Turbo", &[]).into_boxed_str()), &state.checkpoint_path, CreateMsg::CheckpointPath),
             button(text(crate::i18n::tr("Browse…", &[])).size(12).color(t.fg_soft))
                 .on_press(Message::Create(CreateMsg::PickCheckpoint))
@@ -1569,7 +1569,7 @@ fn arena_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         t,
         "Side-by-Side Model & Sampling Arena",
         column![
-            input_field(t, "Enter prompt to race Side A vs Side B…", &state.arena_prompt, CreateMsg::ArenaPrompt),
+            input_field(t, Box::leak(crate::i18n::tr("Enter prompt to race Side A vs Side B…", &[]).into_boxed_str()), &state.arena_prompt, CreateMsg::ArenaPrompt),
             row![
                 column![
                     text(crate::i18n::tr("Side A Model ('default', local id, or provider:id:model)", &[])).size(11).color(t.muted),
@@ -1591,15 +1591,15 @@ fn arena_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
             .spacing(12),
             provider_rows,
             row![
-                button(text(if state.arena_busy { "Running Arena…" } else { "Race Both Sides" }).size(14).color(t.on_primary))
+                button(text(crate::i18n::tr(if state.arena_busy { "Running Arena…" } else { "Race Both Sides" }, &[])).size(14).color(t.on_primary))
                     .on_press_maybe((!state.arena_busy).then_some(Message::Create(CreateMsg::RunArena)))
                     .padding([9, 18])
                     .style(theme::primary_button(t)),
-                button(text(if state.arena_blind { "Blind A/B: On" } else { "Blind A/B: Off" }).size(13).color(t.fg_soft))
+                button(text(crate::i18n::tr(if state.arena_blind { "Blind A/B: On" } else { "Blind A/B: Off" }, &[])).size(13).color(t.fg_soft))
                     .on_press(Message::Create(CreateMsg::ArenaBlind(!state.arena_blind)))
                     .padding([9, 14])
                     .style(theme::secondary_button(t)),
-                button(text(if state.arena_models_busy { "Loading models…" } else { "Refresh provider models" }).size(12).color(t.fg_soft))
+                button(text(crate::i18n::tr(if state.arena_models_busy { "Loading models…" } else { "Refresh provider models" }, &[])).size(12).color(t.fg_soft))
                     .on_press_maybe((!state.arena_models_busy).then_some(Message::Create(CreateMsg::RefreshArenaModels)))
                     .padding([9, 12])
                     .style(theme::secondary_button(t)),
@@ -1613,12 +1613,12 @@ fn arena_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
     let blind_hidden = state.arena_blind && state.arena_winner.is_none();
     let side_card = |title: &'static str, side: Option<&'a ArenaSide>, pick: &'static str| -> Element<'a, Message> {
         let inner: Element<'a, Message> = if let Some(s) = side {
-            let shown_label = if blind_hidden { format!("Blind {title} (vote to reveal)") } else { s.label.clone() };
+            let shown_label = if blind_hidden { crate::i18n::tr("Blind {0} (vote to reveal)", std::slice::from_ref(&title.to_string())) } else { s.label.clone() };
             column![
                 text(shown_label).size(14).color(t.fg),
-                text(format!("{} tok · {:.1} tok/s · {} ms", s.tokens, s.tok_s, s.elapsed_ms)).size(12).color(t.muted),
+                text(crate::i18n::tr("{0} tok · {1} tok/s · {2} ms", &[crate::app::group(s.tokens), crate::i18n::format_fixed(crate::i18n::current(), s.tok_s, 1), crate::app::group(s.elapsed_ms)])).size(12).color(t.muted),
                 text(s.text.as_str()).size(13).color(t.fg_soft),
-                button(text(if state.arena_winner.as_deref() == Some(pick) { "Selected Winner" } else { "Vote Winner" }).size(12))
+                button(text(crate::i18n::tr(if state.arena_winner.as_deref() == Some(pick) { "Selected Winner" } else { "Vote Winner" }, &[])).size(12))
                     .on_press(Message::Create(CreateMsg::ArenaPick(pick)))
                     .padding([6, 12])
                     .style(theme::secondary_button(t)),
@@ -1642,14 +1642,11 @@ fn arena_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         ]
         .spacing(12),
         row![
-            text(format!(
-                "Votes — Side A: {} · Tie: {} · Side B: {}",
-                state.arena_votes_a, state.arena_votes_tie, state.arena_votes_b
-            ))
+            text(crate::i18n::tr("Votes — Side A: {0} · Tie: {1} · Side B: {2}", &[crate::app::group(state.arena_votes_a), crate::app::group(state.arena_votes_tie), crate::app::group(state.arena_votes_b)]))
             .size(12)
             .color(t.muted),
             Space::new().width(Length::Fill),
-            button(text(if state.arena_winner.as_deref() == Some("Tie") { "Selected Tie" } else { "Vote Tie" }).size(12))
+            button(text(crate::i18n::tr(if state.arena_winner.as_deref() == Some("Tie") { "Selected Tie" } else { "Vote Tie" }, &[])).size(12))
                 .on_press_maybe((state.arena_a.is_some() && state.arena_b.is_some()).then_some(Message::Create(CreateMsg::ArenaPick("Tie"))))
                 .padding([6, 12])
                 .style(theme::secondary_button(t)),
@@ -1667,7 +1664,7 @@ fn recipe_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
             .on_press(Message::Create(CreateMsg::PickRecipeFile))
             .padding([8, 12])
             .style(theme::secondary_button(t)),
-        button(text(if state.recipe_extract_busy { "Extracting…" } else { "Extract text" }).size(12).color(t.fg_soft))
+        button(text(crate::i18n::tr(if state.recipe_extract_busy { "Extracting…" } else { "Extract text" }, &[])).size(12).color(t.fg_soft))
             .on_press_maybe((!state.recipe_extract_busy && !state.recipe_path.trim().is_empty()).then_some(Message::Create(CreateMsg::ExtractRecipeFile)))
             .padding([8, 12])
             .style(theme::secondary_button(t)),
@@ -1682,7 +1679,7 @@ fn recipe_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         ]
         .spacing(10),
         text(crate::i18n::tr("Optional System Prompt", &[])).size(11).color(t.muted),
-        input_field(t, "You are a helpful assistant.", &state.recipe_system, CreateMsg::RecipeSystem),
+        input_field(t, Box::leak(crate::i18n::tr("You are a helpful assistant.", &[]).into_boxed_str()), &state.recipe_system, CreateMsg::RecipeSystem),
         text(crate::i18n::tr("Optional Input File Path (.pdf, .docx, .md, .txt, .json — click Extract text to inspect or leave blank to use text below)", &[])).size(11).color(t.muted),
         path_row,
     ]
@@ -1692,9 +1689,9 @@ fn recipe_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
     }
     form_col = form_col
         .push(text(crate::i18n::tr("Source Q&A / TAB Pairs / Knowledge Blocks (blank line separates examples)", &[])).size(11).color(t.muted))
-        .push(input_field(t, "Q: ... / A: ... or prompt<TAB>completion (blank line separates blocks)", &state.recipe_text, CreateMsg::RecipeText))
+        .push(input_field(t, Box::leak(crate::i18n::tr("Q: ... / A: ... or prompt<TAB>completion (blank line separates blocks)", &[]).into_boxed_str()), &state.recipe_text, CreateMsg::RecipeText))
         .push(
-            button(text(if state.recipe_busy { "Building Dataset…" } else { "Build .jsonl Dataset Recipe" }).size(14).color(t.on_primary))
+            button(text(crate::i18n::tr(if state.recipe_busy { "Building Dataset…" } else { "Build .jsonl Dataset Recipe" }, &[])).size(14).color(t.on_primary))
                 .on_press_maybe((!state.recipe_busy).then_some(Message::Create(CreateMsg::BuildRecipe)))
                 .padding([9, 18])
                 .style(theme::primary_button(t)),
