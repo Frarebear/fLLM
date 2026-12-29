@@ -1701,14 +1701,13 @@
     "other": "{0} pages read"
   },
   "research.log.line": {
-    "one": "Research log · {0} query, {1} read{2}, {3} s",
-    "other": "Research log · {0} queries, {1} read{2}, {3} s"
+    "one": "Research log · {0} query, {1}{2}, {3} s",
+    "other": "Research log · {0} queries, {1}{2}, {3} s"
   },
   "Thinking: {0}. Click to change. Low and Medium stop the thinking after about 512 and 2048 tokens and let the model answer.": "Thinking: {0}. Click to change. Low and Medium stop the thinking after about 512 and 2048 tokens and let the model answer.",
   "Thinking: {0}. Click to change.": "Thinking: {0}. Click to change.",
   "Notes were cut to fit the context and {0} were left out.": "Notes were cut to fit the context and {0} were left out.",
   "Notes were cut to fit the context.": "Notes were cut to fit the context.",
-  " ({0} failed)": " ({0} failed)",
   "Your skills are saved in {0}.": "Your skills are saved in {0}.",
   "The scheduler starts when a model is loaded. Tasks can be defined now.": "The scheduler starts when a model is loaded. Tasks can be defined now.",
   "Next run: {0}.": "Next run: {0}.",
@@ -1937,8 +1936,8 @@
     "other": "\"{1}\" and its {2} will be deleted. Its {0} chats stay in your list."
   },
   "{0} skill{1} in {2}": {
-    "one": "{0} skill in {1}{2}",
-    "other": "{0} skills in {1}{2}"
+    "one": "{0} skill in {1}{2}.",
+    "other": "{0} skills in {1}{2}."
   },
   "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work.": "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work.",
   "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work. {0}": "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work. {0}",
@@ -2215,5 +2214,6 @@
   "Any (keep the current model)": "Any (keep the current model)",
   "Save this as a skill?": "Save this as a skill?",
   "The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.": "The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.",
-  "Discard": "Discard"
+  "Discard": "Discard",
+  ", {0} failed": ", {0} failed"
 }

@@ -1708,7 +1708,6 @@
   "Thinking: {0}. Click to change.": "생각 중: {0}. 클릭하여 변경.",
   "Notes were cut to fit the context and {0} were left out.": "메모가 컨텍스트에 맞게 잘렸고 {0}개는 제외되었습니다.",
   "Notes were cut to fit the context.": "메모가 컨텍스트에 맞게 잘렸습니다.",
-  " ({0} failed)": " (실패 {0}개)",
   "Your skills are saved in {0}.": "스킬은 {0}에 저장됩니다.",
   "The scheduler starts when a model is loaded. Tasks can be defined now.": "스케줄러는 모델이 로드될 때 시작됩니다. 지금 작업을 정의할 수 있습니다.",
   "Next run: {0}.": "다음 실행: {0}.",
@@ -2215,5 +2214,6 @@
   "Any (keep the current model)": "아무거나(현재 모델 유지)",
   "Save this as a skill?": "이것을 스킬로 저장할까요?",
   "The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.": "모델이 세션에서 이 스킬을 작성했습니다. 필요하면 편집하세요. 저장은 저장 버튼을 눌렀을 때만 됩니다.",
-  "Discard": "버리기"
+  "Discard": "버리기",
+  ", {0} failed": ", 실패 {0}개"
 }

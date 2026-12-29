@@ -476,9 +476,9 @@ pub fn view<'a>(t: Tokens, p: &'a Picker) -> Element<'a, Message> {
                 for hf in &p.hf_files {
                     let selected = p.selected_hf_file.as_deref() == Some(hf.filename.as_str());
                     let fit_txt = match hf.fits {
-                        Some(true) => "fits",
-                        Some(false) => "too big",
-                        None => "",
+                        Some(true) => crate::i18n::tr("fits", &[]),
+                        Some(false) => crate::i18n::tr("too big", &[]),
+                        None => String::new(),
                     };
                     let fit_col = match hf.fits {
                         Some(true) => t.ok,
@@ -496,7 +496,7 @@ pub fn view<'a>(t: Tokens, p: &'a Picker) -> Element<'a, Message> {
                             row![
                                 text(label).size(12).font(Font::MONOSPACE).color(if selected { t.primary } else { t.fg }).width(Length::Fill),
                                 text(meta).size(11).color(t.muted),
-                                text(crate::i18n::tr(fit_txt, &[])).size(11).color(fit_col),
+                                text(fit_txt).size(11).color(fit_col),
                             ]
                             .spacing(8)
                             .align_y(Alignment::Center),

@@ -270,7 +270,7 @@ fn the_library_and_the_finder_work_the_way_the_page_works() {
     ui.find("when: for repos").expect("when it is for");
     ui.find("Install").expect("the button that writes it into the folder");
     ui.find("pdf").expect("a skill of the repository");
-    ui.find("1 skill in anthropics/skills (the list is cut off). ")
+    ui.find("1 skill in anthropics/skills (the list is cut off).")
         .expect("the line of the answer");
     drop(ui);
 

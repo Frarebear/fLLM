@@ -349,7 +349,7 @@ pub const CONDENSE_SYSTEM: &str = "You shorten research notes. Keep the numbers,
 /// The line of the log summary of one page (`researchLogHtml`).
 pub fn log_summary(queries: usize, ok: usize, bad: usize, seconds: u64) -> String {
     let pages = crate::i18n::tr_plural("research.pages", ok as i64, &[]);
-    let failed = if bad > 0 { crate::i18n::tr(" ({0} failed)", std::slice::from_ref(&crate::app::group(bad as u64))) } else { String::new() };
+    let failed = if bad > 0 { crate::i18n::tr(", {0} failed", std::slice::from_ref(&crate::app::group(bad as u64))) } else { String::new() };
     crate::i18n::tr_plural(
         "research.log.line",
         queries as i64,

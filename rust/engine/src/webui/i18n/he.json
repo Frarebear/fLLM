@@ -1714,7 +1714,6 @@
   "Thinking: {0}. Click to change.": "חשיבה: {0}. לחצו לשינוי.",
   "Notes were cut to fit the context and {0} were left out.": "ההערות נחתכו כדי להתאים להקשר ו־{0} הושמטו.",
   "Notes were cut to fit the context.": "ההערות נחתכו כדי להתאים להקשר.",
-  " ({0} failed)": " ({0} נכשלו)",
   "Your skills are saved in {0}.": "המיומנויות שלך נשמרות ב־{0}.",
   "The scheduler starts when a model is loaded. Tasks can be defined now.": "המתזמן מתחיל כשהמודל נטען. ניתן להגדיר משימות עכשיו.",
   "Next run: {0}.": "ההרצה הבאה: {0}.",
@@ -2239,5 +2238,6 @@
   "Any (keep the current model)": "כלשהי (השאירו את המודל הנוכחי)",
   "Save this as a skill?": "לשמור זאת כמיומנות?",
   "The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.": "המודל כתב מיומנות זו מהפעלה. ערכו אותה אם צריך; היא נשמרת רק כשלוחצים על שמור.",
-  "Discard": "ביטול"
+  "Discard": "ביטול",
+  ", {0} failed": ", {0} נכשלו"
 }

@@ -1714,7 +1714,6 @@
   "Thinking: {0}. Click to change.": "Рассуждение: {0}. Щёлкните, чтобы изменить.",
   "Notes were cut to fit the context and {0} were left out.": "Заметки обрезаны под контекст, и {0} были опущены.",
   "Notes were cut to fit the context.": "Заметки обрезаны под контекст.",
-  " ({0} failed)": " (не удалось: {0})",
   "Your skills are saved in {0}.": "Ваши навыки сохраняются в {0}.",
   "The scheduler starts when a model is loaded. Tasks can be defined now.": "Планировщик запускается при загрузке модели. Задачи можно задавать уже сейчас.",
   "Next run: {0}.": "Следующий запуск: {0}.",
@@ -2239,5 +2238,6 @@
   "Any (keep the current model)": "Любая (оставить текущую модель)",
   "Save this as a skill?": "Сохранить это как навык?",
   "The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.": "Модель написала этот навык по сессии. Отредактируйте при необходимости; сохраняется он только при нажатии «Сохранить».",
-  "Discard": "Отменить"
+  "Discard": "Отменить",
+  ", {0} failed": ", не удалось: {0}"
 }

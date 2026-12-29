@@ -71,7 +71,7 @@ impl Selftest {
         let ok_all = v.get("ok").and_then(Value::as_bool).unwrap_or(false) && failed == 0;
         let title = crate::i18n::tr(
             "Processor check: {0} of {1} checks passed in {2} ms, {3} skipped (feature not supported by this processor)",
-            &[crate::app::group(checks.saturating_sub(failed)), crate::app::group(checks), crate::app::group(duration.round() as u64), crate::app::group(skipped)],
+            &[checks.saturating_sub(failed).to_string(), checks.to_string(), duration.round().to_string(), skipped.to_string()],
         );
         let note = crate::i18n::tr(
             "The calculations the model needs are checked against exact results for every processor feature level. {0}",

@@ -253,6 +253,7 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
     ' · fits in memory': 'a trailing tag on the model line',
     ' · about {0}': 'a trailing tag on the download line',
     ' per minute': 'a trailing tag on the key-limit cell',
+    ', {0} failed': 'a trailing tag on the research log line',
     ', model {0}': 'a trailing tag on the embed line',
     ', may not fit into free memory': 'a trailing tag on the hero line',
     ' · too big for this computer': 'a trailing tag on the model line',

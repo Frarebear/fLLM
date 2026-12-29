@@ -1708,7 +1708,6 @@
   "Thinking: {0}. Click to change.": "思考：{0}。クリックで変更。",
   "Notes were cut to fit the context and {0} were left out.": "メモはコンテキストに合うよう切り詰められ、{0} 件を除外しました。",
   "Notes were cut to fit the context.": "メモはコンテキストに合うよう切り詰められました。",
-  " ({0} failed)": "（失敗は {0} 件）",
   "Your skills are saved in {0}.": "スキルは {0} に保存されます。",
   "The scheduler starts when a model is loaded. Tasks can be defined now.": "スケジューラーはモデルがロードされたときに起動します。タスクは今すぐ定義できます。",
   "Next run: {0}.": "次回実行：{0}。",
@@ -2215,5 +2214,6 @@
   "Any (keep the current model)": "任意（現在のモデルを維持）",
   "Save this as a skill?": "これをスキルとして保存しますか？",
   "The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.": "モデルがこのスキルをセッションから書きました。必要に応じて編集してください。保存されるのは「保存」を押したときだけです。",
-  "Discard": "破棄"
+  "Discard": "破棄",
+  ", {0} failed": "、失敗は {0} 件"
 }

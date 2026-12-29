@@ -1708,7 +1708,6 @@
   "Thinking: {0}. Click to change.": "Reflexão: {0}. Clique para alterar.",
   "Notes were cut to fit the context and {0} were left out.": "As notas foram cortadas para caber no contexto e {0} foram omitidas.",
   "Notes were cut to fit the context.": "As notas foram cortadas para caber no contexto.",
-  " ({0} failed)": " ({0} falharam)",
   "Your skills are saved in {0}.": "As tuas competências são guardadas em {0}.",
   "The scheduler starts when a model is loaded. Tasks can be defined now.": "O agendador arranca quando um modelo é carregado. Podes definir tarefas agora.",
   "Next run: {0}.": "Próxima execução: {0}.",
@@ -2215,5 +2214,6 @@
   "Any (keep the current model)": "Qualquer um (manter o modelo atual)",
   "Save this as a skill?": "Guardar isto como competência?",
   "The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.": "O modelo escreveu esta competência a partir da sessão. Edita-a se necessário; só é guardada quando premires Guardar.",
-  "Discard": "Descartar"
+  "Discard": "Descartar",
+  ", {0} failed": ", {0} falharam"
 }

@@ -95,7 +95,7 @@ fn deleting_a_project_frees_its_chats_and_says_what_it_did() {
         // the Studio asks before it deletes (the askDialog of prjDelete)
         let mut ui = sim(&app);
         ui.find("Delete project?").expect("the dialog opens first");
-        ui.find("\"Work\" and its 0 documents will be deleted. Its 1 chat stay in your list.").expect("the sentence of the Studio");
+        ui.find("\"Work\" and its 0 documents will be deleted. Its 1 chat stays in your list.").expect("the sentence of the Studio");
     }
     assert!(saved(&dir).projects.len() == 1, "nothing is deleted before the yes");
     let _ = app.update(Message::PrjDeleteOk);

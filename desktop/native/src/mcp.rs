@@ -337,7 +337,7 @@ pub fn use_fill(entry: &RegServer, index: usize) -> Option<FormFill> {
                 crate::i18n::tr("Still to do: {0}. ", std::slice::from_ref(&notes.join("; ")))
             };
             crate::i18n::tr(
-                "Filled in the form below with \u{201c}{0}\u{201d}. {1}Check it, then press Save.",
+                "Filled in the form below with “{0}”. {1}Check it, then press Save.",
                 &[entry.title.clone(), todo],
             )
         },
@@ -448,7 +448,7 @@ pub const WARNING: &str = "Warning: an MCP server runs with your user rights and
 
 /// The description of *Find servers*, the two link labels with the rest of the sentence
 /// (`<a data-mcp-site>` of the card).
-pub const FIND_HELP: &str = "Search the official MCP registry or Smithery. \u{201c}Use\u{201d} fills in the form below; read the command, fill in the values it asks for, and save. Anybody can publish to these lists: only run what you trust.";
+pub const FIND_HELP: &str = "Search the official MCP registry or Smithery. “Use” fills in the form below; read the command, fill in the values it asks for, and save. Anybody can publish to these lists: only run what you trust.";
 
 /// The two sources of the search (`#mcpRegSource`): the name in the request and the label of the
 /// option.
@@ -494,7 +494,7 @@ fn find_spans(link_colour: Option<iced::Color>) -> Vec<Span<'static, String>> {
             color: link_colour,
             ..smithery
         },
-        Span::new(crate::i18n::tr(". \u{201c}Use\u{201d} fills in the form below; read the command, fill in the values it asks for, and save. Anybody can publish to these lists: only run what you trust.", &[])),
+        Span::new(crate::i18n::tr(". “Use” fills in the form below; read the command, fill in the values it asks for, and save. Anybody can publish to these lists: only run what you trust.", &[])),
     ]
 }
 
@@ -1152,7 +1152,7 @@ mod tests {
         assert_eq!(fill.headers, "", "a local candidate has no headers");
         assert_eq!(
             fill.status,
-            "Filled in the form below with \u{201c}GitHub MCP\u{201d}. Still to do: GITHUB_PERSONAL_ACCESS_TOKEN: a token; replace the <...> arguments with real values. Check it, then press Save."
+            "Filled in the form below with “GitHub MCP”. Still to do: GITHUB_PERSONAL_ACCESS_TOKEN: a token; replace the <...> arguments with real values. Check it, then press Save."
         );
 
         let remote = use_fill(&entry, 1).expect("the second candidate");
@@ -1165,7 +1165,7 @@ mod tests {
         );
         assert_eq!(
             remote.status,
-            "Filled in the form below with \u{201c}GitHub MCP\u{201d}. Still to do: Authorization: fill this in; X-Required: an org to send. Check it, then press Save.",
+            "Filled in the form below with “GitHub MCP”. Still to do: Authorization: fill this in; X-Required: an org to send. Check it, then press Save.",
             "a header whose value holds a placeholder is a note, a required one is a note, and a header that is neither is not"
         );
         assert!(use_fill(&entry, 9).is_none(), "an index that is not there fills nothing");
