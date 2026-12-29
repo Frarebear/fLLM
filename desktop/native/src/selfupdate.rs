@@ -62,7 +62,7 @@ impl Variant {
         match text.trim().to_ascii_lowercase().as_str() {
             "base" | "standard" => Some(Variant::Base),
             "cuda" | "nvidia" => Some(Variant::Cuda),
-            "amd" | "hip" | "rocm" => Some(Variant::Amd),
+            "amd" | "amd (hip)" | "hip" | "rocm" => Some(Variant::Amd),
             _ => None,
         }
     }
@@ -1336,6 +1336,11 @@ mod tests {
         std::fs::write(dir.path().join("variant.txt"), "amd\n").unwrap();
         assert_eq!(Variant::detect(Some(dir.path()), "backends: cpu,cuda"), Variant::Amd, "the marker of the bundle decides first");
         std::fs::write(dir.path().join("variant.txt"), "nonsense").unwrap();
+        // the journal writes label() ("AMD (HIP)"); reading it back must
+        // name the same variant, or an AMD swap journal is unreadable
+        assert_eq!(Variant::from_marker(Variant::Amd.label()), Some(Variant::Amd));
+        assert_eq!(Variant::from_marker(Variant::Cuda.label()), Some(Variant::Cuda));
+        assert_eq!(Variant::from_marker(Variant::Base.label()), Some(Variant::Base));
         assert_eq!(Variant::detect(Some(dir.path()), "backends: cpu"), Variant::Base, "an unreadable marker is ignored");
     }
 
