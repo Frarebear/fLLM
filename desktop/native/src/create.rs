@@ -509,7 +509,7 @@ pub fn update(state: &mut CreateState, base: &str, msg: CreateMsg) -> Task<Messa
             })
         }
         CreateMsg::MediaExported(Ok(path)) => {
-            state.media_status = Some(crate::i18n::tr("Saved to {0}", &[path.clone()]));
+            state.media_status = Some(crate::i18n::tr("Saved to {0}", std::slice::from_ref(&path)));
             Task::none()
         }
         CreateMsg::MediaExported(Err(e)) => {
@@ -546,7 +546,7 @@ pub fn update(state: &mut CreateState, base: &str, msg: CreateMsg) -> Task<Messa
         }
         CreateMsg::ArenaModelsLoaded(Err(e)) => {
             state.arena_models_busy = false;
-            state.arena_models_note = Some(crate::i18n::tr("Could not load provider models: {0}", &[e.clone()]));
+            state.arena_models_note = Some(crate::i18n::tr("Could not load provider models: {0}", std::slice::from_ref(&e)));
             Task::none()
         }
         CreateMsg::ArenaBlind(v) => { state.arena_blind = v; Task::none() }
@@ -1353,7 +1353,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
             let mut c = column![text(info.as_str()).size(12).color(t.muted)].spacing(8);
             if let Some(file) = &state.preview_file {
                 c = c.push(
-                    button(text(crate::i18n::tr("Download {0}", &[file.clone()])).size(12).color(t.fg_soft))
+                    button(text(crate::i18n::tr("Download {0}", std::slice::from_ref(&file))).size(12).color(t.fg_soft))
                         .on_press(Message::Create(CreateMsg::ExportMedia(file.clone())))
                         .padding([6, 12])
                         .style(theme::secondary_button(t)),

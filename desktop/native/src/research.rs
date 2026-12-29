@@ -680,7 +680,7 @@ pub async fn prepare(
                                     }
                                     text = format!("{}\n\n{}", p.title, p.snippet);
                                     entry.snippet_only = true;
-                                    failure = Some(crate::i18n::tr("{0}: the page has no readable text (using the search snippet)", &[p.url.clone()]));
+                                    failure = Some(crate::i18n::tr("{0}: the page has no readable text (using the search snippet)", std::slice::from_ref(&p.url)));
                                 } else {
                                     text = page;
                                 }

@@ -4414,7 +4414,7 @@ impl App {
                 }
             }
             Message::McpSaved(name, Ok(_)) => {
-                self.toast = Some(crate::i18n::tr("Saved {0}", &[name.clone()]));
+                self.toast = Some(crate::i18n::tr("Saved {0}", std::slice::from_ref(&name)));
                 self.clear_mcp_form();
                 self.mcp_refresh()
             }
@@ -5350,7 +5350,7 @@ impl App {
             Message::KeyCreated(Ok(created)) => {
                 // the secret is shown once, the boxes are cleared, the table comes again
                 self.new_key = Some(created.secret.clone());
-                self.toast = Some(crate::i18n::tr("API key \"{0}\" created", &[created.key.label.clone()]));
+                self.toast = Some(crate::i18n::tr("API key \"{0}\" created", std::slice::from_ref(&created.key.label)));
                 self.key_label.clear();
                 self.key_rpm.clear();
                 self.key_tpm.clear();
@@ -5391,7 +5391,7 @@ impl App {
                 Task::none()
             }
             Message::DiagnosticsBuilt(Err(e)) => {
-                self.toast = Some(crate::i18n::tr("The diagnostics bundle could not be built: {0}", &[e.clone()]));
+                self.toast = Some(crate::i18n::tr("The diagnostics bundle could not be built: {0}", std::slice::from_ref(&e)));
                 Task::none()
             }
             Message::DiagnosticsSave => {
@@ -5521,7 +5521,7 @@ impl App {
             Message::ProvSaved(Ok(answer)) => {
                 // `provSave`: the toast, the form cleared, and the test of what was saved
                 let name = self.prov_form.name.trim().to_string();
-                self.toast = Some(crate::i18n::tr("Saved {0}", &[name.clone()]));
+                self.toast = Some(crate::i18n::tr("Saved {0}", std::slice::from_ref(&name)));
                 let id = answer.pointer("/provider/id").and_then(|v| v.as_str()).map(str::to_string);
                 self.prov_form = crate::providers::Form::default();
                 match id {
@@ -6698,7 +6698,7 @@ impl App {
             Message::HfTokenPage => Task::perform(models::open_url(self.base.clone(), "https://huggingface.co/settings/tokens".into()), Message::HfTokenOpened),
             Message::HfTokenOpened(answer) => {
                 if let Err(e) = answer {
-                    self.models.hf_error = Some(crate::i18n::tr("The page could not be opened: {0}", &[e.clone()]));
+                    self.models.hf_error = Some(crate::i18n::tr("The page could not be opened: {0}", std::slice::from_ref(&e)));
                 }
                 Task::none()
             }
@@ -7370,7 +7370,7 @@ impl App {
         if voice.notify {
             speech::notify(&body);
         }
-        self.toast = Some(crate::i18n::tr("Alert: {0}", &[body.clone()]));
+        self.toast = Some(crate::i18n::tr("Alert: {0}", std::slice::from_ref(&body)));
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -9620,7 +9620,7 @@ impl App {
         }
         let card = column![
             text(crate::i18n::tr("No fLLM server found", &[])).size(22).font(bold()),
-            text(crate::i18n::tr("The window needs a running server at {0}. Start one with `fllm-rs studio` (or `fllm-rs serve --model …`), or point the window at another with FLLM_URL.", &[self.base.clone()])).size(14).color(t.fg_soft),
+            text(crate::i18n::tr("The window needs a running server at {0}. Start one with `fllm-rs studio` (or `fllm-rs serve --model …`), or point the window at another with FLLM_URL.", std::slice::from_ref(&self.base))).size(14).color(t.fg_soft),
             text(reason).size(12).color(t.muted),
             text(self.sidecar_note.clone().unwrap_or_default()).size(12).color(t.muted),
             actions,
@@ -9810,7 +9810,7 @@ impl App {
         if text.chars().count() as u64 / 4 + 4 + whole <= room {
             self.attachments.push(Attachment::Text { name, text, size });
         } else {
-            self.toast = Some(crate::i18n::tr("{0} is too long for the context: the passages that match your question are used.", &[name.clone()]));
+            self.toast = Some(crate::i18n::tr("{0} is too long for the context: the passages that match your question are used.", std::slice::from_ref(&name)));
             self.attachments.push(Attachment::Doc { name, text, size, pages, truncated });
         }
     }
@@ -9836,7 +9836,7 @@ impl App {
             text = text.chars().take(room).collect();
             note = Some(crate::i18n::tr("{0} is long: only its first {1} characters are kept in this chat.", &[name.clone(), group(room as u64)]));
         } else if truncated {
-            note = Some(crate::i18n::tr("{0} is very long: only the first part was read.", &[name.clone()]));
+            note = Some(crate::i18n::tr("{0} is very long: only the first part was read.", std::slice::from_ref(&name)));
         }
         let chars = text.chars().count();
         if let Some(chat) = self.store.chat_mut(id) {
@@ -10158,7 +10158,7 @@ impl App {
         self.asst_menu = false;
         self.save();
         if !silent {
-            self.toast = Some(crate::i18n::tr("Assistant \"{0}\" selected", &[a.name.clone()]));
+            self.toast = Some(crate::i18n::tr("Assistant \"{0}\" selected", std::slice::from_ref(&a.name)));
         }
         if a.model.is_empty() {
             return Task::none();
