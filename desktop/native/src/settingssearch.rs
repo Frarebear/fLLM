@@ -182,7 +182,9 @@ pub fn rank_settings_pages(query: &str, pages: &[Page]) -> Vec<Ranked> {
     let mut out: Vec<Ranked> = Vec::new();
     for (order, page) in pages.iter().enumerate() {
         let label = page.label.to_lowercase();
-        let text = page.text.to_lowercase();
+        // the words of the page in the language of the interface too: the page text is a
+        // catalogue key, so a German question finds the page by its German words
+        let text = format!("{} {}", page.text, crate::i18n::tr(page.text, &[])).to_lowercase();
         let mut score: i64 = 0;
         for word in &words {
             let points = if label.starts_with(word.as_str()) {

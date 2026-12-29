@@ -481,6 +481,54 @@ fn the_messages_to_the_model_are_the_same_in_english_and_in_german() {
 }
 
 #[test]
+/// Point 3: a German user finds palette commands and settings pages by
+/// German words. Ten words that the English keyword bags do not contain:
+/// the translated keyword keys must carry each of them to its row/page.
+#[test]
+fn german_words_find_the_palette_commands_and_the_settings_pages() {
+    fllm_app::i18n::set_language_here("de");
+    // settings pages: rank over the real PAGES index (translated label +
+    // English text + the text through the lookup)
+    let pages = fllm_app::settingssearch::pages();
+    let finds = |word: &str| -> Vec<String> {
+        fllm_app::settingssearch::rank_settings_pages(word, &pages)
+            .iter()
+            .map(|r| r.id.to_string())
+            .collect()
+    };
+    assert!(finds("Sprache").contains(&"general".to_string()), "Sprache finds General: {:?}", finds("Sprache"));
+    assert!(finds("Grafikkarte").contains(&"hardware".to_string()), "Grafikkarte finds Hardware: {:?}", finds("Grafikkarte"));
+    assert!(finds("Gedächtnis").contains(&"personalization".to_string()), "Gedächtnis finds Personalization: {:?}", finds("Gedächtnis"));
+    assert!(finds("Diktat").contains(&"dictation".to_string()), "Diktat finds Dictation: {:?}", finds("Diktat"));
+    // the palette: a chat is open, so the regenerate row stands
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chats.json");
+    let mut store = fllm_app::store::Store::default();
+    store.prefs.ui_lang = "de".into();
+    store.chats.push(fllm_app::store::ChatRecord::new(
+        1,
+        "Docker networks",
+        vec![fllm_app::store::Record { role: fllm_app::store::Role::User, content: "How do I bridge a container?".into(), reasoning: String::new(), stats: None, passages: None, images: Vec::new(), files: Vec::new(), tool_calls: None, tool_call_id: None, tool_cards: Vec::new(), sources: Vec::new(), research: None, logprobs: Vec::new() }],
+    ));
+    store.save(&path).unwrap();
+    let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path);
+    let _ = app.update(Message::PaletteOpen);
+    let row_ids = |app: &mut fllm_app::app::App, q: &str| -> Vec<String> {
+        let _ = app.update(Message::PaletteQuery(q.to_string()));
+        app.palette_rows.iter().map(|(i, _)| i.id.clone()).collect()
+    };
+    let mut check = |q: &str, id: &str| {
+        let ids = row_ids(&mut app, q);
+        assert!(ids.iter().any(|r| r == id), "{q} finds {id}: {ids:?}");
+    };
+    check("Unterhaltung", "new");
+    check("Tasten", "shortcuts");
+    check("Drucktasten", "shortcuts");
+    check("Erscheinungsbild", "theme");
+    check("wiederholen", "regen");
+    check("herunterladen", "models");
+}
+
 fn a_request_failure_is_named_in_german_and_other_errors_pass_through() {
     // The compared error texts: the typed FetchError decides by variant
     // (request failed, no server), never by the translated wording, so the

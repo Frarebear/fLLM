@@ -1506,7 +1506,6 @@ const PROTOCOL_TABLE: &[(&str, &str)] = &[
     ("npu.rs", "npu_progress_model"),
     ("amdnpu.rs", "amd_npu_model"),
     ("amdnpu.rs", "amd_npu_text"),
-    ("settingssearch.rs", "PAGES"),
     ("models.rs", "delete_json"),
     ("models.rs", "delete_request"),
     ("models.rs", "parse_status"),
@@ -2003,6 +2002,7 @@ const KEY_SUPPLIER_TABLE: &[(&str, &str)] = &[
     ("engine_settings.rs", "TELEMETRY"),
     ("localapi.rs", "ROUTES"),
     ("connect.rs", "SDKS"),
+    ("settingssearch.rs", "PAGES"),
 ];
 
 const EXEMPTION_TABLE: &[(&str, &str, &str, &str)] = &[
@@ -2135,6 +2135,11 @@ const EXEMPTION_TABLE: &[(&str, &str, &str, &str)] = &[
     ("tex.rs", "to_html", "<span", "html the converter emits"),
     ("tex.rs", "span_html", "<span", "html the converter emits"),
     ("artifacts.rs", "RUNNER_SCRIPT", "", "the executed runner script, copied verbatim"),
+    ("app.rs", "palette_build", "export-md", "a palette row id"),
+    ("app.rs", "palette_build", "export-json", "a palette row id"),
+    ("app.rs", "palette_build", "find-setting", "a palette row id"),
+    ("settingssearch.rs", "PAGES", "local-api", "a page id"),
+    ("engine_settings.rs", "ADMIN", "This computer always may. Another computer needs an API key with the Admin right (Settings > Server and API). A key made for chatting never opens these controls.", "never drawn; the view uses the {0} form of this sentence"),
     ("shortcuts.rs", "SHORTCUTS", "Shift+Escape", "a key name, never translated"),
     ("shortcuts.rs", "SHORTCUTS", "Alt+ArrowDown", "a key name, never translated"),
     ("shortcuts.rs", "SHORTCUTS", "Alt+ArrowUp", "a key name, never translated"),

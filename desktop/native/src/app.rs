@@ -11165,7 +11165,7 @@ impl App {
         let mut items: Vec<(PaletteItem, PaletteAction)> = vec![
             (
                 PaletteItem::new("new", Kind::Command, crate::i18n::tr("New chat", &[]))
-                    .keywords("start conversation")
+                    .keywords(&format!("{} {}", "start conversation", crate::i18n::tr("start conversation", &[])))
                     .hint(hint("newChat")),
                 PaletteAction::NewChat,
             ),
@@ -11174,19 +11174,19 @@ impl App {
             // the three the Studio puts behind the first one when a chat is open
             items.push((
                 PaletteItem::new("regen", Kind::Command, crate::i18n::tr("Regenerate the last answer", &[]))
-                    .keywords("again retry")
+                    .keywords(&format!("{} {}", "again retry", crate::i18n::tr("again retry", &[])))
                     .hint(hint("regenerate")),
                 PaletteAction::Regenerate,
             ));
             if let Some(id) = self.current {
                 items.push((
                     PaletteItem::new("export-md", Kind::Command, crate::i18n::tr("Export this chat as Markdown", &[]))
-                        .keywords("save download"),
+                        .keywords(&format!("{} {}", "save download", crate::i18n::tr("save download", &[]))),
                     PaletteAction::ExportMarkdown(id),
                 ));
                 items.push((
                     PaletteItem::new("export-json", Kind::Command, crate::i18n::tr("Export this chat as JSON", &[]))
-                        .keywords("save download backup"),
+                        .keywords(&format!("{} {}", "save download backup", crate::i18n::tr("save download backup", &[]))),
                     PaletteAction::ExportJson(id),
                 ));
             }
@@ -11197,7 +11197,7 @@ impl App {
         ));
         items.push((
             PaletteItem::new("models", Kind::Command, crate::i18n::tr("Open Models", &[]))
-                .keywords("download hugging face gguf catalog load")
+                .keywords(&format!("{} {}", "download hugging face gguf catalog load", crate::i18n::tr("download hugging face gguf catalog load", &[])))
                 .hint(hint("openModels")),
             PaletteAction::GoModels,
         ));
@@ -11207,19 +11207,19 @@ impl App {
         ));
         items.push((
             PaletteItem::new("create", Kind::Command, crate::i18n::tr("Go to Create", &[]))
-                .keywords("image video arena recipe dataset gallery"),
+                .keywords(&format!("{} {}", "image video arena recipe dataset gallery", crate::i18n::tr("image video arena recipe dataset gallery", &[]))),
             PaletteAction::GoCreate,
         ));
         // the title says which way it would go (the ternary of palette.js)
         let theme_title = crate::i18n::tr(if self.dark() { "Switch to the light theme" } else { "Switch to the dark theme" }, &[]);
         items.push((
             PaletteItem::new("theme", Kind::Command, theme_title)
-                .keywords("appearance colors mode"),
+                .keywords(&format!("{} {}", "appearance colors mode", crate::i18n::tr("appearance colors mode", &[]))),
             PaletteAction::ToggleTheme,
         ));
         items.push((
             PaletteItem::new("shortcuts", Kind::Command, crate::i18n::tr("Keyboard shortcuts", &[]))
-                .keywords("keys hotkeys")
+                .keywords(&format!("{} {}", "keys hotkeys", crate::i18n::tr("keys hotkeys", &[])))
                 .hint(hint("shortcuts")),
             PaletteAction::Shortcuts,
         ));

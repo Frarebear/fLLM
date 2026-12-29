@@ -313,6 +313,7 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
     'Memory: on': 'a switch row label (the word "on" is the state, not a preposition)',
     'Personalization: on': 'a chip label (the word "on" is the state, not a preposition)',
     'about {0} tokens': 'a count approximation prefix, one word followed by a number',
+    'about me instructions memory remember facts lookback personal': 'a settings page keyword bag, not a sentence',
     'about {0} / {1} tokens': 'a count approximation prefix, one word followed by numbers',
     'on this computer': 'a location label under the model row, not a glued continuation',
     'AMD (HIP)': 'a product name (the AMD HIP build), identical in every language',
