@@ -198,7 +198,7 @@ fn the_list_of_folders_opens_walks_and_hands_a_folder_back() {
         "entries": [{ "kind": "folder", "name": "qwen", "path": "/models/qwen", "model_folder": true }, { "kind": "file", "name": "a.gguf", "path": "/models/a.gguf", "format": "GGUF", "size_bytes": 5242880 }] }));
     mp(&mut app, MpMsg::Listed(Ok(l)));
     let mut ui = sim(&app);
-    for words in ["Home", "/models", "Up one folder", "qwen", "model folder", "a.gguf", "GGUF, 5.0 MB", "Use this folder"] {
+    for words in ["Home", "/models", "Up one folder", "qwen", "model folder", "a.gguf", "GGUF, 5 MB", "Use this folder"] {
         assert!(ui.find(words).is_ok(), "{words}");
     }
     ui.click("qwen").unwrap();

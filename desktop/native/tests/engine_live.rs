@@ -127,8 +127,8 @@ async fn the_live_routes_are_read_and_the_controls_call_the_admin_routes() {
     let live = engine_settings::fetch_live(base.clone()).await;
     assert!(live.config.is_some() && live.kv.is_some() && live.prefix.is_some());
     let t = live_texts(&live);
-    assert_eq!(t.cache, "now: 2 saved answers, 2.0 KB · answered from the cache 0 times, computed 0 times, 0 prompt tokens saved");
-    assert_eq!(t.kv, "now: 1.0 KB of 2.0 KB on disk · 0 blocks read back, 0 written, 0 skipped");
+    assert_eq!(t.cache, "now: 2 saved answers, 2 KB · answered from the cache 0 times, computed 0 times, 0 prompt tokens saved");
+    assert_eq!(t.kv, "now: 1 KB of 2 KB on disk · 0 blocks read back, 0 written, 0 skipped");
     assert_eq!(t.state, "This model does not need copies of its state (or they are off).");
     assert_eq!(engine_settings::admin_delete(base.clone(), "/admin/cache", "cleared").await, Ok(4));
     assert_eq!(engine_settings::admin_delete(base.clone(), "/admin/kv-tier", "removed").await, Ok(7));
@@ -195,10 +195,10 @@ fn the_pane_has_every_card_and_the_buttons_wait_for_a_running_server() {
     let _ = app.update(Message::EngineLive(live()));
     let mut ui = sim(&app);
     for words in [
-        "now: 12 saved answers, 1.0 MB · answered from the cache 5 times, computed 7 times, 900 prompt tokens saved · identical requests shared: 3",
+        "now: 12 saved answers, 1 MB · answered from the cache 5 times, computed 7 times, 900 prompt tokens saved · identical requests shared: 3",
         "sending traces · 20 batches sent, 1 dropped",
-        "now: 5.0 MB of 1.0 GB on disk · 9 blocks read back, 8 written, 1 skipped",
-        "now: 3 copies, 300.0 MB of 1.0 GB · 6 hits",
+        "now: 5 MB of 1 GB on disk · 9 blocks read back, 8 written, 1 skipped",
+        "now: 3 copies, 300 MB of 1 GB · 6 hits",
     ] {
         assert!(ui.find(words).is_ok(), "{words}");
     }

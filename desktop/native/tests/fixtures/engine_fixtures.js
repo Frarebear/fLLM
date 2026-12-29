@@ -9,9 +9,21 @@ const vm = require('vm');
 
 const WEBUI = path.resolve(__dirname, '../../../../rust/engine/src/webui');
 const src = fs.readFileSync(path.join(WEBUI, 'engine.js'), 'utf8');
-const core = fs.readFileSync(path.join(WEBUI, 'core.js'), 'utf8').split('\n');
-const fbStart = core.findIndex((l) => l.includes('function formatBytes(bytes) {'));
-const formatBytes = core.slice(fbStart, fbStart + 7).join('\n');
+// uiFormatBytes and uiLocaleTag are taken from i18n.js as they stand there
+// (core.js formatBytes delegates to them); tr is the English catalogue in
+// miniature: the key itself, placeholders filled (en maps every key to itself).
+const i18n = fs.readFileSync(path.join(WEBUI, 'i18n.js'), 'utf8');
+const grab = (sig) => {
+  const at = i18n.indexOf(sig);
+  if (at < 0) throw new Error('not found in i18n.js: ' + sig);
+  let depth = 0;
+  for (let i = i18n.indexOf('{', at); i < i18n.length; i++) {
+    if (i18n[i] === '{') depth++;
+    else if (i18n[i] === '}' && --depth === 0) return i18n.slice(at, i + 1);
+  }
+  throw new Error('unbalanced: ' + sig);
+};
+const formatBytes = `let uiLang = 'en';\n${grab('function uiLocaleTag()')}\n${grab('function uiFormatBytes(bytes)')}\nfunction tr(key, ...values) { const flat = values.flat(Infinity); return flat.length ? key.replace(/\\{(\\d+)\\}/g, (m, n) => flat[Number(n)] ?? m) : key; }\nfunction formatBytes(bytes) { return uiFormatBytes(bytes); }`;
 
 async function run(routes) {
   const els = {};
@@ -31,7 +43,7 @@ async function run(routes) {
     if (!r) return { ok: false, status: 404, json: async () => ({}) };
     return { ok: true, status: 200, json: async () => r };
   };
-  const ctx = { document, apiFetch, toast() {}, confirmDialog: async () => true, waitForRestart: async () => {}, $: () => ({ classList: { add() {}, remove() {} }, textContent: '' }), console };
+  const ctx = { document, apiFetch, toast() {}, confirmDialog: async () => true, waitForRestart: async () => {}, $: () => ({ classList: { add() {}, remove() {} }, textContent: '' }), console, setTimeout, clearTimeout, window: {}, navigator: { languages: ['en'], language: 'en' }, location: { href: 'http://x/' } };
   vm.createContext(ctx);
   vm.runInContext(`${formatBytes}\n${src}`, ctx, { timeout: 5000 });
   button.cb();

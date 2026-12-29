@@ -7,14 +7,26 @@ const vm = require('vm');
 
 const WEBUI = path.resolve(__dirname, '../../../../rust/engine/src/webui');
 const src = fs.readFileSync(path.join(WEBUI, 'modelpicker.js'), 'utf8');
-const core = fs.readFileSync(path.join(WEBUI, 'core.js'), 'utf8').split('\n');
 const begin = src.indexOf('// @pure-begin');
 const end = src.indexOf('// @pure-end');
 if (begin < 0 || end < 0) throw new Error('the pure block was not found');
 const zone = src.slice(src.indexOf('\n', begin) + 1, src.lastIndexOf('\n', end));
-const fbStart = core.findIndex((l) => l.includes('function formatBytes(bytes) {'));
-const fb = core.slice(fbStart, fbStart + 7).join('\n');
-const api = vm.runInNewContext(`${fb}\n${zone}\n;({ mtpSummary, factRows, cleanPathText, formatBytes })`, { Number, Math, String }, { timeout: 5000 });
+// uiFormatBytes and uiLocaleTag are taken from i18n.js as they stand there
+// (core.js formatBytes delegates to them); tr is the English catalogue in
+// miniature: the key itself, placeholders filled (en maps every key to itself).
+const i18n = fs.readFileSync(path.join(WEBUI, 'i18n.js'), 'utf8');
+const grab = (sig) => {
+  const at = i18n.indexOf(sig);
+  if (at < 0) throw new Error('not found in i18n.js: ' + sig);
+  let depth = 0;
+  for (let i = i18n.indexOf('{', at); i < i18n.length; i++) {
+    if (i18n[i] === '{') depth++;
+    else if (i18n[i] === '}' && --depth === 0) return i18n.slice(at, i + 1);
+  }
+  throw new Error('unbalanced: ' + sig);
+};
+const formatBytes = `let uiLang = 'en';\n${grab('function uiLocaleTag()')}\n${grab('function uiFormatBytes(bytes)')}\nfunction tr(key, ...values) { const flat = values.flat(Infinity); return flat.length ? key.replace(/\\{(\\d+)\\}/g, (m, n) => flat[Number(n)] ?? m) : key; }\nfunction formatBytes(bytes) { return uiFormatBytes(bytes); }`;
+const api = vm.runInNewContext(`${formatBytes}\n${zone}\n;({ mtpSummary, factRows, cleanPathText, formatBytes })`, { Number, Math, String }, { timeout: 5000 });
 
 const FACTS = [
   null,
