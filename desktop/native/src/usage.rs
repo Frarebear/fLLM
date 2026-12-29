@@ -192,7 +192,7 @@ pub fn totals_text(data: &UsageData, prices: &[Price]) -> String {
     ) + &if t.priced > 0 {
         format!(" · about {}", fmt_money(Some(t.cost)))
     } else {
-        String::from(" · no prices entered, so no dollar amount")
+        crate::i18n::tr(" · no prices entered, so no dollar amount", &[])
     }
 }
 
@@ -207,7 +207,7 @@ pub fn summary_text(data: &UsageData, prices: &[Price]) -> String {
     ) + &if t.priced > 0 {
         format!(", about {}", fmt_money(Some(t.cost)))
     } else {
-        String::from(" (no prices entered)")
+        crate::i18n::tr(" (no prices entered)", &[])
     }
 }
 

@@ -817,6 +817,17 @@ pub async fn fetch_connect(base: String, tool: String) -> Result<crate::connect:
         .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
 }
 
+/// The prefix of the error `mcp_request` builds when the server sent no
+/// message of its own (`Request failed ({status})`). Callers compare
+/// through `request_failed` and answer in the language of the interface;
+/// the string itself stays English-canonical (it is compared, not only shown).
+pub const REQUEST_FAILED_PREFIX: &str = "Request failed (";
+
+/// Whether `e` is the no-message error of `mcp_request`.
+pub fn request_failed(e: &str) -> bool {
+    e.starts_with(REQUEST_FAILED_PREFIX)
+}
+
 /// One request of the MCP page: `mcpRequest` of `mcp.js`, which reads the message of the server
 /// when it sent one and its own line when it sent none — `Request failed ({status})` — and lets a
 /// server that could not be reached speak through the error of the request itself.
@@ -842,7 +853,7 @@ pub(crate) async fn mcp_request(
         .pointer("/error/message")
         .and_then(serde_json::Value::as_str)
         .or_else(|| data.get("error").and_then(serde_json::Value::as_str));
-    Err(message.map(str::to_string).unwrap_or_else(|| format!("Request failed ({})", status.as_u16())))
+    Err(message.map(str::to_string).unwrap_or_else(|| format!("{REQUEST_FAILED_PREFIX}{})", status.as_u16())))
 }
 
 /// `GET /api/studio/mcp/servers`: the servers, where they are kept and the problem of that file.

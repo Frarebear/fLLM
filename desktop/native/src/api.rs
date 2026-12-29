@@ -119,19 +119,19 @@ impl Thinking {
     /// The label of the chip and its help.
     pub fn chip(&self, level: &str) -> (String, String) {
         if self.control == ThinkControl::Always {
-            return ("Thinking".into(), "This model always thinks before it answers; there is nothing to switch.".into());
+            return (crate::i18n::tr("Thinking", &[]), crate::i18n::tr("This model always thinks before it answers; there is nothing to switch.", &[]));
         }
-        let name = match level {
+        let name = crate::i18n::tr(match level {
             "off" => "Off",
             "low" => "Low",
             "medium" => "Medium",
             "high" => "High",
             "xhigh" => "Extra High",
             _ => "",
-        };
-        let label = if level == "off" || name.is_empty() { "Thinking".to_string() } else { format!("Thinking: {name}") };
-        let budgets = if self.control == ThinkControl::Toggle { " Low and Medium stop the thinking after about 512 and 2048 tokens and let the model answer." } else { "" };
-        (label, format!("Thinking: {}. Click to change.{budgets}", if name.is_empty() { "default" } else { name }))
+        }, &[]);
+        let label = if level == "off" || name.is_empty() { crate::i18n::tr("Thinking", &[]) } else { crate::i18n::tr("Thinking: {0}", std::slice::from_ref(&name)) };
+        let budgets = if self.control == ThinkControl::Toggle { crate::i18n::tr(" Low and Medium stop the thinking after about 512 and 2048 tokens and let the model answer.", &[]) } else { String::new() };
+        (label, crate::i18n::tr("Thinking: {0}. Click to change.{1}", &[if name.is_empty() { crate::i18n::tr("default", &[]) } else { name.clone() }, budgets]))
     }
 }
 
@@ -384,9 +384,18 @@ impl LineBuffer {
     }
 }
 
+
+/// The prefix of the unreachable-server error (`no server at {base}: …`):
+/// compared through `no_server` before the text is shown translated.
+pub const NO_SERVER_PREFIX: &str = "no server at ";
+
+/// Whether `e` is that error.
+pub fn no_server(e: &str) -> bool {
+    e.starts_with(NO_SERVER_PREFIX)
+}
 pub async fn fetch_model(base: &str) -> Result<ModelInfo, String> {
     let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).build().map_err(|e| e.to_string())?;
-    let resp = http.get(format!("{base}/v1/models")).send().await.map_err(|e| format!("no server at {base}: {e}"))?;
+    let resp = http.get(format!("{base}/v1/models")).send().await.map_err(|e| format!("{NO_SERVER_PREFIX}{base}: {e}"))?;
     // the Studio of an fLLM server that has unloaded its model answers only its own pages: `/v1/models` is not a route then
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Err(crate::models::NO_MODEL.into());
@@ -430,7 +439,7 @@ pub async fn pick_file_with_text(base: String) -> Result<(String, Option<String>
         .json(&serde_json::json!({ "kind": "file" }))
         .send()
         .await
-        .map_err(|e| format!("no server at {base}: {e}"))?;
+        .map_err(|e| format!("{NO_SERVER_PREFIX}{base}: {e}"))?;
     let status = resp.status();
     let data: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
     if !status.is_success() {
@@ -462,7 +471,7 @@ pub async fn extract_file(base: String, name: String, bytes: Vec<u8>) -> Result<
         .body(bytes)
         .send()
         .await
-        .map_err(|e| format!("no server at {base}: {e}"))?;
+        .map_err(|e| format!("{NO_SERVER_PREFIX}{base}: {e}"))?;
     let status = resp.status();
     let data: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
     if !status.is_success() {
@@ -525,7 +534,7 @@ pub fn chat_stream_with_tools(base: String, model: String, messages: Vec<WireMes
                             .unwrap_or_else(|| format!("the server answered {status}"));
                         st.queue.push_back(StreamEvent::Error(msg));
                     }
-                    Err(e) => st.queue.push_back(StreamEvent::Error(format!("the server could not be reached: {e}"))),
+                    Err(e) => st.queue.push_back(StreamEvent::Error(crate::i18n::tr("the server could not be reached: {0}", std::slice::from_ref(&e.to_string())))),
                 }
                 continue;
             }
@@ -537,7 +546,7 @@ pub fn chat_stream_with_tools(base: String, model: String, messages: Vec<WireMes
                         }
                     }
                 }
-                Some(Err(e)) => st.queue.push_back(StreamEvent::Error(format!("the connection broke: {e}"))),
+                Some(Err(e)) => st.queue.push_back(StreamEvent::Error(crate::i18n::tr("the connection broke: {0}", std::slice::from_ref(&e.to_string())))),
                 None => st.queue.push_back(StreamEvent::Done),
             }
         }
@@ -579,7 +588,7 @@ pub async fn chat_once(
         let status = resp.status().as_u16();
         let detail = resp.text().await.unwrap_or_default();
         let detail: String = detail.chars().take(200).collect();
-        return Err(if detail.is_empty() { format!("The server answered with error {status}") } else { format!("{detail} (error {status})") });
+        return Err(if detail.is_empty() { crate::i18n::tr("The server answered with error {0}", std::slice::from_ref(&status.to_string())) } else { crate::i18n::tr("{0} (error {1})", &[detail.clone(), status.to_string()]) });
     }
     let data: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
     let text = data.pointer("/choices/0/message/content").and_then(|c| c.as_str()).unwrap_or("").to_string();
@@ -593,7 +602,7 @@ pub async fn complete_title(base: String, model: String, messages: Vec<(&'static
     let body = serde_json::json!({ "model": model, "messages": wire, "stream": false, "temperature": 0.3, "max_tokens": 40, "chat_template_kwargs": { "enable_thinking": false } });
     let resp = reqwest::Client::new().post(format!("{base}/v1/chat/completions")).json(&body).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("The server answered with error {}", resp.status().as_u16()));
+        return Err(crate::i18n::tr("The server answered with error {0}", std::slice::from_ref(&resp.status().as_u16().to_string())));
     }
     let data: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
     Ok(data.pointer("/choices/0/message/content").and_then(|c| c.as_str()).unwrap_or("").to_string())

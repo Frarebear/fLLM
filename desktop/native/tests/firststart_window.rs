@@ -462,6 +462,31 @@ fn the_messages_to_the_model_are_the_same_in_english_and_in_german() {
 }
 
 #[test]
+fn a_request_failure_is_named_in_german_and_other_errors_pass_through() {
+    // The compared error texts (point 3): the handlers compare through
+    // models::request_failed / api::no_server, never through the translated
+    // wording, so the friendly line comes out in the language of the
+    // interface and every other error passes through unchanged.
+    fllm_app::i18n::set_language_here("de");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chats.json");
+    let mut store = fllm_app::store::Store::default();
+    store.prefs.ui_lang = "de".into();
+    store.save(&path).unwrap();
+    let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path);
+    let _ = app.update(Message::RegFound(Err("Request failed (404)".into())));
+    assert_eq!(app.reg_status.as_str(), "Das Verzeichnis hat nicht geantwortet.");
+    let _ = app.update(Message::RegFound(Err("the registry is a teapot".into())));
+    assert_eq!(app.reg_status.as_str(), "the registry is a teapot", "an error that is not the compared one passes through unchanged");
+    let _ = app.update(Message::LibInstalled("x".into(), Err("Request failed (500)".into())));
+    assert_eq!(app.lib_status.as_str(), "Konnte es nicht installieren.");
+    let _ = app.update(Message::LibInstalled("x".into(), Err("no server at http://127.0.0.1:9: refused".into())));
+    assert_eq!(app.lib_status.as_str(), "Es konnte nicht installiert werden: no server at http://127.0.0.1:9: refused", "the no-server error is wrapped in German, its text unchanged");
+    let _ = app.update(Message::RepoLoaded(Err("Request failed (403)".into())));
+    assert_eq!(app.repo_say.as_str(), "Das Repository konnte nicht gelesen werden.");
+}
+
+#[test]
 fn a_broken_engine_survives_two_starts_and_never_deletes_the_previous_engine() {
     // (b): the started engine never answers (Down): the page stands on the
     // first start and on the second, and the previous engine file stays.

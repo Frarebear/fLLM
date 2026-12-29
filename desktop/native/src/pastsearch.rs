@@ -317,7 +317,7 @@ pub async fn delete_copy(base: String) -> Result<(), String> {
     if r.status().is_success() {
         Ok(())
     } else {
-        Err(format!("Request failed ({})", r.status().as_u16()))
+        Err(format!("{}{})", crate::models::REQUEST_FAILED_PREFIX, r.status().as_u16()))
     }
 }
 

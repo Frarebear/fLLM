@@ -805,7 +805,7 @@ impl Store {
     pub fn new_chat(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.chats.insert(0, ChatRecord::new(id, "New chat", Vec::new()));
+        self.chats.insert(0, ChatRecord::new(id, &crate::i18n::tr("New chat", &[]), Vec::new()));
         id
     }
 
@@ -820,7 +820,8 @@ impl Store {
 
 /// The title of a chat from its first message: one line, cut at a word.
 pub fn title_from(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("New chat");
+    let fallback = crate::i18n::tr("New chat", &[]);
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(&fallback);
     if line.chars().count() <= 40 {
         return line.to_string();
     }

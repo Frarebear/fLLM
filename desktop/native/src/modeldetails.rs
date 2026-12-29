@@ -100,14 +100,14 @@ pub async fn fetch(base: String) -> Result<Option<Facts>, String> {
 pub async fn add_alias(base: String, source: String, dest: String) -> Result<String, String> {
     crate::models::mcp_request(&base, reqwest::Method::POST, "/api/copy", Some(serde_json::json!({ "source": source, "destination": dest })))
         .await
-        .map(|_| format!("The name {dest} was added."))
+        .map(|_| crate::i18n::tr("The name {0} was added.", &[dest]))
 }
 
 /// `DELETE /api/delete`: the name goes, the model stays.
 pub async fn remove_alias(base: String, name: String) -> Result<String, String> {
     crate::models::mcp_request(&base, reqwest::Method::DELETE, "/api/delete", Some(serde_json::json!({ "model": name })))
         .await
-        .map(|_| format!("The name {name} was removed."))
+        .map(|_| crate::i18n::tr("The name {0} was removed.", &[name]))
 }
 
 pub struct View<'a> {
@@ -115,7 +115,7 @@ pub struct View<'a> {
 }
 
 fn item<'a>(t: Tokens, title: &'static str, line: String, chip: Option<String>) -> Element<'a, Message> {
-    let mut r = row![column![text(title).size(14), text(line).size(12).font(Font::MONOSPACE).color(t.muted)].spacing(3).width(Length::Fill)].align_y(Alignment::Center);
+    let mut r = row![column![text(crate::i18n::tr(title, &[])).size(14), text(line).size(12).font(Font::MONOSPACE).color(t.muted)].spacing(3).width(Length::Fill)].align_y(Alignment::Center);
     if let Some(c) = chip.filter(|c| !c.is_empty()) {
         r = r.push(
             container(text(c).size(12).font(Font::MONOSPACE).color(t.fg_soft))

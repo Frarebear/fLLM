@@ -222,9 +222,9 @@ pub fn meta_line(size: u64, where_: &str, last: bool, fits: bool) -> String {
     if !size_text.is_empty() {
         parts.push(size_text);
     }
-    let word = if last { "used last" } else { where_ };
+    let word = if last { crate::i18n::tr("used last", &[]) } else { where_.to_string() };
     if !word.is_empty() {
-        parts.push(word.to_string());
+        parts.push(word);
     }
     let mut out = parts.join(", ");
     if !fits {
@@ -257,11 +257,11 @@ pub fn download_meta(name: &str, quant: &str, bytes: u64, fits: bool) -> String 
 
 /// What stands beside the line: the rate while a slot is running (one decimal), zero when the
 /// model waits for a question — `heroTps` and the label of `updateHero`.
-pub fn trace_text(rate: f64, busy: bool) -> (String, &'static str) {
+pub fn trace_text(rate: f64, busy: bool) -> (String, String) {
     if busy {
-        (format!("{rate:.1}"), "tokens per second, the model is answering")
+        (crate::i18n::format_fixed(crate::i18n::current(), rate, 1), crate::i18n::tr("tokens per second, the model is answering", &[]))
     } else {
-        (String::from("0"), "tokens per second, the model is waiting for a question")
+        (String::from("0"), crate::i18n::tr("tokens per second, the model is waiting for a question", &[]))
     }
 }
 

@@ -249,7 +249,7 @@ fn rich_block<'a>(lang: &str, code: &str, t: Tokens, size: f32) -> Result<Option
             if art.is_err() && crate::rich::chart::unfinished(code) {
                 return Ok(None);
             }
-            ("chart", art.map_err(|e| Some(format!("This chart could not be drawn: {e}"))))
+            ("chart", art.map_err(|e| Some(crate::i18n::tr("This chart could not be drawn: {0}", std::slice::from_ref(&e.to_string())))))
         }
         "mermaid" => ("diagram", crate::rich::diagram(code, t, t.dark).map_err(|_| None)),
         "svg" if code.trim_start().starts_with("<svg") || code.trim_start().starts_with("<?xml") => ("svg", crate::rich::picture(code).map_err(|_| None)),

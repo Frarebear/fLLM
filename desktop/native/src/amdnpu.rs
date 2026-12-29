@@ -8,6 +8,10 @@ use serde_json::Value;
 /// The line under the card's buttons, always (`AMD_NPU_NOTE` of `amdnpu.js`).
 pub const AMD_NPU_NOTE: &str = "FastFlowLM is a separate program (its NPU kernels are AMD's, free to use). It has its own model files, so a model here is not the same file as one in your fLLM model list.";
 
+pub fn amd_npu_note_text() -> String {
+    crate::i18n::tr(AMD_NPU_NOTE, &[])
+}
+
 /// One entry of the model list: the tag, how the option reads, and whether it is on disk.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,7 +87,7 @@ impl Default for AmdNpuCard {
             busy: false,
             pull_text: String::new(),
             error: None,
-            note: String::from(AMD_NPU_NOTE),
+            note: amd_npu_note_text(),
         }
     }
 }
@@ -133,27 +137,26 @@ pub fn amd_npu_text(s: &Value, serving: &Value, problems: &[String]) -> String {
         ""
     };
     if text(Some(s), "state") == "flm_missing" {
-        return String::from(
-            "An AMD NPU was found. fLLM runs models on it through FastFlowLM, which you install yourself (a free download).",
-        );
+        return crate::i18n::tr("An AMD NPU was found. fLLM runs models on it through FastFlowLM, which you install yourself (a free download).", &[]);
     }
     if text(Some(s), "state") == "needs_attention" {
-        return format!(
-            "FastFlowLM reports a problem with the NPU setup: {}",
-            if problems.is_empty() { String::from("see the details") } else { problems.join("; ") }
+        return crate::i18n::tr(
+            "FastFlowLM reports a problem with the NPU setup: {0}",
+            std::slice::from_ref(&if problems.is_empty() { crate::i18n::tr("see the details", &[]) } else { problems.join("; ") }),
         );
     }
     match text(Some(serving), "state") {
-        "running" => format!(
-            "Running {running} on the NPU. Pick \"AMD NPU (FastFlowLM) · {running}\" in the model list of the chat."
+        "running" => crate::i18n::tr(
+            "Running {0} on the NPU. Pick \"AMD NPU (FastFlowLM) · {0}\" in the model list of the chat.",
+            &[running.to_string()],
         ),
         // the two lines below take the model from the state itself, not from `running`
-        "starting" => format!(
-            "Starting {} on the NPU ... (the first start of a model can take a few minutes)",
-            text(Some(serving), "model")
+        "starting" => crate::i18n::tr(
+            "Starting {0} on the NPU ... (the first start of a model can take a few minutes)",
+            &[text(Some(serving), "model").to_string()],
         ),
-        "failed" => format!("{} did not start.", text(Some(serving), "model")),
-        _ => String::from("Ready. Choose a model and run it on the NPU."),
+        "failed" => crate::i18n::tr("{0} did not start.", &[text(Some(serving), "model").to_string()]),
+        _ => crate::i18n::tr("Ready. Choose a model and run it on the NPU.", &[]),
     }
 }
 
@@ -166,14 +169,15 @@ pub fn amd_npu_native_text(n: Option<&Value>) -> String {
     }
     let n = n.unwrap_or(&Value::Null);
     if truthy(n.get("available")) {
-        return String::from("Native fLLM kernels: ready. Start the server with FLLM_NPU_HOST=1 and the long prompts of any model run on the NPU, the rest on the processor (or choose NPU under Advanced when you load a model).");
+        return crate::i18n::tr("Native fLLM kernels: ready. Start the server with FLLM_NPU_HOST=1 and the long prompts of any model run on the NPU, the rest on the processor (or choose NPU under Advanced when you load a model).", &[]);
     }
     let reason = text(Some(n), "reason");
     if reason.is_empty() {
-        String::from("Native fLLM kernels: not available. FastFlowLM, below, does not need them.")
+        crate::i18n::tr("Native fLLM kernels: not available. FastFlowLM, below, does not need them.", &[])
     } else {
-        format!(
-            "Native fLLM kernels: not available ({reason}). FastFlowLM, below, does not need them."
+        crate::i18n::tr(
+            "Native fLLM kernels: not available ({0}). FastFlowLM, below, does not need them.",
+            &[reason.to_string()],
         )
     }
 }
@@ -285,12 +289,12 @@ pub fn amd_npu_model(s: Option<&Value>, chosen: &str) -> AmdNpuCard {
     let pull_model = text(Some(pull), "model");
     let pull_line = text(Some(pull), "line");
     let pull_text = if downloading {
-        format!(
-            "Downloading {pull_model}: {}",
-            if pull_line.is_empty() { String::from("...") } else { pull_line.to_string() }
+        crate::i18n::tr(
+            "Downloading {0}: {1}",
+            &[pull_model.to_string(), if pull_line.is_empty() { String::from("...") } else { pull_line.to_string() }],
         )
     } else if pull_line == "done" && !pull_model.is_empty() {
-        format!("{pull_model} downloaded.")
+        crate::i18n::tr("{0} downloaded.", &[pull_model.to_string()])
     } else {
         String::new()
     };
@@ -362,6 +366,6 @@ pub fn amd_npu_model(s: Option<&Value>, chosen: &str) -> AmdNpuCard {
         busy: !starting.is_empty() || downloading,
         pull_text,
         error,
-        note: String::from(AMD_NPU_NOTE),
+        note: amd_npu_note_text(),
     }
 }

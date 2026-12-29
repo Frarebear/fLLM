@@ -606,17 +606,25 @@ fn every_worded_literal_is_classed() {
     // enclosing function or constant (a name pattern, matched as a substring)
     const MODEL: &[(&str, &str)] = &[
         ("tools.rs", ""), ("prompts.rs", ""), ("memory.rs", ""), ("rich.rs", "INSTRUCTIONS"),
+        ("rag.rs", "prefix"), ("store.rs", "BUILT_IN_SYSTEM_PROMPT"),
     ];
     const MODEL_FN: &[(&str, &str)] = &[
         ("research.rs", "prompt"), ("research.rs", "plan_"), ("assistants.rs", "system"),
         ("assistants.rs", "default_system"), ("app.rs", "STARTERS"),
     ];
     const PROTOCOL: &[(&str, &str)] = &[
-        ("tex.rs", "to_html"), ("settingssearch.rs", "PAGES"), ("settingssearch.rs", "KEYS"),
+        ("tex.rs", "to_html"), ("tex.rs", "span"), ("settingssearch.rs", "PAGES"), ("settingssearch.rs", "KEYS"),
         ("sidecar.rs", ""), ("api.rs", "wire"), ("chatlist.rs", "group_of"),
+        ("i18n.rs", "font_family_for"), ("theme.rs", "iced_theme"), ("models.rs", "REQUEST_FAILED_PREFIX"),
+        ("api.rs", "NO_SERVER_PREFIX"),
     ];
     // functions that hand catalogue keys to a draw site that looks them up
-    const KEY_SUPPLIERS: &[(&str, &str)] = &[];
+    const KEY_SUPPLIERS: &[(&str, &str)] = &[
+        ("chatlist.rs", "view"), ("chatlist.rs", "row"), ("palette.rs", "label"),
+        ("pastsearch.rs", "HELP"), ("modeldetails.rs", "cards"), ("tour.rs", "STEPS"),
+        ("amdnpu.rs", "AMD_NPU_NOTE"),
+        ("tour.rs", "WELCOME"),
+    ];
     let worded = |s: &str| {
         s.contains(' ') && s.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| w.len() >= 2 && w.chars().all(|c| c.is_ascii_alphabetic())).count() >= 2
     };
@@ -658,7 +666,8 @@ fn every_worded_literal_is_classed() {
                             if !name.is_empty() { here = format!("const {name}"); break; }
                         }
                     }
-                    let is_tr_arg = pre.ends_with("tr(") || pre.ends_with("trn(");
+                    let prev_line = if idx > 0 { lines[idx - 1].trim_end() } else { "" };
+                    let is_tr_arg = pre.ends_with("tr(") || pre.ends_with("trn(") || prev_line.ends_with("tr(") || prev_line.ends_with("trn(");
                     let class = if is_tr_arg {
                         "lookup"
                     } else if pre.contains("eprintln!") || pre.contains("println!") || pre.contains("print!") || pre.contains("dbg!") {

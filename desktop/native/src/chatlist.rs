@@ -122,7 +122,7 @@ pub fn file_stem(title: &str) -> String {
 /// (an id that is already taken gets a new one — the `importThreads` of the Studio). The error is
 /// the line the Studio shows when the file is no JSON at all.
 pub fn parse_import(text: &str, next_id: &mut u64, taken: &std::collections::HashSet<u64>) -> Result<Vec<ChatRecord>, String> {
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| "The file is not valid JSON.".to_string())?;
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| crate::i18n::tr("The file is not valid JSON.", &[]))?;
     let list = match value {
         serde_json::Value::Array(items) => items,
         other => vec![other],
@@ -294,8 +294,8 @@ impl ChatList {
                 };
                 let path = export_dir().join(format!("fllm-{}-{}.{ext}", file_stem(&c.title), Local.timestamp_opt(now, 0).single().map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default()));
                 match std::fs::write(&path, body) {
-                    Ok(()) => Effect::Toast(format!("Saved to {}", path.display())),
-                    Err(e) => Effect::Toast(format!("The chat could not be saved to {}: {e}", path.display())),
+                    Ok(()) => Effect::Toast(crate::i18n::tr("Saved to {0}", &[path.display().to_string()])),
+                    Err(e) => Effect::Toast(crate::i18n::tr("The chat could not be saved to {0}: {1}", &[path.display().to_string(), e.to_string()])),
                 }
             }
             ListMsg::Delete(id) => {
@@ -511,7 +511,7 @@ impl ChatList {
         .align_y(Alignment::Center);
         let mut block = column![container(line).padding(Padding { top: 0.0, right: 4.0, bottom: 0.0, left: 4.0 })];
         if open_menu {
-            let item = |label: &'static str, msg: ListMsg, enabled: bool| button(text(label).size(12)).on_press_maybe(enabled.then_some(Message::List(msg))).padding([3, 8]).style(theme::secondary_button(t));
+            let item = |label: &'static str, msg: ListMsg, enabled: bool| button(text(crate::i18n::tr(label, &[])).size(12)).on_press_maybe(enabled.then_some(Message::List(msg))).padding([3, 8]).style(theme::secondary_button(t));
             block = block.push(
                 container(
                     column![

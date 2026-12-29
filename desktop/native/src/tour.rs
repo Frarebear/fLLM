@@ -212,23 +212,20 @@ pub fn system_memory(hw: &Hardware) -> SystemMemory {
     // own (48.25 would read 48.2 there and 48.3 in the Studio), so round first
     let tenth = |value: f64| (value * 10.0).round() / 10.0;
     let head = match hw.measured_cpu_bandwidth_gbs {
-        Some(bw) => format!(
-            "Instruction set: {}. Measured memory bandwidth: {:.1} GB/s.",
-            hw.active_cpu_tier,
-            tenth(bw)
+        Some(bw) => crate::i18n::tr(
+            "Instruction set: {0}. Measured memory bandwidth: {1} GB/s.",
+            &[hw.active_cpu_tier.clone(), crate::i18n::format_fixed(crate::i18n::current(), tenth(bw), 1)],
         ),
-        None => format!(
-            "Instruction set: {} (available: {}).",
-            hw.active_cpu_tier,
-            hw.supported_cpu_tiers.join(", ")
+        None => crate::i18n::tr(
+            "Instruction set: {0} (available: {1}).",
+            &[hw.active_cpu_tier.clone(), hw.supported_cpu_tiers.join(", ")],
         ),
     };
     SystemMemory {
-        desc: format!("{head} {} threads.", hw.threads),
-        free_text: format!(
-            "{} free of {}",
-            crate::app::format_bytes(free),
-            crate::app::format_bytes(total)
+        desc: crate::i18n::tr("{0} {1} threads.", &[head, crate::app::group(hw.threads)]),
+        free_text: crate::i18n::tr(
+            "{0} free of {1}",
+            &[crate::app::format_bytes(free), crate::app::format_bytes(total)],
         ),
         pct,
     }
@@ -245,7 +242,7 @@ pub fn tier_options(hw: &Hardware) -> Vec<String> {
 /// How one of those choices is written in the select (`Auto (highest supported)` for `auto`).
 pub fn tier_label(tier: &str) -> String {
     if tier == "auto" {
-        String::from("Auto (highest supported)")
+        crate::i18n::tr("Auto (highest supported)", &[])
     } else {
         tier.to_string()
     }
@@ -472,8 +469,8 @@ pub fn merge_devices<'a>(devices: &'a [Device], wanted_id: &str) -> Vec<&'a Devi
 pub fn describe_computer(hardware: Option<&Hardware>, usable: u64, error: Option<&str>) -> String {
     let (Some(hw), None) = (hardware, error) else {
         return match error {
-            Some(e) => format!("The hardware could not be read: {e}"),
-            None => String::from("Unknown processor · memory unknown"),
+            Some(e) => crate::i18n::tr("The hardware could not be read: {0}", &[e.to_string()]),
+            None => crate::i18n::tr("Unknown processor · memory unknown", &[]),
         };
     };
     let mut names: Vec<String> = Vec::new();
@@ -500,14 +497,14 @@ pub fn describe_computer(hardware: Option<&Hardware>, usable: u64, error: Option
         }
     }
     let head = if names.is_empty() {
-        String::from("Unknown processor")
+        crate::i18n::tr("Unknown processor", &[])
     } else {
         names.join(" · ")
     };
     let memory = if usable > 0 {
-        format!("{} usable for a model", format_bytes(usable))
+        crate::i18n::tr("{0} usable for a model", &[format_bytes(usable)])
     } else {
-        String::from("memory unknown")
+        crate::i18n::tr("memory unknown", &[])
     };
     format!("{head} · {memory}")
 }
@@ -534,7 +531,7 @@ crate::i18n::tr("This is the memory a model can use. Bigger models are smarter b
                 },
             },
             Some(Err(e)) => Body::Computer {
-                text: format!("The hardware could not be read: {e}"),
+                text: crate::i18n::tr("The hardware could not be read: {0}", &[e.to_string()]),
                 hint: crate::i18n::tr("You can still pick a model on the Models page.", &[]),
             },
             None => Body::Computer {

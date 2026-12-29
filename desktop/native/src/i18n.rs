@@ -426,6 +426,15 @@ pub fn format_count(lang: &str, n: i64) -> String {
 }
 
 /// Bytes as the Studio writes them (`formatBytes` of `core.js`), with the digits of the language.
+/// A number with a fixed count of decimals, the decimal point of the language.
+pub fn format_fixed(lang: &str, value: f64, decimals: usize) -> String {
+    let s = format!("{value:.decimals$}");
+    match lang {
+        "de" | "pt" | "fr" | "es" | "ru" => s.replace('.', ","),
+        _ => s,
+    }
+}
+
 pub fn format_bytes(lang: &str, bytes: u64) -> String {
     if bytes == 0 {
         return "0 B".to_string();

@@ -4522,8 +4522,8 @@ impl App {
             // what the registry refused to say (`mcpRequest`: its message, or the line of the page
             // when it sent none)
             Message::RegFound(Err(e)) => {
-                self.reg_status = if e.starts_with("Request failed (") {
-                    "The registry did not answer.".into()
+                self.reg_status = if crate::models::request_failed(&e) {
+                    crate::i18n::tr("The registry did not answer.", &[])
                 } else {
                     e
                 };
@@ -4553,8 +4553,8 @@ impl App {
                 Task::none()
             }
             Message::RegMoreLoaded(Err(e)) => {
-                self.reg_status = if e.starts_with("Request failed (") {
-                    "The registry did not answer.".into()
+                self.reg_status = if crate::models::request_failed(&e) {
+                    crate::i18n::tr("The registry did not answer.", &[])
                 } else {
                     e
                 };
@@ -5001,9 +5001,9 @@ impl App {
             Message::LibInstalled(_, Err(e)) => {
                 // `error.message` when the server said one, its own sentence when it sent none,
                 // and the `catch` of the page when the request itself failed
-                self.lib_status = if e.starts_with("Request failed (") {
-                    "Could not install it.".into()
-                } else if e.starts_with("no server at") {
+                self.lib_status = if crate::models::request_failed(&e) {
+                    crate::i18n::tr("Could not install it.", &[])
+                } else if crate::api::no_server(&e) {
                     crate::i18n::tr("Could not install it: {0}", std::slice::from_ref(&e))
                 } else {
                     e
@@ -5030,9 +5030,9 @@ impl App {
                 ])
             }
             Message::LibImported(Err(e)) => {
-                self.lib_status = if e.starts_with("Request failed (") {
-                    "Could not import it.".into()
-                } else if e.starts_with("no server at") {
+                self.lib_status = if crate::models::request_failed(&e) {
+                    crate::i18n::tr("Could not import it.", &[])
+                } else if crate::api::no_server(&e) {
                     crate::i18n::tr("Could not import it: {0}", std::slice::from_ref(&e))
                 } else {
                     e
@@ -5069,8 +5069,8 @@ impl App {
                 Task::none()
             }
             Message::RepoLoaded(Err(e)) => {
-                self.repo_say = if e.starts_with("Request failed (") {
-                    "Could not read the repository.".into()
+                self.repo_say = if crate::models::request_failed(&e) {
+                    crate::i18n::tr("Could not read the repository.", &[])
                 } else {
                     e
                 };
@@ -5097,9 +5097,9 @@ impl App {
                 ])
             }
             Message::GithubInstalled(_, _, Err(e)) => {
-                self.repo_say = if e.starts_with("Request failed (") {
-                    "Could not install it.".into()
-                } else if e.starts_with("no server at") {
+                self.repo_say = if crate::models::request_failed(&e) {
+                    crate::i18n::tr("Could not install it.", &[])
+                } else if crate::api::no_server(&e) {
                     crate::i18n::tr("Could not install it: {0}", std::slice::from_ref(&e))
                 } else {
                     e
@@ -5143,8 +5143,8 @@ impl App {
                 Task::none()
             }
             Message::DirTokenDone(_, Err(e)) => {
-                self.repo_say = if e.starts_with("Request failed (") {
-                    "Could not save it.".into()
+                self.repo_say = if crate::models::request_failed(&e) {
+                    crate::i18n::tr("Could not save it.", &[])
                 } else {
                     e
                 };
@@ -5176,8 +5176,8 @@ impl App {
                 Task::none()
             }
             Message::DirLoaded(Err(e)) => {
-                self.repo_say = if e.starts_with("Request failed (") {
-                    "The directory did not answer.".into()
+                self.repo_say = if crate::models::request_failed(&e) {
+                    crate::i18n::tr("The directory did not answer.", &[])
                 } else {
                     e
                 };
@@ -5223,9 +5223,9 @@ impl App {
                 ])
             }
             Message::DirInstalled(_, Err(e)) => {
-                self.repo_say = if e.starts_with("Request failed (") {
-                    "Could not install it.".into()
-                } else if e.starts_with("no server at") {
+                self.repo_say = if crate::models::request_failed(&e) {
+                    crate::i18n::tr("Could not install it.", &[])
+                } else if crate::api::no_server(&e) {
                     crate::i18n::tr("Could not install it: {0}", std::slice::from_ref(&e))
                 } else {
                     e
