@@ -1353,7 +1353,7 @@ fn media_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
             let mut c = column![text(info.as_str()).size(12).color(t.muted)].spacing(8);
             if let Some(file) = &state.preview_file {
                 c = c.push(
-                    button(text(crate::i18n::tr("Download {0}", std::slice::from_ref(&file))).size(12).color(t.fg_soft))
+                    button(text(crate::i18n::tr("Download {0}", std::slice::from_ref(file))).size(12).color(t.fg_soft))
                         .on_press(Message::Create(CreateMsg::ExportMedia(file.clone())))
                         .padding([6, 12])
                         .style(theme::secondary_button(t)),
