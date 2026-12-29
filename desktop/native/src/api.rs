@@ -407,7 +407,7 @@ pub async fn fetch_model(base: &str) -> Result<ModelInfo, String> {
     }
     let v: serde_json::Value = resp.error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
     let first = v.pointer("/data/0").ok_or(crate::models::NO_MODEL)?;
-    let id = first.get("id").and_then(|s| s.as_str()).ok_or("the model has no id")?.to_string();
+    let id = first.get("id").and_then(|s| s.as_str()).ok_or_else(|| crate::i18n::tr("the model has no id", &[]))?.to_string();
     let caps = first.get("capabilities");
     let mut info = ModelInfo {
         max_context: first.get("max_model_len").and_then(|n| n.as_u64()).unwrap_or(4096),
@@ -485,7 +485,7 @@ pub async fn extract_file(base: String, name: String, bytes: Vec<u8>) -> Result<
             .or_else(|| data.get("error"))
             .and_then(serde_json::Value::as_str)
             .map(str::to_string)
-            .unwrap_or_else(|| format!("The server could not read {name} (error {status})."));
+            .unwrap_or_else(|| crate::i18n::tr("The server could not read {0} (error {1}).", &[name.clone(), status.to_string()]));
         return Err(message);
     }
     let text = data.get("text").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();

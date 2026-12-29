@@ -7598,7 +7598,7 @@ impl App {
             layers = layers.push(backdrop(Message::SkDeleteCancel)).push(crate::skills::delete_window(
                 t,
                 crate::i18n::tr("Delete the skill \"{0}\"?", std::slice::from_ref(name)),
-                "The file is removed from disk.",
+                crate::i18n::tr("The file is removed from disk.", &[]),
                 Message::SkDeleteOk,
                 Message::SkDeleteCancel,
             ));
@@ -7608,7 +7608,7 @@ impl App {
             layers = layers.push(backdrop(Message::ScDeleteCancel)).push(crate::skills::delete_window(
                 t,
                 crate::i18n::tr("Delete the task \"{0}\"?", std::slice::from_ref(name)),
-                "Its saved results are deleted too.",
+                crate::i18n::tr("Its saved results are deleted too.", &[]),
                 Message::ScDeleteOk,
                 Message::ScDeleteCancel,
             ));

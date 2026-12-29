@@ -431,14 +431,14 @@ pub struct ResultsState {
 pub fn delete_window<'a>(
     t: Tokens,
     title: String,
-    sentence: &'static str,
+    sentence: String,
     ok: Message,
     cancel: Message,
 ) -> Element<'a, Message> {
     let window = container(
         column![
             text(crate::i18n::tr(&title, &[])).size(16).font(crate::models::bold()),
-            text(crate::i18n::tr(sentence, &[])).size(13).color(t.fg_soft),
+            text(sentence).size(13).color(t.fg_soft),
             row![
                 Space::new().width(Length::Fill),
                 button(text(crate::i18n::tr("Cancel", &[])).size(13))

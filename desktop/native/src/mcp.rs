@@ -888,7 +888,7 @@ pub fn section<'a>(t: Tokens, v: McpView<'a>) -> Element<'a, Message> {
     form = form.push(field(
         t,
         "HTTP headers for a remote server (NAME=value, one per line)",
-        area(t, v.headers, "Authorization=Bearer ", Message::McpHeaders, 56.0),
+        area(t, v.headers, Box::leak(crate::i18n::tr("Authorization=Bearer ", &[]).into_boxed_str()), Message::McpHeaders, 56.0),
     ));
     form = form.push(
         text(crate::i18n::tr("A value may reference an environment variable as ${NAME}, so a token does not have to be written into the file.", &[]))

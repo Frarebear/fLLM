@@ -749,7 +749,7 @@ pub async fn post_provider(base: String, body: Value) -> Result<Value, String> {
 /// `POST /api/studio/providers/test` with `{id}` or the fields of the form: lists the models of
 /// the provider (`provTest` of `providers.js` shows the summary of `providerTestSummary`).
 pub async fn test_provider(base: String, body: Value) -> Result<TestAnswer, String> {
-    crate::models::post_fallback(&base, "/api/studio/providers/test", body, "The test failed.")
+    crate::models::post_fallback(&base, "/api/studio/providers/test", body, &crate::i18n::tr("The test failed.", &[]))
         .await
         .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
 }

@@ -1410,7 +1410,7 @@ pub async fn amd_npu_action(
         &base,
         "/api/studio/npu/amd",
         json!({ "action": action, "model": model }),
-        "The NPU action failed.",
+        &crate::i18n::tr("The NPU action failed.", &[]),
     )
     .await
 }
@@ -1967,7 +1967,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
         if e.vision {
             facts.push_str(&crate::i18n::tr(" · sees images", &[]));
         }
-        facts.push_str(if fits { " · fits in memory" } else { " · too big for this computer" });
+        facts.push_str(&crate::i18n::tr(if fits { " · fits in memory" } else { " · too big for this computer" }, &[]));
         let mut chips = row![].spacing(4);
         for v in e.variants.iter().take(6) {
             chips = chips.push(quant_chip(t, &e.id, &v.quant, v.quant == quant, v.fits));
@@ -2023,25 +2023,25 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
         opt_col = opt_col
             .push(row![
                 column![text(crate::i18n::tr("Context", &[])).size(11).color(t.muted), opt_input("auto", &s.opts.context, "context")].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("GPU layers", &[])).size(11).color(t.muted), opt_input("all / auto", &s.opts.gpu_layers, "gpu_layers")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("GPU layers", &[])).size(11).color(t.muted), opt_input(Box::leak(crate::i18n::tr("all / auto", &[]).into_boxed_str()), &s.opts.gpu_layers, "gpu_layers")].spacing(4).width(Length::Fill),
                 column![text(crate::i18n::tr("KV cache", &[])).size(11).color(t.muted), opt_input("f16 / q8_0 / q4_0", &s.opts.kv_cache_type, "kv_cache_type")].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("Device", &[])).size(11).color(t.muted), opt_input("auto / cuda:0 / cpu", &s.opts.device, "device")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Device", &[])).size(11).color(t.muted), opt_input(Box::leak(crate::i18n::tr("auto / cuda:0 / cpu", &[]).into_boxed_str()), &s.opts.device, "device")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(row![
-                column![text(crate::i18n::tr("Speculative", &[])).size(11).color(t.muted), opt_input("off / mtp / lookup", &s.opts.speculative, "speculative")].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("Draft model", &[])).size(11).color(t.muted), row![opt_input("optional path", &s.opts.draft_model, "draft_model"), small_button(t, "…", Some(Message::ModelsTool(ModelsToolMsg::PickField("draft_model", "model"))), false)].spacing(4)].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("LoRA", &[])).size(11).color(t.muted), row![opt_input("optional adapter", &s.opts.lora, "lora"), small_button(t, "…", Some(Message::ModelsTool(ModelsToolMsg::PickField("lora", "file"))), false)].spacing(4)].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Speculative", &[])).size(11).color(t.muted), opt_input(Box::leak(crate::i18n::tr("off / mtp / lookup", &[]).into_boxed_str()), &s.opts.speculative, "speculative")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Draft model", &[])).size(11).color(t.muted), row![opt_input(Box::leak(crate::i18n::tr("optional path", &[]).into_boxed_str()), &s.opts.draft_model, "draft_model"), small_button(t, "…", Some(Message::ModelsTool(ModelsToolMsg::PickField("draft_model", "model"))), false)].spacing(4)].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("LoRA", &[])).size(11).color(t.muted), row![opt_input(Box::leak(crate::i18n::tr("optional adapter", &[]).into_boxed_str()), &s.opts.lora, "lora"), small_button(t, "…", Some(Message::ModelsTool(ModelsToolMsg::PickField("lora", "file"))), false)].spacing(4)].spacing(4).width(Length::Fill),
                 column![text(crate::i18n::tr("Max seqs", &[])).size(11).color(t.muted), opt_input("auto", &s.opts.max_seqs, "max_seqs")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(row![
                 column![text(crate::i18n::tr("GPU mem util", &[])).size(11).color(t.muted), opt_input("0.92", &s.opts.gpu_memory_utilization, "gpu_memory_utilization")].spacing(4).width(Length::Fill),
                 column![text(crate::i18n::tr("Tensor parallel", &[])).size(11).color(t.muted), opt_input("auto", &s.opts.tensor_parallel, "tensor_parallel")].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("MoE expert cache (MB)", &[])).size(11).color(t.muted), opt_input("auto / off", &s.opts.expert_cache_mb, "expert_cache_mb")].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("Expert helper", &[])).size(11).color(t.muted), opt_input("off / auto / DEVICE", &s.opts.expert_helper, "expert_helper")].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("Direct load", &[])).size(11).color(t.muted), opt_input("auto / direct / cache", &s.opts.direct_load, "direct_load")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("MoE expert cache (MB)", &[])).size(11).color(t.muted), opt_input(Box::leak(crate::i18n::tr("auto / off", &[]).into_boxed_str()), &s.opts.expert_cache_mb, "expert_cache_mb")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Expert helper", &[])).size(11).color(t.muted), opt_input(Box::leak(crate::i18n::tr("off / auto / DEVICE", &[]).into_boxed_str()), &s.opts.expert_helper, "expert_helper")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Direct load", &[])).size(11).color(t.muted), opt_input(Box::leak(crate::i18n::tr("auto / direct / cache", &[]).into_boxed_str()), &s.opts.direct_load, "direct_load")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(row![
-                column![text(crate::i18n::tr("NPU mode", &[])).size(11).color(t.muted), opt_input("auto / prefill / full", &s.opts.npu_mode, "npu_mode")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("NPU mode", &[])).size(11).color(t.muted), opt_input(Box::leak(crate::i18n::tr("auto / prefill / full", &[]).into_boxed_str()), &s.opts.npu_mode, "npu_mode")].spacing(4).width(Length::Fill),
                 column![text(crate::i18n::tr("Draft tokens", &[])).size(11).color(t.muted), opt_input("auto", &s.opts.speculative_tokens, "speculative_tokens")].spacing(4).width(Length::Fill),
                 column![text(crate::i18n::tr("Lookup window", &[])).size(11).color(t.muted), opt_input("auto", &s.opts.speculative_window, "speculative_window")].spacing(4).width(Length::Fill),
                 column![text(crate::i18n::tr("Multi-step", &[])).size(11).color(t.muted), opt_input("auto / 1..8", &s.opts.multi_step, "multi_step")].spacing(4).width(Length::Fill),
@@ -2061,11 +2061,11 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
         conv_col = conv_col
             .push(row![
                 column![text(crate::i18n::tr("Source folder or GGUF", &[])).size(11).color(t.muted), row![conv_input("/path/to/hf-model-or.gguf", &s.convert.source, "source"), small_button(t, "File…", Some(Message::ModelsTool(ModelsToolMsg::PickField("source", "model"))), false), small_button(t, "Dir…", Some(Message::ModelsTool(ModelsToolMsg::PickField("source", "folder"))), false)].spacing(4)].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("Output GGUF (optional)", &[])).size(11).color(t.muted), conv_input("auto-named in models dir", &s.convert.output, "output")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Output GGUF (optional)", &[])).size(11).color(t.muted), conv_input(Box::leak(crate::i18n::tr("auto-named in models dir", &[]).into_boxed_str()), &s.convert.output, "output")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(row![
-                column![text(crate::i18n::tr("Quant preset", &[])).size(11).color(t.muted), conv_input("q4_k_m / q8_0 / iq4_xs", &s.convert.quant, "quant")].spacing(4).width(Length::Fill),
-                column![text(crate::i18n::tr("Spec head (optional)", &[])).size(11).color(t.muted), conv_input("none / eagle3 / medusa", &s.convert.spec_head, "spec_head")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Quant preset", &[])).size(11).color(t.muted), conv_input(Box::leak(crate::i18n::tr("q4_k_m / q8_0 / iq4_xs", &[]).into_boxed_str()), &s.convert.quant, "quant")].spacing(4).width(Length::Fill),
+                column![text(crate::i18n::tr("Spec head (optional)", &[])).size(11).color(t.muted), conv_input(Box::leak(crate::i18n::tr("none / eagle3 / medusa", &[]).into_boxed_str()), &s.convert.spec_head, "spec_head")].spacing(4).width(Length::Fill),
             ].spacing(8))
             .push(small_button(t, if s.convert.busy { "Converting…" } else { "Start Convert / Quantize" }, (!s.convert.busy && !s.convert.source.trim().is_empty()).then_some(Message::ModelsTool(ModelsToolMsg::StartConvert)), true));
     }

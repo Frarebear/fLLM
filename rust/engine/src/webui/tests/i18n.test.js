@@ -250,6 +250,9 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
     ' · files=[{0}]': 'a trailing tag on the generated-media line',
     ' · {0} passes from the step cache': 'a trailing tag on the generated-media line',
     ' of {0}': 'a trailing tag on the state-copies line',
+    ' · fits in memory': 'a trailing tag on the model line',
+    ' · too big for this computer': 'a trailing tag on the model line',
+    'Authorization=Bearer ': 'the start of an example header the user completes',
     ' · identical requests shared: {0}': 'a trailing tag on the cache line',
     ' · tier={0}': 'a trailing tag on the state-copies line',
     ' · {0} of {1} in memory ({2} blocks, {3} read from there)': 'a trailing tag on the disk-copy line',
@@ -397,6 +400,11 @@ test('no multiword entry equals English unless allow-listed with a reason', () =
     // URL and field tags of a generated-media line: identical in German
     ' · URL: {0}', ' · URL: {0} · AVI: {1}', ' · cpu_fallbacks=[{0}]',
     '{0} page(s)', '{0} tok · {1} tok/s · {2} ms', // the same words in French/Spanish/Portuguese
+    // value examples the user types and driver names: identical in every language
+    'NVIDIA CUDA', 'AMD ROCm', 'Intel SYCL',
+    'all / auto', 'auto / cuda:0 / cpu', 'off / mtp / lookup', 'auto / off',
+    'off / auto / DEVICE', 'auto / direct / cache', 'auto / prefill / full',
+    'q4_k_m / q8_0 / iq4_xs', 'none / eagle3 / medusa', 'Authorization=Bearer ',
   ]);
   const decode = (s) => s.replace(/&amp;/g, '&').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
   for (const lang of LANGS.filter((l) => l !== 'en')) {

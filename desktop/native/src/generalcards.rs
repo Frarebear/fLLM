@@ -74,8 +74,11 @@ fn code_card<'a>(t: Tokens, language: &'a str, body: String, toast: &'static str
 }
 
 /// The two cards: *General* and *Start it from a terminal*.
+/// The program name in front of the version on the General card.
+const VERSION_PREFIX: &str = "fllm-app ";
+
 pub fn view<'a>(t: Tokens, v: &GeneralView<'a>) -> Vec<(&'static str, Element<'a, Message>)> {
-    let version = if v.build_info.is_empty() { concat!("fllm-app ", env!("CARGO_PKG_VERSION")).to_string() } else { v.build_info.to_string() };
+    let version = if v.build_info.is_empty() { format!("{VERSION_PREFIX}{}", env!("CARGO_PKG_VERSION")) } else { v.build_info.to_string() };
     let general = column![
         setting(t, "Version", "", row![text(version).size(12).font(Font::MONOSPACE), action(t, "Refresh", Message::GeneralRefresh, false)].spacing(10).align_y(Alignment::Center).into()),
         setting(t, "Models", "Download, load and remove models.", action(t, "Open Models", Message::Go(crate::app::View::Models), false)),

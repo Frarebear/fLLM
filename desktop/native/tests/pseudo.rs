@@ -641,7 +641,10 @@ fn every_worded_literal_is_classed() {
         ("models.rs", "test_embed"), ("models.rs", "test_search"),
         ("engine_settings.rs", "get_json"), ("engine_settings.rs", "post"),
         ("app.rs", "model_pill_width"), ("settings.rs", "OPTIONS"),
-        ("connect.rs", "SDKS"), ("connect.rs", "snippet"),
+        ("connect.rs", "SDKS"), ("connect.rs", "snippet"), ("connect.rs", "SHELLS"), ("connect.rs", "res"),
+        ("rich.rs", "mermaid_theme"), ("skills.rs", "compose"), ("skills.rs", "one"),
+        ("artifacts.rs", "const exec"), ("localapi.rs", "ROUTES"), ("generalcards.rs", "VERSION_PREFIX"),
+        ("mcp.rs", "SOURCES"), ("providers.rs", "key_placeholder"),
     ];
     // functions that hand catalogue keys to a draw site that looks them up
     const KEY_SUPPLIERS: &[(&str, &str)] = &[
@@ -651,15 +654,17 @@ fn every_worded_literal_is_classed() {
         ("search.rs", "DOC_HELP"), ("search.rs", "ENGINES_HELP"),
         ("connect.rs", "SDK_HELP"), ("connect.rs", "CONNECT_HELP"), ("connect.rs", "section"),
         ("desktopcards.rs", "const "), ("generalcards.rs", "view"),
-        ("artifacts.rs", "label"), ("desktop.rs", "Refused"),
+        ("artifacts.rs", "label"), ("desktop.rs", "Refused"), ("desktop.rs", "hotkey_of"),
+        ("skills.rs", "WHEN_PRESETS"), ("skills.rs", "VIEWS"), ("skills.rs", "view_label"),
         ("shortcuts.rs", "SHORTCUTS"), ("shortcuts.rs", "FIXED_KEYS"),
         ("skills.rs", "write_card"), ("skills.rs", "tasks_card"), ("skills.rs", "task_row"),
         ("localapi.rs", "LOGS_HELP"), ("localapi.rs", "SERVER_HELP"), ("localapi.rs", "RATE_HELP"), ("localapi.rs", "KEYS_HELP"),
         ("localapi.rs", "server_card"), ("localapi.rs", "keys_card"), ("localapi.rs", "tester_card"),
         ("localapi.rs", "token_card"), ("localapi.rs", "jinja_card"),
         ("npu.rs", "NPU_SUMMARIES"), ("npu.rs", "DEVICE_BACKEND_NAMES"), ("npu.rs", "NPU_VENDOR_NAMES"), ("npu.rs", "NPU_WARNING"),
+        ("npu.rs", "NPU_EXPLANATION"), ("api.rs", "chip"), ("api.rs", "fetch_model"), ("npu.rs", "npu_card_model"),
         ("mcp.rs", "TOOLS_HELP"), ("mcp.rs", "WARNING"), ("mcp.rs", "FIND_HELP"), ("mcp.rs", "section"),
-        ("modelpicker.rs", "load_label"), ("modelpicker.rs", "fact_rows"),
+        ("modelpicker.rs", "load_label"), ("modelpicker.rs", "fact_rows"), ("modelpicker.rs", "view"),
         ("providers.rs", "LIST_HELP"), ("providers.rs", "NETWORK_HELP"), ("providers.rs", "PRIVACY_HELP"),
         ("providers.rs", "list_card"), ("providers.rs", "form_card"), ("selfupdate.rs", "label"),
         ("settings.rs", "page"), ("settings.rs", "hardware_card"), ("settings.rs", "THEME_LABELS"),
@@ -716,7 +721,13 @@ fn every_worded_literal_is_classed() {
                 let after = &rest[q + 1..];
                 let Some(end) = after.find('"') else { break };
                 let raw = &after[..end];
-                let lit = raw.replace("\\\"", "\"").replace("\\\\", "\\").replace("\\n", "\n").replace("\\t", "\t");
+                let mut lit = raw.replace("\\\"", "\"").replace("\\\\", "\\").replace("\\n", "\n").replace("\\t", "\t");
+                while let Some(open) = lit.find("\\u{") {
+                    let Some(close) = lit[open..].find('}') else { break };
+                    let code = &lit[open + 3..open + close];
+                    let Some(ch) = u32::from_str_radix(code, 16).ok().and_then(char::from_u32) else { break };
+                    lit.replace_range(open..open + close + 1, &ch.to_string());
+                }
                 let pre = &line_masked[..line_masked.len() - rest.len() + q];
                 if worded(&lit) {
                     // enclosing fn/const: nearest fn/const at or above this line
@@ -733,8 +744,14 @@ fn every_worded_literal_is_classed() {
                         }
                     }
                     let prev_line = if idx > 0 { lines[idx - 1].trim_end() } else { "" };
-                    let is_tr_arg = pre.ends_with("tr(") || pre.ends_with("trn(") || prev_line.ends_with("tr(") || prev_line.ends_with("trn(") || prev_line.ends_with("tr_plural(") || (pre.contains("i18n::tr(") && is_key(&lit));
-                    let class = if is_tr_arg {
+                    let near_tr = (0..idx.min(4)).any(|back| lines[idx - 1 - back].contains("tr(") || lines[idx - 1 - back].contains("tr_plural("));
+                    let is_tr_arg = pre.ends_with("tr(") || pre.ends_with("trn(") || pre.ends_with("tr_plural(") || prev_line.ends_with("tr(") || prev_line.ends_with("trn(") || prev_line.ends_with("tr_plural(") || (pre.contains("i18n::tr(") && is_key(&lit)) || (near_tr && is_key(&lit));
+                    // a fragment of a string that continues on the next line:
+                    // the full literal starts earlier and was classed there
+                    let continues = line.trim_end().ends_with('\\');
+                    let class = if continues {
+                        "lookup"
+                    } else if is_tr_arg {
                         "lookup"
                     } else if pre.contains("eprintln!") || pre.contains("println!") || pre.contains("print!") || pre.contains("dbg!") {
                         "log"

@@ -69,16 +69,13 @@ impl Selftest {
         let skipped = v.get("skipped").and_then(Value::as_u64).unwrap_or(0);
         let duration = v.get("duration_ms").and_then(Value::as_f64).unwrap_or(0.0);
         let ok_all = v.get("ok").and_then(Value::as_bool).unwrap_or(false) && failed == 0;
-        let title = format!(
-            "Processor check: {} of {} checks passed in {} ms, {} skipped (feature not supported by this processor)",
-            checks.saturating_sub(failed),
-            checks,
-            duration.round() as i64,
-            skipped
+        let title = crate::i18n::tr(
+            "Processor check: {0} of {1} checks passed in {2} ms, {3} skipped (feature not supported by this processor)",
+            &[crate::app::group(checks.saturating_sub(failed)), crate::app::group(checks), crate::app::group(duration.round() as u64), crate::app::group(skipped)],
         );
-        let note = format!(
-            "The calculations the model needs are checked against exact results for every processor feature level. {}",
-            if ok_all { "All correct." } else { "Some results deviate." }
+        let note = crate::i18n::tr(
+            "The calculations the model needs are checked against exact results for every processor feature level. {0}",
+            std::slice::from_ref(&crate::i18n::tr(if ok_all { "All correct." } else { "Some results deviate." }, &[])),
         );
         let rows = v
             .get("tested_tiers")
@@ -130,14 +127,14 @@ pub fn gpu_verdict_line(result: &GpuResult) -> VerdictLine {
 /// have nothing to test with this route.
 pub struct GpuCheckView {
     pub show_button: bool,
-    pub label: &'static str,
+    pub label: String,
     pub lines: Vec<VerdictLine>,
 }
 
 pub fn gpu_check_view(backend: &str, busy: bool, results: &[GpuResult]) -> GpuCheckView {
     GpuCheckView {
         show_button: backend != "cpu" && backend != "npu",
-        label: if busy { "Testing ..." } else { "Test this GPU" },
+        label: crate::i18n::tr(if busy { "Testing ..." } else { "Test this GPU" }, &[]),
         lines: results.iter().map(gpu_verdict_line).collect(),
     }
 }
@@ -221,18 +218,14 @@ pub fn fallback_notice(df: Option<&Value>) -> FallbackNotice {
         lines.push(crate::i18n::tr("Why: {0}", std::slice::from_ref(r)));
     }
     for o in &ops {
-        lines.push(format!("Operation on the CPU: {o}"));
+        lines.push(crate::i18n::tr("Operation on the CPU: {0}", std::slice::from_ref(&o)));
     }
 
     let summary = {
         let s = text(&crate::i18n::tr("summary", &[]));
         if s.is_empty() { title.clone() } else { s }
     };
-    let short = if mode == "cpu" {
-        String::from("Model runs on the CPU")
-    } else {
-        String::from("Part of the model runs on the CPU")
-    };
+    let short = crate::i18n::tr(if mode == "cpu" { "Model runs on the CPU" } else { "Part of the model runs on the CPU" }, &[]);
     // the footer stands in one line: title, detail, and where the rest of it lives (the join of
     // the Studio squeezes the spaces its template leaves)
     let base = if detail.is_empty() {

@@ -510,9 +510,11 @@ pub fn web_blocked(status: u16) -> bool {
 /// The error line of a refused web request in a research run (the Studio's `ragWebError`).
 pub fn web_error(status: u16, detail: &str) -> String {
     match status {
-        404 => "Web search is not available: this server has no web tools (the route was not found).".to_string(),
-        403 => format!("Web access is blocked{}.", if detail.is_empty() { " by this server".to_string() } else { format!(": {detail}") }),
-        _ => format!("Web search failed{}.", if detail.is_empty() { format!(" (error {status})") } else { format!(": {detail}") }),
+        404 => crate::i18n::tr("Web search is not available: this server has no web tools (the route was not found).", &[]),
+        403 if detail.is_empty() => crate::i18n::tr("Web access is blocked by this server.", &[]),
+        403 => crate::i18n::tr("Web access is blocked: {0}.", &[detail.to_string()]),
+        _ if detail.is_empty() => crate::i18n::tr("Web search failed (error {0}).", std::slice::from_ref(&status.to_string())),
+        _ => crate::i18n::tr("Web search failed: {0}.", &[detail.to_string()]),
     }
 }
 

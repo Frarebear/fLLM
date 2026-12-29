@@ -984,7 +984,7 @@ async fn delete_gallery_item(base: String, file: String) -> Result<Vec<GalleryIt
     if !status.is_success() {
         let data: Value = resp.json().await.unwrap_or(Value::Null);
         let msg = data.pointer("/error/message").and_then(Value::as_str).or_else(|| data.get("error").and_then(Value::as_str));
-        return Err(msg.map(str::to_string).unwrap_or_else(|| format!("the server answered {status}")));
+        return Err(msg.map(str::to_string).unwrap_or_else(|| crate::i18n::tr("the server answered {0}", std::slice::from_ref(&status.to_string()))));
     }
     fetch_gallery(base).await
 }
