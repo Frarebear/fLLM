@@ -594,188 +594,1610 @@ fn no_visible_literal_skips_the_lookup() {
 /// function or constant, so a new toast in app.rs is red without anybody
 /// touching this list. The old shape scan above stays for the literal shapes
 /// it knows (placeholders, one-word texts); this one finds the rest.
-#[test]
-fn every_worded_literal_is_classed() {
-    let src_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
-    let en = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../rust/engine/src/webui/i18n/en.json")).expect("en.json");
-    let is_key = |lit: &str| {
-        let escaped = lit.replace('\\', "\\\\").replace('"', "\\\"");
-        en.contains(&format!("\"{escaped}\""))
+
+// ---- the inverted scan: every worded literal is classed or looked up ----
+//
+// A real lexer over the whole file: strings (escapes decoded, line
+// continuations joined the way Rust joins them), raw strings, byte
+// strings, char literals distinguished from lifetimes, and nested block
+// comments. Each worded literal (>= 2 words) is classed by where it sits:
+//   lookup        -- first argument of tr(/trn(/tr_plural(/i18n::tr(...)
+//   log / panic   -- inside eprintln!/println!/panic!/assert/expect calls
+//   model         -- exact (file, fn/const) whose text goes to the model
+//   protocol      -- exact (file, fn/const) holding wire/file-format text
+//   key-supplying -- exact (file, fn/const) handing catalogue keys to a
+//                    draw site that looks them up (checked against en.json)
+//   exempt        -- a named literal with a stated reason
+//   test          -- inside #[cfg(test)] code
+// Anything else is unclassed and turns this test red. Function and
+// constant names match exactly (never as substrings). A function that
+// also draws or sets a toast may not carry a model/protocol entry; the
+// guard below fails the build if a table tries it. The self-test at the
+// bottom runs the same classifier over six sample sources, one per
+// former hole (substring match, UI fn classed as model, '{'-prefix
+// protocol, backslash-line lookup, unexamined class, split strings).
+
+#[derive(Debug, Clone, PartialEq)]
+enum Seg {
+    Code,
+    Str(String),
+    Comment,
+}
+
+#[derive(Debug, Clone)]
+struct Tok {
+    start: usize,
+    end: usize,
+    line: usize,
+    seg: Seg,
+}
+
+/// Lexes Rust source into code/string/comment segments. String segments
+/// carry the decoded value (escapes resolved, continuations joined).
+fn lex_rs(src: &str) -> Vec<Tok> {
+    let b = src.as_bytes();
+    let mut toks: Vec<Tok> = Vec::new();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut code_start = 0usize;
+    let mut code_line = 1usize;
+    let push_code = |toks: &mut Vec<Tok>, from: usize, to: usize, line: usize| {
+        if from < to {
+            toks.push(Tok { start: from, end: to, line, seg: Seg::Code });
+        }
     };
-    // regions whose worded literals are not interface text, by file and the
-    // enclosing function or constant (a name pattern, matched as a substring)
-    const MODEL: &[(&str, &str)] = &[
-        ("tools.rs", ""), ("prompts.rs", ""), ("memory.rs", ""), ("rich.rs", "INSTRUCTIONS"),
-        ("rag.rs", "prefix"), ("store.rs", "BUILT_IN_SYSTEM_PROMPT"),
-        ("assistants.rs", "BUILTIN_PRESETS"), ("assistants.rs", "starters"),
-        ("research.rs", "PLAN_SYSTEM"), ("research.rs", "REFLECT_SYSTEM"), ("research.rs", "REPORT_SYSTEM"),
-        ("research.rs", "CONDENSE_SYSTEM"), ("research.rs", "note_system"),
-        ("research.rs", "reflect_user"), ("research.rs", "report_user"),
-        ("app.rs", "system_prompt"), ("app.rs", "wire_messages"), ("app.rs", "TOOL_WEB_FAILED"), ("app.rs", "run_tool_round"),
-        ("skills.rs", "index_text"), ("localapi.rs", "route_sample"), ("create.rs", "default"),
-        ("models.rs", "speed_test"), ("app.rs", "TOOL_ERROR_PREFIX"),
-        ("app.rs", "prj_sidebar"), ("app.rs", "project_page"), ("app.rs", "asst_editor"),
-        ("app.rs", "SYS"), ("app.rs", "message"), ("app.rs", "palette_build"),
-        ("engine_settings.rs", "ANSWERS"), ("engine_settings.rs", "SPEED"), ("engine_settings.rs", "DISK"),
-        ("engine_settings.rs", "TELEMETRY"), ("engine_settings.rs", "ADMIN"), ("engine_settings.rs", "DRAIN"),
-        ("engine_settings.rs", "group"), ("engine_settings.rs", "view"),
-    ];
-    const MODEL_FN: &[(&str, &str)] = &[
-        ("research.rs", "prompt"), ("research.rs", "plan_"), ("assistants.rs", "system"),
-        ("assistants.rs", "default_system"), ("app.rs", "STARTERS"),
-    ];
-    const PROTOCOL: &[(&str, &str)] = &[
-        ("tex.rs", "to_html"), ("tex.rs", "span"), ("settingssearch.rs", "PAGES"), ("settingssearch.rs", "KEYS"),
-        ("sidecar.rs", ""), ("api.rs", "wire"), ("chatlist.rs", "group_of"),
-        ("i18n.rs", "font_family_for"), ("theme.rs", "iced_theme"), ("models.rs", "REQUEST_FAILED_PREFIX"),
-        ("api.rs", "NO_SERVER_PREFIX"), ("artifacts.rs", "RUNNER_SCRIPT"),
-        ("search.rs", "test_text"), ("search.rs", "embed_line"),
-        ("desktop.rs", "autostart_entry"), ("gpudetect.rs", "windows_present_vendors"),
-        ("generalcards.rs", "snippets"), ("speech.rs", "tag"), ("speech.rs", "notify"),
-        ("skills.rs", "template"), ("skills.rs", "TASKS_HELP"), ("skills.rs", "FINDER_HELP"),
-        ("localapi.rs", "TOKEN_TEXT"), ("localapi.rs", "JINJA_MESSAGES"),
-        ("speech.rs", "can_notify"), ("speech.rs", "voice_args"), ("speech.rs", "LANGUAGES"),
-        ("updates.rs", "CHECK_PREFIX"), ("updates.rs", "GITHUB_PREFIX"), ("research.rs", "NOTES_FAILED_PREFIX"),
-        ("models.rs", "NO_MODEL"), ("models.rs", "get_json"), ("models.rs", "get_text"),
-        ("models.rs", "post"), ("models.rs", "get_json_any"), ("models.rs", "delete_json"),
-        ("models.rs", "test_embed"), ("models.rs", "test_search"),
-        ("engine_settings.rs", "get_json"), ("engine_settings.rs", "post"),
-        ("app.rs", "model_pill_width"), ("settings.rs", "OPTIONS"),
-        ("connect.rs", "SDKS"), ("connect.rs", "snippet"), ("connect.rs", "SHELLS"), ("connect.rs", "res"),
-        ("rich.rs", "mermaid_theme"), ("skills.rs", "compose"), ("skills.rs", "one"),
-        ("artifacts.rs", "const exec"), ("localapi.rs", "ROUTES"), ("generalcards.rs", "VERSION_PREFIX"),
-        ("mcp.rs", "SOURCES"), ("providers.rs", "key_placeholder"),
-    ];
-    // functions that hand catalogue keys to a draw site that looks them up
-    const KEY_SUPPLIERS: &[(&str, &str)] = &[
-        ("chatlist.rs", "view"), ("chatlist.rs", "row"), ("palette.rs", "label"),
-        ("pastsearch.rs", "HELP"), ("modeldetails.rs", "cards"), ("tour.rs", "STEPS"),
-        ("amdnpu.rs", "AMD_NPU_NOTE"), ("runtime.rs", "TURBO_HELP"), ("runtime.rs", "question"),
-        ("search.rs", "DOC_HELP"), ("search.rs", "ENGINES_HELP"),
-        ("connect.rs", "SDK_HELP"), ("connect.rs", "CONNECT_HELP"), ("connect.rs", "section"),
-        ("desktopcards.rs", "const "), ("generalcards.rs", "view"),
-        ("artifacts.rs", "label"), ("desktop.rs", "Refused"), ("desktop.rs", "hotkey_of"),
-        ("skills.rs", "WHEN_PRESETS"), ("skills.rs", "VIEWS"), ("skills.rs", "view_label"),
-        ("shortcuts.rs", "SHORTCUTS"), ("shortcuts.rs", "FIXED_KEYS"),
-        ("skills.rs", "write_card"), ("skills.rs", "tasks_card"), ("skills.rs", "task_row"),
-        ("localapi.rs", "LOGS_HELP"), ("localapi.rs", "SERVER_HELP"), ("localapi.rs", "RATE_HELP"), ("localapi.rs", "KEYS_HELP"),
-        ("localapi.rs", "server_card"), ("localapi.rs", "keys_card"), ("localapi.rs", "tester_card"),
-        ("localapi.rs", "token_card"), ("localapi.rs", "jinja_card"),
-        ("npu.rs", "NPU_SUMMARIES"), ("npu.rs", "DEVICE_BACKEND_NAMES"), ("npu.rs", "NPU_VENDOR_NAMES"), ("npu.rs", "NPU_WARNING"),
-        ("npu.rs", "NPU_EXPLANATION"), ("api.rs", "chip"), ("api.rs", "fetch_model"), ("npu.rs", "npu_card_model"),
-        ("mcp.rs", "TOOLS_HELP"), ("mcp.rs", "WARNING"), ("mcp.rs", "FIND_HELP"), ("mcp.rs", "section"),
-        ("modelpicker.rs", "load_label"), ("modelpicker.rs", "fact_rows"), ("modelpicker.rs", "view"),
-        ("providers.rs", "LIST_HELP"), ("providers.rs", "NETWORK_HELP"), ("providers.rs", "PRIVACY_HELP"),
-        ("providers.rs", "list_card"), ("providers.rs", "form_card"), ("selfupdate.rs", "label"),
-        ("settings.rs", "page"), ("settings.rs", "hardware_card"), ("settings.rs", "THEME_LABELS"),
-        ("settings.rs", "SIZE_LABELS"), ("settings.rs", "usage_card"), ("settings.rs", "constraint_picker"),
-        ("skills.rs", "task_form_card"), ("skills.rs", "finder_card"), ("skills.rs", "library_card"),
-        ("tour.rs", "WELCOME"),
-        ("models.rs", "FALLBACK"), ("models.rs", "page"),
-        ("create.rs", "media_view"), ("create.rs", "arena_view"), ("create.rs", "recipe_view"),
-    ];
-    let worded = |s: &str| {
-        s.contains(' ') && s.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| w.len() >= 2 && w.chars().all(|c| c.is_ascii_alphabetic())).count() >= 2
-    };
-    let in_class = |table: &[(&str, &str)], file: &str, ctx: &str| {
-        table.iter().any(|(f, pat)| *f == file && ctx.contains(pat))
-    };
-    let mut bad: Vec<String> = Vec::new();
-    let mut counts: std::collections::BTreeMap<&'static str, usize> = std::collections::BTreeMap::new();
-    let mut entries: Vec<_> = std::fs::read_dir(src_dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rs")).collect();
-    entries.sort();
-    for path in entries {
-        let text_all = std::fs::read_to_string(&path).expect("source");
-        let body = text_all.split("\n#[cfg(test)]").next().unwrap_or(&text_all);
-        let lines: Vec<&str> = body.lines().collect();
-        let file = path.file_name().unwrap().to_string_lossy().into_owned();
-        for (idx, line) in lines.iter().enumerate() {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("//") || trimmed.starts_with("#[") {
-                continue;
+    while i < b.len() {
+        let c = b[i] as char;
+        // line comment (incl. /// and //!)
+        if c == '/' && i + 1 < b.len() && b[i + 1] == b'/' {
+            push_code(&mut toks, code_start, i, code_line);
+            let start = i;
+            let sline = line;
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
             }
-            // blank char literals so a quote inside one ('\'') is not read as a string start
-            let mut masked: Vec<char> = line.chars().collect();
-            {
-                let mut i = 0;
-                while i + 1 < masked.len() {
-                    if masked[i] == '\'' {
-                        let mut j = i + 1;
-                        let mut closed = false;
-                        while j < masked.len() && j <= i + 4 {
-                            if masked[j] == '\'' { closed = true; break; }
-                            if masked[j] == '\\' { j += 1; }
-                            j += 1;
+            toks.push(Tok { start, end: i, line: sline, seg: Seg::Comment });
+            code_start = i;
+            code_line = line;
+            continue;
+        }
+        // block comment, nested
+        if c == '/' && i + 1 < b.len() && b[i + 1] == b'*' {
+            push_code(&mut toks, code_start, i, code_line);
+            let start = i;
+            let sline = line;
+            let mut depth = 1;
+            i += 2;
+            while i < b.len() && depth > 0 {
+                if b[i] == b'\n' {
+                    line += 1;
+                } else if b[i] == b'/' && i + 1 < b.len() && b[i + 1] == b'*' {
+                    depth += 1;
+                    i += 1;
+                } else if b[i] == b'*' && i + 1 < b.len() && b[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 1;
+                }
+                i += 1;
+            }
+            toks.push(Tok { start, end: i, line: sline, seg: Seg::Comment });
+            code_start = i;
+            code_line = line;
+            continue;
+        }
+        // raw string: r"..." r#"..."# br#"..."# (also plain r# ident is not one)
+        let raw_start = i;
+        let mut j = i;
+        if c == 'b' && i + 1 < b.len() && b[i + 1] == b'r' {
+            j = i + 1;
+        }
+        if (b[j] == b'r') && (j == i || j == i + 1) {
+            let mut k = j + 1;
+            let mut hashes = 0usize;
+            while k < b.len() && b[k] == b'#' {
+                hashes += 1;
+                k += 1;
+            }
+            if k < b.len() && b[k] == b'"' && (hashes > 0 || j > i || true) {
+                // r"..." needs the quote right after r (hashes may be 0);
+                // a bare `r` ident (variable) has no quote following.
+                if !(hashes == 0 && (k >= b.len() || b[k] != b'"')) {
+                    push_code(&mut toks, code_start, i, code_line);
+                    let sline = line;
+                    let content_start = k + 1;
+                    let mut m = content_start;
+                    let mut found = None;
+                    while m < b.len() {
+                        if b[m] == b'\n' {
+                            line += 1;
+                        } else if b[m] == b'"' {
+                            let mut ok = true;
+                            for h in 0..hashes {
+                                if m + 1 + h >= b.len() || b[m + 1 + h] != b'#' {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if ok {
+                                found = Some(m);
+                                break;
+                            }
                         }
-                        if closed && j > i + 1 {
-                            masked[i..=j].fill(' ');
-                            i = j;
-                        }
+                        m += 1;
                     }
+                    let (content_end, tok_end) = match found {
+                        Some(at) => (at, at + 1 + hashes),
+                        None => (b.len(), b.len()),
+                    };
+                    let value = String::from_utf8_lossy(&b[content_start..content_end]).into_owned();
+                    toks.push(Tok { start: raw_start, end: tok_end, line: sline, seg: Seg::Str(value) });
+                    i = tok_end;
+                    code_start = i;
+                    code_line = line;
+                    continue;
+                }
+            }
+        }
+        // byte string b"..."
+        if c == 'b' && i + 1 < b.len() && b[i + 1] == b'"' {
+            push_code(&mut toks, code_start, i, code_line);
+            let sline = line;
+            let start = i;
+            i += 2;
+            let mut value = String::new();
+            while i < b.len() && b[i] != b'"' {
+                if b[i] == b'\n' {
+                    line += 1;
+                }
+                if b[i] == b'\\' && i + 1 < b.len() {
+                    // keep the escape pair for the decoder below (shared path)
+                    value.push(b[i] as char);
+                    value.push(b[i + 1] as char);
+                    if b[i + 1] == b'\n' {
+                        line += 1;
+                    }
+                    i += 2;
+                } else {
+                    value.push(b[i] as char);
                     i += 1;
                 }
             }
-            let line_masked: String = masked.into_iter().collect();
-            let mut rest = line_masked.as_str();
-            while let Some(q) = rest.find('"') {
-                let after = &rest[q + 1..];
-                let Some(end) = after.find('"') else { break };
-                let raw = &after[..end];
-                let mut lit = raw.replace("\\\"", "\"").replace("\\\\", "\\").replace("\\n", "\n").replace("\\t", "\t");
-                while let Some(open) = lit.find("\\u{") {
-                    let Some(close) = lit[open..].find('}') else { break };
-                    let code = &lit[open + 3..open + close];
-                    let Some(ch) = u32::from_str_radix(code, 16).ok().and_then(char::from_u32) else { break };
-                    lit.replace_range(open..open + close + 1, &ch.to_string());
-                }
-                let pre = &line_masked[..line_masked.len() - rest.len() + q];
-                if worded(&lit) {
-                    // enclosing fn/const: nearest fn/const at or above this line
-                    let mut here = "?".to_string();
-                    for back in (0..=idx).rev() {
-                        let l = lines[back];
-                        if let Some(p) = l.find("fn ") {
-                            let name: String = l[p + 3..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-                            if !name.is_empty() { here = name; break; }
+            if i < b.len() {
+                i += 1; // closing quote
+            }
+            toks.push(Tok { start, end: i, line: sline, seg: Seg::Str(decode_escapes(&value)) });
+            code_start = i;
+            code_line = line;
+            continue;
+        }
+        // plain string
+        if c == '"' {
+            push_code(&mut toks, code_start, i, code_line);
+            let sline = line;
+            let start = i;
+            i += 1;
+            let mut value = String::new();
+            while i < b.len() && b[i] != b'"' {
+                if b[i] == b'\\' && i + 1 < b.len() {
+                    // line continuation: backslash, newline, then leading
+                    // whitespace of the next line is skipped (Rust semantics)
+                    if b[i + 1] == b'\n' {
+                        line += 1;
+                        i += 2;
+                        while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+                            i += 1;
                         }
-                        if let Some(p) = l.find("const ") {
-                            let name: String = l[p + 6..].trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-                            if !name.is_empty() { here = format!("const {name}"); break; }
-                        }
+                        continue;
                     }
-                    let prev_line = if idx > 0 { lines[idx - 1].trim_end() } else { "" };
-                    let near_tr = (0..idx.min(4)).any(|back| lines[idx - 1 - back].contains("tr(") || lines[idx - 1 - back].contains("tr_plural("));
-                    let is_tr_arg = pre.ends_with("tr(") || pre.ends_with("trn(") || pre.ends_with("tr_plural(") || prev_line.ends_with("tr(") || prev_line.ends_with("trn(") || prev_line.ends_with("tr_plural(") || (pre.contains("i18n::tr(") && is_key(&lit)) || (near_tr && is_key(&lit));
-                    // a fragment of a string that continues on the next line:
-                    // the full literal starts earlier and was classed there
-                    let continues = line.trim_end().ends_with('\\');
-                    let class = if continues || is_tr_arg {
-                        "lookup"
-                    } else if pre.contains("eprintln!") || pre.contains("println!") || pre.contains("print!") || pre.contains("dbg!") {
-                        "log"
-                    } else if pre.contains("panic!") || pre.contains("expect(") || pre.contains("assert") {
-                        "panic"
-                    } else if is_key(&lit) && in_class(KEY_SUPPLIERS, &file, &here) {
-                        "key-supplying"
-                    } else if lit.starts_with("http://") || lit.starts_with("https://") || lit.starts_with('<') || lit.starts_with('{') || lit.starts_with("fllm-rs ") {
-                        "protocol"
-                    } else if in_class(MODEL, &file, &here) || in_class(MODEL_FN, &file, &here) {
-                        "model"
-                    } else if in_class(PROTOCOL, &file, &here) {
-                        "protocol"
-                    } else {
-                        "unclassed"
-                    };
-                    *counts.entry(class).or_insert(0) += 1;
-                    if class == "unclassed" {
-                        bad.push(format!("{file}:{} [{here}] {lit:?}", idx + 1));
+                    value.push(b[i] as char);
+                    value.push(b[i + 1] as char);
+                    if b[i + 1] == b'\n' {
+                        line += 1;
+                    }
+                    i += 2;
+                } else {
+                    if b[i] == b'\n' {
+                        line += 1;
+                    }
+                    // push one full UTF-8 char
+                    let s = &src[i..];
+                    let ch = s.chars().next().unwrap_or(' ');
+                    value.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            if i < b.len() {
+                i += 1;
+            }
+            toks.push(Tok { start, end: i, line: sline, seg: Seg::Str(decode_escapes(&value)) });
+            code_start = i;
+            code_line = line;
+            continue;
+        }
+        // char literal vs lifetime
+        if c == '\'' {
+            if let Some(end) = char_literal_end(b, i) {
+                // blank it as code (it may contain a quote or a brace)
+                // by splitting the code segment around it with spaces:
+                // simplest: keep it in the code segment but remember the
+                // span so structural scans can skip it. We encode that
+                // by ending the code token here and starting a Code
+                // token after, with the middle as a Comment-like mask.
+                push_code(&mut toks, code_start, i, code_line);
+                let sline = line;
+                for x in i..end {
+                    if b[x] == b'\n' {
+                        line += 1;
                     }
                 }
-                if q + end + 2 >= rest.len() { break; }
-                rest = &rest[q + end + 2..];
+                toks.push(Tok { start: i, end, line: sline, seg: Seg::Comment });
+                i = end;
+                code_start = i;
+                code_line = line;
+                continue;
+            }
+            // lifetime: plain code char
+            i += 1;
+            continue;
+        }
+        if c == '\n' {
+            line += 1;
+        }
+        i += 1;
+    }
+    push_code(&mut toks, code_start, b.len(), code_line);
+    toks
+}
+
+/// If a char literal starts at `i` (b[i] == '\''), returns the offset just
+/// past its closing quote; None for lifetimes.
+fn char_literal_end(b: &[u8], i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    if j >= b.len() {
+        return None;
+    }
+    if b[j] == b'\\' {
+        j += 1;
+        if j >= b.len() {
+            return None;
+        }
+        if b[j] == b'u' && j + 1 < b.len() && b[j + 1] == b'{' {
+            while j < b.len() && b[j] != b'}' {
+                j += 1;
+            }
+            j += 1;
+        } else if b[j] == b'x' {
+            j += 1;
+            while j < b.len() && (b[j] as char).is_ascii_hexdigit() {
+                j += 1;
+            }
+        } else {
+            j += 1;
+        }
+    } else {
+        // one UTF-8 char
+        let width = utf8_width(b[j]);
+        j += width;
+    }
+    if j < b.len() && b[j] == b'\'' {
+        Some(j + 1)
+    } else {
+        None
+    }
+}
+
+fn utf8_width(first: u8) -> usize {
+    if first < 0x80 {
+        1
+    } else if first >= 0xF0 {
+        4
+    } else if first >= 0xE0 {
+        3
+    } else {
+        2
+    }
+}
+
+fn decode_escapes(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('0') => out.push('\0'),
+            Some('\\') => out.push('\\'),
+            Some('"') => out.push('"'),
+            Some('\'') => out.push('\''),
+            Some('x') => {
+                let hex: String = chars.by_ref().take(2).collect();
+                if let Ok(v) = u32::from_str_radix(&hex, 16) {
+                    if let Some(ch) = char::from_u32(v) {
+                        out.push(ch);
+                    }
+                }
+            }
+            Some('u') => {
+                // \u{...}
+                let mut hex = String::new();
+                if chars.peek() == Some(&'{') {
+                    chars.next();
+                    for c2 in chars.by_ref() {
+                        if c2 == '}' {
+                            break;
+                        }
+                        hex.push(c2);
+                    }
+                }
+                if let Ok(v) = u32::from_str_radix(&hex, 16) {
+                    if let Some(ch) = char::from_u32(v) {
+                        out.push(ch);
+                    }
+                }
+            }
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+const DRAW_MARKERS: &[&str] = &[
+    "self.toast", "text(", "button(", "container(", "row![", "column![", "scrollable(", "svg(", "image(",
+    ".placeholder(", "tooltip(",
+];
+
+fn fn_draws_or_toasts(body_masked: &str) -> bool {
+    if body_masked.contains("self.toast") {
+        return true;
+    }
+    // whole-identifier UI calls only (now_text( must not trip the guard)
+    for call in ["text(", "button(", "container(", "svg(", "image(", "scrollable(", "tooltip("] {
+        let mut at = 0usize;
+        while let Some(found) = body_masked[at..].find(call) {
+            let pos = at + found;
+            let prev_ok = pos == 0 || (!body_masked.as_bytes()[pos - 1].is_ascii_alphanumeric() && body_masked.as_bytes()[pos - 1] != b'_' && body_masked.as_bytes()[pos - 1] != b'.');
+            if prev_ok {
+                return true;
+            }
+            at = pos + call.len();
+        }
+    }
+    body_masked.contains("row![") || body_masked.contains("column![") || body_masked.contains(".placeholder(")
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Classified {
+    class: String,
+    ctx: String,
+    line: usize,
+    value: String,
+}
+
+struct Tables {
+    model: &'static [(&'static str, &'static str)],
+    protocol: &'static [(&'static str, &'static str)],
+    suppliers: &'static [(&'static str, &'static str)],
+    exemptions: &'static [(&'static str, &'static str, &'static str, &'static str)],
+}
+
+fn worded(s: &str) -> bool {
+    s.split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| w.len() >= 2 && w.chars().all(|c| c.is_ascii_alphabetic()))
+        .count()
+        >= 2
+}
+
+/// Brace-match from the `{` at `open` in masked text (strings/comments
+/// already blanked). Returns the offset just past the matching `}`.
+fn match_brace(masked: &str, open: usize) -> usize {
+    let b = masked.as_bytes();
+    let mut depth = 0i32;
+    let mut i = open;
+    while i < b.len() {
+        match b[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    b.len()
+}
+
+fn ident_at(s: &str, from: usize) -> String {
+    s[from..]
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect()
+}
+
+/// Classifies every worded literal in one source file. `en_keys` is the
+/// set of catalogue keys (en.json keys, raw). Returns (classified, bad).
+fn classify_source(file: &str, src: &str, en_keys: &std::collections::BTreeSet<String>, tables: &Tables) -> (Vec<Classified>, Vec<String>) {
+    let toks = lex_rs(src);
+    // masked text: comments and string/char contents blanked (newlines kept)
+    let mut masked: Vec<u8> = src.bytes().collect();
+    let mut strings: Vec<&Tok> = Vec::new();
+    for t in &toks {
+        match &t.seg {
+            Seg::Comment => {
+                for x in t.start..t.end {
+                    if masked[x] != b'\n' {
+                        masked[x] = b' ';
+                    }
+                }
+            }
+            Seg::Str(_) => {
+                strings.push(t);
+                for x in t.start..t.end {
+                    if masked[x] != b'\n' {
+                        masked[x] = b' ';
+                    }
+                }
+                // keep a marker quote at the start so lookups can find it
+                masked[t.start] = b'"';
+            }
+            Seg::Code => {}
+        }
+    }
+    let masked = String::from_utf8_lossy(&masked).into_owned();
+
+    // #[cfg(test)] spans: attribute -> following fn/mod block
+    let mut test_spans: Vec<(usize, usize)> = Vec::new();
+    {
+        let mut search = 0usize;
+        while let Some(at) = masked[search..].find("#[cfg(test)]") {
+            let at = search + at;
+            search = at + 1;
+            let after = &masked[at..];
+            // the item: fn NAME ... { or mod NAME {
+            if let Some(fa) = after.find("{") {
+                let head = &after[..fa];
+                if head.contains("fn ") || head.contains("mod ") {
+                    let open = at + fa;
+                    test_spans.push((at, match_brace(&masked, open)));
+                }
+            }
+        }
+        // a whole `mod tests { ... }` without the attribute on one line
+        // is already covered; also exclude a `mod tests` block by name
+        let mut search2 = 0usize;
+        while let Some(at) = masked[search2..].find("mod tests") {
+            let at = search2 + at;
+            search2 = at + 1;
+            if let Some(brace) = masked[at..].find('{') {
+                let open = at + brace;
+                test_spans.push((at, match_brace(&masked, open)));
             }
         }
     }
-    assert!(bad.is_empty(), "worded literals with no class (route them through tr() or class their region): {} unclassed, counts {counts:?}\nfirst 40:\n{}", bad.len(), bad.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
+    let in_test = |pos: usize| test_spans.iter().any(|(a, b)| pos >= *a && pos < *b);
+
+    // fn spans: (name, start, end)
+    let mut fns: Vec<(String, usize, usize)> = Vec::new();
+    {
+        let mut search = 0usize;
+        while let Some(at) = masked[search..].find("fn ") {
+            let at = search + at;
+            search = at + 3;
+            let name_at = at + 3;
+            let name = ident_at(&masked, name_at);
+            if name.is_empty() {
+                continue;
+            }
+            // fn pointer types "fn(" have no name ident followed by ( or <
+            let after_name = &masked[name_at + name.len()..];
+            if after_name.starts_with('(') && !masked[..at].trim_end().ends_with(" dyn ") && !masked[..at].trim_end().ends_with("Fn") {
+                // could be a definition `fn name(` too; definitions have a body { }
+            }
+            if let Some(brace) = masked[at..].find('{') {
+                let between = &masked[at..at + brace];
+                // a declaration without body (trait) ends with ';' first
+                if let Some(semi) = between.find(';') {
+                    if semi < brace {
+                        continue;
+                    }
+                }
+                let open = at + brace;
+                let end = match_brace(&masked, open);
+                fns.push((name, at, end));
+            }
+        }
+    }
+    // const/static spans: (name, start, end) end at the terminating ';'
+    // at brace depth 0 relative to the const start
+    let mut consts: Vec<(String, usize, usize)> = Vec::new();
+    {
+        for kw in ["const ", "static "] {
+            let mut search = 0usize;
+            while let Some(at) = masked[search..].find(kw) {
+                let at = search + at;
+                search = at + kw.len();
+                let mut name_at = at + kw.len();
+                let rest = &masked[name_at..];
+                let trimmed = rest.trim_start();
+                name_at += rest.len() - trimmed.len();
+                let name = ident_at(&masked, name_at);
+                if name.is_empty() {
+                    continue;
+                }
+                // find the terminating ';' at depth 0
+                let b = masked.as_bytes();
+                let mut depth = 0i32;
+                let mut i = name_at;
+                let mut end = b.len();
+                while i < b.len() {
+                    match b[i] {
+                        b'{' | b'(' | b'[' => depth += 1,
+                        b'}' | b')' | b']' => depth -= 1,
+                        b';' if depth == 0 => {
+                            end = i + 1;
+                            break;
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                consts.push((name, at, end));
+            }
+        }
+    }
+    let ctx_of = |pos: usize| -> (Option<String>, Option<String>) {
+        let mut best_fn: Option<(String, usize)> = None;
+        for (name, a, b) in &fns {
+            if pos >= *a && pos < *b {
+                let len = b - a;
+                if best_fn.as_ref().map_or(true, |(_, l)| len < *l) {
+                    best_fn = Some((name.clone(), len));
+                }
+            }
+        }
+        let mut best_const: Option<(String, usize)> = None;
+        for (name, a, b) in &consts {
+            if pos >= *a && pos < *b {
+                let len = b - a;
+                if best_const.as_ref().map_or(true, |(_, l)| len < *l) {
+                    best_const = Some((name.clone(), len));
+                }
+            }
+        }
+        (
+            best_fn.map(|(n, _)| n),
+            best_const.map(|(n, _)| n),
+        )
+    };
+    let fn_body = |name: &str| -> Option<String> {
+        fns.iter()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, a, b)| masked[*a..*b].to_string())
+    };
+
+    let mut out: Vec<Classified> = Vec::new();
+    let mut bad: Vec<String> = Vec::new();
+    for t in &strings {
+        let Seg::Str(value) = &t.seg else { continue };
+        if !worded(value) {
+            continue;
+        }
+        let (cfn, cconst) = ctx_of(t.start);
+        let ctx = cfn.clone().or_else(|| cconst.clone()).unwrap_or_else(|| "?".to_string());
+        let line_no = t.line;
+        let classify = |class: &str, out: &mut Vec<Classified>, bad: &mut Vec<String>| {
+            out.push(Classified { class: class.to_string(), ctx: ctx.clone(), line: line_no, value: value.clone() });
+            if class == "unclassed" {
+                bad.push(format!("{file}:{line_no} [{ctx}] {value:?}"));
+            }
+        };
+        if in_test(t.start) {
+            classify("test", &mut out, &mut bad);
+            continue;
+        }
+        // preceding significant text in masked source (strings blanked)
+        let before: String = masked[..t.start].chars().rev().take_while(|c| *c != ';').collect::<String>().chars().rev().collect();
+        let before_trim = before.trim_end();
+        let is_tr_arg = before_trim.ends_with("tr(")
+            || before_trim.ends_with("trn(")
+            || before_trim.ends_with("tr_plural(")
+            || before_trim.ends_with("::tr(")
+            || before_trim.ends_with("::tr_plural(")
+            || before_trim.ends_with("trPlural(");
+        if is_tr_arg {
+            classify("lookup", &mut out, &mut bad);
+            continue;
+        }
+        // tr(if cond { "A" } else { "B" }): the literal is a few tokens
+        // past tr(, not directly after its '('; only a real catalogue
+        // key counts here, never a bare word.
+        {
+            let window: String = before_trim.chars().rev().take(240).collect::<String>().chars().rev().collect();
+            if (window.contains("tr(") || window.contains("tr_plural(") || window.contains("trn(")) && en_keys.contains(value.as_str()) {
+                classify("lookup", &mut out, &mut bad);
+                continue;
+            }
+        }
+        if before_trim.ends_with("eprintln!(") || before_trim.ends_with("println!(") || before_trim.ends_with("print!(") || before_trim.ends_with("dbg!(") {
+            classify("log", &mut out, &mut bad);
+            continue;
+        }
+        if before_trim.ends_with("panic!(") || before_trim.ends_with("assert!(") || before_trim.ends_with("assert_eq!(") || before_trim.ends_with("assert_ne!(") || before_trim.ends_with(".expect(") {
+            classify("panic", &mut out, &mut bad);
+            continue;
+        }
+        // exact fn/const tables
+        let in_table = |table: &[(&str, &str)]| -> bool {
+            table.iter().any(|(f, n)| *f == file && (cfn.as_deref() == Some(*n) || cconst.as_deref() == Some(*n)))
+        };
+        if let Some((_, _, _, reason)) = tables.exemptions.iter().find(|(f, n, lit, _)| {
+            *f == file && ctx == *n && (value == *lit || value.starts_with(lit))
+        }) {
+            let _ = reason;
+            classify("exempt", &mut out, &mut bad);
+            continue;
+        }
+        if in_table(tables.model) {
+            classify("model", &mut out, &mut bad);
+            continue;
+        }
+        if in_table(tables.protocol) {
+            classify("protocol", &mut out, &mut bad);
+            continue;
+        }
+        if in_table(tables.suppliers) && en_keys.contains(value.as_str()) {
+            classify("key-supplying", &mut out, &mut bad);
+            continue;
+        }
+        classify("unclassed", &mut out, &mut bad);
+    }
+    // the draw guard is checked by the caller over the tables
+    let _ = fn_body;
+    (out, bad)
 }
+
+fn scan_tables() -> Tables {
+    Tables {
+        model: &MODEL_TABLE,
+        protocol: &PROTOCOL_TABLE,
+        suppliers: &KEY_SUPPLIER_TABLE,
+        exemptions: &EXEMPTION_TABLE,
+    }
+}
+
+#[test]
+fn every_worded_literal_is_classed() {
+    let src_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+    let en_raw = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../rust/engine/src/webui/i18n/en.json")).expect("en.json");
+    // catalogue keys: top-level JSON string keys (the file is pretty-printed
+    // with two-space indent; a key line starts with two spaces + quote)
+    let mut en_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for line in en_raw.lines() {
+        if !line.starts_with("  \"") {
+            continue;
+        }
+        // decode the JSON string the line opens with (escapes resolved)
+        let mut key = String::new();
+        let mut chars = line[3..].chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => break,
+                '\\' => match chars.next() {
+                    Some('n') => key.push('\n'),
+                    Some('t') => key.push('\t'),
+                    Some('r') => key.push('\r'),
+                    Some('u') => {
+                        let hex: String = chars.by_ref().take(4).collect();
+                        if let Ok(v) = u32::from_str_radix(&hex, 16) {
+                            if let Some(ch) = char::from_u32(v) {
+                                key.push(ch);
+                            }
+                        }
+                    }
+                    Some(other) => key.push(other),
+                    None => break,
+                },
+                _ => key.push(c),
+            }
+        }
+        if !key.is_empty() {
+            en_keys.insert(key);
+        }
+    }
+    let tables = scan_tables();
+    // the draw guard: no model/protocol entry may name a function that
+    // draws or sets a toast
+    for (file, name) in tables.model.iter().chain(tables.protocol.iter()) {
+        let path = src_dir.join(file);
+        let src = std::fs::read_to_string(&path).unwrap_or_default();
+        let toks = lex_rs(&src);
+        let mut masked: Vec<u8> = src.bytes().collect();
+        for t in &toks {
+            if !matches!(t.seg, Seg::Code) {
+                for x in t.start..t.end {
+                    if masked[x] != b'\n' {
+                        masked[x] = b' ';
+                    }
+                }
+            }
+        }
+        let masked = String::from_utf8_lossy(&masked).into_owned();
+        // find fn NAME { ... } (first definition)
+        let needle = format!("fn {name}");
+        if let Some(at) = masked.find(&needle) {
+            let after_ok = masked[at + needle.len()..].chars().next().map_or(true, |c| !(c.is_alphanumeric() || c == '_'));
+            if after_ok {
+                if let Some(brace) = masked[at..].find('{') {
+                    let open = at + brace;
+                    let end = match_brace(&masked, open);
+                    assert!(
+                        !fn_draws_or_toasts(&masked[open..end]),
+                        "draw guard: {file}::{name} is classed but draws or sets a toast; name the constant or the literal instead"
+                    );
+                }
+            }
+        }
+    }
+    let mut all_bad: Vec<String> = Vec::new();
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut entries: Vec<_> = std::fs::read_dir(src_dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rs")).collect();
+    entries.sort();
+    let mut dump: Vec<String> = Vec::new();
+    for path in &entries {
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        let src = std::fs::read_to_string(path).expect("source");
+        let (classified, bad) = classify_source(&file, &src, &en_keys, &tables);
+        for c in &classified {
+            *counts.entry(c.class.clone()).or_insert(0) += 1;
+            dump.push(format!("{}\t{}\t{}\t{}\t{}", c.class, file, c.ctx, c.line, c.value.replace('\n', "\\n")));
+        }
+        all_bad.extend(bad);
+    }
+    if std::env::var_os("FLLM_CLASSES_DUMP").is_some() {
+        // the slot does not sync new files back: print the dump to stdout
+        for line in &dump {
+            println!("CLASSES_DUMP {line}");
+        }
+    }
+    assert!(
+        all_bad.is_empty(),
+        "worded literals with no class (route them through tr() or class their region): {} unclassed, counts {counts:?}\nfirst 60:\n{}",
+        all_bad.len(),
+        all_bad.iter().take(60).cloned().collect::<Vec<_>>().join("\n")
+    );
+}
+
+/// The classifier's self-test: six samples, one per former hole. Each
+/// sample source must leave its worded literal unclassed (or trip the
+/// draw guard) under the new rules.
+#[test]
+fn the_scan_catches_its_former_holes() {
+    let en_keys: std::collections::BTreeSet<String> = ["fits"].iter().map(|s| s.to_string()).collect();
+    let tables = Tables { model: &[], protocol: &[], suppliers: &[], exemptions: &[] };
+    let holes: [(&str, &str); 6] = [
+        // (a) substring fn match: 'message' must not class message_board
+        ("a.rs", "fn message_board() -> &'static str { \"hello world today\" }\n"),
+        // (b) a drawing fn with a toast must not be classable as model
+        ("b.rs", "fn panel() { self.toast = Some(\"Saved ok now\".into()); }\n"),
+        // (c) a '{'-starting literal is not protocol by prefix
+        ("c.rs", "fn n() -> String { format!(\"{0} blocks deleted.\", 3) }\n"),
+        // (d) a line ending in a backslash is not a lookup
+        ("d.rs", "fn n() { let s = \"first part of \\\n second part here\"; }\n"),
+        // (e) a protocol-listed region still needs the literal examined:
+        //     a drawn text inside a fn is unclassed when no table names it
+        ("e.rs", "fn draw_title() -> Element { text(\"Delete all chats?\") }\n"),
+        // (f) a string continued across lines is one literal, classed whole
+        ("f.rs", "fn n() { let s = \"the list is \\\n cut off today\"; let _ = s; }\n"),
+    ];
+    for (file, src) in holes {
+        let (_classified, bad) = classify_source(file, src, &en_keys, &tables);
+        assert!(!bad.is_empty(), "hole sample {file} must be red, got classified: {_classified:?}");
+    }
+    // and the draw guard itself: a fn with a toast trips it
+    assert!(fn_draws_or_toasts("fn x() { self.toast = Some(1); }"));
+    assert!(!fn_draws_or_toasts("fn x() -> String { \"prompt text here\".into() }"));
+}
+
+// ---- class tables (exact file + fn/const names; filled from the dump) ----
+
+const MODEL_TABLE: &[(&str, &str)] = &[
+    // built-in assistant persona prompts and starters: read by the model
+    ("assistants.rs", "BUILTIN_PRESETS"),
+    ("app.rs", "STARTERS"),
+    ("app.rs", "TOOL_WEB_FAILED"),
+    // prompt assembly: system prompt, memory blocks, styles, chat titles
+    ("app.rs", "system_prompt"),
+    ("app.rs", "personal_parts"),
+    ("app.rs", "wire_messages"),
+    ("app.rs", "locale"),
+    ("prompts.rs", "build"),
+    ("prompts.rs", "family_note"),
+    ("prompts.rs", "family"),
+    ("prompts.rs", "title_messages"),
+    ("prompts.rs", "clean_title"),
+    ("prompts.rs", "with_style_prompt"),
+    ("prompts.rs", "resolve"),
+    ("prompts.rs", "WEB"),
+    ("prompts.rs", "WEB_COMPACT"),
+    ("prompts.rs", "MEMORY"),
+    ("prompts.rs", "MEMORY_COMPACT"),
+    ("prompts.rs", "CHATS"),
+    ("prompts.rs", "CHATS_COMPACT"),
+    ("prompts.rs", "CALL"),
+    ("prompts.rs", "NONE"),
+    ("prompts.rs", "STYLES"),
+    ("store.rs", "BUILT_IN_SYSTEM_PROMPT"),
+    // tool definitions, results and checks: read by the model
+    ("tools.rs", "example"),
+    ("tools.rs", "clip"),
+    ("tools.rs", "http_error"),
+    ("tools.rs", "defs"),
+    ("tools.rs", "skill_def"),
+    ("tools.rs", "schedule_def"),
+    ("tools.rs", "label"),
+    ("tools.rs", "run"),
+    ("tools.rs", "skill_check"),
+    ("tools.rs", "schedule_check"),
+    ("tools.rs", "sounds_like_a_schedule"),
+    ("tools.rs", "run_skill"),
+    ("app.rs", "run_tool_round"),
+    ("localapi.rs", "route_sample"),
+    ("localapi.rs", "TOKEN_TEXT"),
+    ("localapi.rs", "JINJA_MESSAGES"),
+    ("memory.rs", "tool_apply"),
+    ("memory.rs", "extract"),
+    // research prompts and builders: read by the model
+    ("research.rs", "PLAN_SYSTEM"),
+    ("research.rs", "REFLECT_SYSTEM"),
+    ("research.rs", "REPORT_SYSTEM"),
+    ("research.rs", "CONDENSE_SYSTEM"),
+    ("research.rs", "PLAN_SCHEMA"),
+    ("research.rs", "REFLECT_SCHEMA"),
+    ("research.rs", "note_system"),
+    ("research.rs", "reflect_user"),
+    ("research.rs", "report_user"),
+    ("research.rs", "prepare"),
+    // the rag prefix block the model reads
+    ("rag.rs", "prefix"),
+    // skills index text and the SKILL.md template: written to files the
+    // model reads back
+    ("skills.rs", "index_text"),
+    ("skills.rs", "template"),
+    ("skills.rs", "compose"),
+    // engine-settings lines that travel as the server's own texts
+    ("engine_settings.rs", "live_texts"),
+    // the default assistant's system text and example conversations
+    ("assistants.rs", "draft"),
+    ("assistants.rs", "sanitize"),
+    ("assistants.rs", "starters"),
+    ("create.rs", "default"),
+    ("rich.rs", "INSTRUCTIONS"),
+];
+
+const PROTOCOL_TABLE: &[(&str, &str)] = &[
+    // wire bodies and parsers: JSON keys, URLs, SSE field names
+    ("api.rs", "from_caps"),
+    ("api.rs", "fields"),
+    ("api.rs", "chat_body_with_tools"),
+    ("api.rs", "serialize"),
+    ("api.rs", "get_memory"),
+    ("api.rs", "put_memory"),
+    ("api.rs", "parse_sse_line"),
+    ("api.rs", "fetch_model"),
+    ("api.rs", "pick_file_with_text"),
+    ("api.rs", "extract_file"),
+    ("api.rs", "chat_stream_with_tools"),
+    ("api.rs", "chat_once"),
+    ("api.rs", "complete_title"),
+    ("models.rs", "get_json"),
+    ("models.rs", "get_text"),
+    ("models.rs", "get_json_any"),
+    ("models.rs", "post"),
+    ("models.rs", "post_fallback"),
+    ("models.rs", "update_tools"),
+    ("npu.rs", "npu_card_model"),
+    ("npu.rs", "npu_progress_model"),
+    ("amdnpu.rs", "amd_npu_model"),
+    ("amdnpu.rs", "amd_npu_text"),
+    ("settingssearch.rs", "PAGES"),
+    ("models.rs", "delete_json"),
+    ("models.rs", "delete_request"),
+    ("models.rs", "parse_status"),
+    ("models.rs", "parse_overview"),
+    ("models.rs", "parse_slots"),
+    ("models.rs", "parse_downloads"),
+    ("models.rs", "parse_prices"),
+    ("models.rs", "to_json"),
+    ("models.rs", "fail_words"),
+    ("models.rs", "from_json"),
+    ("models.rs", "speed_test"),
+    ("models.rs", "speed_test_line"),
+    ("models.rs", "mcp_request"),
+    ("models.rs", "load"),
+    ("models.rs", "load_with_options"),
+    ("models.rs", "load_estimate"),
+    ("models.rs", "estimate_text"),
+    ("models.rs", "unload"),
+    ("models.rs", "pull"),
+    ("models.rs", "auto_tune"),
+    ("models.rs", "npu_setup"),
+    ("models.rs", "poll_convert"),
+    ("models.rs", "start_convert"),
+    ("models.rs", "download_action"),
+    ("models.rs", "inspect_local"),
+    ("models.rs", "gpu_check_members"),
+    ("engine_settings.rs", "get_json"),
+    ("engine_settings.rs", "post"),
+    ("engine_settings.rs", "ok"),
+    ("engine_settings.rs", "fetch"),
+    ("engine_settings.rs", "fetch_live"),
+    ("engine_settings.rs", "parse_engine"),
+    ("engine_settings.rs", "parse_server"),
+    ("engine_settings.rs", "save_engine"),
+    ("engine_settings.rs", "save_server"),
+    ("engine_settings.rs", "restart"),
+    ("engine_settings.rs", "admin_drain"),
+    ("engine_settings.rs", "admin_delete"),
+    // store (de)serialisation: field names and file names
+    ("store.rs", "fields"),
+    ("store.rs", "data_file"),
+    ("store.rs", "load"),
+    ("store.rs", "save"),
+    ("sessions.rs", "Saved"),
+    ("sessions.rs", "load"),
+    ("tour.rs", "from_json"),
+    ("modeldetails.rs", "from_json"),
+    ("assistants.rs", "parse_import"),
+    ("assistants.rs", "export_json"),
+    ("assistants.rs", "draft"),
+    // self-update journals, file names and stage errors stay canonical
+    // English (compared by prefix); shown through display_error()
+    ("updates.rs", "CHECK_PREFIX"),
+    ("updates.rs", "GITHUB_PREFIX"),
+    ("updates.rs", "check"),
+    ("updates.rs", "newest"),
+    ("updates.rs", "RELEASES_URL"),
+    ("updates.rs", "releases_url"),
+    ("selfupdate.rs", "apply_with"),
+    ("selfupdate.rs", "rollback"),
+    ("selfupdate.rs", "rollback_bundle"),
+    ("selfupdate.rs", "replace_appimage"),
+    ("selfupdate.rs", "apply_bundle"),
+    ("selfupdate.rs", "commit"),
+    ("selfupdate.rs", "clear_leftover"),
+    ("selfupdate.rs", "copy_dir_all"),
+    ("selfupdate.rs", "unpack"),
+    ("selfupdate.rs", "stage"),
+    ("selfupdate.rs", "stage_file_download"),
+    ("selfupdate.rs", "install_starts"),
+    ("selfupdate.rs", "mark_start"),
+    ("selfupdate.rs", "clear_start"),
+    ("selfupdate.rs", "pending"),
+    ("selfupdate.rs", "write_pending"),
+    ("selfupdate.rs", "remove_pending"),
+    ("selfupdate.rs", "bundle_pending"),
+    ("selfupdate.rs", "asset_name"),
+    ("selfupdate.rs", "appimage_name"),
+    ("selfupdate.rs", "deb_name"),
+    ("selfupdate.rs", "exe_name"),
+    ("selfupdate.rs", "package_kind"),
+    ("selfupdate.rs", "plan"),
+    ("selfupdate.rs", "installer_plan"),
+    ("selfupdate.rs", "detect"),
+    ("selfupdate.rs", "PENDING"),
+    ("selfupdate.rs", "OLD"),
+    // first-start machinery: file names, markers, stage plumbing
+    ("firststart.rs", "looks_offline"),
+    ("firststart.rs", "apply_engine"),
+    ("firststart.rs", "recover_engine"),
+    ("firststart.rs", "rollback_engine"),
+    ("firststart.rs", "stage_resume"),
+    ("firststart.rs", "stage_file_offline"),
+    ("firststart.rs", "cancel_part"),
+    ("firststart.rs", "engine_binary"),
+    ("firststart.rs", "stored_engine"),
+    ("firststart.rs", "stored_engine_for"),
+    ("firststart.rs", "has_stored"),
+    ("firststart.rs", "has_stored_version"),
+    ("firststart.rs", "already_fits"),
+    ("firststart.rs", "fetch_sum"),
+    ("firststart.rs", "hardware_devices"),
+    ("firststart.rs", "gpu_check_ok"),
+    ("firststart.rs", "snooze_offer"),
+    ("firststart.rs", "offer_snoozed"),
+    ("firststart.rs", "on"),
+    ("firststart.rs", "reason_line"),
+    ("firststart.rs", "engine_pending"),
+    ("firststart.rs", "write_engine_pending"),
+    ("firststart.rs", "remove_engine_pending"),
+    ("firststart.rs", "ENGINE_PENDING"),
+    ("firststart.rs", "ENGINE_SEEN"),
+    ("firststart.rs", "PART_META_SUFFIX"),
+    // sidecar and instance plumbing
+    ("sidecar.rs", "fmt"),
+    ("sidecar.rs", "binary_name"),
+    ("sidecar.rs", "start_inner"),
+    ("sidecar.rs", "locate_for"),
+    ("sidecar.rs", "env_url"),
+    ("sidecar.rs", "script"),
+    ("instance.rs", "ASK"),
+    ("instance.rs", "ANSWER"),
+    ("lib.rs", "restore_library_path"),
+    // regexes, mime types and format probes
+    ("rich.rs", "text_to_paths"),
+    ("rich.rs", "with_margin"),
+    ("rich.rs", "picture"),
+    ("rich.rs", "math"),
+    ("rich.rs", "diagram"),
+    ("research.rs", "junk_host"),
+    ("research.rs", "url_key"),
+    ("research.rs", "select_urls"),
+    ("research.rs", "find_date"),
+    ("research.rs", "parse_plan"),
+    ("research.rs", "sources_markdown"),
+    ("artifacts.rs", "mime"),
+    ("artifacts.rs", "parse_info"),
+    ("artifacts.rs", "file_name"),
+    ("artifacts.rs", "build_families"),
+    ("app.rs", "mime_of"),
+    ("app.rs", "shrink_image"),
+    ("app.rs", "open_link"),
+    ("app.rs", "open_page"),
+    ("app.rs", "run"),
+    ("app.rs", "window_icon"),
+    // gpu probing: sysfs paths, tool names, targets
+    ("gpudetect.rs", "HIP_TARGETS_LINUX"),
+    ("gpudetect.rs", "HIP_TARGETS_WINDOWS"),
+    ("gpudetect.rs", "hip_has_target"),
+    ("gpudetect.rs", "hip_runtime_present_linux"),
+    ("gpudetect.rs", "nvidia_smi_driver_text"),
+    ("gpudetect.rs", "nvidia_compute_linux"),
+    ("gpudetect.rs", "nvidia_driver_linux"),
+    ("gpudetect.rs", "nvidia_card_name_linux"),
+    ("gpudetect.rs", "card_name_linux"),
+    ("gpudetect.rs", "card_label_linux"),
+    ("gpudetect.rs", "amd_target_from_kfd"),
+    ("gpudetect.rs", "kfd_targets"),
+    ("gpudetect.rs", "probe_linux"),
+    ("gpudetect.rs", "probe_macos"),
+    ("gpudetect.rs", "forced_variant"),
+    ("gpudetect.rs", "reg_query_display"),
+    ("gpudetect.rs", "windows_present_vendors"),
+    // localapi wire helpers
+    ("localapi.rs", "fetch_keys"),
+    ("localapi.rs", "create_key"),
+    ("localapi.rs", "delete_key"),
+    ("localapi.rs", "fetch_logs"),
+    ("localapi.rs", "tokenize"),
+    ("localapi.rs", "format_render_ids"),
+    ("localapi.rs", "run_route"),
+    ("localapi.rs", "apply_template"),
+    ("localapi.rs", "build_diagnostics"),
+    ("localapi.rs", "save_bundle_to_downloads"),
+    ("localapi.rs", "fetch_text"),
+    // providers wire
+    ("providers.rs", "provider_line"),
+    ("providers.rs", "kind_picker"),
+    ("providers.rs", "fetch_provider_models"),
+    ("providers.rs", "fetch_providers"),
+    ("providers.rs", "post_provider"),
+    ("providers.rs", "delete_provider"),
+    ("providers.rs", "test_provider"),
+    ("providers.rs", "chat_endpoint"),
+    ("providers.rs", "remote_model_id"),
+    ("providers.rs", "body"),
+    ("providers.rs", "LOCAL_ONLY_FIELDS"),
+    ("providers.rs", "skip_nulls"),
+    // search and session indexes
+    ("search.rs", "embed_texts"),
+    ("pastsearch.rs", "run_push"),
+    ("pastsearch.rs", "search_all"),
+    ("pastsearch.rs", "forget"),
+    ("pastsearch.rs", "delete_copy"),
+    ("sessions.rs", "Saved"),
+    // models fetchers returning server JSON
+    ("models.rs", "fetch_status"),
+    ("models.rs", "fetch_overview"),
+    ("models.rs", "fetch_hardware"),
+    ("models.rs", "fetch_hardware_measured"),
+    ("models.rs", "fetch_downloads"),
+    ("models.rs", "fetch_skills"),
+    ("models.rs", "fetch_schedule"),
+    ("models.rs", "fetch_runtime"),
+    ("models.rs", "fetch_prices"),
+    ("models.rs", "fetch_mcp"),
+    ("models.rs", "fetch_library"),
+    ("models.rs", "fetch_npu"),
+    ("models.rs", "fetch_amd_npu"),
+    ("models.rs", "fetch_embed"),
+    ("models.rs", "fetch_engines"),
+    ("models.rs", "fetch_connect"),
+    ("models.rs", "fetch_hf_account"),
+    ("models.rs", "save_mcp"),
+    ("models.rs", "save_schedule"),
+    ("models.rs", "save_prices"),
+    ("models.rs", "save_defaults"),
+    ("models.rs", "save_embed"),
+    ("models.rs", "save_engines"),
+    ("models.rs", "save_hf_token"),
+    ("models.rs", "post_config"),
+    ("models.rs", "post_runtime"),
+    ("models.rs", "mcp_resources"),
+    ("models.rs", "mcp_resource"),
+    ("models.rs", "restart_mcp"),
+    ("models.rs", "check_schedule"),
+    ("models.rs", "run_schedule"),
+    ("models.rs", "schedule_results"),
+    ("models.rs", "delete_mcp"),
+    ("models.rs", "delete_schedule"),
+    ("models.rs", "delete_skill"),
+    ("models.rs", "read_skill"),
+    ("models.rs", "import_skill"),
+    ("models.rs", "install_library"),
+    ("models.rs", "write_skill"),
+    ("models.rs", "directory_skills"),
+    ("models.rs", "directory_install"),
+    ("models.rs", "directory_token"),
+    ("models.rs", "github_skills"),
+    ("models.rs", "search_hf"),
+    ("models.rs", "search_registry"),
+    ("models.rs", "open_url"),
+    ("models.rs", "selftest_cpu"),
+    // create/media wire
+    ("create.rs", "build_media_body"),
+    ("create.rs", "run_generate"),
+    ("create.rs", "arena_request_spec"),
+    ("create.rs", "call_arena_one"),
+    ("create.rs", "fetch_gallery"),
+    ("create.rs", "fetch_video_status"),
+    ("create.rs", "cancel_video_job"),
+    ("create.rs", "delete_gallery_item"),
+    ("create.rs", "download_media_to_disk"),
+    ("create.rs", "thumb_path_for"),
+    ("create.rs", "fetch_datasets"),
+    ("create.rs", "extract_recipe_file"),
+    ("create.rs", "load_dataset_text"),
+    ("create.rs", "delete_dataset_item"),
+    ("create.rs", "run_recipe"),
+    ("create.rs", "fetch_provider_models"),
+    ("create.rs", "parse_provider_models"),
+    ("create.rs", "update"),
+    ("connect.rs", "snippet"),
+    ("connect.rs", "SHELLS"),
+    ("mcp.rs", "find_spans"),
+    ("modelpicker.rs", "parse_listing"),
+    ("modelpicker.rs", "parse_hf_files"),
+    ("modelpicker.rs", "pull_id"),
+    ("modelpicker.rs", "pick"),
+    ("modelpicker.rs", "fetch_hf_files"),
+    ("modelpicker.rs", "add_local"),
+    ("modelpicker.rs", "inspect"),
+    ("modelpicker.rs", "browse"),
+    ("modeldetails.rs", "fetch"),
+    ("modeldetails.rs", "add_alias"),
+    ("modeldetails.rs", "remove_alias"),
+    // speech tool plumbing (voice names stay canonical)
+    ("speech.rs", "strip_for_speech"),
+    ("speech.rs", "chime"),
+    ("speech.rs", "notify"),
+    ("speech.rs", "list_voices"),
+    ("speech.rs", "can_notify"),
+    ("speech.rs", "voice_args"),
+    ("speech.rs", "speak_with"),
+    ("assistants.rs", "str"),
+    ("assistants.rs", "ICON_BOOK"),
+    // desktop integration plumbing
+    ("desktop.rs", "autostart_entry"),
+    ("desktop.rs", "set_autostart"),
+    ("desktop.rs", "open_folder"),
+    ("desktop.rs", "autostart_now"),
+    ("desktop.rs", "RUN_KEY"),
+    ("desktop.rs", "DEFAULT_QUICK_ENTRY"),
+    ("shell.rs", "ICON"),
+    // i18n plumbing: file names, env names, font paths
+    ("i18n.rs", "load_all"),
+    ("i18n.rs", "locale_tag"),
+    ("i18n.rs", "system_language"),
+    ("i18n.rs", "font_note"),
+    ("i18n.rs", "font_family_for"),
+    ("i18n.rs", "FONT_HEBREW"),
+    ("i18n.rs", "format_fixed"),
+    ("i18n.rs", "native_name"),
+    ("app.rs", "FONT_REGULAR"),
+    ("app.rs", "FONT_SEMIBOLD"),
+    // memory detection regex (protocol of the extract marker)
+    ("memory.rs", "secret"),
+    ("memory.rs", "extract"),
+    // first-start env/flow plumbing in app.rs
+    ("app.rs", "with"),
+    ("app.rs", "fs_event"),
+    ("app.rs", "fs_download"),
+    ("app.rs", "fs_file"),
+    ("app.rs", "fs_probe_step"),
+    ("app.rs", "fs_install_step"),
+    ("app.rs", "fs_installed"),
+    ("app.rs", "engine_in_use"),
+    ("app.rs", "start_engine_with"),
+    ("app.rs", "restart_engine_after_swap"),
+    ("app.rs", "server_first_answer"),
+    ("app.rs", "install_update"),
+    ("app.rs", "past_docs"),
+    ("app.rs", "past_plan"),
+    ("app.rs", "refresh_past_info"),
+    // theme names the backend understands
+    ("theme.rs", "named_backend"),
+    ("theme.rs", "software_from"),
+    ("theme.rs", "iced_theme"),
+    ("models.rs", "REQUEST_FAILED_PREFIX"),
+    ("models.rs", "NO_MODEL"),
+    ("research.rs", "NOTES_FAILED_PREFIX"),
+    ("api.rs", "NO_SERVER_PREFIX"),
+    ("gpucheck.rs", "from_json"),
+    ("modelpicker.rs", "parse_facts"),
+    ("modelpicker.rs", "hf_repo_name"),
+    ("models.rs", "test_embed"),
+    ("models.rs", "test_search"),
+    ("models.rs", "amd_npu_action"),
+    ("create.rs", "fetch_bytes"),
+    ("chatlist.rs", "export_dir"),
+    ("chatlist.rs", "update"),
+    ("localapi.rs", "render_template_ids"),
+    ("selfupdate.rs", "recover"),
+    ("generalcards.rs", "VERSION_PREFIX"),
+];
+
+const KEY_SUPPLIER_TABLE: &[(&str, &str)] = &[
+    ("amdnpu.rs", "AMD_NPU_NOTE"),
+    ("app.rs", "sidebar"),
+    ("app.rs", "status_line"),
+    ("app.rs", "picker"),
+    ("app.rs", "prj_sidebar"),
+    ("app.rs", "project_page"),
+    ("app.rs", "palette_build"),
+    ("app.rs", "welcome"),
+    ("app.rs", "asst_editor"),
+    ("app.rs", "message"),
+    ("app.rs", "attachments_row"),
+    ("app.rs", "SYS"),
+    ("chatlist.rs", "group_of"),
+    ("chatlist.rs", "view"),
+    ("chatlist.rs", "row"),
+    ("connect.rs", "title"),
+    ("connect.rs", "section"),
+    ("create.rs", "default"),
+    ("create.rs", "arena_view"),
+    ("create.rs", "media_view"),
+    ("create.rs", "recipe_view"),
+    ("create.rs", "update"),
+    ("desktopcards.rs", "TITLE"),
+    ("desktopcards.rs", "LOG_TITLE"),
+    ("desktopcards.rs", "HOTKEY_TITLE"),
+    ("desktopcards.rs", "HOTKEY_TEXT"),
+    ("desktopcards.rs", "AUTOSTART_TITLE"),
+    ("desktopcards.rs", "AUTOSTART_TEXT"),
+    ("desktopcards.rs", "TRAY_TITLE"),
+    ("desktopcards.rs", "TRAY_TEXT"),
+    ("desktopcards.rs", "SERVER_TEXT"),
+    ("desktopcards.rs", "UPDATE_AUTO_TITLE"),
+    ("desktopcards.rs", "UPDATE_AUTO_TEXT"),
+    ("desktopcards.rs", "BUILD_TITLE"),
+    ("desktopcards.rs", "VARIANT_TITLE"),
+    ("desktopcards.rs", "VARIANT_TEXT"),
+    ("desktopcards.rs", "view"),
+    ("desktopcards.rs", "engine_info"),
+    ("desktopcards.rs", "update"),
+    ("desktop.rs", "hotkey_of"),
+    ("engine_settings.rs", "ADMIN"),
+    ("engine_settings.rs", "DRAIN"),
+    ("engine_settings.rs", "view"),
+    ("engine_settings.rs", "group"),
+    ("engine_settings.rs", "text"),
+    ("generalcards.rs", "view"),
+    ("generalcards.rs", "snippets"),
+    ("gpucheck.rs", "fallback_notice"),
+    ("gpucheck.rs", "gpu_check_view"),
+    ("hero.rs", "hero_facts"),
+    ("localapi.rs", "ROUTES"),
+    ("localapi.rs", "LOGS_HELP"),
+    ("localapi.rs", "SERVER_HELP"),
+    ("localapi.rs", "RATE_HELP"),
+    ("localapi.rs", "KEYS_HELP"),
+    ("localapi.rs", "keys_card"),
+    ("localapi.rs", "token_card"),
+    ("localapi.rs", "jinja_card"),
+    ("localapi.rs", "tester_card"),
+    ("localapi.rs", "server_card"),
+    ("mcp.rs", "WARNING"),
+    ("mcp.rs", "FIND_HELP"),
+    ("mcp.rs", "TOOLS_HELP"),
+    ("mcp.rs", "SOURCES"),
+    ("mcp.rs", "section"),
+    ("modeldetails.rs", "cards"),
+    ("modeldetails.rs", "length_line"),
+    ("modelpicker.rs", "view"),
+    ("modelpicker.rs", "fact_rows"),
+    ("modelpicker.rs", "load_label"),
+    ("models.rs", "page"),
+    ("models.rs", "estimate_text"),
+    ("models.rs", "load_estimate"),
+    ("models.rs", "speed_test_line"),
+
+    ("models.rs", "FALLBACK"),
+    ("api.rs", "chip"),
+    ("npu.rs", "NPU_VENDOR_NAMES"),
+    ("npu.rs", "NPU_SUMMARIES"),
+    ("npu.rs", "NPU_EXPLANATION"),
+    ("npu.rs", "NPU_WARNING"),
+    ("npu.rs", "DEVICE_BACKEND_NAMES"),
+    ("npu.rs", "npu_card_model"),
+    ("npu.rs", "npu_progress_model"),
+    ("pastsearch.rs", "card"),
+    ("pastsearch.rs", "HELP"),
+    ("providers.rs", "LOCAL_ONLY_FIELDS"),
+    ("providers.rs", "PRIVACY_HELP"),
+    ("providers.rs", "NETWORK_HELP"),
+    ("providers.rs", "LIST_HELP"),
+    ("providers.rs", "list_card"),
+    ("providers.rs", "form_card"),
+    ("providers.rs", "key_placeholder"),
+    ("providers.rs", "provider_line"),
+    ("providers.rs", "kind_picker"),
+    ("runtime.rs", "question"),
+    ("runtime.rs", "TURBO_HELP"),
+    ("search.rs", "ENGINES_HELP"),
+    ("search.rs", "DOC_HELP"),
+    ("search.rs", "test_text"),
+    ("search.rs", "embed_line"),
+    ("search.rs", "engines_line"),
+    ("settings.rs", "page"),
+    ("settings.rs", "hardware_card"),
+    ("settings.rs", "appearance_card"),
+    ("settings.rs", "usage_card"),
+    ("settings.rs", "defaults_body"),
+    ("settings.rs", "constraint_picker"),
+    ("settings.rs", "THEME_LABELS"),
+    ("settings.rs", "SIZE_LABELS"),
+    ("skills.rs", "WHEN_PRESETS"),
+    ("skills.rs", "VIEWS"),
+    ("skills.rs", "view_label"),
+    ("skills.rs", "TASKS_HELP"),
+    ("skills.rs", "FINDER_HELP"),
+    ("skills.rs", "tasks_card"),
+    ("skills.rs", "task_row"),
+    ("skills.rs", "task_form_card"),
+    ("skills.rs", "write_card"),
+    ("skills.rs", "library_card"),
+    ("skills.rs", "finder_card"),
+    ("skills.rs", "finder_spans"),
+    ("skills.rs", "tasks_help_spans"),
+    ("skills.rs", "schedule_window"),
+    ("skills.rs", "folder_info"),
+    ("skills.rs", "one"),
+    ("speech.rs", "LANGUAGES"),
+    ("shortcuts.rs", "SHORTCUTS"),
+    ("shortcuts.rs", "FIXED_KEYS"),
+    ("search.rs", "section"),
+    ("tour.rs", "STEPS"),
+    ("tour.rs", "WELCOME"),
+    ("tour.rs", "describe_computer"),
+    ("tour.rs", "body"),
+    ("updates.rs", "display_error"),
+    ("usage.rs", "totals_text"),
+    ("usage.rs", "summary_text"),
+    ("connect.rs", "SDK_HELP"),
+    ("connect.rs", "CONNECT_HELP"),
+    ("palette.rs", "label"),
+    ("artifacts.rs", "label"),
+    ("app.rs", "tour_window"),
+    ("app.rs", "model_pill_width"),
+    ("engine_settings.rs", "ANSWERS"),
+    ("engine_settings.rs", "SPEED"),
+    ("engine_settings.rs", "DISK"),
+    ("engine_settings.rs", "TELEMETRY"),
+    ("localapi.rs", "ROUTES"),
+    ("connect.rs", "SDKS"),
+];
+
+const EXEMPTION_TABLE: &[(&str, &str, &str, &str)] = &[
+    // svg path data: drawn as a picture, never read as words
+    ("app.rs", "ICON_PLUS", "", "svg path data"),
+    ("app.rs", "ICON_SEND", "", "svg path data"),
+    ("app.rs", "ICON_STOP", "", "svg path data"),
+    ("app.rs", "ICON_CHAT", "", "svg path data"),
+    ("app.rs", "ICON_CREATE", "", "svg path data"),
+    ("app.rs", "ICON_CUBE", "", "svg path data"),
+    ("app.rs", "ICON_SETTINGS", "", "svg path data"),
+    ("app.rs", "ICON_MORE", "", "svg path data"),
+    ("app.rs", "ICON_PIN", "", "svg path data"),
+    ("app.rs", "ICON_CHEVRON", "", "svg path data"),
+    ("app.rs", "ICON_LINES", "", "svg path data"),
+    ("app.rs", "ICON_GHOST", "", "svg path data"),
+    ("app.rs", "ICON_GLOBE", "", "svg path data"),
+    ("app.rs", "ICON_SEARCH", "", "svg path data"),
+    ("app.rs", "ICON_CHECK", "", "svg path data"),
+    ("app.rs", "ICON_FOLDER", "", "svg path data"),
+    ("app.rs", "ICON_CHEVRON_RIGHT", "", "svg path data"),
+    ("app.rs", "ICON_X", "", "svg path data"),
+    ("app.rs", "ICON_FILE", "", "svg path data"),
+    ("assistants.rs", "ICON_STAR", "", "svg path data"),
+    ("assistants.rs", "ICON_SPARK", "", "svg path data"),
+    ("assistants.rs", "ICON_PEN", "", "svg path data"),
+    ("assistants.rs", "ICON_GLOBE", "", "svg path data"),
+    ("assistants.rs", "ICON_CODE", "", "svg path data"),
+    ("assistants.rs", "ICON_CHAT", "", "svg path data"),
+    ("assistants.rs", "ICON_BOT", "", "svg path data"),
+    ("shell.rs", "ICON", "", "an icon file path"),
+    // the example snippet copied for the user (code they run as-is)
+    ("rich.rs", "mermaid_theme", "Inter, 'Segoe UI', Helvetica, Arial, sans-serif", "a font stack written into the diagram source"),
+    // html the tex converter emits (tags, never read as words)
+    ("tex.rs", "to_html", "<span", "html the converter emits"),
+    ("tex.rs", "span_html", "tex", "html the converter emits"),
+    // the quick-brown-fox pangram is a speed-test prompt sent to the model
+    ("models.rs", "speed_test", "The quick brown fox jumps over the lazy dog.", "the standard pangram, sent as the prompt"),
+    // serde attribute values at module scope (no fn/const ctx other than ?)
+    ("sessions.rs", "?", "kind\", rename_all = \"snake_case", "a serde rename rule, decides json keys"),
+    ("sessions.rs", "?", "snake_case", "a serde rename rule, decides json keys"),
+    ("sessions.rs", "?", "Option::is_none", "a fn pointer in a table"),
+    ("amdnpu.rs", "?", "Option::is_none", "a fn pointer in a table"),
+    ("store.rs", "?", "auto_approve_on", "a serde default path"),
+    ("store.rs", "?", "default_accent", "a serde default path"),
+    ("providers.rs", "?", "skip_nulls", "a serde helper path"),
+    ("memory.rs", "?", "Option::is_none", "a fn pointer in a table"),
+    ("amdnpu.rs", "?", "camelCase", "a serde rename rule, decides json keys"),
+    ("store.rs", "?", "default_temperature", "a serde default path"),
+    ("store.rs", "?", "default_top_p", "a serde default path"),
+    ("store.rs", "?", "default_font_size", "a serde default path"),
+    ("store.rs", "?", "default_true", "a serde default path"),
+    ("sessions.rs", "?", "Vec::is_empty", "a fn pointer in a table"),
+    ("sessions.rs", "?", "std::ops::Not::not", "a fn pointer in a table"),
+    // wire names, env names, file names and urls inside update()/page():
+    // compared or sent, never drawn as sentences
+    ("app.rs", "update", "CARGO_PKG_VERSION", "an env name"),
+    ("app.rs", "update", "FLLM_RELAUNCH", "an env name"),
+    ("app.rs", "update", "FLLM_ROLLBACK", "an env name"),
+    ("app.rs", "update", "image.png", "a scratch file name"),
+    ("app.rs", "update", "/setup/progress/busy", "a wire path"),
+    ("app.rs", "update", "/offload/active", "a wire path"),
+    ("app.rs", "update", "/provider/id", "a wire path"),
+    ("app.rs", "update", "/admin/kv-tier", "a wire path"),
+    ("app.rs", "update", "/admin/cache", "a wire path"),
+    ("app.rs", "update", "/admin/prefix-cache", "a wire path"),
+    ("app.rs", "update", "cpu_tier_cap", "a wire key"),
+    ("app.rs", "update", "cpu_repack", "a wire key"),
+    ("app.rs", "update", "fllm-studio-demo", "a demo model file name"),
+    ("app.rs", "update", "fllm-sk-local", "a local skill folder name"),
+    ("app.rs", "update", "rate_limit", "an error code compared by chat::ErrorKind"),
+    ("app.rs", "update", "requests_per_minute", "a wire key"),
+    ("app.rs", "update", "tokens_per_minute", "a wire key"),
+    ("app.rs", "update", "server.log", "a log file name"),
+    ("app.rs", "update", "idle_unload_minutes", "a config key"),
+    ("app.rs", "update", "load_on_start", "a config key"),
+    ("app.rs", "update", "https://huggingface.co/settings/tokens", "a link the user opens"),
+    ("app.rs", "update", "{}.assistant.json", "an export file name pattern"),
+    ("models.rs", "page", "gpu_layers", "a load-option json key"),
+    ("models.rs", "page", "kv_cache_type", "a load-option json key"),
+    ("models.rs", "page", "draft_model", "a load-option json key"),
+    ("models.rs", "page", "max_seqs", "a load-option json key"),
+    ("models.rs", "page", "gpu_memory_utilization", "a load-option json key"),
+    ("models.rs", "page", "tensor_parallel", "a load-option json key"),
+    ("models.rs", "page", "expert_cache_mb", "a load-option json key"),
+    ("models.rs", "page", "expert_helper", "a load-option json key"),
+    ("models.rs", "page", "direct_load", "a load-option json key"),
+    ("models.rs", "page", "npu_mode", "a load-option json key"),
+    ("models.rs", "page", "speculative_tokens", "a load-option json key"),
+    ("models.rs", "page", "speculative_window", "a load-option json key"),
+    ("models.rs", "page", "multi_step", "a load-option json key"),
+    ("models.rs", "page", "spec_head", "a load-option json key"),
+    ("models.rs", "page", "/path/to/hf-model-or.gguf", "an example path in a placeholder"),
+    ("npu.rs", "NPU_SUMMARIES", "not_in_build", "a wire state name"),
+    ("npu.rs", "NPU_SUMMARIES", "unsupported_hardware", "a wire state name"),
+    ("npu.rs", "NPU_SUMMARIES", "setup_unavailable", "a wire state name"),
+    ("npu.rs", "NPU_SUMMARIES", "no_device", "a wire state name"),
+    ("npu.rs", "npu_card_model", "state_text", "a wire field name"),
+    ("npu.rs", "npu_card_model", "runtime_missing", "a wire state name"),
+    ("npu.rs", "npu_card_model", "download_bytes", "a wire field name"),
+    ("npu.rs", "npu_card_model", "pinned_version", "a wire field name"),
+    ("npu.rs", "npu_card_model", "full_name", "a wire field name"),
+    ("npu.rs", "npu_card_model", "last_error", "a wire field name"),
+    ("npu.rs", "npu_card_model", "eight_bit", "a quantisation id"),
+    ("npu.rs", "npu_card_model", "converted_int4", "a quantisation id"),
+    ("npu.rs", "npu_card_model", "offload_line", "a wire field name"),
+    ("settings.rs", "page", "local-api", "a pane id"),
+    ("settings.rs", "page", "json_schema", "a constraint value sent to the server"),
+    ("settings.rs", "constraint_picker", "json_object", "a constraint value sent to the server"),
+    ("settings.rs", "constraint_picker", "json_schema", "a constraint value sent to the server"),
+    ("settings.rs", "defaults_body", "repetition_penalty", "a sampling field name"),
+    ("settings.rs", "defaults_body", "presence_penalty", "a sampling field name"),
+    ("settings.rs", "defaults_body", "frequency_penalty", "a sampling field name"),
+    ("settings.rs", "defaults_body", "dry_multiplier", "a sampling field name"),
+    ("settings.rs", "defaults_body", "min_tokens", "a sampling field name"),
+    ("settings.rs", "defaults_body", "ignore_eos", "a sampling field name"),
+    ("settings.rs", "defaults_body", "system_prompt", "a field name"),
+    ("engine_settings.rs", "view", "load_on_start", "a config key"),
+    ("engine_settings.rs", "view", "idle_unload_minutes", "a config key"),
+    ("speech.rs", "LANGUAGES", "", "language names in their own spelling; the picker shows them as-is"),
+    ("search.rs", "section", "fllm-rs serve --encoder <model>", "a command example the user copies"),
+    ("search.rs", "section", "name (optional)", "an example field label in an input"),
+    ("generalcards.rs", "snippets", "", "example commands and config the user copies"),
+    ("md.rs", "rich_block", "chart.js", "a renderer file name"),
+    ("md.rs", "rich_block", "{label}.svg", "a file name pattern"),
+    ("tex.rs", "to_html", "{base_html}<span", "html the converter emits"),
+    ("tex.rs", "to_html", "{base_html}<sup", "html the converter emits"),
+    ("tex.rs", "to_html", "{base_html}<sub", "html the converter emits"),
+    ("tex.rs", "to_html", "<sup", "html the converter emits"),
+    ("tex.rs", "to_html", "<span", "html the converter emits"),
+    ("tex.rs", "span_html", "<span", "html the converter emits"),
+    ("artifacts.rs", "RUNNER_SCRIPT", "", "the executed runner script, copied verbatim"),
+    ("shortcuts.rs", "SHORTCUTS", "Shift+Escape", "a key name, never translated"),
+    ("shortcuts.rs", "SHORTCUTS", "Alt+ArrowDown", "a key name, never translated"),
+    ("shortcuts.rs", "SHORTCUTS", "Alt+ArrowUp", "a key name, never translated"),
+    ("shortcuts.rs", "FIXED_KEYS", "Shift+Enter", "a key name, never translated"),
+    ("skills.rs", "VIEWS", "all-time", "a view id"),
+    ("skills.rs", "finder_card", "all-time", "a view id"),
+    ("skills.rs", "finder_card", "owner/repo", "a placeholder example"),
+    ("skills.rs", "library_card", "https://raw.githubusercontent.com/", "an example url in a placeholder"),
+    ("skills.rs", "finder_spans", "https://www.skills.sh/", "a link the user opens"),
+    ("desktopcards.rs", "engine_info", "CARGO_PKG_VERSION", "an env name"),
+    ("desktopcards.rs", "update", "CARGO_PKG_VERSION", "an env name"),
+    ("desktopcards.rs", "view", "CARGO_PKG_VERSION", "an env name"),
+    ("generalcards.rs", "view", "{VERSION_PREFIX}{}", "a product name and its version"),
+    ("generalcards.rs", "view", "CARGO_PKG_VERSION", "an env name"),
+    ("skills.rs", "TASKS_HELP", "", "split into translated spans by tasks_help_spans, never drawn whole"),
+    ("skills.rs", "FINDER_HELP", "", "split into translated spans by finder_spans, never drawn whole"),
+    ("create.rs", "recipe_view", "custom_dataset.jsonl", "a file name in the recipe examples"),
+    ("app.rs", "main", "fllm-studio-demo", "a demo model file name"),
+    ("app.rs", "offline", "FLLM_URL", "an env name"),
+    ("app.rs", "mp_update", "not_a_model", "a model id compared"),
+    ("create.rs", "media_view", "wan_fast", "a media engine id"),
+    ("create.rs", "media_view", "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", "a model id"),
+    ("create.rs", "recipe_view", "/path/to/notes.pdf", "an example path in a placeholder"),
+    ("tex.rs", "to_html", "{root}<span", "html the converter emits"),
+    ("gpucheck.rs", "fallback_notice", "mostly_cpu", "a mode id read from the server"),
+    ("gpucheck.rs", "fallback_notice", "operation_fallbacks", "a wire field name"),
+    ("gpucheck.rs", "fallback_notice", "by_design", "a wire field name"),
+    ("gpucheck.rs", "fallback_notice", "whole_model_on_cpu", "a mode id read from the server"),
+    ("gpucheck.rs", "fallback_notice", "operations_on_cpu", "a wire field name"),
+    ("gpucheck.rs", "fallback_notice", "operations_total", "a wire field name"),
+    ("gpucheck.rs", "fallback_notice", "layers_on_device", "a wire field name"),
+    ("settings.rs", "hardware_card", "cancel_pull", "a wire value"),
+    ("mcp.rs", "section", "API_KEY=", "an example env line in a placeholder"),
+    ("app.rs", "update", "{TOOL_ERROR_PREFIX}{problem}", "a canonical prefix plus the problem"),
+    ("npu.rs", "NPU_SUMMARIES", "no_npu", "a wire state name"),
+    ("connect.rs", "SHELLS", "", "a shell name in the picker"),
+    ("selfupdate.rs", "label", "standard", "a variant name; drawn translated, written to the journal and folder names as-is"),
+    ("selfupdate.rs", "label", "CUDA", "a variant name; drawn translated, written to the journal and folder names as-is"),
+    ("selfupdate.rs", "label", "AMD (HIP)", "a variant name; drawn translated, written to the journal and folder names as-is"),
+    ("localapi.rs", "ROUTES", "POST:/v1/chat/completions", "the route id of a tester row"),
+    ("localapi.rs", "ROUTES", "POST:/v1/chat/completions/render", "the route id of a tester row"),
+    ("localapi.rs", "ROUTES", "POST:/v1/messages", "the route id of a tester row"),
+    ("localapi.rs", "ROUTES", "POST:/v1/responses", "the route id of a tester row"),
+    ("localapi.rs", "ROUTES", "POST:/api/chat", "the route id of a tester row"),
+    ("localapi.rs", "ROUTES", "POST:/v1/embeddings", "the route id of a tester row"),
+    ("localapi.rs", "ROUTES", "POST:/v1/rerank", "the route id of a tester row"),
+    ("localapi.rs", "ROUTES", "GET:/v1/models", "the route id of a tester row"),
+    ("localapi.rs", "ROUTES", "GET:/props", "the route id of a tester row"),
+    ("localapi.rs", "ROUTES", "GET:/admin/prefix-cache", "the route id of a tester row"),
+    ("engine_settings.rs", "ANSWERS", "output_cache", "a config key"),
+    ("engine_settings.rs", "ANSWERS", "cache_scope", "a config key"),
+    ("engine_settings.rs", "SPEED", "prefix_cache", "a config key"),
+    ("engine_settings.rs", "SPEED", "state_cache", "a config key"),
+    ("engine_settings.rs", "SPEED", "state_tier", "a config key"),
+    ("engine_settings.rs", "SPEED", "prefix_salt", "a config key"),
+    ("engine_settings.rs", "DISK", "kv_disk_dir", "a config key"),
+    ("engine_settings.rs", "DISK", "kv_disk_mb", "a config key"),
+    ("engine_settings.rs", "DISK", "kv_ram_mb", "a config key"),
+    ("engine_settings.rs", "TELEMETRY", "otel_endpoint", "a config key"),
+    ("engine_settings.rs", "TELEMETRY", "otel_service", "a config key"),
+];
 

@@ -160,17 +160,17 @@ pub fn npu_card_model(npu: Option<&Value>) -> NpuCard {
             explanation,
         };
     };
-    let text = |obj: &Value, key: &str| obj.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+    let field = |obj: &Value, key: &str| obj.get(key).and_then(Value::as_str).unwrap_or("").to_string();
     let setup = npu.get("setup").cloned().unwrap_or(Value::Object(Default::default()));
     let progress = setup.get("progress").cloned().unwrap_or(Value::Object(Default::default()));
     let runtime = npu.get("runtime").cloned().unwrap_or(Value::Object(Default::default()));
-    let state = text(npu, "state");
+    let state = field(npu, "state");
 
     let mut summary = NPU_SUMMARIES
         .iter()
         .find(|(key, _)| *key == state)
         .map(|(_, s)| crate::i18n::tr(s, &[]))
-        .unwrap_or_else(|| text(npu, "state_text"));
+        .unwrap_or_else(|| field(npu, "state_text"));
     if state == "runtime_missing" {
         let mb = match setup.get("download_bytes").and_then(Value::as_u64) {
             Some(bytes) if bytes > 0 => crate::i18n::tr(" (a download of about {0} MB)", std::slice::from_ref(&crate::i18n::format_fixed(crate::i18n::current(), (bytes as f64 / 1e6).round(), 0))),
@@ -178,11 +178,11 @@ pub fn npu_card_model(npu: Option<&Value>) -> NpuCard {
         };
         summary = crate::i18n::tr(
             "An Intel NPU was found. The runtime that drives it (OpenVINO {0}{1}) is not installed yet.",
-            &[text(&setup, "pinned_version"), mb],
+            &[field(&setup, "pinned_version"), mb],
         );
     }
     if state == "ready" {
-        let version = text(&runtime, "version");
+        let version = field(&runtime, "version");
         if !version.is_empty() {
             summary = crate::i18n::tr(
                 "Ready (experimental), OpenVINO {0}. Choose NPU under Advanced when you load a model; long prompts then run on it.",
@@ -193,9 +193,9 @@ pub fn npu_card_model(npu: Option<&Value>) -> NpuCard {
     let dev = npu.get("devices").and_then(Value::as_array).and_then(|a| a.first()).cloned();
     if state == "ready" {
         if let Some(dev) = dev.as_ref() {
-            let full = text(dev, "full_name");
+            let full = field(dev, "full_name");
             if !full.is_empty() {
-                let arch = text(dev, "architecture");
+                let arch = field(dev, "architecture");
                 let platform = if arch.is_empty() { String::new() } else { crate::i18n::tr(" (platform {0})", std::slice::from_ref(&arch)) };
                 summary.push_str(&crate::i18n::tr(" {0}{1}.", &[full.clone(), platform]));
             }
@@ -226,10 +226,10 @@ pub fn npu_card_model(npu: Option<&Value>) -> NpuCard {
         .map(|a| {
             a.iter()
                 .map(|h| {
-                    let vendor = text(h, "vendor");
+                    let vendor = field(h, "vendor");
                     let supported = h.get("supported").and_then(Value::as_bool).unwrap_or(false);
                     NpuHardwareRow {
-                        label: crate::i18n::tr("{0} ({1})", &[text(h, "name"), crate::i18n::tr(vendor_name(&vendor), &[])]),
+                        label: crate::i18n::tr("{0} ({1})", &[field(h, "name"), crate::i18n::tr(vendor_name(&vendor), &[])]),
                         badge: if supported {
                             crate::i18n::tr("Intel NPU", &[])
                         } else if vendor == "amd" {

@@ -123,7 +123,7 @@ fn tag_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// A field of an object as text, empty when it is not a string.
-fn text<'a>(v: Option<&'a Value>, key: &str) -> &'a str {
+fn field_of<'a>(v: Option<&'a Value>, key: &str) -> &'a str {
     v.and_then(|o| o.get(key)).and_then(Value::as_str).unwrap_or("")
 }
 
@@ -131,21 +131,21 @@ fn text<'a>(v: Option<&'a Value>, key: &str) -> &'a str {
 pub fn amd_npu_text(s: &Value, serving: &Value, problems: &[String]) -> String {
     // the Studio's own `running` is the model only while it runs, and empty for the two lines
     // that speak of a start or a failure
-    let running = if text(Some(serving), "state") == "running" {
-        text(Some(serving), "model")
+    let running = if field_of(Some(serving), "state") == "running" {
+        field_of(Some(serving), "model")
     } else {
         ""
     };
-    if text(Some(s), "state") == "flm_missing" {
+    if field_of(Some(s), "state") == "flm_missing" {
         return crate::i18n::tr("An AMD NPU was found. fLLM runs models on it through FastFlowLM, which you install yourself (a free download).", &[]);
     }
-    if text(Some(s), "state") == "needs_attention" {
+    if field_of(Some(s), "state") == "needs_attention" {
         return crate::i18n::tr(
             "FastFlowLM reports a problem with the NPU setup: {0}",
             std::slice::from_ref(&if problems.is_empty() { crate::i18n::tr("see the details", &[]) } else { problems.join("; ") }),
         );
     }
-    match text(Some(serving), "state") {
+    match field_of(Some(serving), "state") {
         "running" => crate::i18n::tr(
             "Running {0} on the NPU. Pick \"AMD NPU (FastFlowLM) · {0}\" in the model list of the chat.",
             &[running.to_string()],
@@ -153,9 +153,9 @@ pub fn amd_npu_text(s: &Value, serving: &Value, problems: &[String]) -> String {
         // the two lines below take the model from the state itself, not from `running`
         "starting" => crate::i18n::tr(
             "Starting {0} on the NPU ... (the first start of a model can take a few minutes)",
-            &[text(Some(serving), "model").to_string()],
+            &[field_of(Some(serving), "model").to_string()],
         ),
-        "failed" => crate::i18n::tr("{0} did not start.", &[text(Some(serving), "model").to_string()]),
+        "failed" => crate::i18n::tr("{0} did not start.", &[field_of(Some(serving), "model").to_string()]),
         _ => crate::i18n::tr("Ready. Choose a model and run it on the NPU.", &[]),
     }
 }
@@ -171,7 +171,7 @@ pub fn amd_npu_native_text(n: Option<&Value>) -> String {
     if truthy(n.get("available")) {
         return crate::i18n::tr("Native fLLM kernels: ready. Start the server with FLLM_NPU_HOST=1 and the long prompts of any model run on the NPU, the rest on the processor (or choose NPU under Advanced when you load a model).", &[]);
     }
-    let reason = text(Some(n), "reason");
+    let reason = field_of(Some(n), "reason");
     if reason.is_empty() {
         crate::i18n::tr("Native fLLM kernels: not available. FastFlowLM, below, does not need them.", &[])
     } else {
@@ -188,7 +188,7 @@ pub fn amd_npu_model(s: Option<&Value>, chosen: &str) -> AmdNpuCard {
     let Some(s) = s else {
         return AmdNpuCard::default();
     };
-    if text(Some(s), "state") == "no_npu" {
+    if field_of(Some(s), "state") == "no_npu" {
         return AmdNpuCard { visible: false, ..AmdNpuCard::default() };
     }
     let flm = s.get("flm").filter(|v| !v.is_null()).unwrap_or(&Value::Null);
@@ -233,9 +233,9 @@ pub fn amd_npu_model(s: Option<&Value>, chosen: &str) -> AmdNpuCard {
         order.iter().map(|&i| entries[i].clone()).collect();
     entries = sorted;
 
-    let serving_state = text(Some(serving), "state");
-    let running = if serving_state == "running" { text(Some(serving), "model") } else { "" };
-    let starting = if serving_state == "starting" { text(Some(serving), "model") } else { "" };
+    let serving_state = field_of(Some(serving), "state");
+    let running = if serving_state == "running" { field_of(Some(serving), "model") } else { "" };
+    let starting = if serving_state == "starting" { field_of(Some(serving), "model") } else { "" };
     let downloading = truthy(pull.get("busy"));
 
     // which model the list holds: what was chosen, else the running one, else the first that is
@@ -259,21 +259,21 @@ pub fn amd_npu_model(s: Option<&Value>, chosen: &str) -> AmdNpuCard {
     let picked_installed = picked.map(|(_, installed, _)| *installed).unwrap_or(false);
     let picked_says = picked.is_some_and(|(_, _, raw)| raw.is_some());
 
-    let state = text(Some(s), "state");
+    let state = field_of(Some(s), "state");
     let ready = state == "ready";
     let mut error = {
-        let pull_error = text(Some(pull), "error");
+        let pull_error = field_of(Some(pull), "error");
         if !pull_error.is_empty() {
             Some(pull_error.to_string())
-        } else if serving_state == "failed" && !text(Some(serving), "error").is_empty() {
-            Some(text(Some(serving), "error").to_string())
-        } else if !text(Some(s), "error").is_empty() {
-            Some(text(Some(s), "error").to_string())
+        } else if serving_state == "failed" && !field_of(Some(serving), "error").is_empty() {
+            Some(field_of(Some(serving), "error").to_string())
+        } else if !field_of(Some(s), "error").is_empty() {
+            Some(field_of(Some(s), "error").to_string())
         } else {
             None
         }
     };
-    if text(Some(pull), "error") == "cancelled" {
+    if field_of(Some(pull), "error") == "cancelled" {
         error = None;
     }
 
@@ -286,8 +286,8 @@ pub fn amd_npu_model(s: Option<&Value>, chosen: &str) -> AmdNpuCard {
         })
         .collect();
 
-    let pull_model = text(Some(pull), "model");
-    let pull_line = text(Some(pull), "line");
+    let pull_model = field_of(Some(pull), "model");
+    let pull_line = field_of(Some(pull), "line");
     let pull_text = if downloading {
         crate::i18n::tr(
             "Downloading {0}: {1}",
@@ -317,9 +317,9 @@ pub fn amd_npu_model(s: Option<&Value>, chosen: &str) -> AmdNpuCard {
             .map(|a| {
                 a.iter()
                     .map(|h| {
-                        let problem = text(Some(h), "problem");
+                        let problem = field_of(Some(h), "problem");
                         AmdHardware {
-                            label: text(Some(h), "name").to_string(),
+                            label: field_of(Some(h), "name").to_string(),
                             // `h.problem || null`
                             problem: (!problem.is_empty()).then(|| problem.to_string()),
                         }
@@ -331,8 +331,8 @@ pub fn amd_npu_model(s: Option<&Value>, chosen: &str) -> AmdNpuCard {
             s.pointer("/flm/install").and_then(|i| {
                 if i.is_object() {
                     Some(AmdInstall {
-                        text: text(Some(i), "text").to_string(),
-                        url: text(Some(i), "url").to_string(),
+                        text: field_of(Some(i), "text").to_string(),
+                        url: field_of(Some(i), "url").to_string(),
                     })
                 } else {
                     None
@@ -343,7 +343,7 @@ pub fn amd_npu_model(s: Option<&Value>, chosen: &str) -> AmdNpuCard {
         },
         problems,
         version: {
-            let v = text(Some(flm), "version");
+            let v = field_of(Some(flm), "version");
             (!v.is_empty()).then(|| v.to_string())
         },
         models,

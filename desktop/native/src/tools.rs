@@ -98,7 +98,7 @@ pub struct Flags {
 
 /// The tool definitions in the OpenAI format for the flags (`ctDefs`).
 pub fn defs(flags: Flags, compact: bool) -> Value {
-    let text = |name: &str| -> String {
+    let descr = |name: &str| -> String {
         let (full, small) = match name {
             "web_search" => (
                 "Search the web. Use only for current, specific or unknown facts. Returns titles, links and snippets.",
@@ -129,7 +129,7 @@ pub fn defs(flags: Flags, compact: bool) -> Value {
             "type": "function",
             "function": {
                 "name": name,
-                "description": text(name),
+                "description": descr(name),
                 "parameters": { "type": "object", "properties": props, "required": required },
             }
         })
