@@ -71,7 +71,7 @@ fn the_list_follows_its_answer_and_the_buttons_work_on_it() {
     let _ = app.update(Message::EngLoaded(Ok(answer)));
 
     let mut ui = sim(&app);
-    ui.find("2 engine(s) · saved in /home/m/.fllm/search.json").expect("the line of `load()`");
+    ui.find("2 engines · saved in /home/m/.fllm/search.json").expect("the line of `load()`");
     ui.find("mine").expect("the name of the first engine");
     ui.find("ddg").expect("the kind under it");
     ui.find("http://127.0.0.1:8888").expect("the address of the second one");

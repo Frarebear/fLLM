@@ -950,10 +950,6 @@ fn decode_escapes(s: &str) -> String {
     out
 }
 
-const DRAW_MARKERS: &[&str] = &[
-    "self.toast", "text(", "button(", "container(", "row![", "column![", "scrollable(", "svg(", "image(",
-    ".placeholder(", "tooltip(",
-];
 
 fn fn_draws_or_toasts(body_masked: &str) -> bool {
     if body_masked.contains("self.toast") {

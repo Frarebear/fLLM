@@ -336,18 +336,18 @@ pub fn field(key: &str) -> Option<&'static Field> {
 
 // ---- asking the server -----------------------------------------------------------------------------------------------------------
 
-async fn get_json(base: &str, path: &str) -> Result<Value, String> {
-    reqwest::get(format!("{base}{path}")).await.map_err(|e| format!("no server at {base}: {e}"))?.error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())
+async fn get_json(base: &str, path: &str) -> Result<Value, crate::api::FetchError> {
+    reqwest::get(format!("{base}{path}")).await.map_err(|e| crate::api::FetchError::no_server(base, e.to_string()))?.error_for_status().map_err(|e| crate::api::FetchError::Msg(e.to_string()))?.json().await.map_err(|e| crate::api::FetchError::Msg(e.to_string()))
 }
 
-async fn post(base: &str, path: &str, body: Value) -> Result<(), String> {
-    let resp = reqwest::Client::new().post(format!("{base}{path}")).json(&body).send().await.map_err(|e| format!("{}{base}: {e}", crate::api::NO_SERVER_PREFIX))?;
+async fn post(base: &str, path: &str, body: Value) -> Result<(), crate::api::FetchError> {
+    let resp = reqwest::Client::new().post(format!("{base}{path}")).json(&body).send().await.map_err(|e| crate::api::FetchError::no_server(base, e.to_string()))?;
     let status = resp.status();
     if status.is_success() {
         return Ok(());
     }
     let data: Value = resp.json().await.unwrap_or(Value::Null);
-    Err(data.pointer("/error/message").and_then(Value::as_str).or_else(|| data.get("error").and_then(Value::as_str)).map(str::to_string).unwrap_or_else(|| format!("the server answered {status}")))
+    Err(crate::api::FetchError::Msg(data.pointer("/error/message").and_then(Value::as_str).or_else(|| data.get("error").and_then(Value::as_str)).map(str::to_string).unwrap_or_else(|| crate::i18n::tr("the server answered {0}", std::slice::from_ref(&status.to_string())))))
 }
 
 pub async fn fetch(base: String) -> Result<(EngineData, ServerData), String> {
@@ -357,15 +357,15 @@ pub async fn fetch(base: String) -> Result<(EngineData, ServerData), String> {
 }
 
 pub async fn save_engine(base: String, body: Value) -> Result<(), String> {
-    post(&base, "/api/studio/engine", body).await
+    post(&base, "/api/studio/engine", body).await.map_err(|e| e.shown())
 }
 
 pub async fn save_server(base: String, body: Value) -> Result<(), String> {
-    post(&base, "/api/studio/settings", body).await
+    post(&base, "/api/studio/settings", body).await.map_err(|e| e.shown())
 }
 
 pub async fn restart(base: String) -> Result<(), String> {
-    post(&base, "/api/studio/restart", json!({})).await
+    post(&base, "/api/studio/restart", json!({})).await.map_err(|e| e.shown())
 }
 
 // ---- the cards -------------------------------------------------------------------------------------------------------------------

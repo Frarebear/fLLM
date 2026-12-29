@@ -1724,7 +1724,7 @@ fn recipe_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         state.datasets.iter().fold(column![].spacing(6), |col, d| {
             col.push(
                 row![
-                    text(format!("{} ({} rows · {} KB)", d.name, d.examples, d.bytes.div_ceil(1024)))
+                    text(crate::i18n::tr_plural("datasets.line", d.examples as i64, &[d.name.clone(), crate::app::group(d.bytes.div_ceil(1024))]))
                         .size(12)
                         .color(t.fg_soft)
                         .width(Length::Fill),

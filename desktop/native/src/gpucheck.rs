@@ -154,7 +154,7 @@ pub fn fallback_notice(df: Option<&Value>) -> FallbackNotice {
     } else if backend.is_empty() {
         device.clone()
     } else {
-        format!("{device} ({backend})")
+        crate::i18n::tr("{0} ({1})", &[device.clone(), backend])
     };
     let title = match mode.as_str() {
         "cpu" => crate::i18n::tr("The whole model runs on the CPU", &[]),
@@ -229,9 +229,9 @@ pub fn fallback_notice(df: Option<&Value>) -> FallbackNotice {
     // the footer stands in one line: title, detail, and where the rest of it lives (the join of
     // the Studio squeezes the spaces its template leaves)
     let base = if detail.is_empty() {
-        format!("{title}. Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".")
+        crate::i18n::tr("{0}. Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".", std::slice::from_ref(&title))
     } else {
-        format!("{title}. {detail} Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".")
+        crate::i18n::tr("{0}. {1} Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".", &[title.clone(), detail.clone()])
     };
     let footer_title = base.split_whitespace().collect::<Vec<_>>().join(" ");
     FallbackNotice {

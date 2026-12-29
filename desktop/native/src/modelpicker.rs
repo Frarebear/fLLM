@@ -309,19 +309,19 @@ pub async fn inspect(base: String, path: String) -> Result<Facts, String> {
     // an error body is a finding too, with the words the page gives it
     match post(&base, "/api/studio/models/inspect", json!({ "path": path })).await {
         Ok(v) => Ok(parse_facts(&v)),
-        Err(e) if crate::api::no_server(&e) => Err(e),
-        Err(e) => Ok(Facts { ok: false, kind: "not_a_model".into(), problem: e, fix: crate::i18n::tr("Try again, or restart fLLM if this keeps happening.", &[]), ..Default::default() }),
+        Err(e) if e.is_no_server() => Err(e.shown()),
+        Err(e) => Ok(Facts { ok: false, kind: "not_a_model".into(), problem: e.shown(), fix: crate::i18n::tr("Try again, or restart fLLM if this keeps happening.", &[]), ..Default::default() }),
     }
 }
 
 /// The system's file or folder dialog (`browse(kind)`): `Ok(None)` when it was closed.
 pub async fn pick(base: String, kind: &'static str) -> Result<Option<String>, String> {
-    let v = post(&base, "/api/studio/pick-file", json!({ "kind": kind })).await.map_err(|e| if e.is_empty() { crate::i18n::tr("The file dialog could not be opened.", &[]) } else { e })?;
+    let v = post(&base, "/api/studio/pick-file", json!({ "kind": kind })).await.map_err(|e| if e.shown().is_empty() { crate::i18n::tr("The file dialog could not be opened.", &[]) } else { e.shown() })?;
     Ok(v.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).map(str::to_string))
 }
 
 pub async fn browse(base: String, dir: String) -> Result<Listing, String> {
-    let v = crate::models::get_json_any(&base, &format!("/api/studio/fs/browse?path={}", urlencode(&dir))).await.map_err(|e| if e.is_empty() { crate::i18n::tr("The folder could not be read.", &[]) } else { e })?;
+    let v = crate::models::get_json_any(&base, &format!("/api/studio/fs/browse?path={}", urlencode(&dir))).await.map_err(|e| if e.shown().is_empty() { crate::i18n::tr("The folder could not be read.", &[]) } else { e.shown() })?;
     if let Some(e) = v.pointer("/error/message").and_then(Value::as_str) {
         return Err(e.to_string());
     }
@@ -343,13 +343,13 @@ pub fn urlencode(s: &str) -> String {
 
 /// `models/local`: the model is added to the list of this computer; the answer is its reference.
 pub async fn add_local(base: String, path: String) -> Result<Option<String>, String> {
-    let v = post(&base, "/api/studio/models/local", json!({ "path": path })).await.map_err(|e| if e.is_empty() { crate::i18n::tr("The model could not be added.", &[]) } else { e })?;
+    let v = post(&base, "/api/studio/models/local", json!({ "path": path })).await.map_err(|e| if e.shown().is_empty() { crate::i18n::tr("The model could not be added.", &[]) } else { e.shown() })?;
     Ok(v.get("added").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str).map(str::to_string))
 }
 
 /// `models/pull` for a Hugging Face name: the id of the download, which is waited for.
 pub async fn pull_id(base: String, model: String) -> Result<u64, String> {
-    let v = post(&base, "/api/studio/models/pull", json!({ "model": model, "quant": "" })).await.map_err(|e| if e.is_empty() { crate::i18n::tr("The download could not be started.", &[]) } else { e })?;
+    let v = post(&base, "/api/studio/models/pull", json!({ "model": model, "quant": "" })).await.map_err(|e| if e.shown().is_empty() { crate::i18n::tr("The download could not be started.", &[]) } else { e.shown() })?;
     Ok(v.get("id").and_then(Value::as_u64).unwrap_or(0))
 }
 

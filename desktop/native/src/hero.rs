@@ -148,11 +148,12 @@ pub fn hero_facts(parameters: u64, parameter_size: &str, quantization: &str, max
         } else {
             (parameters, "parameters")
         };
-        if unit == "parameters" {
-            out.push_str(&format!("{value} parameters"));
-        } else {
-            out.push_str(&format!("{value} {unit} parameters"));
-        }
+        let key = match unit {
+            "billion" => "{0} billion parameters",
+            "million" => "{0} million parameters",
+            _ => "{0} parameters",
+        };
+        out.push_str(&crate::i18n::tr(key, std::slice::from_ref(&value.to_string())));
     }
     let mut tail = Vec::new();
     if !parameter_size.is_empty() {
@@ -162,7 +163,7 @@ pub fn hero_facts(parameters: u64, parameter_size: &str, quantization: &str, max
         tail.push(quantization.to_string());
     }
     if max_context > 0 {
-        tail.push(format!("{max_context} tokens of context"));
+        tail.push(crate::i18n::tr("{0} tokens of context", std::slice::from_ref(&max_context.to_string())));
     }
     if !tail.is_empty() {
         if !out.is_empty() {

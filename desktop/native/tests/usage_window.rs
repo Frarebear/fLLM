@@ -81,7 +81,7 @@ fn the_card_says_what_the_studio_says() {
     )
     .expect("the words under the title");
     // 1,000,000 + 1,500 input tokens, 500,000 + 10 output, and only the priced model's dollars
-    ui.find("1.00M in / 500.0k out in 2 answer(s) · about $2.00")
+    ui.find("1.00M in / 500.0k out in 2 answers · about $2.00")
         .expect("the totals line of renderUsage");
     ui.find("Reset counters").expect("the reset button");
     ui.find("Prices (dollars per million tokens)").expect("the prices title");
@@ -106,7 +106,7 @@ fn without_anything_counted_it_says_so() {
     let (mut app, _dir) = app();
     let _ = app.update(Message::Go(View::Settings));
     let mut ui = sim(&app);
-    ui.find("0 in / 0 out in 0 answer(s) · no prices entered, so no dollar amount")
+    ui.find("0 in / 0 out in 0 answers · no prices entered, so no dollar amount")
         .expect("the totals line without counters");
     ui.find("Nothing counted yet in this browser. Ask something in Chat.")
         .expect("the empty table of the Studio");

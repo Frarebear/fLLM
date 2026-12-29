@@ -136,17 +136,16 @@ pub fn check_combo(combos: &HashMap<String, String>, id: &str, text: &str) -> Re
     }
     for (keys, desc) in FIXED_KEYS {
         if norm_combo(keys) == combo {
-            return Err(format!("{} is fixed: {}.", format_combo(&combo, false), desc));
+            return Err(crate::i18n::tr("{0} is fixed: {1}.", &[format_combo(&combo, false), desc.to_string()]));
         }
     }
     for s in SHORTCUTS.iter() {
         if s.id != id && combos.get(s.id).map(String::as_str) == Some(combo.as_str()) {
-            return Err(format!(
-                "{} is already used for: {}.",
+            return Err(crate::i18n::tr(
                 // the Studio writes these two messages with `formatCombo(combo, false)`, so the
                 // reason of a refused key reads the same on every platform (`checkCombo`)
-                format_combo(&combo, false),
-                s.desc
+                "{0} is already used for: {1}.",
+                &[format_combo(&combo, false), s.desc.to_string()],
             ));
         }
     }

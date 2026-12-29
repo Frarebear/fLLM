@@ -506,7 +506,7 @@ pub fn describe_computer(hardware: Option<&Hardware>, usable: u64, error: Option
     } else {
         crate::i18n::tr("memory unknown", &[])
     };
-    format!("{head} · {memory}")
+    crate::i18n::tr("{0} · {1}", &[head.clone(), memory.clone()])
 }
 
 /// The body of a step, with what the Studio knows at this moment (`tourBody` of `voice.js`).

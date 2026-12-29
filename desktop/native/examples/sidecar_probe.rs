@@ -13,7 +13,7 @@ async fn main() {
                 println!("after {i} s: model {:?}", m);
                 break;
             }
-            Err(e) if e == models::NO_MODEL => {
+            Err(e) if e.shown() == models::NO_MODEL => {
                 println!("after {i} s: server up, no model");
                 if let Some(path) = std::env::args().nth(1) {
                     println!("load: {:?}", models::load(base.clone(), path).await);

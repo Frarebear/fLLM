@@ -92,11 +92,11 @@ async fn a_refused_load_shows_the_message_of_the_server() {
 #[tokio::test]
 async fn a_server_without_a_model_is_told_apart_from_no_server() {
     let (base, _log) = serve(r#"{"object":"list","data":[]}"#).await;
-    assert_eq!(fetch_model(&base).await.unwrap_err(), NO_MODEL);
+    assert_eq!(fetch_model(&base).await.unwrap_err().shown(), NO_MODEL);
     // the Studio of a server that unloaded its model has no /v1/models route at all
     let (studio_only, _log) = serve("").await;
-    assert_eq!(fetch_model(&studio_only).await.unwrap_err(), NO_MODEL);
-    assert!(fetch_model("http://127.0.0.1:9").await.unwrap_err().contains("127.0.0.1:9"));
+    assert_eq!(fetch_model(&studio_only).await.unwrap_err().shown(), NO_MODEL);
+    assert!(fetch_model("http://127.0.0.1:9").await.unwrap_err().is_no_server());
 }
 
 // ---- the window ---------------------------------------------------------------------------------------------------------------------

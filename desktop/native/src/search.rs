@@ -88,11 +88,7 @@ pub struct EngineAnswer {
 
 /// The line under the list after a read (`say(load)` of `searchengines.js`).
 pub fn engines_line(answer: &EngineAnswer) -> String {
-    format!(
-        "{} engine(s) · saved in {}",
-        answer.engines.len(),
-        js_undefined(answer.file.clone())
-    )
+    crate::i18n::tr_plural("engines.line", answer.engines.len() as i64, &[js_undefined(answer.file.clone())])
 }
 
 /// What an engine of the list needs before it can be added (the two checks of `#seAdd`).
@@ -236,10 +232,10 @@ pub fn test_text(a: &TestAnswer) -> String {
         Some(serde_json::Value::Object(map)) => map
             .get("message")
             .and_then(serde_json::Value::as_str)
-            .unwrap_or("No answer.")
+            .unwrap_or(&crate::i18n::tr("No answer.", &[]).leak())
             .to_string(),
         Some(serde_json::Value::String(s)) => s.clone(),
-        _ => "No answer.".into(),
+        _ => crate::i18n::tr("No answer.", &[]),
     }
 }
 
@@ -296,10 +292,10 @@ mod tests {
             "file": "/home/m/.fllm/search.json"
         }))
         .expect("an answer of the engines");
-        assert_eq!(engines_line(&answer), "1 engine(s) · saved in /home/m/.fllm/search.json");
+        assert_eq!(engines_line(&answer), "1 engine · saved in /home/m/.fllm/search.json");
         assert_eq!(
             engines_line(&EngineAnswer::default()),
-            "0 engine(s) · saved in undefined",
+            "0 engines · saved in undefined",
             "what a template literal writes for a file that is not there"
         );
     }

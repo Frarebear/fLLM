@@ -728,7 +728,7 @@ pub const PRIVACY_HELP: &str = "Privacy: everything you type in a chat with such
 pub async fn fetch_providers(base: String) -> Result<ProviderList, String> {
     crate::models::get_json(&base, "/api/studio/providers")
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// `GET /api/studio/providers/models[?refresh=1]`: the models of the enabled providers, from the
@@ -737,7 +737,7 @@ pub async fn fetch_provider_models(base: String, refresh: bool) -> Result<ModelL
     let path = if refresh { "/api/studio/providers/models?refresh=1" } else { "/api/studio/providers/models" };
     crate::models::get_json(&base, path)
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// `POST /api/studio/providers` with the body of `provFormBody`: adds or updates a provider, and

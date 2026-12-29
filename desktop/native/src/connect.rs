@@ -85,7 +85,7 @@ impl File {
     /// (`render()` of `connect.js`).
     pub fn title(&self) -> String {
         if self.problem.is_some() {
-            format!("{} (cannot be created here)", self.path)
+            crate::i18n::tr("{0} (cannot be created here)", std::slice::from_ref(&self.path))
         } else {
             self.path.clone()
         }

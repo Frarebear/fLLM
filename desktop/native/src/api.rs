@@ -390,24 +390,75 @@ impl LineBuffer {
 }
 
 
-/// The prefix of the unreachable-server error (`no server at {base}: …`):
-/// compared through `no_server` before the text is shown translated.
-pub const NO_SERVER_PREFIX: &str = "no server at ";
-
-/// Whether `e` is that error.
-pub fn no_server(e: &str) -> bool {
-    e.starts_with(NO_SERVER_PREFIX)
+/// The failure of a request to the server, typed: the unreachable server
+/// (`no server at {base}: …`) is an answer of this app, not of the engine,
+/// so the screen shows it through the lookup (`shown`) and callers compare
+/// the variant, never the words. `RequestFailed` is the canonical
+/// no-message line of `mcp_request`; its handlers answer with their own
+/// translated sentence.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FetchError {
+    NoServer { base: String, inner: String },
+    RequestFailed(String),
+    Msg(String),
 }
-pub async fn fetch_model(base: &str) -> Result<ModelInfo, String> {
-    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).build().map_err(|e| e.to_string())?;
-    let resp = http.get(format!("{base}/v1/models")).send().await.map_err(|e| format!("{NO_SERVER_PREFIX}{base}: {e}"))?;
+
+impl FetchError {
+    /// The line for the screen: the unreachable server through the lookup,
+    /// the other two as the server (or the request) worded them.
+    pub fn shown(&self) -> String {
+        match self {
+            FetchError::NoServer { base, inner } => crate::i18n::tr("no server at {0}: {1}", &[base.clone(), inner.clone()]),
+            FetchError::RequestFailed(s) | FetchError::Msg(s) => s.clone(),
+        }
+    }
+
+    pub fn no_server(base: &str, inner: String) -> FetchError {
+        FetchError::NoServer { base: base.to_string(), inner }
+    }
+
+    pub fn is_no_server(&self) -> bool {
+        matches!(self, FetchError::NoServer { .. })
+    }
+
+    pub fn is_request_failed(&self) -> bool {
+        matches!(self, FetchError::RequestFailed(_))
+    }
+}
+
+impl From<String> for FetchError {
+    fn from(s: String) -> FetchError {
+        FetchError::Msg(s)
+    }
+}
+
+impl From<&str> for FetchError {
+    fn from(s: &str) -> FetchError {
+        FetchError::Msg(s.to_string())
+    }
+}
+
+impl From<FetchError> for String {
+    fn from(e: FetchError) -> String {
+        e.shown()
+    }
+}
+
+impl std::fmt::Display for FetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.shown())
+    }
+}
+pub async fn fetch_model(base: &str) -> Result<ModelInfo, FetchError> {
+    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).build().map_err(|e| FetchError::Msg(e.to_string()))?;
+    let resp = http.get(format!("{base}/v1/models")).send().await.map_err(|e| FetchError::no_server(base, e.to_string()))?;
     // the Studio of an fLLM server that has unloaded its model answers only its own pages: `/v1/models` is not a route then
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Err(crate::models::NO_MODEL.into());
+        return Err(FetchError::Msg(crate::models::NO_MODEL.to_string()));
     }
-    let v: serde_json::Value = resp.error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
-    let first = v.pointer("/data/0").ok_or(crate::models::NO_MODEL)?;
-    let id = first.get("id").and_then(|s| s.as_str()).ok_or_else(|| crate::i18n::tr("the model has no id", &[]))?.to_string();
+    let v: serde_json::Value = resp.error_for_status().map_err(|e| FetchError::Msg(e.to_string()))?.json().await.map_err(|e| FetchError::Msg(e.to_string()))?;
+    let first = v.pointer("/data/0").ok_or_else(|| FetchError::Msg(crate::models::NO_MODEL.to_string()))?;
+    let id = first.get("id").and_then(|s| s.as_str()).ok_or_else(|| FetchError::Msg(crate::i18n::tr("the model has no id", &[])))?.to_string();
     let caps = first.get("capabilities");
     let mut info = ModelInfo {
         max_context: first.get("max_model_len").and_then(|n| n.as_u64()).unwrap_or(4096),
@@ -437,14 +488,14 @@ pub async fn fetch_model(base: &str) -> Result<ModelInfo, String> {
 /// the path of the chosen file with its text when it is UTF-8 and not too large (a binary document goes
 /// through `extract_file` instead), or an empty error when the dialog was closed; no timeout, because a
 /// dialog waits for the person at the computer.
-pub async fn pick_file_with_text(base: String) -> Result<(String, Option<String>), String> {
+pub async fn pick_file_with_text(base: String) -> Result<(String, Option<String>), FetchError> {
     let http = reqwest::Client::new();
     let resp = http
         .post(format!("{base}/api/studio/pick-file"))
         .json(&serde_json::json!({ "kind": "file" }))
         .send()
         .await
-        .map_err(|e| format!("{NO_SERVER_PREFIX}{base}: {e}"))?;
+        .map_err(|e| FetchError::no_server(&base, e.to_string()))?;
     let status = resp.status();
     let data: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
     if !status.is_success() {
@@ -454,11 +505,11 @@ pub async fn pick_file_with_text(base: String) -> Result<(String, Option<String>
             .and_then(serde_json::Value::as_str)
             .map(str::to_string)
             .unwrap_or_else(|| crate::i18n::tr("the server answered {0}", std::slice::from_ref(&status.to_string())));
-        return Err(message);
+        return Err(FetchError::Msg(message));
     }
     let Some(path) = data.get("path").and_then(serde_json::Value::as_str).map(str::to_string) else {
         // the dialog was closed: no file, and no line about it (the Studio is silent then too)
-        return Err(String::new());
+        return Err(FetchError::Msg(String::new()));
     };
     let text = data.get("text").and_then(serde_json::Value::as_str).map(str::to_string);
     Ok((path, text))
@@ -467,7 +518,7 @@ pub async fn pick_file_with_text(base: String) -> Result<(String, Option<String>
 /// Reads a document the window could not read itself (PDF, DOCX, XLSX, EPUB, HTML) through the
 /// server's extract route (`POST /api/studio/extract?name=…`, the body is the file). The answer is the
 /// text, the pages it had and whether only its beginning was read.
-pub async fn extract_file(base: String, name: String, bytes: Vec<u8>) -> Result<(String, Option<u64>, bool), String> {
+pub async fn extract_file(base: String, name: String, bytes: Vec<u8>) -> Result<(String, Option<u64>, bool), FetchError> {
     let http = reqwest::Client::new();
     let resp = http
         .post(format!("{base}/api/studio/extract"))
@@ -476,7 +527,7 @@ pub async fn extract_file(base: String, name: String, bytes: Vec<u8>) -> Result<
         .body(bytes)
         .send()
         .await
-        .map_err(|e| format!("{NO_SERVER_PREFIX}{base}: {e}"))?;
+        .map_err(|e| FetchError::no_server(&base, e.to_string()))?;
     let status = resp.status();
     let data: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
     if !status.is_success() {
@@ -486,7 +537,7 @@ pub async fn extract_file(base: String, name: String, bytes: Vec<u8>) -> Result<
             .and_then(serde_json::Value::as_str)
             .map(str::to_string)
             .unwrap_or_else(|| crate::i18n::tr("The server could not read {0} (error {1}).", &[name.clone(), status.to_string()]));
-        return Err(message);
+        return Err(FetchError::Msg(message));
     }
     let text = data.get("text").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
     let pages = data.get("pages").and_then(serde_json::Value::as_u64);

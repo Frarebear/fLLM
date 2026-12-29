@@ -413,12 +413,12 @@ impl HfAccount {
 }
 
 pub async fn fetch_hf_account(base: String) -> Result<HfAccount, String> {
-    get_json(&base, "/api/studio/hf-account").await.map(|v| HfAccount::from_json(&v))
+    get_json(&base, "/api/studio/hf-account").await.map(|v| HfAccount::from_json(&v)).map_err(|e| e.shown())
 }
 
 /// `POST /api/studio/hf-account`: the server checks the token with Hugging Face and keeps it; an empty token signs out.
 pub async fn save_hf_token(base: String, token: String) -> Result<HfAccount, String> {
-    post(&base, "/api/studio/hf-account", serde_json::json!({ "token": token })).await.map(|v| HfAccount::from_json(&v))
+    post(&base, "/api/studio/hf-account", serde_json::json!({ "token": token })).await.map(|v| HfAccount::from_json(&v)).map_err(|e| e.shown())
 }
 
 impl ModelsState {
@@ -572,48 +572,48 @@ pub fn duration(seconds: u64) -> String {
 
 // ---- asking the server -----------------------------------------------------------------------------------------------------------
 
-pub(crate) async fn get_json(base: &str, path: &str) -> Result<Value, String> {
+pub(crate) async fn get_json(base: &str, path: &str) -> Result<Value, crate::api::FetchError> {
     reqwest::get(format!("{base}{path}"))
         .await
-        .map_err(|e| format!("no server at {base}: {e}"))?
+        .map_err(|e| crate::api::FetchError::no_server(base, e.to_string()))?
         .error_for_status()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| crate::api::FetchError::Msg(e.to_string()))?
         .json()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| crate::api::FetchError::Msg(e.to_string()))
 }
 
 /// A GET whose answer is plain text and not JSON (`/metrics` of the server, which is the
 /// Prometheus exposition format). Whatever status came, the text is the answer — the window shows
 /// it the way `refreshPrometheus` shows it.
-pub(crate) async fn get_text(base: &str, path: &str) -> Result<String, String> {
+pub(crate) async fn get_text(base: &str, path: &str) -> Result<String, crate::api::FetchError> {
     reqwest::get(format!("{base}{path}"))
         .await
-        .map_err(|e| format!("no server at {base}: {e}"))?
+        .map_err(|e| crate::api::FetchError::no_server(base, e.to_string()))?
         .text()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| crate::api::FetchError::Msg(e.to_string()))
 }
 
 /// A POST that the server answers with a JSON error body on failure: that message is what the user should read.
-pub(crate) async fn post(base: &str, path: &str, body: Value) -> Result<Value, String> {
-    let resp = reqwest::Client::new().post(format!("{base}{path}")).json(&body).send().await.map_err(|e| format!("{}{base}: {e}", crate::api::NO_SERVER_PREFIX))?;
+pub(crate) async fn post(base: &str, path: &str, body: Value) -> Result<Value, crate::api::FetchError> {
+    let resp = reqwest::Client::new().post(format!("{base}{path}")).json(&body).send().await.map_err(|e| crate::api::FetchError::no_server(base, e.to_string()))?;
     let status = resp.status();
     let data: Value = resp.json().await.unwrap_or(Value::Null);
     if status.is_success() {
         return Ok(data);
     }
     let message = data.pointer("/error/message").and_then(Value::as_str).or_else(|| data.get("error").and_then(Value::as_str));
-    Err(message.map(str::to_string).unwrap_or_else(|| format!("the server answered {status}")))
+    Err(crate::api::FetchError::Msg(message.map(str::to_string).unwrap_or_else(|| crate::i18n::tr("the server answered {0}", std::slice::from_ref(&status.to_string())))))
 }
 
 /// `POST /api/studio/config`: the sampling values and the system prompt the server uses when a request brings none.
 pub async fn save_defaults(base: String, body: Value) -> Result<(), String> {
-    post(&base, "/api/studio/config", body).await.map(|_| ())
+    post(&base, "/api/studio/config", body).await.map(|_| ()).map_err(|e| e.shown())
 }
 
 pub async fn fetch_overview(base: String) -> Result<Overview, String> {
-    get_json(&base, "/api/studio/models").await.map(|v| parse_overview(&v))
+    get_json(&base, "/api/studio/models").await.map(|v| parse_overview(&v)).map_err(|e| e.shown())
 }
 
 /// The hardware of this machine (`GET /api/studio/hardware`) — what the welcome tour says about
@@ -621,7 +621,7 @@ pub async fn fetch_overview(base: String) -> Result<Overview, String> {
 pub async fn fetch_hardware(base: String) -> Result<crate::tour::Hardware, String> {
     match get_json(&base, "/api/studio/hardware").await {
         Ok(v) => Ok(crate::tour::Hardware::from_json(&v)),
-        Err(e) => Err(e),
+        Err(e) => Err(e.shown()),
     }
 }
 
@@ -630,7 +630,7 @@ pub async fn fetch_hardware(base: String) -> Result<crate::tour::Hardware, Strin
 pub async fn fetch_hardware_measured(base: String) -> Result<crate::tour::Hardware, String> {
     get_json(&base, "/api/studio/hardware?benchmark=true")
         .await
-        .map(|v| crate::tour::Hardware::from_json(&v))
+        .map(|v| crate::tour::Hardware::from_json(&v)).map_err(|e| e.shown())
 }
 
 /// What the start screen shows: what the engine is doing right now — the setup state of a server
@@ -724,7 +724,7 @@ pub fn parse_status(v: &Value) -> Status {
 
 /// The status of the engine every two seconds, the way the Studio polls it (`refreshStudioStatus`).
 pub async fn fetch_status(base: String) -> Result<Status, String> {
-    get_json(&base, "/api/studio/status").await.map(|v| parse_status(&v))
+    get_json(&base, "/api/studio/status").await.map(|v| parse_status(&v)).map_err(|e| e.shown())
 }
 
 /// The member loop of the check (`runGpuCheck` of `gpucheck.js`): every interface of the card is
@@ -798,12 +798,12 @@ pub fn parse_slots(v: &Value) -> Vec<Slot> {
 
 /// The slots of the running server (`GET /slots`).
 pub async fn fetch_slots(base: String) -> Result<Vec<Slot>, String> {
-    get_json(&base, "/slots").await.map(|v| parse_slots(&v))
+    get_json(&base, "/slots").await.map(|v| parse_slots(&v)).map_err(|e| e.shown())
 }
 
 /// The state of the NPU for the card (`GET /api/studio/npu`); the card decides what of it shows.
 pub async fn fetch_npu(base: String) -> Result<Value, String> {
-    get_json(&base, "/api/studio/npu").await
+    get_json(&base, "/api/studio/npu").await.map_err(|e| e.shown())
 }
 
 /// `GET /api/studio/connect?tool=`: what a coding tool needs to talk to this server, written by
@@ -811,7 +811,7 @@ pub async fn fetch_npu(base: String) -> Result<Value, String> {
 pub async fn fetch_connect(base: String, tool: String) -> Result<crate::connect::Plan, String> {
     get_json(&base, &format!("/api/studio/connect?tool={tool}"))
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// The prefix of the error `mcp_request` builds when the server sent no
@@ -833,14 +833,14 @@ pub(crate) async fn mcp_request(
     method: reqwest::Method,
     path: &str,
     body: Option<serde_json::Value>,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, crate::api::FetchError> {
     let request = match body {
         Some(body) => reqwest::Client::new()
             .request(method, format!("{base}{path}"))
             .json(&body),
         None => reqwest::Client::new().request(method, format!("{base}{path}")),
     };
-    let resp = request.send().await.map_err(|e| e.to_string())?;
+    let resp = request.send().await.map_err(|e| crate::api::FetchError::Msg(e.to_string()))?;
     let status = resp.status();
     let data: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
     if status.is_success() {
@@ -850,19 +850,22 @@ pub(crate) async fn mcp_request(
         .pointer("/error/message")
         .and_then(serde_json::Value::as_str)
         .or_else(|| data.get("error").and_then(serde_json::Value::as_str));
-    Err(message.map(str::to_string).unwrap_or_else(|| format!("{REQUEST_FAILED_PREFIX}{})", status.as_u16())))
+    Err(match message {
+        Some(m) => crate::api::FetchError::Msg(m.to_string()),
+        None => crate::api::FetchError::RequestFailed(format!("{REQUEST_FAILED_PREFIX}{})", status.as_u16())),
+    })
 }
 
 /// `GET /api/studio/mcp/servers`: the servers, where they are kept and the problem of that file.
 pub async fn fetch_mcp(base: String) -> Result<crate::mcp::ServersAnswer, String> {
     mcp_request(&base, reqwest::Method::GET, "/api/studio/mcp/servers", None)
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// `POST /api/studio/mcp/servers` with what the form holds (the answer is ignored by the page).
 pub async fn save_mcp(base: String, body: serde_json::Value) -> Result<serde_json::Value, String> {
-    mcp_request(&base, reqwest::Method::POST, "/api/studio/mcp/servers", Some(body)).await
+    mcp_request(&base, reqwest::Method::POST, "/api/studio/mcp/servers", Some(body)).await.map_err(|e| e.shown())
 }
 
 /// `DELETE /api/studio/mcp/servers` with the name of the server.
@@ -873,7 +876,7 @@ pub async fn delete_mcp(base: String, name: String) -> Result<serde_json::Value,
         "/api/studio/mcp/servers",
         Some(serde_json::json!({ "name": name })),
     )
-    .await
+    .await.map_err(|e| e.shown())
 }
 
 /// `POST /api/studio/mcp/restart` with the name of the server.
@@ -884,7 +887,7 @@ pub async fn restart_mcp(base: String, name: String) -> Result<serde_json::Value
         "/api/studio/mcp/restart",
         Some(serde_json::json!({ "name": name })),
     )
-    .await
+    .await.map_err(|e| e.shown())
 }
 
 /// `POST /api/studio/mcp/resources` for one server: what it publishes.
@@ -896,7 +899,7 @@ pub async fn mcp_resources(base: String, server: String) -> Result<crate::mcp::R
         Some(serde_json::json!({ "server": server })),
     )
     .await
-    .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+    .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// `POST /api/studio/mcp/resource` for one resource of one server: what it holds.
@@ -927,13 +930,13 @@ pub async fn search_registry(
     }
     mcp_request(&base, reqwest::Method::GET, &path, None)
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// `POST /api/studio/open-url`: the two links of *Find servers* ask the server to open them.
 pub async fn open_url(base: String, url: String) -> Result<serde_json::Value, String> {
     mcp_request(&base, reqwest::Method::POST, "/api/studio/open-url", Some(serde_json::json!({ "url": url })))
-        .await
+        .await.map_err(|e| e.shown())
 }
 
 /// Percent-encoding for a query, the way `URLSearchParams` of the page encodes it.
@@ -964,7 +967,7 @@ pub(crate) fn sk_query(pairs: &[(&str, &str)]) -> String {
 pub async fn fetch_skills(base: String) -> Result<crate::skills::SkillsAnswer, String> {
     mcp_request(&base, reqwest::Method::GET, "/api/studio/skills", None)
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// `GET /api/studio/skills/read?name=` — the text of one skill.
@@ -981,30 +984,30 @@ pub async fn read_skill(base: String, name: String) -> Result<String, String> {
 /// `POST /api/studio/skills` — writing a skill (`skSave` of `skills.js`).
 pub async fn write_skill(base: String, name: String, content: String) -> Result<serde_json::Value, String> {
     let body = serde_json::json!({ "name": name, "content": content });
-    mcp_request(&base, reqwest::Method::POST, "/api/studio/skills", Some(body)).await
+    mcp_request(&base, reqwest::Method::POST, "/api/studio/skills", Some(body)).await.map_err(|e| e.shown())
 }
 
 /// `DELETE /api/studio/skills?name=` (`skDelete`).
 pub async fn delete_skill(base: String, name: String) -> Result<serde_json::Value, String> {
     let path = format!("/api/studio/skills?{}", sk_query(&[("name", &name)]));
-    mcp_request(&base, reqwest::Method::DELETE, &path, None).await
+    mcp_request(&base, reqwest::Method::DELETE, &path, None).await.map_err(|e| e.shown())
 }
 
 /// `GET /api/studio/skills/library` — the skills that come with the app.
 pub async fn fetch_library(base: String) -> Result<crate::skills::LibraryAnswer, String> {
     mcp_request(&base, reqwest::Method::GET, "/api/studio/skills/library", None)
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// `POST /api/studio/skills/library {name}` — writing one of them into the folder.
-pub async fn install_library(base: String, name: String) -> Result<serde_json::Value, String> {
+pub async fn install_library(base: String, name: String) -> Result<serde_json::Value, crate::api::FetchError> {
     mcp_request(&base, reqwest::Method::POST, "/api/studio/skills/library", Some(serde_json::json!({ "name": name })))
         .await
 }
 
 /// `POST /api/studio/skills/import` — from a URL, and from a row of a repository.
-pub async fn import_skill(base: String, url: String, name: Option<String>) -> Result<serde_json::Value, String> {
+pub async fn import_skill(base: String, url: String, name: Option<String>) -> Result<serde_json::Value, crate::api::FetchError> {
     let mut body = serde_json::json!({ "url": url });
     if let Some(name) = name {
         body["name"] = serde_json::json!(name);
@@ -1017,7 +1020,7 @@ pub async fn github_skills(base: String, repo: String) -> Result<crate::skills::
     let path = format!("/api/studio/skills/github?repo={}", urlencoding_lite(&repo));
     mcp_request(&base, reqwest::Method::GET, &path, None)
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// `GET /api/studio/skills/directory?q=&view=` — the skills.sh directory.
@@ -1032,11 +1035,11 @@ pub async fn directory_skills(
     );
     mcp_request(&base, reqwest::Method::GET, &path, None)
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// `POST /api/studio/skills/directory/install {id}` — installing one from there.
-pub async fn directory_install(base: String, id: String) -> Result<serde_json::Value, String> {
+pub async fn directory_install(base: String, id: String) -> Result<serde_json::Value, crate::api::FetchError> {
     mcp_request(
         &base,
         reqwest::Method::POST,
@@ -1055,14 +1058,14 @@ pub async fn directory_token(base: String, token: String) -> Result<serde_json::
         "/api/studio/skills/directory/token",
         Some(serde_json::json!({ "token": token })),
     )
-    .await
+    .await.map_err(|e| e.shown())
 }
 
 /// `GET /api/studio/schedule` — the tasks and whether the clock of the server runs.
 pub async fn fetch_schedule(base: String) -> Result<crate::skills::ScheduleAnswer, String> {
     mcp_request(&base, reqwest::Method::GET, "/api/studio/schedule", None)
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// `POST /api/studio/schedule` — a new task or a changed one (`scSave`).
@@ -1070,13 +1073,13 @@ pub async fn save_schedule(
     base: String,
     body: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    mcp_request(&base, reqwest::Method::POST, "/api/studio/schedule", Some(body)).await
+    mcp_request(&base, reqwest::Method::POST, "/api/studio/schedule", Some(body)).await.map_err(|e| e.shown())
 }
 
 /// `DELETE /api/studio/schedule?id=`.
 pub async fn delete_schedule(base: String, id: String) -> Result<serde_json::Value, String> {
     let path = format!("/api/studio/schedule?{}", sk_query(&[("id", &id)]));
-    mcp_request(&base, reqwest::Method::DELETE, &path, None).await
+    mcp_request(&base, reqwest::Method::DELETE, &path, None).await.map_err(|e| e.shown())
 }
 
 /// `POST /api/studio/schedule/run {id}` — *Run now*.
@@ -1087,7 +1090,7 @@ pub async fn run_schedule(base: String, id: String) -> Result<serde_json::Value,
         "/api/studio/schedule/run",
         Some(serde_json::json!({ "id": id })),
     )
-    .await
+    .await.map_err(|e| e.shown())
 }
 
 /// `GET /api/studio/schedule/results?id=` — what a task answered the last times.
@@ -1095,7 +1098,7 @@ pub async fn schedule_results(base: String, id: String) -> Result<crate::skills:
     let path = format!("/api/studio/schedule/results?{}", sk_query(&[("id", &id)]));
     mcp_request(&base, reqwest::Method::GET, &path, None)
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// `GET /api/studio/schedule/check?when=` — whether a schedule means what it says, and when the
@@ -1104,7 +1107,7 @@ pub async fn check_schedule(base: String, when: String) -> Result<crate::skills:
     let path = format!("/api/studio/schedule/check?{}", sk_query(&[("when", &when)]));
     match mcp_request(&base, reqwest::Method::GET, &path, None).await {
         Ok(v) => serde_json::from_value(v).map_err(|e| e.to_string()),
-        Err(e) => Ok(crate::skills::CheckAnswer { ok: false, next: Vec::new(), error: Some(e) }),
+        Err(e) => Ok(crate::skills::CheckAnswer { ok: false, next: Vec::new(), error: Some(e.shown()) }),
     }
 }
 
@@ -1113,18 +1116,18 @@ pub async fn check_schedule(base: String, when: String) -> Result<crate::skills:
 pub async fn fetch_embed(base: String) -> Result<crate::search::EmbedConfig, String> {
     get_json(&base, "/api/studio/embeddings")
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// A GET whose answer must be JSON but whose status the page does not look at: `refresh()` of
 /// `plugins.js` and `load()` of `hooks.js` read whatever came and only fail when the answer was
 /// not an answer at all.
-pub(crate) async fn get_json_any(base: &str, path: &str) -> Result<Value, String> {
+pub(crate) async fn get_json_any(base: &str, path: &str) -> Result<Value, crate::api::FetchError> {
     let resp = match reqwest::get(format!("{base}{path}")).await {
         Ok(resp) => resp,
-        Err(e) => return Err(format!("no server at {base}: {e}")),
+        Err(e) => return Err(crate::api::FetchError::no_server(base, e.to_string())),
     };
-    resp.json::<Value>().await.map_err(|e| e.to_string())
+    resp.json::<Value>().await.map_err(|e| crate::api::FetchError::Msg(e.to_string()))
 }
 
 /// The dialog of `confirmDialog` in `core.js`: the question, then **Cancel** on the left and
@@ -1196,7 +1199,7 @@ pub async fn test_embed(base: String) -> Result<crate::search::Vectors, String> 
 pub async fn fetch_engines(base: String) -> Result<crate::search::EngineAnswer, String> {
     get_json(&base, "/api/studio/search/engines")
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// `POST /api/studio/search/engines` with the list as the buttons leave it; the answer carries
@@ -1223,8 +1226,8 @@ pub async fn test_search(base: String) -> Result<crate::search::TestAnswer, Stri
     let body = serde_json::json!({ "query": "rust axum middleware", "limit": 3 });
     match post(&base, "/api/studio/search", body).await {
         Ok(v) => serde_json::from_value(v).map_err(|e| e.to_string()),
-        Err(e) if crate::api::no_server(&e) => Err(crate::i18n::tr("The search failed: {0}", std::slice::from_ref(&e))),
-        Err(e) => Err(e),
+        Err(e) if e.is_no_server() => Err(crate::i18n::tr("The search failed: {0}", std::slice::from_ref(&e.shown()))),
+        Err(e) => Err(e.shown()),
     }
 }
 
@@ -1233,7 +1236,7 @@ pub async fn test_search(base: String) -> Result<crate::search::TestAnswer, Stri
 pub async fn fetch_runtime(base: String) -> Result<crate::runtime::Status, String> {
     get_json(&base, "/api/studio/runtime")
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// `POST /api/studio/runtime`: `{turbo}`; the answer is the status again.
@@ -1294,7 +1297,7 @@ pub(crate) async fn delete_json(base: &str, path: &str, body: Value, fallback: &
 /// Writes one engine setting (`POST /api/studio/config`) — the *Processor feature limit* select and
 /// the *Faster reading of long prompts* switch of the hardware card.
 pub async fn post_config(base: String, body: Value) -> Result<Value, String> {
-    post(&base, "/api/studio/config", body).await
+    post(&base, "/api/studio/config", body).await.map_err(|e| e.shown())
 }
 
 /// Runs the processor's own check (`POST /api/studio/selftest-cpu`) — the report the card
@@ -1302,7 +1305,7 @@ pub async fn post_config(base: String, body: Value) -> Result<Value, String> {
 pub async fn selftest_cpu(base: String) -> Result<crate::gpucheck::Selftest, String> {
     post(&base, "/api/studio/selftest-cpu", json!({}))
         .await
-        .map(|v| crate::gpucheck::Selftest::from_json(&v))
+        .map(|v| crate::gpucheck::Selftest::from_json(&v)).map_err(|e| e.shown())
 }
 
 /// The speed test: one short answer with the loaded model, read for its timings. The prompt and
@@ -1396,7 +1399,7 @@ pub async fn npu_setup(base: String, action: &'static str) -> Result<Value, Stri
 
 /// The state of the AMD NPU card (`GET /api/studio/npu/amd`).
 pub async fn fetch_amd_npu(base: String) -> Result<Value, String> {
-    get_json(&base, "/api/studio/npu/amd").await
+    get_json(&base, "/api/studio/npu/amd").await.map_err(|e| e.shown())
 }
 
 /// One action of the AMD NPU card (`amdNpuAction` of `amdnpu.js`): start, stop, pull,
@@ -1417,14 +1420,14 @@ pub async fn amd_npu_action(
 
 /// The prices per million tokens the user entered (`GET /api/studio/prices`).
 pub async fn fetch_prices(base: String) -> Result<Vec<crate::usage::Price>, String> {
-    get_json(&base, "/api/studio/prices").await.map(|v| parse_prices(&v))
+    get_json(&base, "/api/studio/prices").await.map(|v| parse_prices(&v)).map_err(|e| e.shown())
 }
 
 /// Writes the price rows back (`POST /api/studio/prices`) and returns what the server kept.
 pub async fn save_prices(base: String, prices: Vec<crate::usage::Price>) -> Result<Vec<crate::usage::Price>, String> {
     post(&base, "/api/studio/prices", json!({ "prices": prices }))
         .await
-        .map(|v| parse_prices(&v))
+        .map(|v| parse_prices(&v)).map_err(|e| e.shown())
 }
 
 fn parse_prices(v: &Value) -> Vec<crate::usage::Price> {
@@ -1449,11 +1452,11 @@ fn parse_prices(v: &Value) -> Vec<crate::usage::Price> {
 }
 
 pub async fn fetch_downloads(base: String) -> Result<Vec<Download>, String> {
-    get_json(&base, "/api/studio/models/progress").await.map(|v| parse_downloads(&v))
+    get_json(&base, "/api/studio/models/progress").await.map(|v| parse_downloads(&v)).map_err(|e| e.shown())
 }
 
 pub async fn load(base: String, reference: String) -> Result<String, String> {
-    post(&base, "/api/studio/models/load", json!({ "model": reference })).await.map(|_| reference)
+    post(&base, "/api/studio/models/load", json!({ "model": reference })).await.map(|_| reference).map_err(|e| e.shown())
 }
 
 pub async fn load_with_options(base: String, reference: String, options: Option<Value>) -> Result<String, String> {
@@ -1461,7 +1464,7 @@ pub async fn load_with_options(base: String, reference: String, options: Option<
         Some(opts) => json!({ "model": reference, "options": opts }),
         None => json!({ "model": reference }),
     };
-    post(&base, "/api/studio/models/load", body).await.map(|_| reference)
+    post(&base, "/api/studio/models/load", body).await.map(|_| reference).map_err(|e| e.shown())
 }
 
 pub async fn auto_tune(base: String, model: String) -> Result<(Value, String), String> {
@@ -1487,7 +1490,7 @@ pub async fn start_convert(base: String, source: String, output: String, quant: 
 }
 
 pub async fn poll_convert(base: String) -> Result<Value, String> {
-    get_json(&base, "/api/studio/models/convert/status").await
+    get_json(&base, "/api/studio/models/convert/status").await.map_err(|e| e.shown())
 }
 
 pub fn update_tools(s: &mut ModelsState, base: &str, msg: ModelsToolMsg) -> iced::Task<Message> {
@@ -1677,15 +1680,15 @@ pub fn update_tools(s: &mut ModelsState, base: &str, msg: ModelsToolMsg) -> iced
 }
 
 pub async fn unload(base: String) -> Result<String, String> {
-    post(&base, "/api/studio/models/unload", json!({})).await.map(|_| String::new())
+    post(&base, "/api/studio/models/unload", json!({})).await.map(|_| String::new()).map_err(|e| e.shown())
 }
 
 pub async fn pull(base: String, model: String, quant: String) -> Result<String, String> {
-    post(&base, "/api/studio/models/pull", json!({ "model": model, "quant": quant })).await.map(|_| model)
+    post(&base, "/api/studio/models/pull", json!({ "model": model, "quant": quant })).await.map(|_| model).map_err(|e| e.shown())
 }
 
 pub async fn download_action(base: String, id: u64, action: &'static str) -> Result<String, String> {
-    post(&base, "/api/studio/models/downloads", json!({ "id": id, "action": action })).await.map(|_| String::new())
+    post(&base, "/api/studio/models/downloads", json!({ "id": id, "action": action })).await.map(|_| String::new()).map_err(|e| e.shown())
 }
 
 // ---- the page --------------------------------------------------------------------------------------------------------------------

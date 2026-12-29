@@ -1810,10 +1810,6 @@
   "The download broke off: {0}": "다운로드가 중단되었습니다: {0}",
   "The download does not match the checksum of the release, so it was thrown away. Try again.": "다운로드가 릴리스 체크섬과 일치하지 않아 버려졌습니다. 다시 시도하세요.",
   "the archive has a file outside its folder: {0}": "아카이브에 폴더 외부 파일이 있습니다: {0}",
-  "providers.models.count": {
-    "one": "모델 {0}개",
-    "other": "모델 {0}개"
-  },
   "The test failed.": "테스트에 실패했습니다.",
   "Connected. {0} model found.": {
     "one": "연결되었습니다. 모델 {0}개를 찾았습니다.",
@@ -2215,5 +2211,85 @@
   "Save this as a skill?": "이것을 스킬로 저장할까요?",
   "The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.": "모델이 세션에서 이 스킬을 작성했습니다. 필요하면 편집하세요. 저장은 저장 버튼을 눌렀을 때만 됩니다.",
   "Discard": "버리기",
-  ", {0} failed": ", 실패 {0}개"
+  ", {0} failed": ", 실패 {0}개",
+  "chats.moved": {
+    "one": "{0}개 대화를 “{1}”로 이동했습니다",
+    "other": "{0}개 대화를 “{1}”로 이동했습니다"
+  },
+  "chats.taken_out": {
+    "one": "{0}개 대화를 프로젝트에서 제거했습니다",
+    "other": "{0}개 대화를 프로젝트에서 제거했습니다"
+  },
+  "facts.restored": {
+    "one": "이 컴퓨터의 복사본에서 기억한 사실 {0}개를 복원했습니다",
+    "other": "이 컴퓨터의 복사본에서 기억한 사실 {0}개를 복원했습니다"
+  },
+  "cache.answers_removed": {
+    "one": "저장된 답변 {0}개를 삭제했습니다",
+    "other": "저장된 답변 {0}개를 삭제했습니다"
+  },
+  "cache.blocks_deleted": {
+    "one": "블록 {0}개를 삭제했습니다",
+    "other": "블록 {0}개를 삭제했습니다"
+  },
+  "cache.prompts_forgotten": {
+    "one": "공유 프롬프트 {0}개를 잊었습니다",
+    "other": "공유 프롬프트 {0}개를 잊었습니다"
+  },
+  "docs.title_pages": {
+    "one": "{2}: 문자 {1}자, 페이지 {0}장. 이 대화의 모든 질문에서 검색됩니다",
+    "other": "{2}: 문자 {1}자, 페이지 {0}장. 이 대화의 모든 질문에서 검색됩니다"
+  },
+  "names.and_more": {
+    "one": "{1}, {2} 외 {0}개 더",
+    "other": "{1}, {2} 외 {0}개 더"
+  },
+  "datasets.line": {
+    "one": "{1} (행 {0}개 · {2} KB)",
+    "other": "{1} (행 {0}개 · {2} KB)"
+  },
+  "engines.line": {
+    "one": "엔진 {0}개 · {1}에 저장됨",
+    "other": "엔진 {0}개 · {1}에 저장됨"
+  },
+  "usage.totals": {
+    "one": "입력 {1} / 출력 {2}, 답변 {0}개",
+    "other": "입력 {1} / 출력 {2}, 답변 {0}개"
+  },
+  "{0}: {1} ({2})": "{0}: {1} ({2})",
+  "{0} is too large (more than 50 MB).": "{0}이(가) 너무 큽니다(50MB 초과).",
+  "{0} was not added: the documents of this chat already use the storage limit ({1} characters). Remove one first.": "{0}이(가) 추가되지 않았습니다. 이 대화의 문서는 이미 저장 한도({1}자)를 사용 중입니다. 먼저 하나를 제거하세요.",
+  "{0} added to \"{1}\"": "{0}을(를) “{1}”에 추가했습니다",
+  "{0} s  {1}": "{0}초  {1}",
+  "{0}: {1} characters. Searched for every question in this chat.": "{0}: 문자 {1}자. 이 대화의 모든 질문에서 검색됩니다.",
+  "{0}: too long for the context, the passages that match your question are used.": "{0}: 컨텍스트에 비해 너무 깁니다. 질문과 일치하는 구절이 사용됩니다.",
+  "Failed in {0} ms": "{0}ms 만에 실패했습니다",
+  "Done in {0} ms": "{0}ms 만에 완료했습니다",
+  "{0} (cannot be created here)": "{0}(여기에서는 만들 수 없음)",
+  "{0}. Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".": "{0}. 자세한 내용은 설정, 하드웨어를 열거나 “fllm-rs doctor --gpu”를 실행하세요.",
+  "{0}. {1} Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".": "{0}. {1} 자세한 내용은 설정, 하드웨어를 열거나 “fllm-rs doctor --gpu”를 실행하세요.",
+  "{0} billion parameters": "{0}십억 개 매개변수",
+  "{0} million parameters": "{0}백만 개 매개변수",
+  "{0} parameters": "{0}개 매개변수",
+  "{0} tokens of context": "컨텍스트 {0}개 토큰",
+  "{0} per minute": "분당 {0}",
+  "{0} has no readable text.": "{0}에 읽을 수 있는 텍스트가 없습니다.",
+  "{0} was not added: the knowledge of this project is full ({1} characters). Remove a document first.": "{0}이(가) 추가되지 않았습니다. 이 프로젝트의 지식 용량이 찼습니다({1}자). 먼저 문서를 하나 제거하세요.",
+  "{0} was not added: the browser storage kept for projects is full ({1} characters in all projects). Remove a document first.": "{0}이(가) 추가되지 않았습니다. 프로젝트용 브라우저 저장 공간이 찼습니다(모든 프로젝트에서 {1}자). 먼저 문서를 하나 제거하세요.",
+  "{0} is long: only its first {1} characters are kept in the project.": "{0}이(가) 깁니다. 프로젝트에는 처음 {1}자만 유지됩니다.",
+  "No answer.": "답변이 없습니다.",
+  "{0} is fixed: {1}.": "{0}은(는) 고정되어 있습니다: {1}.",
+  "{0} is already used for: {1}.": "{0}은(는) 이미 다음 용도로 사용됩니다: {1}.",
+  ", about {0}": ", 약 {0}",
+  "Experimental: the NPU only speeds up reading long prompts (the processor writes the answer). The integrated graphics are usually faster. A converted copy of the weights is kept in memory.": "실험적 기능입니다. NPU는 긴 프롬프트 읽기를 가속화할 뿐입니다(답변은 프로세서가 작성). 내장 그래픽이 보통 더 빠릅니다. 변환된 가중치 복사본이 메모리에 유지됩니다.",
+  "{0} {1}": "{0} {1}",
+  "{0} tokens now (the model was trained for {1}) · {2} known word pieces": "현재 {0}개 토큰 (모델은 {1}개로 학습됨) · 알려진 단어 조각 {2}개",
+  "providers.models.count": {
+    "one": "모델 {0}개",
+    "other": "모델 {0}개"
+  },
+  "providers.models.from_line": {
+    "one": "제공업체 {1}곳에서 모델 {0}개",
+    "other": "제공업체 {1}곳에서 모델 {0}개"
+  }
 }

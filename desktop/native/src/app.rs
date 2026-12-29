@@ -661,7 +661,7 @@ pub struct App {
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Connected(Result<ModelInfo, String>),
+    Connected(Result<ModelInfo, crate::api::FetchError>),
     Retry,
     Tick,
     NewChat,
@@ -695,7 +695,7 @@ pub enum Message {
     /// The import of chats beside the select mode (the btnImportThreads of the Studio).
     ImportChats,
     /// The chosen file of that import: its path and its text.
-    ImportChosen(Result<(String, Option<String>), String>),
+    ImportChosen(Result<(String, Option<String>), crate::api::FetchError>),
     /// Open a fenced block of an answer in the artifact panel (the Open/Preview button of the
     /// block): the code of it, and the info string of its fence.
     ArtOpen(String, String),
@@ -803,7 +803,7 @@ pub enum Message {
     /// The card probe of this start arrived (from its task).
     FsMachine(crate::gpudetect::Machine),
     /// The file dialog of the first-start page answered (path picked).
-    FsFilePicked(Result<(String, Option<String>), String>),
+    FsFilePicked(Result<(String, Option<String>), crate::api::FetchError>),
     /// *Choose file ...* of the first-start page: the server opens the dialog.
     FsChooseFile,
     /// The first-start engine page (`firststart::FsEvent`).
@@ -884,7 +884,7 @@ pub enum Message {
     PrjChat(u64),
     PrjAddFiles,
     /// The dialog of *Add files*: its path with the text when the file is text, or why it failed.
-    PrjFileChosen(Result<(String, Option<String>), String>),
+    PrjFileChosen(Result<(String, Option<String>), crate::api::FetchError>),
     /// The server read a binary document: its name, its text, its pages and whether it was cut short.
     PrjExtracted(Result<(String, String, Option<u64>, bool), String>),
     PrjDocRemove(String),
@@ -895,7 +895,7 @@ pub enum Message {
     /// Attaches an image or a file to the next question (the + of the composer).
     Attach,
     /// The dialog of *Attach* with its path and the text when the file is UTF-8 text.
-    AttachChosen(Result<(String, Option<String>), String>),
+    AttachChosen(Result<(String, Option<String>), crate::api::FetchError>),
     /// The image is read and shrunk: its name and its data URL.
     ImageReady(Result<(String, String), String>),
     /// The server read a document: its name, its text, its pages, whether it was cut short and the size of the file.
@@ -1005,7 +1005,7 @@ pub enum Message {
     /// Download the model the start screen offers (the recommended one when nothing is here).
     HeroDownload { model: String, quant: String },
     /// A model file was chosen for the start screen (file and text, like the project's dialog).
-    HeroChosen(Result<(String, Option<String>), String>),
+    HeroChosen(Result<(String, Option<String>), crate::api::FetchError>),
     /// The start screen points to the models page.
     HeroBrowse,
     /// The start screen asks for a model file (`Choose a model file…`).
@@ -1225,14 +1225,14 @@ pub enum Message {
     LibImport,
     /// Installing one of the library says which, importing one brings its own line
     /// (`Installed {name}. …` and `Imported {name} ({bytes} bytes).` of `skilllibrary.js`).
-    LibInstalled(String, Result<serde_json::Value, String>),
-    LibImported(Result<serde_json::Value, String>),
+    LibInstalled(String, Result<serde_json::Value, crate::api::FetchError>),
+    LibImported(Result<serde_json::Value, crate::api::FetchError>),
     /// *Find skills on GitHub*: its box, its list, and the directory below it.
     RepoQuery(String),
     RepoGo,
     RepoLoaded(Result<crate::skills::GithubAnswer, String>),
     GithubInstall(String, String),
-    GithubInstalled(String, String, Result<serde_json::Value, String>),
+    GithubInstalled(String, String, Result<serde_json::Value, crate::api::FetchError>),
     DirQuery(String),
     DirView(String),
     DirGo,
@@ -1241,7 +1241,7 @@ pub enum Message {
     DirToken(String),
     DirTokenSave,
     DirTokenRemove,
-    DirInstalled(String, Result<serde_json::Value, String>),
+    DirInstalled(String, Result<serde_json::Value, crate::api::FetchError>),
     DirTokenDone(bool, Result<serde_json::Value, String>),
     /// Settings > MCP servers: the list, the six fields of the form and its buttons (`mcpName` …
     /// `btnMcpSave`, `btnMcpCancel`, and the four buttons of every row).
@@ -2141,7 +2141,7 @@ impl App {
                 let confirm = self.confirm_swap_from_answer();
                 Task::batch([confirm, self.server_first_answer()])
             }
-            Message::Connected(Err(e)) if e == models::NO_MODEL => {
+            Message::Connected(Err(e)) if e.shown() == models::NO_MODEL => {
                 self.server = Server::NoModel;
                 self.switching = false;
                 self.models.busy = None;
@@ -2399,7 +2399,7 @@ impl App {
                                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path.as_str()).to_string();
                                 Err(crate::i18n::tr("{0} is not a text file.", std::slice::from_ref(&name)))
                             }
-                            Err(e) => Err(e),
+                            Err(e) => Err(e.shown()),
                         }
                     },
                     Message::AsstImported,
@@ -2641,8 +2641,8 @@ impl App {
             Message::PrjFileChosen(result) => {
                 match result {
                     // the dialog was closed
-                    Err(e) if e.is_empty() => {}
-                    Err(e) => self.toast = Some(e),
+                    Err(e) if e.shown().is_empty() => {}
+                    Err(e) => self.toast = Some(e.shown()),
                     Ok((path, text)) => {
                         let name = path.rsplit(['/', '\\']).next().unwrap_or(path.as_str()).to_string();
                         let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
@@ -2713,9 +2713,9 @@ impl App {
                     self.toast = Some(match &project {
                         Some(pid) => {
                             let name = self.store.projects.iter().find(|p| p.id == *pid).map(|p| p.name.clone()).unwrap_or_default();
-                            format!("{} chat{} moved to \"{}\"", n, if n == 1 { "" } else { "s" }, name)
+                            crate::i18n::tr_plural("chats.moved", n as i64, &[name.clone()])
                         }
-                        None => format!("{} chat{} taken out of the project", n, if n == 1 { "" } else { "s" }),
+                        None => crate::i18n::tr_plural("chats.taken_out", n as i64, &[]),
                     });
                 }
                 Task::none()
@@ -2732,9 +2732,9 @@ impl App {
             }
             Message::AttachChosen(result) => match result {
                 // the dialog was closed
-                Err(e) if e.is_empty() => Task::none(),
+                Err(e) if e.shown().is_empty() => Task::none(),
                 Err(e) => {
-                    self.toast = Some(e);
+                    self.toast = Some(e.shown());
                     Task::none()
                 }
                 Ok((path, text)) => self.add_picked(path, text),
@@ -5005,12 +5005,12 @@ impl App {
             Message::LibInstalled(_, Err(e)) => {
                 // `error.message` when the server said one, its own sentence when it sent none,
                 // and the `catch` of the page when the request itself failed
-                self.lib_status = if crate::models::request_failed(&e) {
+                self.lib_status = if e.is_request_failed() {
                     crate::i18n::tr("Could not install it.", &[])
-                } else if crate::api::no_server(&e) {
-                    crate::i18n::tr("Could not install it: {0}", std::slice::from_ref(&e))
+                } else if e.is_no_server() {
+                    crate::i18n::tr("Could not install it: {0}", std::slice::from_ref(&e.shown()))
                 } else {
-                    e
+                    e.shown()
                 };
                 Task::none()
             }
@@ -5034,12 +5034,12 @@ impl App {
                 ])
             }
             Message::LibImported(Err(e)) => {
-                self.lib_status = if crate::models::request_failed(&e) {
+                self.lib_status = if e.is_request_failed() {
                     crate::i18n::tr("Could not import it.", &[])
-                } else if crate::api::no_server(&e) {
-                    crate::i18n::tr("Could not import it: {0}", std::slice::from_ref(&e))
+                } else if e.is_no_server() {
+                    crate::i18n::tr("Could not import it: {0}", std::slice::from_ref(&e.shown()))
                 } else {
-                    e
+                    e.shown()
                 };
                 Task::none()
             }
@@ -5102,12 +5102,12 @@ impl App {
                 ])
             }
             Message::GithubInstalled(_, _, Err(e)) => {
-                self.repo_say = if crate::models::request_failed(&e) {
+                self.repo_say = if e.is_request_failed() {
                     crate::i18n::tr("Could not install it.", &[])
-                } else if crate::api::no_server(&e) {
-                    crate::i18n::tr("Could not install it: {0}", std::slice::from_ref(&e))
+                } else if e.is_no_server() {
+                    crate::i18n::tr("Could not install it: {0}", std::slice::from_ref(&e.shown()))
                 } else {
-                    e
+                    e.shown()
                 };
                 Task::none()
             }
@@ -5206,9 +5206,9 @@ impl App {
                                 let status = audit.get("status").and_then(serde_json::Value::as_str).unwrap_or_default();
                                 let risk = audit.get("risk").and_then(serde_json::Value::as_str).unwrap_or_default();
                                 if risk.is_empty() {
-                                    format!("{provider}: {status}")
+                                    crate::i18n::tr("{0}: {1}", &[provider.to_string(), status.to_string()])
                                 } else {
-                                    format!("{provider}: {status} ({risk})")
+                                    crate::i18n::tr("{0}: {1} ({2})", &[provider.to_string(), status.to_string(), risk.to_string()])
                                 }
                             })
                             .collect()
@@ -5228,12 +5228,12 @@ impl App {
                 ])
             }
             Message::DirInstalled(_, Err(e)) => {
-                self.repo_say = if crate::models::request_failed(&e) {
+                self.repo_say = if e.is_request_failed() {
                     crate::i18n::tr("Could not install it.", &[])
-                } else if crate::api::no_server(&e) {
-                    crate::i18n::tr("Could not install it: {0}", std::slice::from_ref(&e))
+                } else if e.is_no_server() {
+                    crate::i18n::tr("Could not install it: {0}", std::slice::from_ref(&e.shown()))
                 } else {
-                    e
+                    e.shown()
                 };
                 Task::none()
             }
@@ -5415,10 +5415,10 @@ impl App {
             Message::ProvModelsRefreshed(Ok(list)) => {
                 let ok = list.errors.is_empty();
                 let line = if ok {
-                    format!(
-                        "{} models from {} provider(s).",
-                        list.models.len(),
-                        self.providers.providers.iter().filter(|p| p.enabled).count()
+                    crate::i18n::tr_plural(
+                        "providers.models.from_line",
+                        list.models.len() as i64,
+                        &[self.providers.providers.iter().filter(|p| p.enabled).count().to_string()],
                     )
                 } else {
                     list.errors
@@ -6024,8 +6024,7 @@ impl App {
                             self.store.prefs.personal_loaded = true;
                             self.save();
                             let n = self.store.prefs.personal.memories.len();
-                            self.toast =
-                                Some(format!("{} remembered fact{} restored from the copy on this computer.", n, if n == 1 { "" } else { "s" }));
+                            self.toast = Some(crate::i18n::tr_plural("facts.restored", n as i64, &[]));
                             self.mem_synced_text = Some(self.personal_body().to_string());
                         }
                     }
@@ -6038,7 +6037,7 @@ impl App {
                     Task::none()
                 } else {
                     self.switching = false;
-                    self.server = Server::Down(e);
+                    self.server = Server::Down(e.shown());
                     // the engine that does not start at all is the most useful
                     // case for the offer: same first-answer decision
                     self.server_first_answer()
@@ -6433,21 +6432,21 @@ impl App {
             Message::EnginePrefixClear => Task::perform(engine_settings::admin_delete(self.base.clone(), "/admin/prefix-cache", "dropped"), Message::EnginePrefixCleared),
             Message::EngineCacheCleared(r) => {
                 self.toast = Some(match r {
-                    Ok(n) => format!("{n} saved answers removed."),
+                    Ok(n) => crate::i18n::tr_plural("cache.answers_removed", n as i64, &[]),
                     Err(_) => crate::i18n::tr("The cache could not be emptied.", &[]),
                 });
                 Task::perform(engine_settings::fetch_live(self.base.clone()), Message::EngineLive)
             }
             Message::EngineKvCleared(r) => {
                 self.toast = Some(match r {
-                    Ok(n) => format!("{n} blocks deleted."),
+                    Ok(n) => crate::i18n::tr_plural("cache.blocks_deleted", n as i64, &[]),
                     Err(_) => crate::i18n::tr("The blocks could not be deleted.", &[]),
                 });
                 Task::perform(engine_settings::fetch_live(self.base.clone()), Message::EngineLive)
             }
             Message::EnginePrefixCleared(r) => {
                 self.toast = Some(match r {
-                    Ok(n) => format!("{n} shared prompts forgotten."),
+                    Ok(n) => crate::i18n::tr_plural("cache.prompts_forgotten", n as i64, &[]),
                     Err(_) => crate::i18n::tr("The cache could not be emptied.", &[]),
                 });
                 Task::none()
@@ -9743,7 +9742,7 @@ impl App {
                 async move {
                     let bytes = std::fs::read(&path).map_err(|e| crate::i18n::tr("The file could not be read: {0}", &[e.to_string()]))?;
                     if bytes.len() as u64 > RAG_MAX_UPLOAD {
-                        return Err(format!("{name} is too large (more than 50 MB)."));
+                        return Err(crate::i18n::tr("{0} is too large (more than 50 MB).", &[name.clone()]));
                     }
                     let size = bytes.len() as u64;
                     let (text, pages, truncated) = api::extract_file(base, name.clone(), bytes).await?;
@@ -9810,9 +9809,9 @@ impl App {
             rag::MAX_DOC_CHARS.min(rag::MAX_CHAT_CHARS.saturating_sub(used))
         };
         if room < 2000 {
-            self.toast = Some(format!(
-                "{name} was not added: the documents of this chat already use the storage limit ({} characters). Remove one first.",
-                group(rag::MAX_CHAT_CHARS as u64)
+            self.toast = Some(crate::i18n::tr(
+                "{0} was not added: the documents of this chat already use the storage limit ({1} characters). Remove one first.",
+                &[name.clone(), group(rag::MAX_CHAT_CHARS as u64)],
             ));
             return;
         }
@@ -10098,7 +10097,7 @@ impl App {
                 });
                 self.store.projects[pos].updated = store::now_secs();
                 self.save();
-                self.toast = Some(note.unwrap_or_else(|| format!("{name} added to \"{project_name}\"")));
+                self.toast = Some(note.unwrap_or_else(|| crate::i18n::tr("{0} added to \"{1}\"", &[name.to_string(), project_name.clone()])));
             }
         }
     }
@@ -11761,7 +11760,7 @@ impl App {
                         if !ui.events.is_empty() {
                             let mut list = column![text(crate::i18n::tr("Steps", &[])).size(12).font(bold())].spacing(2);
                             for (s, text_line) in &ui.events {
-                                list = list.push(text(format!("{s} s  {text_line}")).size(11).color(t.muted));
+                                list = list.push(text(crate::i18n::tr("{0} s  {1}", &[group(*s as u64), text_line.clone()])).size(11).color(t.muted));
                             }
                             col = col.push(container(list).padding([6, 10]).style(theme::inset(t)));
                         }
@@ -11816,12 +11815,14 @@ impl App {
         if let Some(cid) = self.current {
             if let Some(chat) = self.store.chat(cid) {
                 for d in &chat.docs {
-                    let title = format!(
-                        "{}: {} characters{}. Searched for every question in this chat.",
-                        d.name,
-                        group(d.chars as u64),
-                        d.pages.map(|n| format!(", {n} pages")).unwrap_or_default()
-                    );
+                    let title = match d.pages {
+                        Some(pages) => crate::i18n::tr_plural(
+                            "docs.title_pages",
+                            pages as i64,
+                            &[d.name.clone(), group(d.chars as u64)],
+                        ),
+                        None => crate::i18n::tr("{0}: {1} characters. Searched for every question in this chat.", &[d.name.clone(), group(d.chars as u64)]),
+                    };
                     items.push(file_chip(t, &ellipsize(&d.name, 24), Some(title), Some(Message::ChatDocRemove(d.id.clone()))));
                 }
             }
@@ -11854,7 +11855,7 @@ impl App {
                     items.push(file_chip(t, &ellipsize(name, 24), None, Some(Message::AttachmentRemove(i))));
                 }
                 Attachment::Doc { name, .. } => {
-                    let title = format!("{name}: too long for the context, the passages that match your question are used");
+                    let title = crate::i18n::tr("{0}: too long for the context, the passages that match your question are used.", std::slice::from_ref(name));
                     items.push(file_chip(t, &ellipsize(name, 24), Some(title), Some(Message::AttachmentRemove(i))));
                 }
             }
@@ -12283,7 +12284,7 @@ fn rag_names(passages: &[rag::Passage]) -> String {
         }
     }
     if unique.len() > 2 {
-        format!("{}, {} and {} more", unique[0], unique[1], unique.len() - 2)
+        crate::i18n::tr_plural("names.and_more", (unique.len() - 2) as i64, &[unique[0].to_string(), unique[1].to_string()])
     } else {
         unique.join(" and ")
     }

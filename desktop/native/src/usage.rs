@@ -184,30 +184,22 @@ pub fn fmt_money(n: Option<f64>) -> String {
 /// The line above the table — `renderUsage` of `usage.js`.
 pub fn totals_text(data: &UsageData, prices: &[Price]) -> String {
     let t = totals(data, prices);
-    format!(
-        "{} in / {} out in {} answer(s)",
-        fmt_tokens(t.prompt),
-        fmt_tokens(t.completion),
-        t.calls
-    ) + &if t.priced > 0 {
-        format!(" · about {}", fmt_money(Some(t.cost)))
+    let base = crate::i18n::tr_plural("usage.totals", t.calls as i64, &[fmt_tokens(t.prompt), fmt_tokens(t.completion)]);
+    if t.priced > 0 {
+        base + &crate::i18n::tr(" · about {0}", std::slice::from_ref(&fmt_money(Some(t.cost))))
     } else {
-        crate::i18n::tr(" · no prices entered, so no dollar amount", &[])
+        base + &crate::i18n::tr(" · no prices entered, so no dollar amount", &[])
     }
 }
 
 /// What `/cost` says about it — `fllmUsageSummary` of `usage.js`.
 pub fn summary_text(data: &UsageData, prices: &[Price]) -> String {
     let t = totals(data, prices);
-    format!(
-        "{} in / {} out in {} answer(s)",
-        fmt_tokens(t.prompt),
-        fmt_tokens(t.completion),
-        t.calls
-    ) + &if t.priced > 0 {
-        format!(", about {}", fmt_money(Some(t.cost)))
+    let base = crate::i18n::tr_plural("usage.totals", t.calls as i64, &[fmt_tokens(t.prompt), fmt_tokens(t.completion)]);
+    if t.priced > 0 {
+        base + &crate::i18n::tr(", about {0}", std::slice::from_ref(&fmt_money(Some(t.cost))))
     } else {
-        crate::i18n::tr(" (no prices entered)", &[])
+        base + &crate::i18n::tr(" (no prices entered)", &[])
     }
 }
 
@@ -294,16 +286,16 @@ mod tests {
         let mut data = UsageData::default();
         assert_eq!(
             totals_text(&data, &[]),
-            "0 in / 0 out in 0 answer(s) · no prices entered, so no dollar amount"
+            "0 in / 0 out in 0 answers · no prices entered, so no dollar amount"
         );
-        assert_eq!(summary_text(&data, &[]), "0 in / 0 out in 0 answer(s) (no prices entered)");
+        assert_eq!(summary_text(&data, &[]), "0 in / 0 out in 0 answers (no prices entered)");
         record(&mut data, "gpt-6-mini", 1_000_000, 500_000);
         let prices = vec![price("gpt*", 1.0, 2.0)];
         assert_eq!(
             totals_text(&data, &prices),
-            "1.00M in / 500.0k out in 1 answer(s) · about $2.00"
+            "1.00M in / 500.0k out in 1 answer · about $2.00"
         );
-        assert_eq!(summary_text(&data, &prices), "1.00M in / 500.0k out in 1 answer(s), about $2.00");
+        assert_eq!(summary_text(&data, &prices), "1.00M in / 500.0k out in 1 answer, about $2.00");
     }
 
     /// The rows of the table stand by everything they have seen, the biggest first.

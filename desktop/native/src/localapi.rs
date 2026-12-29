@@ -31,7 +31,7 @@ pub fn logs_text(lines: &[String]) -> String {
 pub async fn fetch_logs(base: String) -> Result<Logs, String> {
     crate::models::get_json(&base, "/api/studio/logs?lines=300")
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// The finished diagnostics bundle, from the one builder: when the server runs, its
@@ -217,7 +217,7 @@ pub fn js_number(typed: &str) -> Option<serde_json::Value> {
 /// The limit of a row of the table (`{n} per minute`, or *Default* without one).
 pub fn limit_line(rpm: Option<u64>) -> String {
     match rpm {
-        Some(n) => format!("{n} per minute"),
+        Some(n) => crate::i18n::tr("{0} per minute", std::slice::from_ref(&crate::app::group(n))),
         None => "Default".into(),
     }
 }
@@ -226,7 +226,7 @@ pub fn limit_line(rpm: Option<u64>) -> String {
 pub async fn fetch_keys(base: String) -> Result<KeyList, String> {
     crate::models::get_json(&base, "/api/studio/keys")
         .await
-        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .and_then(|v| serde_json::from_value(v).map_err(|e| crate::api::FetchError::Msg(e.to_string()))).map_err(|e| e.shown())
 }
 
 /// `POST /api/studio/keys` with `{label, rpm, tpm, admin}` — the secret comes back once
@@ -304,7 +304,7 @@ pub async fn run_route(base: String, route: String, body: Option<serde_json::Val
 
 /// `GET /metrics`: the text of the page as it comes (`refreshPrometheus` of `panels.js`).
 pub async fn fetch_metrics(base: String) -> Result<String, String> {
-    crate::models::get_text(&base, "/metrics").await
+    crate::models::get_text(&base, "/metrics").await.map_err(|e| e.shown())
 }
 
 /// The labels of the tester's select, in the order `shell.html` offers them.
@@ -363,7 +363,7 @@ pub struct Tokenized {
 /// The line over the wall (`runTokenize` of `panels.js`): how many tokens, and how many bytes of
 /// text they are (a byte in Rust is a byte in the browser's `Blob`).
 pub fn token_stats(tokens: usize, bytes: usize) -> String {
-    format!("{tokens} tokens · {bytes} bytes")
+    crate::i18n::tr("{0} tokens · {1} bytes", &[tokens.to_string(), bytes.to_string()])
 }
 
 /// The hues the wall cycles through (`hues` of `runTokenize`), and the colour of a pill:

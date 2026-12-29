@@ -1810,10 +1810,6 @@
   "The download broke off: {0}": "The download broke off: {0}",
   "The download does not match the checksum of the release, so it was thrown away. Try again.": "The download does not match the checksum of the release, so it was thrown away. Try again.",
   "the archive has a file outside its folder: {0}": "the archive has a file outside its folder: {0}",
-  "providers.models.count": {
-    "one": "{0} model",
-    "other": "{0} models"
-  },
   "The test failed.": "The test failed.",
   "Connected. {0} model found.": {
     "one": "Connected. {0} model found.",
@@ -2215,5 +2211,85 @@
   "Save this as a skill?": "Save this as a skill?",
   "The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.": "The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.",
   "Discard": "Discard",
-  ", {0} failed": ", {0} failed"
+  ", {0} failed": ", {0} failed",
+  "chats.moved": {
+    "one": "{0} chat moved to \"{1}\"",
+    "other": "{0} chats moved to \"{1}\""
+  },
+  "chats.taken_out": {
+    "one": "{0} chat taken out of the project",
+    "other": "{0} chats taken out of the project"
+  },
+  "facts.restored": {
+    "one": "{0} remembered fact restored from the copy on this computer",
+    "other": "{0} remembered facts restored from the copy on this computer"
+  },
+  "cache.answers_removed": {
+    "one": "{0} saved answer removed",
+    "other": "{0} saved answers removed"
+  },
+  "cache.blocks_deleted": {
+    "one": "{0} block deleted",
+    "other": "{0} blocks deleted"
+  },
+  "cache.prompts_forgotten": {
+    "one": "{0} shared prompt forgotten",
+    "other": "{0} shared prompts forgotten"
+  },
+  "docs.title_pages": {
+    "one": "{2}: {1} characters, {0} page. Searched for every question in this chat",
+    "other": "{2}: {1} characters, {0} pages. Searched for every question in this chat"
+  },
+  "names.and_more": {
+    "one": "{1}, {2} and {0} more",
+    "other": "{1}, {2} and {0} more"
+  },
+  "datasets.line": {
+    "one": "{1} ({0} row · {2} KB)",
+    "other": "{1} ({0} rows · {2} KB)"
+  },
+  "engines.line": {
+    "one": "{0} engine · saved in {1}",
+    "other": "{0} engines · saved in {1}"
+  },
+  "usage.totals": {
+    "one": "{1} in / {2} out in {0} answer",
+    "other": "{1} in / {2} out in {0} answers"
+  },
+  "{0}: {1} ({2})": "{0}: {1} ({2})",
+  "{0} is too large (more than 50 MB).": "{0} is too large (more than 50 MB).",
+  "{0} was not added: the documents of this chat already use the storage limit ({1} characters). Remove one first.": "{0} was not added: the documents of this chat already use the storage limit ({1} characters). Remove one first.",
+  "{0} added to \"{1}\"": "{0} added to \"{1}\"",
+  "{0} s  {1}": "{0} s  {1}",
+  "{0}: {1} characters. Searched for every question in this chat.": "{0}: {1} characters. Searched for every question in this chat.",
+  "{0}: too long for the context, the passages that match your question are used.": "{0}: too long for the context, the passages that match your question are used.",
+  "Failed in {0} ms": "Failed in {0} ms",
+  "Done in {0} ms": "Done in {0} ms",
+  "{0} (cannot be created here)": "{0} (cannot be created here)",
+  "{0}. Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".": "{0}. Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".",
+  "{0}. {1} Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".": "{0}. {1} Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".",
+  "{0} billion parameters": "{0} billion parameters",
+  "{0} million parameters": "{0} million parameters",
+  "{0} parameters": "{0} parameters",
+  "{0} tokens of context": "{0} tokens of context",
+  "{0} per minute": "{0} per minute",
+  "{0} has no readable text.": "{0} has no readable text.",
+  "{0} was not added: the knowledge of this project is full ({1} characters). Remove a document first.": "{0} was not added: the knowledge of this project is full ({1} characters). Remove a document first.",
+  "{0} was not added: the browser storage kept for projects is full ({1} characters in all projects). Remove a document first.": "{0} was not added: the browser storage kept for projects is full ({1} characters in all projects). Remove a document first.",
+  "{0} is long: only its first {1} characters are kept in the project.": "{0} is long: only its first {1} characters are kept in the project.",
+  "No answer.": "No answer.",
+  "{0} is fixed: {1}.": "{0} is fixed: {1}.",
+  "{0} is already used for: {1}.": "{0} is already used for: {1}.",
+  ", about {0}": ", about {0}",
+  "Experimental: the NPU only speeds up reading long prompts (the processor writes the answer). The integrated graphics are usually faster. A converted copy of the weights is kept in memory.": "Experimental: the NPU only speeds up reading long prompts (the processor writes the answer). The integrated graphics are usually faster. A converted copy of the weights is kept in memory.",
+  "{0} {1}": "{0} {1}",
+  "{0} tokens now (the model was trained for {1}) · {2} known word pieces": "{0} tokens now (the model was trained for {1}) · {2} known word pieces",
+  "providers.models.count": {
+    "one": "{0} model",
+    "other": "{0} models"
+  },
+  "providers.models.from_line": {
+    "one": "{0} model from {1} provider",
+    "other": "{0} models from {1} provider(s)"
+  }
 }

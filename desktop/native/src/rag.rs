@@ -424,7 +424,7 @@ pub fn names(list: &[String]) -> String {
         }
     }
     if unique.len() > 2 {
-        format!("{}, {} and {} more", unique[0], unique[1], unique.len() - 2)
+        crate::i18n::tr_plural("names.and_more", (unique.len() - 2) as i64, &[unique[0].clone(), unique[1].clone()])
     } else {
         unique.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" and ")
     }
@@ -460,26 +460,26 @@ impl Fit {
 /// reason. `used_project` and `used_total` are the characters already stored.
 pub fn fit_doc(used_project: usize, used_total: usize, name: &str, text: &str) -> Fit {
     if text.trim().is_empty() {
-        return Fit::Message(format!("{name} has no readable text."));
+        return Fit::Message(crate::i18n::tr("{0} has no readable text.", std::slice::from_ref(&name.to_string())));
     }
     let project_room = limits::PROJECT_USAGES.saturating_sub(used_project);
     let total_room = limits::TOTAL_USAGES.saturating_sub(used_total);
     if project_room < limits::MIN_ROOM {
-        return Fit::Message(format!(
-            "{name} was not added: the knowledge of this project is full ({} characters). Remove a document first.",
-            group_sep(limits::PROJECT_USAGES)
+        return Fit::Message(crate::i18n::tr(
+            "{0} was not added: the knowledge of this project is full ({1} characters). Remove a document first.",
+            &[name.to_string(), group_sep(limits::PROJECT_USAGES)],
         ));
     }
     if total_room < limits::MIN_ROOM {
-        return Fit::Message(format!(
-            "{name} was not added: the browser storage kept for projects is full ({} characters in all projects). Remove a document first.",
-            group_sep(limits::TOTAL_USAGES)
+        return Fit::Message(crate::i18n::tr(
+            "{0} was not added: the browser storage kept for projects is full ({1} characters in all projects). Remove a document first.",
+            &[name.to_string(), group_sep(limits::TOTAL_USAGES)],
         ));
     }
     let room = limits::MAX_DOC.min(project_room).min(total_room);
     if text.chars().count() > room {
         let cut: String = text.chars().take(room).collect();
-        return Fit::Cut { text: cut, note: format!("{name} is long: only its first {} characters are kept in the project.", group_sep(room)) };
+        return Fit::Cut { text: cut, note: crate::i18n::tr("{0} is long: only its first {1} characters are kept in the project.", &[name.to_string(), group_sep(room)]) };
     }
     Fit::Whole(text.to_string())
 }

@@ -287,6 +287,7 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
     ' It is in your skills folder and can be edited there.': 'a trailing sentence on the installed line',
     ' Security audits: {0}.': 'a trailing sentence on the installed line',
     ' · no prices entered, so no dollar amount': 'a trailing tag on the usage totals line',
+    ', about {0}': 'a trailing tag on the usage summary line',
     ' · prompt {0} tokens/s': 'a trailing tag on the tokens-per-second line',
     'and {0} more on the Models page': 'a continuation after the models already shown, not a glued sentence',
     'About me and how to answer': 'a settings tab title (begins with a capitalised heading word)',
@@ -400,6 +401,7 @@ test('no multiword entry equals English unless allow-listed with a reason', () =
     'HD 1024×1024', 'HD 1280×704 · 33f', 'Standard 832×480 · 17f', 'text_encoder (Qwen3-4B / clip_l)', 'vae (ae.safetensors)', 'Portrait 512×768', // "Portrait" is the same word in French
     // "tokens" and "bytes" are the same unit words in Spanish and Portuguese
     '{0} tokens · {1} bytes',
+    '{0} s  {1}', '{0} {1}', '{0}: {1} ({2})', // second/unit formats: identical in every language
     // shell program names and a command template: identical by definition
     'bash / zsh', 'cmd', 'fllm-rs connect TOOL',
     // URL and field tags of a generated-media line: identical in German

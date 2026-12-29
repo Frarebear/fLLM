@@ -1816,12 +1816,6 @@
   "The download broke off: {0}": "ההורדה נקטעה: {0}",
   "The download does not match the checksum of the release, so it was thrown away. Try again.": "ההורדה אינה תואמת את סכום הבקרה של המהדורה ונזרקה. נסו שוב.",
   "the archive has a file outside its folder: {0}": "לארכיון יש קובץ מחוץ לתיקייה שלו: {0}",
-  "providers.models.count": {
-    "one": "מודל {0}",
-    "other": "{0} מודלים",
-    "two": "שני מודלים ({0})",
-    "many": "{0} מודלים"
-  },
   "The test failed.": "הבדיקה נכשלה.",
   "Connected. {0} model found.": {
     "one": "התחבר. נמצא מודל אחד ({0}).",
@@ -2239,5 +2233,111 @@
   "Save this as a skill?": "לשמור זאת כמיומנות?",
   "The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.": "המודל כתב מיומנות זו מהפעלה. ערכו אותה אם צריך; היא נשמרת רק כשלוחצים על שמור.",
   "Discard": "ביטול",
-  ", {0} failed": ", {0} נכשלו"
+  ", {0} failed": ", {0} נכשלו",
+  "chats.moved": {
+    "one": "{0} שיחה הועברה אל \"{1}\"",
+    "two": "{0} שיחה הועברה אל \"{1}\"",
+    "many": "{0} שיחות הועברו אל \"{1}\"",
+    "other": "{0} שיחות הועברו אל \"{1}\""
+  },
+  "chats.taken_out": {
+    "one": "{0} שיחה הוסרה מהפרויקט",
+    "two": "{0} שיחה הוסרה מהפרויקט",
+    "many": "{0} שיחות הוסרו מהפרויקט",
+    "other": "{0} שיחות הוסרו מהפרויקט"
+  },
+  "facts.restored": {
+    "one": "{0} עובדה שנזכרה שוחזרה מהעותק במחשב זה",
+    "two": "{0} עובדות שנזכרו שוחזרו מהעותק במחשב זה",
+    "many": "{0} עובדות שנזכרו שוחזרו מהעותק במחשב זה",
+    "other": "{0} עובדות שנזכרו שוחזרו מהעותק במחשב זה"
+  },
+  "cache.answers_removed": {
+    "one": "{0} תשובה שמורה הוסרה",
+    "two": "{0} תשובה שמורה הוסרה",
+    "many": "{0} תשובות שמורות הוסרו",
+    "other": "{0} תשובות שמורות הוסרו"
+  },
+  "cache.blocks_deleted": {
+    "one": "{0} גוש נמחק",
+    "two": "{0} גוש נמחק",
+    "many": "{0} גושים נמחקו",
+    "other": "{0} גושים נמחקו"
+  },
+  "cache.prompts_forgotten": {
+    "one": "{0} הנחיה משותפת נשכחה",
+    "two": "{0} הנחיה משותפת נשכחה",
+    "many": "{0} הנחיות משותפות נשכחו",
+    "other": "{0} הנחיות משותפות נשכחו"
+  },
+  "docs.title_pages": {
+    "one": "{2}: {1} תווים, {0} עמוד. מחופש בכל שאלה בצ׳אט זה",
+    "two": "{2}: {1} תווים, {0} עמוד. מחופש בכל שאלה בצ׳אט זה",
+    "many": "{2}: {1} תווים, {0} עמודים. מחופש בכל שאלה בצ׳אט זה",
+    "other": "{2}: {1} תווים, {0} עמודים. מחופש בכל שאלה בצ׳אט זה"
+  },
+  "names.and_more": {
+    "one": "{1}, {2} ועוד {0}",
+    "two": "{1}, {2} ועוד {0}",
+    "many": "{1}, {2} ועוד {0}",
+    "other": "{1}, {2} ועוד {0}"
+  },
+  "datasets.line": {
+    "one": "{1} ({0} שורה · {2} KB)",
+    "two": "{1} ({0} שורה · {2} KB)",
+    "many": "{1} ({0} שורות · {2} KB)",
+    "other": "{1} ({0} שורות · {2} KB)"
+  },
+  "engines.line": {
+    "one": "{0} מנוע · נשמר ב-{1}",
+    "two": "{0} מנוע · נשמר ב-{1}",
+    "many": "{0} מנועים · נשמרו ב-{1}",
+    "other": "{0} מנועים · נשמרו ב-{1}"
+  },
+  "usage.totals": {
+    "one": "{1} נכנס / {2} יצא ב-{0} תשובה",
+    "two": "{1} נכנס / {2} יצא ב-{0} תשובה",
+    "many": "{1} נכנס / {2} יצא ב-{0} תשובות",
+    "other": "{1} נכנס / {2} יצא ב-{0} תשובות"
+  },
+  "{0}: {1} ({2})": "{0}: {1} ({2})",
+  "{0} is too large (more than 50 MB).": "{0} גדול מדי (יותר מ-50 MB).",
+  "{0} was not added: the documents of this chat already use the storage limit ({1} characters). Remove one first.": "{0} לא נוסף: המסמכים של הצ׳אט הזה כבר משתמשים במגבלת האחסון ({1} תווים). הסר קודם אחד.",
+  "{0} added to \"{1}\"": "{0} נוסף אל \"{1}\"",
+  "{0} s  {1}": "{0} שנ׳  {1}",
+  "{0}: {1} characters. Searched for every question in this chat.": "{0}: {1} תווים. מחופש בכל שאלה בצ׳אט זה.",
+  "{0}: too long for the context, the passages that match your question are used.": "{0}: ארוך מדי להקשר, משתמשים בקטעים התואמים לשאלה שלך.",
+  "Failed in {0} ms": "נכשל תוך {0} מ״ש",
+  "Done in {0} ms": "הושלם תוך {0} מ״ש",
+  "{0} (cannot be created here)": "{0} (לא ניתן ליצור כאן)",
+  "{0}. Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".": "{0}. פרטים בהגדרות, חומרה, או הפעל את \"fllm-rs doctor --gpu\".",
+  "{0}. {1} Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".": "{0}. {1} פרטים בהגדרות, חומרה, או הפעל את \"fllm-rs doctor --gpu\".",
+  "{0} billion parameters": "{0} מיליארד פרמטרים",
+  "{0} million parameters": "{0} מיליון פרמטרים",
+  "{0} parameters": "{0} פרמטרים",
+  "{0} tokens of context": "{0} אסימוני הקשר",
+  "{0} per minute": "{0} לדקה",
+  "{0} has no readable text.": "אין ב-{0} טקסט קריא.",
+  "{0} was not added: the knowledge of this project is full ({1} characters). Remove a document first.": "{0} לא נוסף: הידע של הפרויקט הזה מלא ({1} תווים). הסר קודם מסמך אחד.",
+  "{0} was not added: the browser storage kept for projects is full ({1} characters in all projects). Remove a document first.": "{0} לא נוסף: האחסון בדפדפן השמור לפרויקטים מלא ({1} תווים בכל הפרויקטים). הסר קודם מסמך אחד.",
+  "{0} is long: only its first {1} characters are kept in the project.": "{0} ארוך: רק {1} התווים הראשונים שלו נשמרים בפרויקט.",
+  "No answer.": "אין תשובה.",
+  "{0} is fixed: {1}.": "{0} קבוע: {1}.",
+  "{0} is already used for: {1}.": "{0} כבר משמש ל: {1}.",
+  ", about {0}": ", בערך {0}",
+  "Experimental: the NPU only speeds up reading long prompts (the processor writes the answer). The integrated graphics are usually faster. A converted copy of the weights is kept in memory.": "ניסיוני: ה-NPU מאיץ רק קריאת הנחיות ארוכות (המעבד כותב את התשובה). הגרפיקה המשולבת בדרך כלל מהירה יותר. עותק מומר של המשקולות נשמר בזיכרון.",
+  "{0} {1}": "{0} {1}",
+  "{0} tokens now (the model was trained for {1}) · {2} known word pieces": "{0} אסימונים עכשיו (המודל אומן ל-{1}) · {2} חלקי מילים ידועים",
+  "providers.models.count": {
+    "one": "מודל {0}",
+    "other": "{0} מודלים",
+    "two": "שני מודלים ({0})",
+    "many": "{0} מודלים"
+  },
+  "providers.models.from_line": {
+    "one": "{0} מודל מספק אחד ({1})",
+    "two": "{0} מודל מספק אחד ({1})",
+    "many": "{0} מודלים מ-{1} ספקים",
+    "other": "{0} מודלים מ-{1} ספקים"
+  }
 }

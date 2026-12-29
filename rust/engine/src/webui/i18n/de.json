@@ -1810,10 +1810,6 @@
   "The download broke off: {0}": "Der Download ist abgebrochen: {0}",
   "The download does not match the checksum of the release, so it was thrown away. Try again.": "Der Download stimmt nicht mit der Prüfsumme des Releases überein und wurde verworfen. Versuch es erneut.",
   "the archive has a file outside its folder: {0}": "Das Archiv hat eine Datei außerhalb seines Ordners: {0}",
-  "providers.models.count": {
-    "one": "{0} Modell",
-    "other": "{0} Modelle"
-  },
   "The test failed.": "Der Test ist fehlgeschlagen.",
   "Connected. {0} model found.": {
     "one": "Verbunden. {0} Modell gefunden.",
@@ -2215,5 +2211,85 @@
   "Save this as a skill?": "Das als Skill speichern?",
   "The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.": "Das Modell hat diesen Skill aus der Sitzung geschrieben. Bearbeite ihn bei Bedarf; gespeichert wird er erst, wenn du Speichern drückst.",
   "Discard": "Verwerfen",
-  ", {0} failed": ", {0} fehlgeschlagen"
+  ", {0} failed": ", {0} fehlgeschlagen",
+  "chats.moved": {
+    "one": "{0} Unterhaltung nach „{1}“ verschoben",
+    "other": "{0} Unterhaltungen nach „{1}“ verschoben"
+  },
+  "chats.taken_out": {
+    "one": "{0} Unterhaltung aus dem Projekt entfernt",
+    "other": "{0} Unterhaltungen aus dem Projekt entfernt"
+  },
+  "facts.restored": {
+    "one": "{0} gemerkte Tatsache aus der Kopie auf diesem Computer wiederhergestellt",
+    "other": "{0} gemerkte Tatsachen aus der Kopie auf diesem Computer wiederhergestellt"
+  },
+  "cache.answers_removed": {
+    "one": "{0} gespeicherte Antwort entfernt",
+    "other": "{0} gespeicherte Antworten entfernt"
+  },
+  "cache.blocks_deleted": {
+    "one": "{0} Block gelöscht",
+    "other": "{0} Blöcke gelöscht"
+  },
+  "cache.prompts_forgotten": {
+    "one": "{0} geteilter Prompt vergessen",
+    "other": "{0} geteilte Prompts vergessen"
+  },
+  "docs.title_pages": {
+    "one": "{2}: {1} Zeichen, {0} Seite. Wird bei jeder Frage in dieser Unterhaltung durchsucht",
+    "other": "{2}: {1} Zeichen, {0} Seiten. Wird bei jeder Frage in dieser Unterhaltung durchsucht"
+  },
+  "names.and_more": {
+    "one": "{1}, {2} und {0} weitere",
+    "other": "{1}, {2} und {0} weitere"
+  },
+  "datasets.line": {
+    "one": "{1} ({0} Zeile · {2} KB)",
+    "other": "{1} ({0} Zeilen · {2} KB)"
+  },
+  "engines.line": {
+    "one": "{0} Engine · gespeichert in {1}",
+    "other": "{0} Engines · gespeichert in {1}"
+  },
+  "usage.totals": {
+    "one": "{1} ein / {2} aus in {0} Antwort",
+    "other": "{1} ein / {2} aus in {0} Antworten"
+  },
+  "{0}: {1} ({2})": "{0}: {1} ({2})",
+  "{0} is too large (more than 50 MB).": "{0} ist zu groß (mehr als 50 MB).",
+  "{0} was not added: the documents of this chat already use the storage limit ({1} characters). Remove one first.": "{0} wurde nicht hinzugefügt: Die Dokumente dieser Unterhaltung nutzen schon das Speicherlimit ({1} Zeichen). Entferne zuerst eins.",
+  "{0} added to \"{1}\"": "{0} zu „{1}“ hinzugefügt",
+  "{0} s  {1}": "{0} s  {1}",
+  "{0}: {1} characters. Searched for every question in this chat.": "{0}: {1} Zeichen. Wird bei jeder Frage in dieser Unterhaltung durchsucht.",
+  "{0}: too long for the context, the passages that match your question are used.": "{0}: zu lang für den Kontext, die zu deiner Frage passenden Stellen werden verwendet.",
+  "Failed in {0} ms": "Fehlgeschlagen in {0} ms",
+  "Done in {0} ms": "Fertig in {0} ms",
+  "{0} (cannot be created here)": "{0} (kann hier nicht erstellt werden)",
+  "{0}. Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".": "{0}. Details unter Einstellungen, Hardware, oder führe „fllm-rs doctor --gpu“ aus.",
+  "{0}. {1} Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".": "{0}. {1} Details unter Einstellungen, Hardware, oder führe „fllm-rs doctor --gpu“ aus.",
+  "{0} billion parameters": "{0} Milliarden Parameter",
+  "{0} million parameters": "{0} Millionen Parameter",
+  "{0} parameters": "{0} Parameter",
+  "{0} tokens of context": "{0} Token Kontext",
+  "{0} per minute": "{0} pro Minute",
+  "{0} has no readable text.": "{0} enthält keinen lesbaren Text.",
+  "{0} was not added: the knowledge of this project is full ({1} characters). Remove a document first.": "{0} wurde nicht hinzugefügt: Das Wissen dieses Projekts ist voll ({1} Zeichen). Entferne zuerst ein Dokument.",
+  "{0} was not added: the browser storage kept for projects is full ({1} characters in all projects). Remove a document first.": "{0} wurde nicht hinzugefügt: Der vom Browser für Projekte bereitgestellte Speicher ist voll ({1} Zeichen in allen Projekten). Entferne zuerst ein Dokument.",
+  "{0} is long: only its first {1} characters are kept in the project.": "{0} ist lang: Nur die ersten {1} Zeichen bleiben im Projekt.",
+  "No answer.": "Keine Antwort.",
+  "{0} is fixed: {1}.": "{0} ist fest vergeben: {1}.",
+  "{0} is already used for: {1}.": "{0} wird schon verwendet für: {1}.",
+  ", about {0}": ", etwa {0}",
+  "Experimental: the NPU only speeds up reading long prompts (the processor writes the answer). The integrated graphics are usually faster. A converted copy of the weights is kept in memory.": "Experimentell: Die NPU beschleunigt nur das Lesen langer Prompts (der Prozessor schreibt die Antwort). Die integrierte Grafik ist meist schneller. Eine umgewandelte Kopie der Gewichte bleibt im Speicher.",
+  "{0} {1}": "{0} {1}",
+  "{0} tokens now (the model was trained for {1}) · {2} known word pieces": "{0} Token jetzt (das Modell wurde für {1} trainiert) · {2} bekannte Wortstücke",
+  "providers.models.count": {
+    "one": "{0} Modell",
+    "other": "{0} Modelle"
+  },
+  "providers.models.from_line": {
+    "one": "{0} Modell von {1} Anbieter",
+    "other": "{0} Modelle von {1} Anbietern"
+  }
 }

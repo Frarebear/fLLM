@@ -482,10 +482,10 @@ fn the_messages_to_the_model_are_the_same_in_english_and_in_german() {
 
 #[test]
 fn a_request_failure_is_named_in_german_and_other_errors_pass_through() {
-    // The compared error texts (point 3): the handlers compare through
-    // models::request_failed / api::no_server, never through the translated
-    // wording, so the friendly line comes out in the language of the
-    // interface and every other error passes through unchanged.
+    // The compared error texts: the typed FetchError decides by variant
+    // (request failed, no server), never by the translated wording, so the
+    // friendly line comes out in the language of the interface and every
+    // other error passes through unchanged.
     fllm_app::i18n::set_language_here("de");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chats.json");
@@ -497,10 +497,10 @@ fn a_request_failure_is_named_in_german_and_other_errors_pass_through() {
     assert_eq!(app.reg_status.as_str(), "Das Verzeichnis hat nicht geantwortet.");
     let _ = app.update(Message::RegFound(Err("the registry is a teapot".into())));
     assert_eq!(app.reg_status.as_str(), "the registry is a teapot", "an error that is not the compared one passes through unchanged");
-    let _ = app.update(Message::LibInstalled("x".into(), Err("Request failed (500)".into())));
+    let _ = app.update(Message::LibInstalled("x".into(), Err(fllm_app::api::FetchError::RequestFailed("Request failed (500)".into()))));
     assert_eq!(app.lib_status.as_str(), "Konnte es nicht installieren.");
-    let _ = app.update(Message::LibInstalled("x".into(), Err("no server at http://127.0.0.1:9: refused".into())));
-    assert_eq!(app.lib_status.as_str(), "Es konnte nicht installiert werden: no server at http://127.0.0.1:9: refused", "the no-server error is wrapped in German, its text unchanged");
+    let _ = app.update(Message::LibInstalled("x".into(), Err(fllm_app::api::FetchError::no_server("http://127.0.0.1:9", "refused".into()))));
+    assert_eq!(app.lib_status.as_str(), "Es konnte nicht installiert werden: kein Server unter http://127.0.0.1:9: refused", "the typed no-server error is shown through the lookup, whole in German");
     let _ = app.update(Message::RepoLoaded(Err("Request failed (403)".into())));
     assert_eq!(app.repo_say.as_str(), "Das Repository konnte nicht gelesen werden.");
 }
@@ -779,7 +779,7 @@ fn go_back_stops_the_started_engine_rolls_back_and_starts_the_previous_one() {
         for _ in 0..40 {
             match fllm_app::api::fetch_model(&base).await {
                 Ok(r) => return Some(r),
-                Err(e) => last_err = e,
+                Err(e) => last_err = e.shown(),
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
@@ -841,7 +841,7 @@ fn two_waiting_swaps_end_with_a_running_engine() {
         for _ in 0..40 {
             match fllm_app::api::fetch_model(&base).await {
                 Ok(r) => return Some(r),
-                Err(e) => last_err = e,
+                Err(e) => last_err = e.shown(),
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }

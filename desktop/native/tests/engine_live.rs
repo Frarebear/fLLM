@@ -234,15 +234,15 @@ fn deleting_the_blocks_and_the_reset_ask_first() {
     assert_eq!(app.engine().value("cache_scope"), json!("global"), "the locked option stays");
     // the numbers' answers become words for the toast
     let _ = app.update(Message::EngineCacheCleared(Ok(4)));
-    assert_eq!(app.toast(), Some("4 saved answers removed."));
+    assert_eq!(app.toast(), Some("4 saved answers removed"));
     let _ = app.update(Message::EngineCacheCleared(Err(String::new())));
     assert_eq!(app.toast(), Some("The cache could not be emptied."));
     let _ = app.update(Message::EngineKvCleared(Ok(7)));
-    assert_eq!(app.toast(), Some("7 blocks deleted."));
+    assert_eq!(app.toast(), Some("7 blocks deleted"));
     let _ = app.update(Message::EngineKvCleared(Err(String::new())));
     assert_eq!(app.toast(), Some("The blocks could not be deleted."));
     let _ = app.update(Message::EnginePrefixCleared(Ok(2)));
-    assert_eq!(app.toast(), Some("2 shared prompts forgotten."));
+    assert_eq!(app.toast(), Some("2 shared prompts forgotten"));
 }
 
 #[test]

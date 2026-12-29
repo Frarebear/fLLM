@@ -1810,10 +1810,6 @@
   "The download broke off: {0}": "下载中断：{0}",
   "The download does not match the checksum of the release, so it was thrown away. Try again.": "下载与发行版校验和不一致，已丢弃。请重试。",
   "the archive has a file outside its folder: {0}": "归档中有一个文件在其文件夹之外：{0}",
-  "providers.models.count": {
-    "one": "{0} 个模型",
-    "other": "{0} 个模型"
-  },
   "The test failed.": "测试失败。",
   "Connected. {0} model found.": {
     "one": "已连接。找到 {0} 个模型。",
@@ -2215,5 +2211,85 @@
   "Save this as a skill?": "将此保存为技能？",
   "The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.": "模型从会话中写了此技能。如需可编辑；只有点击保存才会保存。",
   "Discard": "放弃",
-  ", {0} failed": "，失败 {0} 个"
+  ", {0} failed": "，失败 {0} 个",
+  "chats.moved": {
+    "one": "{0} 个对话已移至“{1}”",
+    "other": "{0} 个对话已移至“{1}”"
+  },
+  "chats.taken_out": {
+    "one": "{0} 个对话已移出项目",
+    "other": "{0} 个对话已移出项目"
+  },
+  "facts.restored": {
+    "one": "已从本机副本恢复 {0} 条已记事实",
+    "other": "已从本机副本恢复 {0} 条已记事实"
+  },
+  "cache.answers_removed": {
+    "one": "已删除 {0} 条已保存的回答",
+    "other": "已删除 {0} 条已保存的回答"
+  },
+  "cache.blocks_deleted": {
+    "one": "已删除 {0} 个块",
+    "other": "已删除 {0} 个块"
+  },
+  "cache.prompts_forgotten": {
+    "one": "已忘记 {0} 条共享提示",
+    "other": "已忘记 {0} 条共享提示"
+  },
+  "docs.title_pages": {
+    "one": "{2}：{1} 个字符，共 {0} 页。每次在此对话中提问时都会搜索",
+    "other": "{2}：{1} 个字符，共 {0} 页。每次在此对话中提问时都会搜索"
+  },
+  "names.and_more": {
+    "one": "{1}、{2} 还有 {0} 个",
+    "other": "{1}、{2} 还有 {0} 个"
+  },
+  "datasets.line": {
+    "one": "{1}（{0} 行 · {2} KB）",
+    "other": "{1}（{0} 行 · {2} KB）"
+  },
+  "engines.line": {
+    "one": "{0} 个搜索引擎 · 保存在 {1}",
+    "other": "{0} 个搜索引擎 · 保存在 {1}"
+  },
+  "usage.totals": {
+    "one": "{1} 输入 / {2} 输出，共 {0} 个回答",
+    "other": "{1} 输入 / {2} 输出，共 {0} 个回答"
+  },
+  "{0}: {1} ({2})": "{0}：{1}（{2}）",
+  "{0} is too large (more than 50 MB).": "{0} 太大了（超过 50 MB）。",
+  "{0} was not added: the documents of this chat already use the storage limit ({1} characters). Remove one first.": "{0} 未添加：此对话的文档已达到存储上限（{1} 个字符）。请先移除一个。",
+  "{0} added to \"{1}\"": "{0} 已添加到“{1}”",
+  "{0} s  {1}": "{0} 秒  {1}",
+  "{0}: {1} characters. Searched for every question in this chat.": "{0}：{1} 个字符。每次在此对话中提问时都会搜索。",
+  "{0}: too long for the context, the passages that match your question are used.": "{0}：对上下文来说太长，将使用与您的问题匹配的段落。",
+  "Failed in {0} ms": "失败，用时 {0} 毫秒",
+  "Done in {0} ms": "完成，用时 {0} 毫秒",
+  "{0} (cannot be created here)": "{0}（无法在此创建）",
+  "{0}. Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".": "{0}。详情请查看“设置，硬件”，或运行“fllm-rs doctor --gpu”。",
+  "{0}. {1} Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".": "{0}。{1} 详情请查看“设置，硬件”，或运行“fllm-rs doctor --gpu”。",
+  "{0} billion parameters": "{0} 十亿参数",
+  "{0} million parameters": "{0} 百万参数",
+  "{0} parameters": "{0} 个参数",
+  "{0} tokens of context": "{0} 个 token 的上下文",
+  "{0} per minute": "每分钟 {0}",
+  "{0} has no readable text.": "{0} 没有可读取的文本。",
+  "{0} was not added: the knowledge of this project is full ({1} characters). Remove a document first.": "{0} 未添加：此项目的知识库已满（{1} 个字符）。请先移除一个文档。",
+  "{0} was not added: the browser storage kept for projects is full ({1} characters in all projects). Remove a document first.": "{0} 未添加：为项目保留的浏览器存储已满（所有项目共 {1} 个字符）。请先移除一个文档。",
+  "{0} is long: only its first {1} characters are kept in the project.": "{0} 很长：项目中仅保留其前 {1} 个字符。",
+  "No answer.": "无回答。",
+  "{0} is fixed: {1}.": "{0} 已固定：{1}。",
+  "{0} is already used for: {1}.": "{0} 已用于：{1}。",
+  ", about {0}": "，约 {0}",
+  "Experimental: the NPU only speeds up reading long prompts (the processor writes the answer). The integrated graphics are usually faster. A converted copy of the weights is kept in memory.": "实验性：NPU 只加速读取长提示（由处理器写出回答）。集成显卡通常更快。转换后的权重副本会保留在内存中。",
+  "{0} {1}": "{0} {1}",
+  "{0} tokens now (the model was trained for {1}) · {2} known word pieces": "当前 {0} 个 token（模型训练时为 {1}）· {2} 个已知词片",
+  "providers.models.count": {
+    "one": "{0} 个模型",
+    "other": "{0} 个模型"
+  },
+  "providers.models.from_line": {
+    "one": "来自 {1} 个提供商的 {0} 个模型",
+    "other": "来自 {1} 个提供商的 {0} 个模型"
+  }
 }

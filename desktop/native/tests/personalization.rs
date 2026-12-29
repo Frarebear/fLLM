@@ -235,7 +235,7 @@ fn the_copy_on_the_server_is_taken_over_on_a_first_run() {
     let _ = app.update(Message::PersonalSynced(SyncAnswer::Got(PersonalSync::Import(entries))));
     assert!(app.prefs().personal_loaded, "the copy is local now");
     assert_eq!(app.prefs().personal.memories[0].text, "Likes tea");
-    assert_eq!(app.toast(), Some("1 remembered fact restored from the copy on this computer."));
+    assert_eq!(app.toast(), Some("1 remembered fact restored from the copy on this computer"));
     // a refused server switches the copy off; unreachable does not (the next tick asks again)
     let _ = app.update(Message::DismissToast);
     let _ = app.update(Message::PersonalSynced(SyncAnswer::Refused));

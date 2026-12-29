@@ -1053,7 +1053,7 @@ fn appearance_card<'a>(t: Tokens, look: LookView<'a>) -> Element<'a, Message> {
     let lang_help = if font_note.is_empty() {
         crate::i18n::tr("Language of the interface. The model still answers as it did; this only changes what the app shows.", &[])
     } else {
-        format!("{} {font_note}", crate::i18n::tr("Language of the interface. The model still answers as it did; this only changes what the app shows.", &[]))
+        crate::i18n::tr("{0} {1}", &[crate::i18n::tr("Language of the interface. The model still answers as it did; this only changes what the app shows.", &[]), font_note.to_string()])
     };
     body = body.push(setting_owned(t, crate::i18n::tr("Language", &[]), lang_help, lang_control.into()));
 

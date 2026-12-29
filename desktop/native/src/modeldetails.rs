@@ -55,7 +55,7 @@ impl Facts {
 
     /// The line under *Conversation length*.
     pub fn length_line(&self) -> String {
-        format!("{} tokens now (the model was trained for {}) · {} known word pieces", self.max_context, self.trained_context, self.vocab_size)
+        crate::i18n::tr("{0} tokens now (the model was trained for {1}) · {2} known word pieces", &[self.max_context.to_string(), self.trained_context.to_string(), self.vocab_size.to_string()])
     }
 }
 
@@ -93,21 +93,21 @@ pub enum FactsMsg {
 }
 
 pub async fn fetch(base: String) -> Result<Option<Facts>, String> {
-    crate::models::get_json(&base, "/api/studio/status").await.map(|v| Facts::from_json(&v))
+    crate::models::get_json(&base, "/api/studio/status").await.map(|v| Facts::from_json(&v)).map_err(|e| e.shown())
 }
 
 /// `POST /api/copy`: the model answers to another name too.
 pub async fn add_alias(base: String, source: String, dest: String) -> Result<String, String> {
     crate::models::mcp_request(&base, reqwest::Method::POST, "/api/copy", Some(serde_json::json!({ "source": source, "destination": dest })))
         .await
-        .map(|_| crate::i18n::tr("The name {0} was added.", &[dest]))
+        .map(|_| crate::i18n::tr("The name {0} was added.", &[dest])).map_err(|e| e.shown())
 }
 
 /// `DELETE /api/delete`: the name goes, the model stays.
 pub async fn remove_alias(base: String, name: String) -> Result<String, String> {
     crate::models::mcp_request(&base, reqwest::Method::DELETE, "/api/delete", Some(serde_json::json!({ "model": name })))
         .await
-        .map(|_| crate::i18n::tr("The name {0} was removed.", &[name]))
+        .map(|_| crate::i18n::tr("The name {0} was removed.", &[name])).map_err(|e| e.shown())
 }
 
 pub struct View<'a> {

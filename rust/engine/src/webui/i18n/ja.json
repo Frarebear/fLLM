@@ -1810,10 +1810,6 @@
   "The download broke off: {0}": "ダウンロードが中断されました：{0}",
   "The download does not match the checksum of the release, so it was thrown away. Try again.": "ダウンロードがリリースのチェックサムと一致しないため破棄されました。もう一度お試しください。",
   "the archive has a file outside its folder: {0}": "アーカイブにフォルダー外のファイルがあります：{0}",
-  "providers.models.count": {
-    "one": "モデル {0} 件",
-    "other": "モデル {0} 件"
-  },
   "The test failed.": "テストに失敗しました。",
   "Connected. {0} model found.": {
     "one": "接続しました。モデルが {0} 件見つかりました。",
@@ -2215,5 +2211,85 @@
   "Save this as a skill?": "これをスキルとして保存しますか？",
   "The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.": "モデルがこのスキルをセッションから書きました。必要に応じて編集してください。保存されるのは「保存」を押したときだけです。",
   "Discard": "破棄",
-  ", {0} failed": "、失敗は {0} 件"
+  ", {0} failed": "、失敗は {0} 件",
+  "chats.moved": {
+    "one": "{0} 件のチャットを「{1}」に移動しました",
+    "other": "{0} 件のチャットを「{1}」に移動しました"
+  },
+  "chats.taken_out": {
+    "one": "{0} 件のチャットをプロジェクトから外しました",
+    "other": "{0} 件のチャットをプロジェクトから外しました"
+  },
+  "facts.restored": {
+    "one": "このコンピュータ上のコピーから {0} 件の覚えた事実を復元しました",
+    "other": "このコンピュータ上のコピーから {0} 件の覚えた事実を復元しました"
+  },
+  "cache.answers_removed": {
+    "one": "保存済みの回答を {0} 件削除しました",
+    "other": "保存済みの回答を {0} 件削除しました"
+  },
+  "cache.blocks_deleted": {
+    "one": "ブロックを {0} 件削除しました",
+    "other": "ブロックを {0} 件削除しました"
+  },
+  "cache.prompts_forgotten": {
+    "one": "共有プロンプトを {0} 件忘れました",
+    "other": "共有プロンプトを {0} 件忘れました"
+  },
+  "docs.title_pages": {
+    "one": "{2}：{1} 文字、{0} ページ。このチャットでのすべての質問で検索されます",
+    "other": "{2}：{1} 文字、{0} ページ。このチャットでのすべての質問で検索されます"
+  },
+  "names.and_more": {
+    "one": "{1}、{2}、ほかに {0} 件",
+    "other": "{1}、{2}、ほかに {0} 件"
+  },
+  "datasets.line": {
+    "one": "{1}（{0} 行 · {2} KB）",
+    "other": "{1}（{0} 行 · {2} KB）"
+  },
+  "engines.line": {
+    "one": "{0} 件のエンジン · {1} に保存済み",
+    "other": "{0} 件のエンジン · {1} に保存済み"
+  },
+  "usage.totals": {
+    "one": "入力 {1} / 出力 {2}、回答 {0} 件",
+    "other": "入力 {1} / 出力 {2}、回答 {0} 件"
+  },
+  "{0}: {1} ({2})": "{0}：{1}（{2}）",
+  "{0} is too large (more than 50 MB).": "{0} が大きすぎます（50 MB を超えています）。",
+  "{0} was not added: the documents of this chat already use the storage limit ({1} characters). Remove one first.": "{0} は追加されませんでした。このチャットのドキュメントはすでに保存上限（{1} 文字）を使っています。先に1つ削除してください。",
+  "{0} added to \"{1}\"": "{0} を「{1}」に追加しました",
+  "{0} s  {1}": "{0} 秒  {1}",
+  "{0}: {1} characters. Searched for every question in this chat.": "{0}：{1} 文字。このチャットでのすべての質問で検索されます。",
+  "{0}: too long for the context, the passages that match your question are used.": "{0}：コンテキストには長すぎます。質問に一致する箇所が使われます。",
+  "Failed in {0} ms": "{0} ms で失敗しました",
+  "Done in {0} ms": "{0} ms で完了しました",
+  "{0} (cannot be created here)": "{0}（ここでは作成できません）",
+  "{0}. Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".": "{0}。詳細は「設定、ハードウェア」を開くか、「fllm-rs doctor --gpu」を実行してください。",
+  "{0}. {1} Open Settings, Hardware for the details, or run \"fllm-rs doctor --gpu\".": "{0}。{1} 詳細は「設定、ハードウェア」を開くか、「fllm-rs doctor --gpu」を実行してください。",
+  "{0} billion parameters": "{0} 十億パラメータ",
+  "{0} million parameters": "{0} 百万パラメータ",
+  "{0} parameters": "{0} パラメータ",
+  "{0} tokens of context": "{0} トークンのコンテキスト",
+  "{0} per minute": "1分あたり {0}",
+  "{0} has no readable text.": "{0} には読み取り可能なテキストがありません。",
+  "{0} was not added: the knowledge of this project is full ({1} characters). Remove a document first.": "{0} は追加されませんでした。このプロジェクトの知識は上限（{1} 文字）です。先に1つのドキュメントを削除してください。",
+  "{0} was not added: the browser storage kept for projects is full ({1} characters in all projects). Remove a document first.": "{0} は追加されませんでした。プロジェクト用に確保されたブラウザ保存容量がいっぱいです（全プロジェクトで {1} 文字）。先に1つのドキュメントを削除してください。",
+  "{0} is long: only its first {1} characters are kept in the project.": "{0} は長すぎます。プロジェクトには先頭の {1} 文字だけが保持されます。",
+  "No answer.": "回答がありません。",
+  "{0} is fixed: {1}.": "{0} は固定されています：{1}。",
+  "{0} is already used for: {1}.": "{0} はすでに使用されています：{1}。",
+  ", about {0}": "、約 {0}",
+  "Experimental: the NPU only speeds up reading long prompts (the processor writes the answer). The integrated graphics are usually faster. A converted copy of the weights is kept in memory.": "実験的機能です。NPU は長いプロンプトの読み取りだけを高速化します（回答はプロセッサが書きます）。内蔵グラフィックスの方が通常は高速です。変換済みの重みのコピーがメモリに保持されます。",
+  "{0} {1}": "{0} {1}",
+  "{0} tokens now (the model was trained for {1}) · {2} known word pieces": "現在 {0} トークン（モデルは {1} 用に学習）· 既知のワードピース {2} 個",
+  "providers.models.count": {
+    "one": "モデル {0} 件",
+    "other": "モデル {0} 件"
+  },
+  "providers.models.from_line": {
+    "one": "{1} 件のプロバイダーから {0} 件のモデル",
+    "other": "{1} 件のプロバイダーから {0} 件のモデル"
+  }
 }

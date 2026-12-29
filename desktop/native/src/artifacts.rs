@@ -458,7 +458,7 @@ impl CodeRun {
                 self.status = RunStatus::Finished {
                     ms,
                     failed,
-                    line: format!("{} in {ms} ms", if failed { "Failed" } else { "Done" }),
+                    line: crate::i18n::tr(if failed { "Failed in {0} ms" } else { "Done in {0} ms" }, std::slice::from_ref(&crate::app::group(ms as u64))),
                 };
                 self.warn = failed;
             }

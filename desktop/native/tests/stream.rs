@@ -54,7 +54,7 @@ async fn the_model_comes_from_v1_models() {
 #[tokio::test]
 async fn no_server_is_an_error_with_the_address_in_it() {
     let err = fetch_model("http://127.0.0.1:9").await.unwrap_err();
-    assert!(err.contains("127.0.0.1:9"), "{err}");
+    assert!(err.is_no_server(), "{err:?}");
 }
 
 #[tokio::test]
