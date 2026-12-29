@@ -121,18 +121,18 @@ pub fn effective_combos(overrides: &HashMap<String, String>) -> HashMap<String, 
 pub fn check_combo(combos: &HashMap<String, String>, id: &str, text: &str) -> Result<String, String> {
     let combo = norm_combo(text);
     let Some(p) = parse_combo(&combo) else {
-        return Err(String::from("Press a key combination."));
+        return Err(crate::i18n::tr("Press a key combination.", &[]));
     };
     let named = p.key.chars().count() > 1;
     let plain_named_ok = named
         && !["Enter", "Tab", "Space", "Backspace", "Delete"].contains(&p.key.as_str());
     if p.mods.is_empty() && !plain_named_ok {
         return Err(String::from(
-            "Use at least one of Ctrl, Alt or Cmd with the key, so typing is not disturbed.",
+            crate::i18n::tr("Use at least one of Ctrl, Alt or Cmd with the key, so typing is not disturbed.", &[]),
         ));
     }
     if p.mods.len() == 1 && p.mods[0] == "Shift" && !named {
-        return Err(String::from("Shift alone is used for typing capital letters."));
+        return Err(String::from(crate::i18n::tr("Shift alone is used for typing capital letters.", &[])));
     }
     for (keys, desc) in FIXED_KEYS {
         if norm_combo(keys) == combo {

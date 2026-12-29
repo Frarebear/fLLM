@@ -607,6 +607,7 @@ fn every_worded_literal_is_classed() {
     const MODEL: &[(&str, &str)] = &[
         ("tools.rs", ""), ("prompts.rs", ""), ("memory.rs", ""), ("rich.rs", "INSTRUCTIONS"),
         ("rag.rs", "prefix"), ("store.rs", "BUILT_IN_SYSTEM_PROMPT"),
+        ("assistants.rs", "BUILTIN_PRESETS"), ("assistants.rs", "starters"),
     ];
     const MODEL_FN: &[(&str, &str)] = &[
         ("research.rs", "prompt"), ("research.rs", "plan_"), ("assistants.rs", "system"),
@@ -619,7 +620,9 @@ fn every_worded_literal_is_classed() {
         ("api.rs", "NO_SERVER_PREFIX"), ("artifacts.rs", "RUNNER_SCRIPT"),
         ("search.rs", "test_text"), ("search.rs", "embed_line"),
         ("desktop.rs", "autostart_entry"), ("gpudetect.rs", "windows_present_vendors"),
-        ("generalcards.rs", "snippets"),
+        ("generalcards.rs", "snippets"), ("speech.rs", "tag"), ("speech.rs", "notify"),
+        ("speech.rs", "can_notify"), ("speech.rs", "voice_args"), ("speech.rs", "LANGUAGES"),
+        ("updates.rs", "CHECK_PREFIX"), ("updates.rs", "GITHUB_PREFIX"),
         ("connect.rs", "SDKS"), ("connect.rs", "snippet"),
     ];
     // functions that hand catalogue keys to a draw site that looks them up
@@ -631,6 +634,7 @@ fn every_worded_literal_is_classed() {
         ("connect.rs", "SDK_HELP"), ("connect.rs", "CONNECT_HELP"), ("connect.rs", "section"),
         ("desktopcards.rs", "const "), ("generalcards.rs", "view"),
         ("artifacts.rs", "label"), ("desktop.rs", "Refused"),
+        ("shortcuts.rs", "SHORTCUTS"), ("shortcuts.rs", "FIXED_KEYS"),
         ("tour.rs", "WELCOME"),
     ];
     let worded = |s: &str| {

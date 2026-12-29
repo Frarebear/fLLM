@@ -1254,7 +1254,7 @@ impl FirstStart {
             FsEvent::ReleaseRead(Err(e)) => {
                 self.detail = e.clone();
                 if matches!(self.state, FsState::Looking) {
-                    self.state = if looks_offline(&e) { FsState::Offline { detail: e } } else { FsState::Error { detail: e } };
+                    self.state = if looks_offline(&e) { FsState::Offline { detail: crate::updates::display_error(&e) } } else { FsState::Error { detail: crate::updates::display_error(&e) } };
                 }
                 None
             }

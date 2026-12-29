@@ -78,6 +78,25 @@ pub fn is_newer(release: &Release, current: &str) -> bool {
     parse_version(current).is_some_and(|c| release.version > c)
 }
 
+/// The prefix of every error `check` builds. Callers compare and classify
+/// on the canonical English (`looks_offline` of the first-start page), and
+/// show it only through `display_error`, which looks the shape up here.
+pub const CHECK_PREFIX: &str = "Could not look for updates: ";
+
+const GITHUB_PREFIX: &str = "GitHub answered ";
+
+/// The error of `check` in the language of the interface: the two shapes it
+/// builds are looked up, anything else (a server's own words) passes through.
+pub fn display_error(e: &str) -> String {
+    if let Some(rest) = e.strip_prefix(CHECK_PREFIX) {
+        if let Some(code) = rest.strip_prefix(GITHUB_PREFIX) {
+            return crate::i18n::tr("Could not look for updates: GitHub answered {0}", std::slice::from_ref(&code.to_string()));
+        }
+        return crate::i18n::tr("Could not look for updates: {0}", std::slice::from_ref(&rest.to_string()));
+    }
+    e.to_string()
+}
+
 pub async fn check(url: &str) -> Result<Option<Release>, String> {
     let resp = reqwest::Client::new()
         .get(url)
@@ -86,11 +105,11 @@ pub async fn check(url: &str) -> Result<Option<Release>, String> {
         .timeout(std::time::Duration::from_secs(15))
         .send()
         .await
-        .map_err(|e| format!("Could not look for updates: {e}"))?;
+        .map_err(|e| format!("{CHECK_PREFIX}{e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("Could not look for updates: GitHub answered {}", resp.status().as_u16()));
+        return Err(format!("{CHECK_PREFIX}{GITHUB_PREFIX}{}", resp.status().as_u16()));
     }
-    let list: Value = resp.json().await.map_err(|e| format!("Could not look for updates: {e}"))?;
+    let list: Value = resp.json().await.map_err(|e| format!("{CHECK_PREFIX}{e}"))?;
     Ok(newest(&list))
 }
 
@@ -155,7 +174,7 @@ pub fn update_line(state: &State, current: &str, tag: &str, pending: Option<&cra
         State::Verifying => crate::i18n::tr("Checking the download of version {0} ...", &[version.to_string()]),
         State::Unpacking => crate::i18n::tr("Unpacking version {0} ...", &[version.to_string()]),
         State::Ready => crate::i18n::tr("Version {0} is ready. Restart to use it; you have {1}.", &[version.to_string(), current.to_string()]),
-        State::Failed(e) => e.clone(),
+        State::Failed(e) => display_error(e),
     }
 }
 

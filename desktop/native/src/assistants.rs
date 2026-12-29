@@ -421,17 +421,17 @@ pub fn export_json(a: &Assistant) -> String {
 
 /// Reads an exported assistant (`asstParseImport`): the errors are the Studio's texts.
 pub fn parse_import(text: &str, make_id: impl Fn() -> String) -> Result<Assistant, String> {
-    let data: Value = serde_json::from_str(text).map_err(|_| "The file is not valid JSON.".to_string())?;
+    let data: Value = serde_json::from_str(text).map_err(|_| crate::i18n::tr("The file is not valid JSON.", &[]))?;
     let exported = data.get("format").and_then(Value::as_str) == Some("fllm-assistant");
     let Some(raw) = data.get("assistant").filter(|_| exported) else {
-        return Err("This file is not an exported assistant.".to_string());
+        return Err(crate::i18n::tr("This file is not an exported assistant.", &[]));
     };
     // the Studio imports with `id: undefined`, so an imported assistant always gets a new id
     let mut raw = raw.clone();
     if let Some(obj) = raw.as_object_mut() {
         obj.remove("id");
     }
-    Assistant::sanitize(&raw, make_id).ok_or_else(|| "The assistant in the file has no name.".to_string())
+    Assistant::sanitize(&raw, make_id).ok_or_else(|| crate::i18n::tr("The assistant in the file has no name.", &[]))
 }
 
 /// The editor window: one assistant as the boxes show it. Kept out of `Message` so the messages stay plain.
@@ -462,7 +462,7 @@ impl Default for Editor {
     fn default() -> Self {
         Editor {
             id: None,
-            title: "New assistant".into(),
+            title: crate::i18n::tr("New assistant", &[]),
             name: String::new(),
             icon: icon_default(),
             color: color_default(),
@@ -490,7 +490,7 @@ impl Editor {
         };
         Editor {
             id: (!copy).then(|| a.id.clone()),
-            title: if copy { format!("Copy of \"{}\"", a.name) } else { "Edit assistant".into() },
+            title: if copy { crate::i18n::tr("Copy of \"{0}\"", std::slice::from_ref(&a.name)) } else { crate::i18n::tr("Edit assistant", &[]) },
             name: if copy { format!("{} (copy)", a.name) } else { a.name.clone() },
             icon: a.icon.clone(),
             color: a.color.clone(),

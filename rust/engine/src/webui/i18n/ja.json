@@ -1659,5 +1659,15 @@
   "Turbo removes every permission question. Continue?": "Turbo はすべての権限確認を取り除きます。続けますか？",
   "Command copied": "コマンドをコピーしました",
   "fllm.toml copied": "fllm.toml をコピーしました",
-  "{0} of {1} operations (attention or feed-forward blocks of the layers) run on the CPU. {2} layers run completely on {3}.": "{1} 回の演算中 {0} 回（各層のアテンションまたはフィードフォワードブロック）が CPU 上で実行されます。{2} 層は完全に {3} 上で実行されます。"
+  "{0} of {1} operations (attention or feed-forward blocks of the layers) run on the CPU. {2} layers run completely on {3}.": "{1} 回の演算中 {0} 回（各層のアテンションまたはフィードフォワードブロック）が CPU 上で実行されます。{2} 層は完全に {3} 上で実行されます。",
+  "This file is not an exported assistant.": "このファイルはエクスポートされたアシスタントではありません。",
+  "The assistant in the file has no name.": "ファイル内のアシスタントに名前がありません。",
+  "New assistant": "新しいアシスタント",
+  "Copy of \"{0}\"": "「{0}」のコピー",
+  "Edit assistant": "アシスタントを編集",
+  "Press a key combination.": "キーの組み合わせを押してください。",
+  "Use at least one of Ctrl, Alt or Cmd with the key, so typing is not disturbed.": "入力の邪魔にならないよう、キーと合わせて Ctrl、Alt、Cmd のいずれかを少なくとも1つ使ってください。",
+  "Shift alone is used for typing capital letters.": "Shift 単独は大文字の入力に使います。",
+  "Could not look for updates: {0}": "更新を確認できませんでした：{0}",
+  "Could not look for updates: GitHub answered {0}": "更新を確認できませんでした：GitHub が {0} と応答しました"
 }

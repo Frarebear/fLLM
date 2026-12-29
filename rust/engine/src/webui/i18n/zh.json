@@ -1659,5 +1659,15 @@
   "Turbo removes every permission question. Continue?": "Turbo 会去掉所有权限询问。继续吗？",
   "Command copied": "命令已复制",
   "fllm.toml copied": "fllm.toml 已复制",
-  "{0} of {1} operations (attention or feed-forward blocks of the layers) run on the CPU. {2} layers run completely on {3}.": "{1} 个运算中有 {0} 个（各层的注意力或前馈块）在 CPU 上运行。{2} 层完全在 {3} 上运行。"
+  "{0} of {1} operations (attention or feed-forward blocks of the layers) run on the CPU. {2} layers run completely on {3}.": "{1} 个运算中有 {0} 个（各层的注意力或前馈块）在 CPU 上运行。{2} 层完全在 {3} 上运行。",
+  "This file is not an exported assistant.": "此文件不是导出的助手。",
+  "The assistant in the file has no name.": "文件中的助手没有名称。",
+  "New assistant": "新助手",
+  "Copy of \"{0}\"": "“{0}” 的副本",
+  "Edit assistant": "编辑助手",
+  "Press a key combination.": "请按一个按键组合。",
+  "Use at least one of Ctrl, Alt or Cmd with the key, so typing is not disturbed.": "与按键一起至少使用 Ctrl、Alt 或 Cmd 之一，以免打扰输入。",
+  "Shift alone is used for typing capital letters.": "Shift 单独用于输入大写字母。",
+  "Could not look for updates: {0}": "无法检查更新：{0}",
+  "Could not look for updates: GitHub answered {0}": "无法检查更新：GitHub 返回 {0}"
 }

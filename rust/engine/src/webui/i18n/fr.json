@@ -1659,5 +1659,15 @@
   "Turbo removes every permission question. Continue?": "Turbo supprime toutes les demandes d'autorisation. Continuer ?",
   "Command copied": "Commande copiée",
   "fllm.toml copied": "fllm.toml copié",
-  "{0} of {1} operations (attention or feed-forward blocks of the layers) run on the CPU. {2} layers run completely on {3}.": "{0} opérations sur {1} (blocs d'attention ou feed-forward des couches) tournent sur le CPU. {2} couches tournent entièrement sur {3}."
+  "{0} of {1} operations (attention or feed-forward blocks of the layers) run on the CPU. {2} layers run completely on {3}.": "{0} opérations sur {1} (blocs d'attention ou feed-forward des couches) tournent sur le CPU. {2} couches tournent entièrement sur {3}.",
+  "This file is not an exported assistant.": "Ce fichier n'est pas un assistant exporté.",
+  "The assistant in the file has no name.": "L'assistant du fichier n'a pas de nom.",
+  "New assistant": "Nouvel assistant",
+  "Copy of \"{0}\"": "Copie de « {0} »",
+  "Edit assistant": "Modifier l'assistant",
+  "Press a key combination.": "Appuyez sur une combinaison de touches.",
+  "Use at least one of Ctrl, Alt or Cmd with the key, so typing is not disturbed.": "Utilisez au moins Ctrl, Alt ou Cmd avec la touche, pour ne pas gêner la frappe.",
+  "Shift alone is used for typing capital letters.": "Maj seule sert à taper des majuscules.",
+  "Could not look for updates: {0}": "Recherche de mises à jour impossible : {0}",
+  "Could not look for updates: GitHub answered {0}": "Recherche de mises à jour impossible : GitHub a répondu {0}"
 }

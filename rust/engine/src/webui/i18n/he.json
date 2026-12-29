@@ -1661,5 +1661,15 @@
   "Turbo removes every permission question. Continue?": "Turbo מסיר כל שאלת הרשאה. להמשיך?",
   "Command copied": "הפקודה הועתקה",
   "fllm.toml copied": "fllm.toml הועתק",
-  "{0} of {1} operations (attention or feed-forward blocks of the layers) run on the CPU. {2} layers run completely on {3}.": "{0} מתוך {1} פעולות (בלוקי תשומת לב או feed-forward של השכבות) רצות על המעבד. {2} שכבות רצות במלואן על {3}."
+  "{0} of {1} operations (attention or feed-forward blocks of the layers) run on the CPU. {2} layers run completely on {3}.": "{0} מתוך {1} פעולות (בלוקי תשומת לב או feed-forward של השכבות) רצות על המעבד. {2} שכבות רצות במלואן על {3}.",
+  "This file is not an exported assistant.": "הקובץ הזה אינו עוזר מיוצא.",
+  "The assistant in the file has no name.": "לעוזר בקובץ אין שם.",
+  "New assistant": "עוזר חדש",
+  "Copy of \"{0}\"": "עותק של \"{0}\"",
+  "Edit assistant": "עריכת עוזר",
+  "Press a key combination.": "לחצו על צירוף מקשים.",
+  "Use at least one of Ctrl, Alt or Cmd with the key, so typing is not disturbed.": "השתמשו לפחות באחד מ־Ctrl, Alt או Cmd עם המקש, כדי לא להפריע להקלדה.",
+  "Shift alone is used for typing capital letters.": "Shift לבדו משמש להקלדת אותיות גדולות.",
+  "Could not look for updates: {0}": "לא ניתן היה לחפש עדכונים: {0}",
+  "Could not look for updates: GitHub answered {0}": "לא ניתן היה לחפש עדכונים: GitHub השיב {0}"
 }

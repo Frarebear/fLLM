@@ -1659,5 +1659,15 @@
   "Turbo removes every permission question. Continue?": "Turbo는 모든 권한 질문을 제거합니다. 계속하시겠습니까?",
   "Command copied": "명령어를 복사했습니다",
   "fllm.toml copied": "fllm.toml을 복사했습니다",
-  "{0} of {1} operations (attention or feed-forward blocks of the layers) run on the CPU. {2} layers run completely on {3}.": "{1}개 연산 중 {0}개(각 층의 어텐션 또는 피드포워드 블록)가 CPU에서 실행됩니다. {2}개 층은 전적으로 {3}에서 실행됩니다."
+  "{0} of {1} operations (attention or feed-forward blocks of the layers) run on the CPU. {2} layers run completely on {3}.": "{1}개 연산 중 {0}개(각 층의 어텐션 또는 피드포워드 블록)가 CPU에서 실행됩니다. {2}개 층은 전적으로 {3}에서 실행됩니다.",
+  "This file is not an exported assistant.": "이 파일은 내보낸 어시스턴트가 아닙니다.",
+  "The assistant in the file has no name.": "파일의 어시스턴트에 이름이 없습니다.",
+  "New assistant": "새 어시스턴트",
+  "Copy of \"{0}\"": "“{0}”의 복사본",
+  "Edit assistant": "어시스턴트 편집",
+  "Press a key combination.": "키 조합을 누르세요.",
+  "Use at least one of Ctrl, Alt or Cmd with the key, so typing is not disturbed.": "입력을 방해하지 않도록 키와 함께 Ctrl, Alt 또는 Cmd 중 하나 이상을 사용하세요.",
+  "Shift alone is used for typing capital letters.": "Shift 단독은 대문자 입력에 사용됩니다.",
+  "Could not look for updates: {0}": "업데이트를 확인할 수 없습니다: {0}",
+  "Could not look for updates: GitHub answered {0}": "업데이트를 확인할 수 없습니다: GitHub가 {0}로 응답했습니다"
 }

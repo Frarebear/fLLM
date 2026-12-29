@@ -9011,7 +9011,7 @@ impl App {
             let row_i = row![
                 badge,
                 button(
-                    column![text(ellipsize(&a.name, 26)).size(13), text(ellipsize(&summary, 46)).size(11).color(t.muted)]
+                    column![text(ellipsize(&if a.builtin { crate::i18n::tr(&a.name, &[]) } else { a.name.clone() }, 26)).size(13), text(ellipsize(&summary, 46)).size(11).color(t.muted)]
                         .spacing(1)
                         .align_x(Alignment::Start),
                 )
@@ -10116,7 +10116,7 @@ impl App {
     /// The suggestions on the welcome screen: the four of the assistant, else the built-in ones.
     pub fn starter_list(&self) -> Vec<String> {
         match self.active_assistant() {
-            Some(a) => assistants::starters(&a),
+            Some(a) => assistants::starters(&a).into_iter().map(|s| crate::i18n::tr(&s, &[])).collect(),
             None => STARTERS.iter().map(|s| crate::i18n::tr(s, &[])).collect(),
         }
     }

@@ -1661,5 +1661,15 @@
   "Turbo removes every permission question. Continue?": "Turbo убирает все вопросы разрешений. Продолжить?",
   "Command copied": "Команда скопирована",
   "fllm.toml copied": "fllm.toml скопирован",
-  "{0} of {1} operations (attention or feed-forward blocks of the layers) run on the CPU. {2} layers run completely on {3}.": "{0} из {1} операций (блоки внимания или feed-forward слоёв) выполняются на CPU. {2} слоёв выполняются полностью на {3}."
+  "{0} of {1} operations (attention or feed-forward blocks of the layers) run on the CPU. {2} layers run completely on {3}.": "{0} из {1} операций (блоки внимания или feed-forward слоёв) выполняются на CPU. {2} слоёв выполняются полностью на {3}.",
+  "This file is not an exported assistant.": "Этот файл — не экспортированный ассистент.",
+  "The assistant in the file has no name.": "У ассистента в файле нет имени.",
+  "New assistant": "Новый ассистент",
+  "Copy of \"{0}\"": "Копия «{0}»",
+  "Edit assistant": "Изменить ассистента",
+  "Press a key combination.": "Нажмите сочетание клавиш.",
+  "Use at least one of Ctrl, Alt or Cmd with the key, so typing is not disturbed.": "Используйте с клавишей хотя бы Ctrl, Alt или Cmd, чтобы не мешать набору.",
+  "Shift alone is used for typing capital letters.": "Shift сам по себе нужен для заглавных букв.",
+  "Could not look for updates: {0}": "Не удалось проверить обновления: {0}",
+  "Could not look for updates: GitHub answered {0}": "Не удалось проверить обновления: GitHub ответил {0}"
 }

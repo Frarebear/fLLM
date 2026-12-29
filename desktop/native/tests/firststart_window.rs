@@ -377,6 +377,26 @@ fn answering_swap(dir: &tempfile::TempDir) -> (std::path::PathBuf, std::path::Pa
 }
 
 #[test]
+fn an_update_check_failure_is_classified_in_english_and_shown_in_german() {
+    // The compared update error (point 3): the page classifies the canonical
+    // English (offline vs error) and shows the German line; the status code
+    // survives, and an error that is not one of the two shapes passes through.
+    fllm_app::i18n::set_language_here("de");
+    let mut fs = fllm_app::firststart::FirstStart::default();
+    let _ = fs.on(fllm_app::firststart::FsEvent::ReleaseRead(Err("Could not look for updates: GitHub answered 500".into())));
+    match &fs.state {
+        fllm_app::firststart::FsState::Error { detail } => assert_eq!(detail, "Konnte nicht nach Updates suchen: GitHub antwortete mit 500", "the HTTP shape is shown in German: {detail}"),
+        other => panic!("a GitHub answer is an error page, got {other:?}"),
+    }
+    let mut fs = fllm_app::firststart::FirstStart::default();
+    let _ = fs.on(fllm_app::firststart::FsEvent::ReleaseRead(Err("Could not look for updates: offline (no route)".into())));
+    assert!(matches!(fs.state, fllm_app::firststart::FsState::Offline { .. }), "still classified offline on the canonical text: {:?}", fs.state);
+    let shown = fllm_app::updates::display_error("Could not look for updates: offline (no route)");
+    assert!(shown.starts_with("Konnte nicht nach Updates suchen: "), "shown in German: {shown}");
+    assert_eq!(fllm_app::updates::display_error("the server's own words"), "the server's own words");
+}
+
+#[test]
 fn a_press_right_after_the_swap_page_closes_by_itself_does_nothing() {
     // The started engine answers: the swap page closes by itself between
     // the user's looking at it and their press. A press landing within

@@ -1659,5 +1659,15 @@
   "Turbo removes every permission question. Continue?": "Turbo entfernt jede Berechtigungsfrage. Weiter?",
   "Command copied": "Befehl kopiert",
   "fllm.toml copied": "fllm.toml kopiert",
-  "{0} of {1} operations (attention or feed-forward blocks of the layers) run on the CPU. {2} layers run completely on {3}.": "{0} von {1} Operationen (Attention- oder Feed-forward-Blöcke der Schichten) laufen auf der CPU. {2} Schichten laufen vollständig auf {3}."
+  "{0} of {1} operations (attention or feed-forward blocks of the layers) run on the CPU. {2} layers run completely on {3}.": "{0} von {1} Operationen (Attention- oder Feed-forward-Blöcke der Schichten) laufen auf der CPU. {2} Schichten laufen vollständig auf {3}.",
+  "This file is not an exported assistant.": "Diese Datei ist kein exportierter Assistent.",
+  "The assistant in the file has no name.": "Der Assistent in der Datei hat keinen Namen.",
+  "New assistant": "Neuer Assistent",
+  "Copy of \"{0}\"": "Kopie von „{0}“",
+  "Edit assistant": "Assistent bearbeiten",
+  "Press a key combination.": "Drücke eine Tastenkombination.",
+  "Use at least one of Ctrl, Alt or Cmd with the key, so typing is not disturbed.": "Nutze mit der Taste mindestens eine von Strg, Alt oder Cmd, damit das Tippen ungestört bleibt.",
+  "Shift alone is used for typing capital letters.": "Umschalt allein dient zum Tippen von Großbuchstaben.",
+  "Could not look for updates: {0}": "Konnte nicht nach Updates suchen: {0}",
+  "Could not look for updates: GitHub answered {0}": "Konnte nicht nach Updates suchen: GitHub antwortete mit {0}"
 }
