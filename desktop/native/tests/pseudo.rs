@@ -587,3 +587,105 @@ fn no_visible_literal_skips_the_lookup() {
     assert!(bad.is_empty(), "visible literals that skip the lookup (route them through tr()):\n{}", bad.join("\n"));
 }
 
+/// The inverted scan (the question turned round): every worded string literal
+/// in the sources is an argument of the lookup, a catalogue key supplied by a
+/// listed function, or in a classed region (model text, protocol/format data,
+/// log lines, panics, example code). The class is decided by file + enclosing
+/// function or constant, so a new toast in app.rs is red without anybody
+/// touching this list. The old shape scan above stays for the literal shapes
+/// it knows (placeholders, one-word texts); this one finds the rest.
+#[test]
+fn every_worded_literal_is_classed() {
+    let src_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+    let en = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../rust/engine/src/webui/i18n/en.json")).expect("en.json");
+    let is_key = |lit: &str| {
+        let escaped = lit.replace('\\', "\\\\").replace('"', "\\\"");
+        en.contains(&format!("\"{escaped}\""))
+    };
+    // regions whose worded literals are not interface text, by file and the
+    // enclosing function or constant (a name pattern, matched as a substring)
+    const MODEL: &[(&str, &str)] = &[
+        ("tools.rs", ""), ("prompts.rs", ""), ("memory.rs", ""), ("rich.rs", "INSTRUCTIONS"),
+    ];
+    const MODEL_FN: &[(&str, &str)] = &[
+        ("research.rs", "prompt"), ("research.rs", "plan_"), ("assistants.rs", "system"),
+        ("assistants.rs", "default_system"), ("app.rs", "STARTERS"),
+    ];
+    const PROTOCOL: &[(&str, &str)] = &[
+        ("tex.rs", "to_html"), ("settingssearch.rs", "PAGES"), ("settingssearch.rs", "KEYS"),
+        ("sidecar.rs", ""), ("api.rs", "wire"), ("chatlist.rs", "group_of"),
+    ];
+    // functions that hand catalogue keys to a draw site that looks them up
+    const KEY_SUPPLIERS: &[(&str, &str)] = &[];
+    let worded = |s: &str| {
+        s.contains(' ') && s.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| w.len() >= 2 && w.chars().all(|c| c.is_ascii_alphabetic())).count() >= 2
+    };
+    let in_class = |table: &[(&str, &str)], file: &str, ctx: &str| {
+        table.iter().any(|(f, pat)| *f == file && ctx.contains(pat))
+    };
+    let mut bad: Vec<String> = Vec::new();
+    let mut counts: std::collections::BTreeMap<&'static str, usize> = std::collections::BTreeMap::new();
+    let mut entries: Vec<_> = std::fs::read_dir(src_dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rs")).collect();
+    entries.sort();
+    for path in entries {
+        let text_all = std::fs::read_to_string(&path).expect("source");
+        let body = text_all.split("\n#[cfg(test)]").next().unwrap_or(&text_all);
+        let lines: Vec<&str> = body.lines().collect();
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        for (idx, line) in lines.iter().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("//") || trimmed.starts_with("#[") {
+                continue;
+            }
+            let mut rest = *line;
+            while let Some(q) = rest.find('"') {
+                let after = &rest[q + 1..];
+                let Some(end) = after.find('"') else { break };
+                let raw = &after[..end];
+                let lit = raw.replace("\\\"", "\"").replace("\\\\", "\\").replace("\\n", "\n").replace("\\t", "\t");
+                let pre = &line[..line.len() - rest.len() + q];
+                if worded(&lit) {
+                    // enclosing fn/const: nearest fn/const at or above this line
+                    let mut here = "?".to_string();
+                    for back in (0..=idx).rev() {
+                        let l = lines[back];
+                        if let Some(p) = l.find("fn ") {
+                            let name: String = l[p + 3..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                            if !name.is_empty() { here = name; break; }
+                        }
+                        if let Some(p) = l.find("const ") {
+                            let name: String = l[p + 6..].trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                            if !name.is_empty() { here = format!("const {name}"); break; }
+                        }
+                    }
+                    let is_tr_arg = pre.ends_with("tr(") || pre.ends_with("trn(");
+                    let class = if is_tr_arg {
+                        "lookup"
+                    } else if pre.contains("eprintln!") || pre.contains("println!") || pre.contains("print!") || pre.contains("dbg!") {
+                        "log"
+                    } else if pre.contains("panic!") || pre.contains("expect(") || pre.contains("assert") {
+                        "panic"
+                    } else if is_key(&lit) && in_class(KEY_SUPPLIERS, &file, &here) {
+                        "key-supplying"
+                    } else if lit.starts_with("http://") || lit.starts_with("https://") || lit.starts_with('<') || lit.starts_with('{') {
+                        "protocol"
+                    } else if in_class(MODEL, &file, &here) || in_class(MODEL_FN, &file, &here) {
+                        "model"
+                    } else if in_class(PROTOCOL, &file, &here) {
+                        "protocol"
+                    } else {
+                        "unclassed"
+                    };
+                    *counts.entry(class).or_insert(0) += 1;
+                    if class == "unclassed" {
+                        bad.push(format!("{file}:{} [{here}] {lit:?}", idx + 1));
+                    }
+                }
+                if q + end + 2 >= rest.len() { break; }
+                rest = &rest[q + end + 2..];
+            }
+        }
+    }
+    assert!(bad.is_empty(), "worded literals with no class (route them through tr() or class their region): {} unclassed, counts {counts:?}\nfirst 40:\n{}", bad.len(), bad.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
+}
+
