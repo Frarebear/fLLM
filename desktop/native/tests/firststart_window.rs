@@ -528,6 +528,9 @@ fn the_messages_to_the_model_are_the_same_in_english_and_in_german() {
     let _ = de2.update(Message::Starter(0));
     let sent: Vec<String> = de2.wire_messages().iter().map(|m| m.content.clone()).collect();
     assert!(sent.iter().any(|c| c == &shown), "the starter reaches the model as the chip shows it: {sent:?} vs {shown:?}");
+    // App::with set the process-wide language from the store; put it back,
+    // or the tests beside this one read their own texts in German
+    fllm_app::i18n::set_language("en");
 }
 
 /// Point 3: a German user finds palette commands and settings pages by
@@ -576,6 +579,8 @@ fn german_words_find_the_palette_commands_and_the_settings_pages() {
     check("Erscheinungsbild", "theme");
     check("wiederholen", "regen");
     check("herunterladen", "models");
+    // App::with set the process-wide language from the store; put it back
+    fllm_app::i18n::set_language("en");
 }
 
 #[test]
@@ -601,6 +606,8 @@ fn a_request_failure_is_named_in_german_and_other_errors_pass_through() {
     assert_eq!(app.lib_status.as_str(), "Es konnte nicht installiert werden: kein Server unter http://127.0.0.1:9: refused", "the typed no-server error is shown through the lookup, whole in German");
     let _ = app.update(Message::RepoLoaded(Err("Request failed (403)".into())));
     assert_eq!(app.repo_say.as_str(), "Das Repository konnte nicht gelesen werden.");
+    // App::with set the process-wide language from the store; put it back
+    fllm_app::i18n::set_language("en");
 }
 
 #[test]
