@@ -405,6 +405,63 @@ fn a_press_right_after_the_swap_page_closes_by_itself_does_nothing() {
 }
 
 #[test]
+#[test]
+fn the_messages_to_the_model_are_the_same_in_english_and_in_german() {
+    // Text for the model stays English: a translated tool result, memory
+    // block or starter question would change the answers. Build the same
+    // app (about-me, memory, project instructions, an assistant appending
+    // its system text, rich answers on, a tool round in the chat) in both
+    // languages and compare everything that would be sent.
+    fn rec(role: fllm_app::store::Role, content: &str) -> fllm_app::store::Record {
+        fllm_app::store::Record { role, content: content.into(), reasoning: String::new(), stats: None, passages: None, images: Vec::new(), files: Vec::new(), tool_calls: None, tool_call_id: None, tool_cards: Vec::new(), sources: Vec::new(), research: None, logprobs: Vec::new() }
+    }
+    fn build(lang: &str) -> (App, tempfile::TempDir) {
+        fllm_app::i18n::set_language_here(lang);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chats.json");
+        let mut store = fllm_app::store::Store::default();
+        store.prefs.ui_lang = lang.to_string();
+        store.prefs.personal.about = "I am a nurse.".into();
+        store.prefs.personal.use_about = true;
+        store.prefs.personal.use_memory = true;
+        store.prefs.personal.memories.push(fllm_app::memory::Memory { id: "m1".into(), text: "likes metric units".into(), created_at: 1, updated_at: 1, uses: 0, category: None });
+        store.prefs.rich_answers = true;
+        if let Some(a) = store.assistants.iter_mut().find(|a| a.id == "default") {
+            a.system = "Answer as a support engineer.".into();
+        }
+        store.projects.push(fllm_app::store::Project { id: "p1".into(), name: "Ward".into(), instructions: "Keep answers short.".into(), ..Default::default() });
+        store.chats.push(fllm_app::store::ChatRecord {
+            id: 4242,
+            title: "t".into(),
+            project: Some("p1".into()),
+            messages: vec![
+                rec(fllm_app::store::Role::User, "What is 2+2?"),
+                rec(fllm_app::store::Role::Assistant, ""),
+                rec(fllm_app::store::Role::Tool, "Error: no time source"),
+                rec(fllm_app::store::Role::Assistant, "It is noon."),
+            ],
+            ..Default::default()
+        });
+        store.save(&path).unwrap();
+        let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path);
+        let _ = app.update(Message::Connected(Ok(ModelInfo::new("qwen", 8192))));
+        let _ = app.update(Message::OpenChat(4242));
+        (app, dir)
+    }
+    let (en, _d1) = build("en");
+    let (de, _d2) = build("de");
+    assert_eq!(en.system_prompt(), de.system_prompt(), "the system prompt is the same in both languages");
+    let en_wire: Vec<String> = en.wire_messages().iter().map(serde_json::to_string).collect::<Result<_, _>>().unwrap();
+    let de_wire: Vec<String> = de.wire_messages().iter().map(serde_json::to_string).collect::<Result<_, _>>().unwrap();
+    assert_eq!(en_wire, de_wire, "the wire messages are byte for byte the same");
+    // a clicked starter goes to the model in English, whatever the language
+    let (mut de2, _d3) = build("de");
+    let _ = de2.update(Message::Starter(0));
+    let sent: Vec<String> = de2.wire_messages().iter().map(|m| m.content.clone()).collect();
+    assert!(sent.iter().any(|c| c.contains("Explain in simple words how a language model writes a text word by word.")), "the starter reaches the model in English: {sent:?}");
+}
+
+#[test]
 fn a_broken_engine_survives_two_starts_and_never_deletes_the_previous_engine() {
     // (b): the started engine never answers (Down): the page stands on the
     // first start and on the second, and the previous engine file stays.

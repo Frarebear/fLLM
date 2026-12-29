@@ -6162,9 +6162,8 @@ impl App {
             }
             Message::Starter(i) => {
                 if matches!(self.server, Server::Ready(_)) {
-                    let list = self.starter_list();
-                    if let Some(s) = list.get(i) {
-                        return self.send(s.clone());
+                    if let Some(s) = self.starter_to_send(i) {
+                        return self.send(s);
                     }
                 }
                 Task::none()
@@ -10119,6 +10118,16 @@ impl App {
         match self.active_assistant() {
             Some(a) => assistants::starters(&a),
             None => STARTERS.iter().map(|s| crate::i18n::tr(s, &[])).collect(),
+        }
+    }
+
+    /// What a clicked suggestion sends to the model: the assistant's own
+    /// words as they stand, the built-in ones in English (the screen shows
+    /// them translated; the model must not see the translation).
+    fn starter_to_send(&self, i: usize) -> Option<String> {
+        match self.active_assistant() {
+            Some(a) => assistants::starters(&a).get(i).cloned(),
+            None => STARTERS.get(i).map(|s| (*s).to_string()),
         }
     }
 
