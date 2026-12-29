@@ -285,7 +285,7 @@ pub fn can_notify() -> bool {
 /// The languages of the dictation select in Settings, Voice and alerts (`LANGUAGES` of
 /// `voice.js`: empty = the language of the system).
 pub const LANGUAGES: [(&str, &str); 17] = [
-    ("", "Browser language"),
+    ("", "System language"),
     ("en-US", "English (US)"),
     ("en-GB", "English (UK)"),
     ("de-DE", "German"),
@@ -303,6 +303,12 @@ pub const LANGUAGES: [(&str, &str); 17] = [
     ("hi-IN", "Hindi"),
     ("ar-SA", "Arabic"),
 ];
+
+/// The names of `LANGUAGES` as the select shows them: through the lookup,
+/// so a German user reads German words. The tag stays what is stored.
+pub fn shown_languages() -> Vec<String> {
+    LANGUAGES.iter().map(|(_, name)| crate::i18n::tr(name, &[])).collect()
+}
 
 /// The arguments one speech program gets for the chosen voice (`rate` and `pitch` of the Studio
 /// are 0.5 to 2, 1 is normal; every program reads them on its own scale). Pure, so the mapping

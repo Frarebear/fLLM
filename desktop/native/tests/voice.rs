@@ -5,7 +5,7 @@
 use fllm_app::api::ModelInfo;
 use fllm_app::app::{App, Message, View};
 use fllm_app::settings::VoiceView;
-use fllm_app::speech::{chime, list_voices, voice_args, LANGUAGES};
+use fllm_app::speech::{chime, list_voices, shown_languages, voice_args, LANGUAGES};
 use fllm_app::store::{Record, Role, Store, VoicePrefs};
 use iced_test::Simulator;
 
@@ -147,9 +147,16 @@ fn every_program_gets_the_settings_on_its_own_scale() {
 #[test]
 fn the_languages_are_the_ones_of_the_studio_and_the_list_of_voices_is_a_list() {
     assert_eq!(LANGUAGES.len(), 17, "the languages of voice.js");
-    assert_eq!(LANGUAGES[0], ("", "Browser language"));
+    assert_eq!(LANGUAGES[0], ("", "System language"), "the empty tag is the language of the system, in app and Studio");
+    assert_eq!(LANGUAGES[1], ("en-US", "English (US)"));
     assert_eq!(LANGUAGES[3], ("de-DE", "German"));
     assert_eq!(LANGUAGES[16], ("ar-SA", "Arabic"));
+    // the names go through the lookup: in German the select reads German words
+    fllm_app::i18n::set_language_here("de");
+    assert_eq!(shown_languages()[0], "Systemsprache", "the empty choice in German");
+    assert_eq!(shown_languages()[3], "Deutsch", "German in German");
+    assert_eq!(shown_languages()[1], "Englisch (US)", "English (US) in German");
+    fllm_app::i18n::set_language_here("en");
     // whatever this machine has, the answer is a sorted list without empties (or nothing)
     let voices = list_voices();
     let mut sorted = voices.clone();

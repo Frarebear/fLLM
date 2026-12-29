@@ -165,13 +165,12 @@ function isData(t) {
   if (/^(: the system is read-only|: also no network|: a plain shell|is unavailable there|three times, or with)/.test(t)) return true;
   if (/^[\d.:/%~+·\s-]+$/.test(t)) return true;
   if (['fLLM Studio', 'fLLM', '?', '—', '0', 'GGUF', 'JSON', 'GBNF', 'EAGLE', 'Medusa', 'EOS', 'NPU', 'GPU', 'CPU', 'CFG', 'LoRA', 'API'].includes(t)) return true;
-  // language names in the picker: endonyms, the same in every language by definition
-  if (['English', 'Deutsch', 'Français', 'Español', 'Português', 'Русский', '简体中文', '日本語', '한국어', 'עברית',
-       'English (US)', 'English (UK)', 'German', 'French', 'Spanish', 'Italian', 'Portuguese (Brazil)', 'Dutch', 'Polish', 'Russian', 'Turkish', 'Japanese', 'Korean', 'Chinese (Mandarin)', 'Hindi', 'Arabic',
-       'On', 'Off', 'MB'].includes(t)) return true;
-  // voice-language names and the two word buttons of the memory pane are data labels of the
+  // the interface-language picker's own names: endonyms by definition, never glossed
+  if (['English', 'Deutsch', 'Français', 'Español', 'Português', 'Русский', '简体中文', '日本語', '한국어', 'עברית'].includes(t)) return true;
+  if (['On', 'Off', 'MB'].includes(t)) return true;
+  // the two word buttons of the memory pane are data labels of the
   // dictation feature (settingssearch indexes them as page words, like the pane names)
-  if (['Browser language', 'Recompute', 'Move to RAM'].includes(t)) return true;
+  if (['Recompute', 'Move to RAM'].includes(t)) return true;
   if (t.includes('/') && (!t.includes(' ') || t.split(/\s+/).length <= 2)) return true;
   if (t.startsWith('http')) return true;
   for (const mt of MODEL_TEXTS) {

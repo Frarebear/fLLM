@@ -341,12 +341,12 @@ pub struct VoiceView<'a> {
 /// One voice of the select: the empty one is the default voice (`<option value="">Default</option>).
 /// One language of the select: the tag is what is kept, the name is what is shown (`LANGUAGES` of
 /// `voice.js`, where the option value is the tag).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LangChoice(&'static str, &'static str);
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LangChoice(&'static str, String);
 
 impl std::fmt::Display for LangChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.1)
+        f.write_str(&self.1)
     }
 }
 
@@ -1684,14 +1684,16 @@ pub fn page<'a>(
             pick_list(
                 crate::speech::LANGUAGES
                     .iter()
-                    .map(|(tag, name)| LangChoice(tag, name))
+                    .zip(crate::speech::shown_languages())
+                    .map(|((tag, _), name)| LangChoice(tag, name))
                     .collect::<Vec<LangChoice>>(),
                 Some(
                     crate::speech::LANGUAGES
                         .iter()
-                        .find(|(tag, _)| *tag == v.lang)
-                        .map(|(tag, name)| LangChoice(tag, name))
-                        .unwrap_or(LangChoice("", "Browser language")),
+                        .zip(crate::speech::shown_languages())
+                        .find(|((tag, _), _)| *tag == v.lang)
+                        .map(|((tag, _), name)| LangChoice(tag, name))
+                        .unwrap_or_else(|| LangChoice("", crate::i18n::tr("System language", &[]))),
                 ),
                 |c: LangChoice| Message::VoiceLang(c.0.to_string()),
             )

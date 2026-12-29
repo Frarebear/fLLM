@@ -68,7 +68,7 @@
         try { return JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch { return {}; }
       })());
       const save = () => localStorage.setItem(KEY, JSON.stringify(settings));
-      const LANGUAGES = [['', 'Browser language'], ['en-US', 'English (US)'], ['en-GB', 'English (UK)'], ['de-DE', 'German'], ['fr-FR', 'French'], ['es-ES', 'Spanish'],
+      const LANGUAGES = [['', 'System language'], ['en-US', 'English (US)'], ['en-GB', 'English (UK)'], ['de-DE', 'German'], ['fr-FR', 'French'], ['es-ES', 'Spanish'],
         ['it-IT', 'Italian'], ['pt-BR', 'Portuguese (Brazil)'], ['nl-NL', 'Dutch'], ['pl-PL', 'Polish'], ['ru-RU', 'Russian'], ['tr-TR', 'Turkish'],
         ['ja-JP', 'Japanese'], ['ko-KR', 'Korean'], ['zh-CN', 'Chinese (Mandarin)'], ['hi-IN', 'Hindi'], ['ar-SA', 'Arabic']];
       const speechLang = () => settings.lang || navigator.language || 'en-US';
@@ -239,7 +239,7 @@
         pane.innerHTML =
           '<div class="app-card"><div class="app-card-title">' + tr("Dictation") + '</div>' +
           row(tr("Microphone"), dictation, '') +
-          row(tr("Language"), tr("Used for dictation, and for reading aloud when the voice does not set one."), `<select id="selVoiceLang" class="ui-select">${LANGUAGES.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select>`) +
+          row(tr("Language"), tr("Used for dictation, and for reading aloud when the voice does not set one."), `<select id="selVoiceLang" class="ui-select">${LANGUAGES.map(([v, n]) => `<option value="${v}">${tr(n)}</option>`).join('')}</select>`) +
           '</div>' +
           '<div class="app-card"><div class="app-card-title">' + tr("Reading aloud") + '</div>' +
           row(tr("Voice"), synth ? tr("The voices come from your system or browser.") : tr("This browser cannot read aloud."), '<select id="selVoiceName" class="ui-select"><option value="">' + tr("Default") + '</option></select>') +

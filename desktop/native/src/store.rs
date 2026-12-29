@@ -356,7 +356,7 @@ impl Default for Personal {
 /// `voice.js`, saved under `fllm.studio.voice.v1`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VoicePrefs {
-    /// The language tag; empty = the language of the system (`Browser language` in the Studio).
+    /// The language tag; empty = the language of the system (`System language` in the Studio).
     #[serde(default)]
     pub lang: String,
     /// The voice as the system knows it; empty = the default one.
