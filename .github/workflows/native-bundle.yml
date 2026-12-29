@@ -243,7 +243,7 @@ jobs:
           extract_abs="$extract_dir/squashfs-root"
           for image in debian:13-slim ubuntu:24.04; do
             echo "--- start test in $image"
-            docker run --rm -v "$PWD/dist-installers:/pkg:ro" -v "$extract_abs:/app:ro" -v "$PWD/packaging/start-test.sh:/start-test.sh:ro" -e "DEB_VERSION=$deb_version" "$image" bash /start-test.sh
+            docker run --rm -v "$PWD/dist-installers:/pkg:ro" -v "$extract_abs:/app:ro" -v "$PWD/packaging/start-test.sh:/start-test.sh:ro" -e "DEB_VERSION=$deb_version" -e "IMAGE=$image" "$image" bash /start-test.sh
           done
           echo "AppImage and deb unpack, install and start in clean containers"
 

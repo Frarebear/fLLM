@@ -91,4 +91,4 @@ stop_app_and_engine "$app_pid" || exit 1
 check_engine_follows TERM /opt/fllm/fllm-app
 check_engine_follows KILL /opt/fllm/fllm-app
 kill "$xvfb_pid" 2>/dev/null || true
-echo "clean $image start OK"
+echo "clean $IMAGE start OK"
