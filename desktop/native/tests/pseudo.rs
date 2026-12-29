@@ -613,6 +613,7 @@ fn every_worded_literal_is_classed() {
         ("research.rs", "reflect_user"), ("research.rs", "report_user"),
         ("app.rs", "system_prompt"), ("app.rs", "wire_messages"), ("app.rs", "TOOL_WEB_FAILED"), ("app.rs", "run_tool_round"),
         ("skills.rs", "index_text"), ("localapi.rs", "route_sample"), ("create.rs", "default"),
+        ("models.rs", "speed_test"),
     ];
     const MODEL_FN: &[(&str, &str)] = &[
         ("research.rs", "prompt"), ("research.rs", "plan_"), ("assistants.rs", "system"),
@@ -630,6 +631,9 @@ fn every_worded_literal_is_classed() {
         ("localapi.rs", "TOKEN_TEXT"), ("localapi.rs", "JINJA_MESSAGES"),
         ("speech.rs", "can_notify"), ("speech.rs", "voice_args"), ("speech.rs", "LANGUAGES"),
         ("updates.rs", "CHECK_PREFIX"), ("updates.rs", "GITHUB_PREFIX"), ("research.rs", "NOTES_FAILED_PREFIX"),
+        ("models.rs", "NO_MODEL"), ("models.rs", "get_json"), ("models.rs", "get_text"),
+        ("models.rs", "post"), ("models.rs", "get_json_any"), ("models.rs", "delete_json"),
+        ("models.rs", "test_embed"), ("models.rs", "test_search"),
         ("connect.rs", "SDKS"), ("connect.rs", "snippet"),
     ];
     // functions that hand catalogue keys to a draw site that looks them up
@@ -655,6 +659,7 @@ fn every_worded_literal_is_classed() {
         ("settings.rs", "SIZE_LABELS"), ("settings.rs", "usage_card"), ("settings.rs", "constraint_picker"),
         ("skills.rs", "task_form_card"), ("skills.rs", "finder_card"), ("skills.rs", "library_card"),
         ("tour.rs", "WELCOME"),
+        ("models.rs", "FALLBACK"), ("models.rs", "page"),
         ("create.rs", "media_view"), ("create.rs", "arena_view"), ("create.rs", "recipe_view"),
     ];
     let worded = |s: &str| {

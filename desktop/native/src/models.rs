@@ -186,8 +186,8 @@ pub async fn search_hf(base: String, query: String) -> Result<Vec<HfHit>, String
 }
 
 pub async fn delete_model(base: String, where_: String, reference: String) -> Result<(), String> {
-    let Some((path, body)) = delete_request(&where_, &reference) else { return Err("This model belongs to another program; delete it there.".into()) };
-    delete_json(&base, path, body, "The server did not answer.").await.map(|_| ())
+    let Some((path, body)) = delete_request(&where_, &reference) else { return Err(crate::i18n::tr("This model belongs to another program; delete it there.", &[])) };
+    delete_json(&base, path, body, &crate::i18n::tr("The server did not answer.", &[])).await.map(|_| ())
 }
 
 #[derive(Debug, Clone, Default)]
@@ -303,24 +303,21 @@ pub fn load_estimate(facts: &crate::modelpicker::Facts, opts: &LoadOptionsDraft,
 /// The line under the load options for an estimate (empty for `None`).
 pub fn estimate_text(e: Option<&Estimate>) -> String {
     let Some(e) = e else { return String::new() };
-    let gb = |n: u64| format!("{:.1} GB", n as f64 / 1_073_741_824.0);
+    let gb = |n: u64| format!("{} GB", crate::i18n::format_fixed(crate::i18n::current(), n as f64 / 1_073_741_824.0, 1));
     let kv = match e.kv {
-        Some(k) => crate::i18n::tr("conversation memory {0} ({1} tokens x {2} chat{3})", &[gb(k), e.context.to_string(), e.seqs.to_string(), if e.seqs > 1 { "s".to_string() } else { String::new() }]),
-        None => "conversation memory unknown".to_string(),
+        Some(k) => crate::i18n::tr_plural("conversation memory {1} ({2} tokens × {0} chat)", e.seqs as i64, &[gb(k), crate::app::group(e.context)]),
+        None => crate::i18n::tr("conversation memory unknown", &[]),
     };
     let verdict = match e.status {
-        "fits" => "fits",
-        "tight" => "tight, may fail with other programs open",
-        "too_big" => "does not fit: lower the context, use a smaller memory type or a smaller quantization",
-        _ => "free memory unknown",
+        "fits" => crate::i18n::tr("fits", &[]),
+        "tight" => crate::i18n::tr("tight, may fail with other programs open", &[]),
+        "too_big" => crate::i18n::tr("does not fit: lower the context, use a smaller memory type or a smaller quantization", &[]),
+        _ => crate::i18n::tr("free memory unknown", &[]),
     };
     let free = if e.free > 0 { gb(e.free) } else { "unknown".to_string() };
-    format!(
-        "About {} needed: model {}, {kv}, margin {}. Free: {free}, so it {verdict}.{}",
-        gb(e.total),
-        gb(e.weights),
-        gb(e.margin),
-        if e.over_trained { " The context is longer than the model was trained for." } else { "" }
+    crate::i18n::tr(
+        "About {0} needed: model {1}, {2}, margin {3}. Free: {4}, so it {5}.{6}",
+        &[gb(e.total), gb(e.weights), kv.clone(), gb(e.margin), free.clone(), verdict.clone(), if e.over_trained { crate::i18n::tr(" The context is longer than the model was trained for.", &[]) } else { String::new() }],
     )
 }
 
@@ -405,7 +402,7 @@ impl HfAccount {
         } else if !self.error.is_empty() {
             crate::i18n::tr("The saved token does not work: {0}", std::slice::from_ref(&self.error))
         } else {
-            "Not signed in. Public models need no account.".to_string()
+            crate::i18n::tr("Not signed in. Public models need no account.", &[])
         }
     }
 
@@ -600,7 +597,7 @@ pub(crate) async fn get_text(base: &str, path: &str) -> Result<String, String> {
 
 /// A POST that the server answers with a JSON error body on failure: that message is what the user should read.
 pub(crate) async fn post(base: &str, path: &str, body: Value) -> Result<Value, String> {
-    let resp = reqwest::Client::new().post(format!("{base}{path}")).json(&body).send().await.map_err(|e| format!("no server at {base}: {e}"))?;
+    let resp = reqwest::Client::new().post(format!("{base}{path}")).json(&body).send().await.map_err(|e| format!("{}{base}: {e}", crate::api::NO_SERVER_PREFIX))?;
     let status = resp.status();
     let data: Value = resp.json().await.unwrap_or(Value::Null);
     if status.is_success() {
@@ -753,7 +750,7 @@ pub async fn gpu_check_members(
                 out.push(crate::gpucheck::GpuResult {
                     device: card.clone(),
                     status: String::from("error"),
-                    verdict: format!("The check could not run ({e})."),
+                    verdict: crate::i18n::tr("The check could not run ({0}).", std::slice::from_ref(&e.to_string())),
                 });
                 break;
             }
@@ -766,7 +763,7 @@ pub async fn gpu_check_members(
             out.push(crate::gpucheck::GpuResult {
                 device: member,
                 status: String::from("error"),
-                verdict: fail_words(&data, "The check could not run."),
+                verdict: fail_words(&data, &crate::i18n::tr("The check could not run.", &[])),
             });
         }
     }
@@ -1177,7 +1174,7 @@ pub async fn save_embed(base: String, url: String) -> Result<crate::search::Embe
         &base,
         "/api/studio/embeddings",
         serde_json::json!({ "url": url }),
-        "Could not save it.",
+        &crate::i18n::tr("Could not save it.", &[]),
     )
     .await
     .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
@@ -1189,7 +1186,7 @@ pub async fn test_embed(base: String) -> Result<crate::search::Vectors, String> 
         &base,
         "/api/studio/embed",
         serde_json::json!({ "input": ["the quick brown fox", "a fast brown fox"] }),
-        "The server did not answer.",
+        &crate::i18n::tr("The server did not answer.", &[]),
     )
     .await
     .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
@@ -1212,7 +1209,7 @@ pub async fn save_engines(
         &base,
         "/api/studio/search/engines",
         serde_json::json!({ "engines": engines }),
-        "Could not save the engines.",
+        &crate::i18n::tr("Could not save the engines.", &[]),
     )
     .await
     .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
@@ -1226,7 +1223,7 @@ pub async fn test_search(base: String) -> Result<crate::search::TestAnswer, Stri
     let body = serde_json::json!({ "query": "rust axum middleware", "limit": 3 });
     match post(&base, "/api/studio/search", body).await {
         Ok(v) => serde_json::from_value(v).map_err(|e| e.to_string()),
-        Err(e) if e.starts_with("no server at") => Err(format!("The search failed: {e}")),
+        Err(e) if crate::api::no_server(&e) => Err(crate::i18n::tr("The search failed: {0}", std::slice::from_ref(&e))),
         Err(e) => Err(e),
     }
 }
@@ -1322,7 +1319,7 @@ pub async fn speed_test(base: String, model: String) -> Result<Value, String> {
             "max_tokens": 64,
             "messages": [{ "role": "user", "content": format!("{text}\nNow write a short story about a fox.") }],
         }),
-        "The test failed.",
+            &crate::i18n::tr("The test failed.", &[]),
     )
     .await
 }
@@ -1347,9 +1344,9 @@ pub fn speed_test_line(
         if value > 0.0 {
             // `Number(value).toFixed(1)`: half away from the zero, before Rust's own rounding
             let tenth = (value * 10.0).round() / 10.0;
-            format!("{tenth:.1} tokens per second")
+            crate::i18n::tr("{0} tokens per second", std::slice::from_ref(&crate::i18n::format_fixed(crate::i18n::current(), tenth, 1)))
         } else {
-            String::from("too short to measure")
+            crate::i18n::tr("too short to measure", &[])
         }
     };
     // `nf`: `Number(n || 0).toLocaleString('en-US')`
@@ -1367,13 +1364,9 @@ pub fn speed_test_line(
         Some(device.to_string())
     };
     let name = found.filter(|s| !s.is_empty()).unwrap_or_else(|| device.to_string());
-    format!(
-        "Reading the prompt: {} ({} tokens). Writing the answer: {} ({} tokens). Device: {}.",
-        rate(number("prompt_per_second")),
-        count(number("prompt_n")),
-        rate(number("predicted_per_second")),
-        count(number("predicted_n")),
-        name
+    crate::i18n::tr(
+        "Reading the prompt: {0} ({1} tokens). Writing the answer: {2} ({3} tokens). Device: {4}.",
+        &[rate(number("prompt_per_second")), count(number("prompt_n")), rate(number("predicted_per_second")), count(number("predicted_n")), name.clone()],
     )
 }
 
@@ -1388,17 +1381,17 @@ pub async fn npu_setup(base: String, action: &'static str) -> Result<Value, Stri
             .await
         {
             Ok(r) => r,
-            Err(_) => return Err(String::from(FALLBACK)),
+            Err(_) => return Err(crate::i18n::tr(FALLBACK, &[])),
         };
         let status = resp.status();
         let data: Value = resp.json().await.unwrap_or(Value::Null);
         return if status.is_success() {
             Ok(data)
         } else {
-            Err(fail_words(&data, FALLBACK))
+            Err(fail_words(&data, &crate::i18n::tr(FALLBACK, &[])))
         };
     }
-    post_fallback(&base, "/api/studio/npu/setup", json!({ "action": action }), FALLBACK).await
+    post_fallback(&base, "/api/studio/npu/setup", json!({ "action": action }), &crate::i18n::tr(FALLBACK, &[])).await
 }
 
 /// The state of the AMD NPU card (`GET /api/studio/npu/amd`).
@@ -1474,7 +1467,7 @@ pub async fn load_with_options(base: String, reference: String, options: Option<
 pub async fn auto_tune(base: String, model: String) -> Result<(Value, String), String> {
     let v = post(&base, "/api/studio/models/autotune", json!({ "model": model })).await?;
     let opts = v.get("options").cloned().unwrap_or_else(|| json!({}));
-    let reason = v.get("reason").and_then(Value::as_str).unwrap_or("Matched hardware memory.").to_owned();
+    let reason = v.get("reason").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| crate::i18n::tr("Matched hardware memory.", &[]));
     Ok((opts, reason))
 }
 
@@ -1542,7 +1535,7 @@ pub fn update_tools(s: &mut ModelsState, base: &str, msg: ModelsToolMsg) -> iced
         ModelsToolMsg::HfSearched(r) => {
             s.hf_searching = false;
             match r {
-                Ok(h) => { s.hf_search_note = h.is_empty().then(|| "Nothing with GGUF files found for this search.".to_string()); s.hf_hits = h; }
+                Ok(h) => { s.hf_search_note = h.is_empty().then(|| crate::i18n::tr("Nothing with GGUF files found for this search.", &[])); s.hf_hits = h; }
                 Err(e) => { s.hf_hits.clear(); s.hf_search_note = Some(e); }
             }
             iced::Task::none()
@@ -1569,7 +1562,7 @@ pub fn update_tools(s: &mut ModelsState, base: &str, msg: ModelsToolMsg) -> iced
                 .or_else(|| s.overview.installed.first().map(|m| m.reference.clone()))
                 .unwrap_or_default();
             if model.is_empty() {
-                s.opts.tune_note = Some("There is no model on this computer to estimate yet.".into());
+                s.opts.tune_note = Some(crate::i18n::tr("There is no model on this computer to estimate yet.", &[]));
                 return iced::Task::none();
             }
             s.estimate_busy = true;
@@ -1579,7 +1572,7 @@ pub fn update_tools(s: &mut ModelsState, base: &str, msg: ModelsToolMsg) -> iced
             s.estimate_busy = false;
             match r {
                 Ok(f) if f.ok => s.estimate_facts = Some(*f),
-                Ok(f) => { s.estimate_facts = None; s.opts.tune_note = Some(if f.problem.is_empty() { "The model could not be inspected.".into() } else { f.problem }); }
+                Ok(f) => { s.estimate_facts = None; s.opts.tune_note = Some(if f.problem.is_empty() { crate::i18n::tr("The model could not be inspected.", &[]) } else { f.problem }); }
                 Err(e) => { s.estimate_facts = None; s.opts.tune_note = Some(e); }
             }
             iced::Task::none()
@@ -1834,7 +1827,7 @@ pub fn page<'a>(s: &'a ModelsState, t: Tokens, nothing_loaded: bool) -> Element<
             let asking = s.delete_ask.as_ref().is_some_and(|(_, r, _)| *r == m.reference);
             if asking {
                 row![
-                    text(if m.where_ == "added" { "Take off the list?" } else { "Delete the download?" }).size(12).color(t.muted),
+                    text(crate::i18n::tr(if m.where_ == "added" { "Take off the list?" } else { "Delete the download?" }, &[])).size(12).color(t.muted),
                     small_button(t, "Yes", Some(Message::ModelsTool(ModelsToolMsg::ConfirmDelete)), true),
                     small_button(t, "No", Some(Message::ModelsTool(ModelsToolMsg::CancelDelete)), false),
                 ].spacing(8).align_y(Alignment::Center).into()

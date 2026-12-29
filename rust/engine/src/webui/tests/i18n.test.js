@@ -243,6 +243,7 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
     '; a run that was missed while it was closed is not made up.': 'the last span of the tasks help sentence',
     'Skills are folders with a SKILL.md in a GitHub repository, for example anthropics/skills or vercel-labs/skills. Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it. ': 'the span before the skills.sh link; the space joins the spans',
     ' (no prices entered)': 'a trailing tag on the usage totals line',
+    ' The context is longer than the model was trained for.': 'a trailing sentence on the estimate line',
     ' · URL: {0}': 'a trailing tag on the generated-video line',
     ' · URL: {0} · AVI: {1}': 'a trailing tag on the generated-video line',
     ' · cpu_fallbacks=[{0}]': 'a trailing tag on the generated-media line',
