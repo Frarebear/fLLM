@@ -220,7 +220,7 @@ jobs:
           extract_dir="$(mktemp -d)"
           appimage_abs="$(cd "$(dirname "$appimage")" && pwd)/$(basename "$appimage")"
           (cd "$extract_dir" && "$appimage_abs" --appimage-extract >/dev/null)
-          test -x "$extract_dir/squashfs-root/usr/bin/fllm-rs" || { echo "the AppImage has no fllm-rs"; ls -R "$extract_dir" | head -n 40; exit 1; }
+          test -x "$extract_dir/squashfs-root/usr/bin/fllm-rs" || { echo "the AppImage has no fllm-rs"; find "$extract_dir" | head -n 40; exit 1; }
           "$extract_dir/squashfs-root/usr/bin/fllm-rs" --help >/dev/null
           test -f "$extract_dir/squashfs-root/usr/share/applications/fllm.desktop" || { echo "the AppImage has no menu entry"; exit 1; }
           # the deb unpacks to the same files
@@ -349,7 +349,7 @@ jobs:
           (cd / && "$mount_dir/fLLM.app/Contents/MacOS/fllm-app" >/tmp/fllm-macos-run.log 2>&1 & echo $! > /tmp/fllm-macos.pid)
           app_pid=$(cat /tmp/fllm-macos.pid)
           answered=0
-          for i in $(seq 1 20); do
+          for _ in $(seq 1 20); do
             if curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1; then answered=1; break; fi
             kill -0 "$app_pid" 2>/dev/null || break
             sleep 1
@@ -365,7 +365,7 @@ jobs:
             [ -n "$live_pid" ] || live_pid="$app_pid"
             kill -"$sig" "$live_pid" 2>/dev/null || true
             gone=0
-            for i in $(seq 1 15); do
+            for _ in $(seq 1 15); do
               if ! curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1; then gone=1; break; fi
               sleep 1
             done
@@ -376,7 +376,7 @@ jobs:
               (cd / && "$mount_dir/fLLM.app/Contents/MacOS/fllm-app" >/tmp/fllm-macos-run.log 2>&1 & echo $! > /tmp/fllm-macos.pid)
               app_pid=$(cat /tmp/fllm-macos.pid)
               answered=0
-              for i in $(seq 1 20); do curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1 && { answered=1; break; }; kill -0 "$app_pid" 2>/dev/null || break; sleep 1; done
+              for _ in $(seq 1 20); do curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1 && { answered=1; break; }; kill -0 "$app_pid" 2>/dev/null || break; sleep 1; done
               [ "$answered" = 1 ] || { echo "dmg engine did not answer again for the KILL round"; exit 1; }
             fi
           done
@@ -386,7 +386,7 @@ jobs:
           # that is a fault of the app and the step says so here.
           kill "$app_pid" 2>/dev/null || true
           gone=0
-          for i in $(seq 1 15); do
+          for _ in $(seq 1 15); do
             if ! pgrep -f "fLLM.app/Contents/MacOS/fllm-app" >/dev/null 2>&1 && ! pgrep -f "fLLM.app/Contents/MacOS/fllm-rs" >/dev/null 2>&1; then gone=1; break; fi
             sleep 1
           done
@@ -400,7 +400,7 @@ jobs:
           fi
           curl -fs http://127.0.0.1:8080/health >/dev/null 2>&1 && { echo "FAULT: port 8080 still answers after app+engine ended"; exit 1; } || true
           detached=0
-          for attempt in 1 2 3 4 5; do
+          for _ in 1 2 3 4 5; do
             if hdiutil detach "$mount_dir" >/dev/null 2>&1; then detached=1; break; fi
             sleep 2
           done
