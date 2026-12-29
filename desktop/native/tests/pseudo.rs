@@ -651,6 +651,8 @@ fn every_worded_literal_is_classed() {
         ("modelpicker.rs", "load_label"), ("modelpicker.rs", "fact_rows"),
         ("providers.rs", "LIST_HELP"), ("providers.rs", "NETWORK_HELP"), ("providers.rs", "PRIVACY_HELP"),
         ("providers.rs", "list_card"), ("providers.rs", "form_card"), ("selfupdate.rs", "label"),
+        ("settings.rs", "page"), ("settings.rs", "hardware_card"), ("settings.rs", "THEME_LABELS"),
+        ("settings.rs", "SIZE_LABELS"), ("settings.rs", "usage_card"), ("settings.rs", "constraint_picker"),
         ("skills.rs", "task_form_card"), ("skills.rs", "finder_card"), ("skills.rs", "library_card"),
         ("tour.rs", "WELCOME"),
     ];

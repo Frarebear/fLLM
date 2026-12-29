@@ -281,7 +281,7 @@ pub fn amd_npu_model(s: Option<&Value>, chosen: &str) -> AmdNpuCard {
         .iter()
         .map(|(t, installed, _)| AmdModel {
             tag: t.clone(),
-            label: if *installed { t.clone() } else { format!("{t} (not downloaded)") },
+            label: if *installed { t.clone() } else { crate::i18n::tr("{0} (not downloaded)", std::slice::from_ref(&t.to_string())) },
             installed: *installed,
         })
         .collect();

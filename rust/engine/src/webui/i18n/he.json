@@ -1961,5 +1961,13 @@
     "other": "{0} מיומנויות ב־{1}{2}",
     "two": "שתי מיומנויות ({0}) ב־{1}{2}",
     "many": "{0} מיומנויות ב־{1}{2}"
-  }
+  },
+  "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work.": "הריצו את fllm-rs doctor --gpu במסוף, או לחצו על \"בדיקת GPU זה\" למטה, כדי לראות בשורה אחת אם הכרטיס עובד.",
+  "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work. {0}": "הריצו את fllm-rs doctor --gpu במסוף, או לחצו על \"בדיקת GPU זה\" למטה, כדי לראות בשורה אחת אם הכרטיס עובד. {0}",
+  "With the automatic choice fLLM runs models on: {0} ({1}). The processor is the fallback.": "עם הבחירה האוטומטית fLLM רץ על: {0} ({1}). המעבד הוא הגיבוי.",
+  "· the model runs here": "· המודל רץ כאן",
+  "· the automatic choice": "· הבחירה האוטומטית",
+  "{0} (not downloaded)": "{0} (לא הורד)",
+  "Max Context": "הקשר מרבי",
+  "Feature level": "רמת תכונות"
 }

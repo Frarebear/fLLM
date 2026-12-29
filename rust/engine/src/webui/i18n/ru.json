@@ -1961,5 +1961,13 @@
     "other": "Навыков: {0} в {1}{2}",
     "few": "{0} навыка в {1}{2}",
     "many": "Навыков: {0} в {1}{2}"
-  }
+  },
+  "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work.": "Выполните fllm-rs doctor --gpu в терминале или нажмите «Проверить этот GPU» ниже, чтобы одной строкой увидеть, работает ли карта.",
+  "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work. {0}": "Выполните fllm-rs doctor --gpu в терминале или нажмите «Проверить этот GPU» ниже, чтобы одной строкой увидеть, работает ли карта. {0}",
+  "With the automatic choice fLLM runs models on: {0} ({1}). The processor is the fallback.": "При автоматическом выборе fLLM работает на: {0} ({1}). Запасной вариант — процессор.",
+  "· the model runs here": "· модель работает здесь",
+  "· the automatic choice": "· автоматический выбор",
+  "{0} (not downloaded)": "{0} (не загружен)",
+  "Max Context": "Макс. контекст",
+  "Feature level": "Уровень функций"
 }

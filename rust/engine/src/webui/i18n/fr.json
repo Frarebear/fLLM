@@ -1939,5 +1939,13 @@
   "{0} skill{1} in {2}": {
     "one": "{0} compétence dans {1}{2}",
     "other": "{0} compétences dans {1}{2}"
-  }
+  },
+  "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work.": "Lancez fllm-rs doctor --gpu dans un terminal, ou appuyez sur « Tester ce GPU » ci-dessous, pour voir en une ligne si la carte fait le travail.",
+  "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work. {0}": "Lancez fllm-rs doctor --gpu dans un terminal, ou appuyez sur « Tester ce GPU » ci-dessous, pour voir en une ligne si la carte fait le travail. {0}",
+  "With the automatic choice fLLM runs models on: {0} ({1}). The processor is the fallback.": "Avec le choix automatique, fLLM tourne sur : {0} ({1}). Le processeur est le repli.",
+  "· the model runs here": "· le modèle tourne ici",
+  "· the automatic choice": "· le choix automatique",
+  "{0} (not downloaded)": "{0} (non téléchargé)",
+  "Max Context": "Contexte max",
+  "Feature level": "Niveau de fonctionnalité"
 }

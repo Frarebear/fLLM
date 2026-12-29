@@ -1939,5 +1939,13 @@
   "{0} skill{1} in {2}": {
     "one": "{1} にスキルが {0} 件{2}",
     "other": "{1} にスキルが {0} 件{2}"
-  }
+  },
+  "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work.": "ターミナルで fllm-rs doctor --gpu を実行するか、下の「この GPU をテスト」を押すと、カードが動作しているかどうかを1行で確認できます。",
+  "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work. {0}": "ターミナルで fllm-rs doctor --gpu を実行するか、下の「この GPU をテスト」を押すと、カードが動作しているかどうかを1行で確認できます。{0}",
+  "With the automatic choice fLLM runs models on: {0} ({1}). The processor is the fallback.": "自動選択では fLLM は次で動作します：{0}（{1}）。プロセッサーがフォールバックです。",
+  "· the model runs here": "· モデルはここで実行されます",
+  "· the automatic choice": "· 自動選択",
+  "{0} (not downloaded)": "{0}（未ダウンロード）",
+  "Max Context": "最大コンテキスト",
+  "Feature level": "フィーチャーレベル"
 }

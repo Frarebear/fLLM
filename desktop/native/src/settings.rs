@@ -185,25 +185,16 @@ fn small_input<'a>(t: Tokens, placeholder: &'a str, value: &'a str, field: Field
 
 /// The picker of the output format (the Studio's selConstraint with its five options).
 fn constraint_picker<'a>(t: Tokens, constraint: &'a str) -> Element<'a, Message> {
-    const OPTIONS: [&str; 5] = ["Free text", "JSON object", "JSON schema", "GBNF grammar", "Regular expression"];
-    let current = match constraint {
-        "json_object" => "JSON object",
-        "json_schema" => "JSON schema",
-        "gbnf" => "GBNF grammar",
-        "regex" => "Regular expression",
-        _ => "Free text",
-    };
-    pick_list(OPTIONS, Some(current), |label: &'static str| {
-        Message::SamplingConstraint(
-            match label {
-                "JSON object" => "json_object",
-                "JSON schema" => "json_schema",
-                "GBNF grammar" => "gbnf",
-                "Regular expression" => "regex",
-                _ => "none",
-            }
-            .to_string(),
-        )
+    const OPTIONS: [(&str, &str); 5] = [("none", "Free text"), ("json_object", "JSON object"), ("json_schema", "JSON schema"), ("gbnf", "GBNF grammar"), ("regex", "Regular expression")];
+    let current = OPTIONS.iter().find(|(v, _)| *v == constraint).map(|(_, l)| crate::i18n::tr(l, &[])).unwrap_or_else(|| crate::i18n::tr("Free text", &[]));
+    let options: Vec<String> = OPTIONS.iter().map(|(_, l)| crate::i18n::tr(l, &[])).collect();
+    pick_list(options, Some(current), move |label: String| {
+        let value = OPTIONS
+            .iter()
+            .find(|(_, l)| crate::i18n::tr(l, &[]) == label)
+            .map(|(v, _)| *v)
+            .unwrap_or("none");
+        Message::SamplingConstraint(value.to_string())
     })
     .padding([6, 10])
     .style(move |_, status| pick_list::Style {
@@ -437,12 +428,15 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
         "auto"
     };
     let current = crate::tour::tier_label(wanted);
-    let tier_picker = pick_list(labels, Some(current), |label: String| {
-        Message::TierCap(if label.starts_with("Auto (highest") {
-            String::from("auto")
-        } else {
-            label
-        })
+    let tier_values = tiers.clone();
+    let tier_picker = pick_list(labels, Some(current), move |label: String| {
+        // the tier is found by its label, never by comparing the wording
+        let value = tier_values
+            .iter()
+            .find(|tier| crate::tour::tier_label(tier) == label)
+            .cloned()
+            .unwrap_or(label);
+        Message::TierCap(value)
     })
     .padding([6, 10])
     .style(move |_, status| pick_list::Style {
@@ -533,13 +527,14 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
             notice_body = notice_body.push(text(line.clone()).size(13).color(t.fg_soft));
         }
         let hint = if notice.detail.is_empty() {
-            String::from(
+            crate::i18n::tr(
                 "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work.",
+                &[],
             )
         } else {
-            format!(
-                "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work. {}",
-                notice.detail
+            crate::i18n::tr(
+                "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work. {0}",
+                std::slice::from_ref(&notice.detail),
             )
         };
         notice_body = notice_body.push(text(hint).size(12).color(t.muted));
@@ -575,12 +570,11 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
             .iter()
             .find(|g| g.members.iter().any(|m| m.id.eq_ignore_ascii_case(report.auto_choice.as_str())));
         let choice = match chosen {
-            Some(g) => format!(
-                "With the automatic choice fLLM runs models on: {} ({}). The processor is the fallback.",
-                g.primary.name,
-                crate::npu::device_backend_label(&g.primary)
+            Some(g) => crate::i18n::tr(
+                "With the automatic choice fLLM runs models on: {0} ({1}). The processor is the fallback.",
+                &[g.primary.name.clone(), crate::npu::device_backend_label(&g.primary)],
             ),
-            None => String::from("The processor runs the models: no usable graphics device was found."),
+            None => crate::i18n::tr("The processor runs the models: no usable graphics device was found.", &[]),
         };
         body = body.push(text(choice).size(13).color(t.muted));
     }
@@ -619,7 +613,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
         }
         if !role.is_empty() {
             head = head.push(
-                text(if role == "running" { "· the model runs here" } else { "· the automatic choice" })
+                text(crate::i18n::tr(if role == "running" { "· the model runs here" } else { "· the automatic choice" }, &[]))
                     .size(12)
                     .color(t.ok),
             );
@@ -814,14 +808,16 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
                 .iter()
                 .find(|m| m.tag == amd.selected)
                 .map(|m| m.label.clone());
-            let picker = pick_list(options, selected, |label: String| {
-                // the option reads `tag` or `tag (not downloaded)`, the action wants the tag
-                Message::AmdNpuChosen(
-                    label
-                        .strip_suffix(" (not downloaded)")
-                        .unwrap_or(&label)
-                        .to_string(),
-                )
+            let tag_of_label: Vec<(String, String)> = amd.models.iter().map(|m| (m.label.clone(), m.tag.clone())).collect();
+            let picker = pick_list(options, selected, move |label: String| {
+                // the option reads `tag` or `tag (not downloaded)`, the action wants the tag:
+                // found by the label on the list, never by stripping a suffix off the wording
+                let tag = tag_of_label
+                    .iter()
+                    .find(|(l, _)| *l == label)
+                    .map(|(_, t)| t.clone())
+                    .unwrap_or(label);
+                Message::AmdNpuChosen(tag)
             })
             .padding([6, 10])
             .style(move |_, status| pick_list::Style {
@@ -838,7 +834,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
             amd_actions = amd_actions.push(picker);
         }
         let amd_button = |label: &'static str, action: &'static str| {
-            button(text(label).size(13).color(t.fg_soft))
+            button(text(crate::i18n::tr(label, &[])).size(13).color(t.fg_soft))
                 .on_press(Message::AmdNpuAction(action))
                 .padding([8, 14])
                 .style(crate::app::starter_style(t))
@@ -878,7 +874,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
         let mut head = row![].spacing(12);
         head = head.push(cell("Slot".to_string(), 80.0, t.muted));
         head = head.push(cell("State".to_string(), 200.0, t.muted));
-        head = head.push(cell("Max Context".to_string(), 140.0, t.muted));
+        head = head.push(cell(crate::i18n::tr("Max Context", &[]), 140.0, t.muted));
         head = head.push(cell("Task".to_string(), 140.0, t.muted));
         slots_card = slots_card.push(head);
         for slot in view.slots {
@@ -887,7 +883,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
             line = line.push(cell(slot.state.clone(), 200.0, t.fg));
             line = line.push(cell(crate::i18n::tr("{0} tok", &[slot.n_ctx.to_string()]), 140.0, t.fg));
             line = line.push(cell(
-                if slot.running { String::from("Running") } else { String::from("Idle") },
+                if slot.running { crate::i18n::tr("Running", &[]) } else { crate::i18n::tr("Idle", &[]) },
                 140.0,
                 if slot.running { t.ok } else { t.muted },
             ));
@@ -904,7 +900,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
         check = check.push(text(crate::i18n::tr("Processor check", &[])).size(15).font(bold()));
         check = check.push(text(report.title.clone()).size(13).color(t.fg_soft));
         let mut head = row![].spacing(12);
-        head = head.push(cell("Feature level".to_string(), 170.0, t.muted));
+        head = head.push(cell(crate::i18n::tr("Feature level", &[]), 170.0, t.muted));
         head = head.push(cell("Checks".to_string(), 70.0, t.muted));
         head = head.push(cell("Passed".to_string(), 70.0, t.muted));
         head = head.push(cell("Failed".to_string(), 70.0, t.muted));
@@ -959,13 +955,17 @@ fn appearance_card<'a>(t: Tokens, look: LookView<'a>) -> Element<'a, Message> {
         "light" => "Light",
         _ => "Same as the system",
     };
-    let theme_control = pick_list(THEME_LABELS, Some(theme_now), |label: &'static str| {
-        Message::LookTheme(match label {
-            "Dark" => String::from("dark"),
-            "Light" => String::from("light"),
-            _ => String::new(),
-        })
-    })
+    let theme_control = pick_list(
+        THEME_LABELS.iter().map(|l| crate::i18n::tr(l, &[])).collect::<Vec<String>>(),
+        Some(crate::i18n::tr(theme_now, &[])),
+        |label: String| {
+            Message::LookTheme(match THEME_LABELS.iter().find(|l| crate::i18n::tr(l, &[]) == label) {
+                Some(&"Dark") => String::from("dark"),
+                Some(&"Light") => String::from("light"),
+                _ => String::new(),
+            })
+        },
+    )
     .padding([6, 10])
     .style(select_style(t));
     body = body.push(setting_owned(t, crate::i18n::tr("Theme", &[]), crate::i18n::tr("By default the page follows the light or dark setting of your system.", &[]), theme_control.into()));
@@ -1007,14 +1007,18 @@ fn appearance_card<'a>(t: Tokens, look: LookView<'a>) -> Element<'a, Message> {
         18 => SIZE_LABELS[3],
         _ => SIZE_LABELS[1],
     };
-    let size_control = pick_list(SIZE_LABELS, Some(size_label), |label: &'static str| {
-        Message::LookFontSize(match label {
-            "Small (14px)" => 14,
-            "Large (16px)" => 16,
-            "Extra Large (18px)" => 18,
-            _ => 15,
-        })
-    })
+    let size_control = pick_list(
+        SIZE_LABELS.iter().map(|l| crate::i18n::tr(l, &[])).collect::<Vec<String>>(),
+        Some(crate::i18n::tr(size_label, &[])),
+        |label: String| {
+            Message::LookFontSize(match SIZE_LABELS.iter().find(|l| crate::i18n::tr(l, &[]) == label) {
+                Some(&"Small (14px)") => 14,
+                Some(&"Large (16px)") => 16,
+                Some(&"Extra Large (18px)") => 18,
+                _ => 15,
+            })
+        },
+    )
     .padding([6, 10])
     .style(select_style(t));
     body = body.push(setting_owned(t, crate::i18n::tr("Font size", &[]), crate::i18n::tr("Base size of the text in the whole interface.", &[]), size_control.into()));

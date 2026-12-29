@@ -1939,5 +1939,13 @@
   "{0} skill{1} in {2}": {
     "one": "{1}에 스킬 {0}개{2}",
     "other": "{1}에 스킬 {0}개{2}"
-  }
+  },
+  "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work.": "터미널에서 fllm-rs doctor --gpu를 실행하거나 아래의 “이 GPU 테스트”를 눌러 카드가 작동하는지 한 줄로 확인하세요.",
+  "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work. {0}": "터미널에서 fllm-rs doctor --gpu를 실행하거나 아래의 “이 GPU 테스트”를 눌러 카드가 작동하는지 한 줄로 확인하세요. {0}",
+  "With the automatic choice fLLM runs models on: {0} ({1}). The processor is the fallback.": "자동 선택 시 fLLM은 다음에서 실행됩니다: {0} ({1}). 프로세서가 백업입니다.",
+  "· the model runs here": "· 모델이 여기서 실행됩니다",
+  "· the automatic choice": "· 자동 선택",
+  "{0} (not downloaded)": "{0} (다운로드 안 됨)",
+  "Max Context": "최대 컨텍스트",
+  "Feature level": "기능 수준"
 }

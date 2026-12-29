@@ -1939,5 +1939,13 @@
   "{0} skill{1} in {2}": {
     "one": "{1} 中有 {0} 个技能。{2}",
     "other": "{1} 中有 {0} 个技能。{2}"
-  }
+  },
+  "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work.": "在终端运行 fllm-rs doctor --gpu，或按下方的“测试此 GPU”，即可一行看出显卡是否在工作。",
+  "Run fllm-rs doctor --gpu in a terminal, or press \"Test this GPU\" below, to see in one line whether the card does the work. {0}": "在终端运行 fllm-rs doctor --gpu，或按下方的“测试此 GPU”，即可一行看出显卡是否在工作。{0}",
+  "With the automatic choice fLLM runs models on: {0} ({1}). The processor is the fallback.": "使用自动选择时，fLLM 在以下设备上运行：{0}（{1}）。处理器是后备。",
+  "· the model runs here": "· 模型在此运行",
+  "· the automatic choice": "· 自动选择",
+  "{0} (not downloaded)": "{0}（未下载）",
+  "Max Context": "最大上下文",
+  "Feature level": "功能级别"
 }
