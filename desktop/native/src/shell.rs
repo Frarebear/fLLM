@@ -118,10 +118,10 @@ mod tray {
     impl Tray {
         /// The menu of the old shell: *Open fLLM*, *Restart server*, *Open log folder*, *Quit*.
         pub fn new() -> Option<Tray> {
-            let open = MenuItem::new(&crate::i18n::tr("Open fLLM", &[]), true, None);
-            let restart = MenuItem::new(&crate::i18n::tr("Restart server", &[]), true, None);
-            let logs = MenuItem::new(&crate::i18n::tr("Open log folder", &[]), true, None);
-            let quit = MenuItem::new(&crate::i18n::tr("Quit", &[]), true, None);
+            let open = MenuItem::new(crate::i18n::tr("Open fLLM", &[]), true, None);
+            let restart = MenuItem::new(crate::i18n::tr("Restart server", &[]), true, None);
+            let logs = MenuItem::new(crate::i18n::tr("Open log folder", &[]), true, None);
+            let quit = MenuItem::new(crate::i18n::tr("Quit", &[]), true, None);
             let menu = Menu::with_items(&[&open, &restart, &logs, &quit]).ok()?;
             let image = image::load_from_memory(ICON).ok()?.into_rgba8();
             let (w, h) = image.dimensions();

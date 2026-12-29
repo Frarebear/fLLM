@@ -215,7 +215,7 @@ pub fn schedule_note(answer: &ScheduleAnswer) -> String {
     if answer.clock_running {
         answer.note.clone()
     } else {
-        crate::i18n::tr("The scheduler starts when a model is loaded. Tasks can be defined now.", &[]).into()
+        crate::i18n::tr("The scheduler starts when a model is loaded. Tasks can be defined now.", &[])
     }
 }
 
@@ -438,7 +438,7 @@ pub fn delete_window<'a>(
     let window = container(
         column![
             text(crate::i18n::tr(&title, &[])).size(16).font(crate::models::bold()),
-            text(sentence).size(13).color(t.fg_soft),
+            text(crate::i18n::tr(sentence, &[])).size(13).color(t.fg_soft),
             row![
                 Space::new().width(Length::Fill),
                 button(text(crate::i18n::tr("Cancel", &[])).size(13))

@@ -48,7 +48,7 @@ pub async fn build_diagnostics(base: String) -> Result<String, String> {
     }
     // No server (or no admin route): ask the engine binary beside the app.
     let Some(binary) = crate::sidecar::locate() else {
-        return Err(crate::i18n::tr("no running server answered, and no fllm-rs binary was found beside the app (set FLLM_RS to point at one)", &[]).into());
+        return Err(crate::i18n::tr("no running server answered, and no fllm-rs binary was found beside the app (set FLLM_RS to point at one)", &[]));
     };
     let shown = binary.display().to_string();
     let shown_path = binary.clone();

@@ -611,6 +611,7 @@ fn every_worded_literal_is_classed() {
         ("research.rs", "PLAN_SYSTEM"), ("research.rs", "REFLECT_SYSTEM"), ("research.rs", "REPORT_SYSTEM"),
         ("research.rs", "CONDENSE_SYSTEM"), ("research.rs", "note_system"),
         ("research.rs", "reflect_user"), ("research.rs", "report_user"),
+        ("app.rs", "system_prompt"), ("app.rs", "wire_messages"), ("app.rs", "TOOL_WEB_FAILED"), ("app.rs", "run_tool_round"),
         ("skills.rs", "index_text"), ("localapi.rs", "route_sample"),
     ];
     const MODEL_FN: &[(&str, &str)] = &[
@@ -687,7 +688,7 @@ fn every_worded_literal_is_classed() {
                             j += 1;
                         }
                         if closed && j > i + 1 {
-                            for k in i..=j { masked[k] = ' '; }
+                            masked[i..=j].fill(' ');
                             i = j;
                         }
                     }
@@ -717,7 +718,7 @@ fn every_worded_literal_is_classed() {
                         }
                     }
                     let prev_line = if idx > 0 { lines[idx - 1].trim_end() } else { "" };
-                    let is_tr_arg = pre.ends_with("tr(") || pre.ends_with("trn(") || prev_line.ends_with("tr(") || prev_line.ends_with("trn(");
+                    let is_tr_arg = pre.ends_with("tr(") || pre.ends_with("trn(") || prev_line.ends_with("tr(") || prev_line.ends_with("trn(") || (pre.contains("i18n::tr(") && is_key(&lit));
                     let class = if is_tr_arg {
                         "lookup"
                     } else if pre.contains("eprintln!") || pre.contains("println!") || pre.contains("print!") || pre.contains("dbg!") {

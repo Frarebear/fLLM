@@ -185,7 +185,7 @@ pub fn save_body(
     let env = env_pairs(env_text, editing)?;
     let headers = match header_pairs(headers_text) {
         Some(headers) => headers,
-        None => return Err(crate::i18n::tr("Header lines need the form NAME=value", &[]).into()),
+        None => return Err(crate::i18n::tr("Header lines need the form NAME=value", &[])),
     };
     let name = name.trim().to_string();
     let body = serde_json::json!({

@@ -425,7 +425,6 @@ fn a_press_right_after_the_swap_page_closes_by_itself_does_nothing() {
 }
 
 #[test]
-#[test]
 fn the_messages_to_the_model_are_the_same_in_english_and_in_german() {
     // Text for the model stays English: a translated tool result, memory
     // block or starter question would change the answers. Build the same

@@ -102,10 +102,10 @@ fn pt_to_px(d: &latex_rust::Dim) -> f32 {
 pub fn math(source: &str, display: bool, size: f32, color: Color) -> Result<Art, String> {
     let source = source.trim();
     if source.is_empty() {
-        return Err(crate::i18n::tr("There is no math here.", &[]).into());
+        return Err(crate::i18n::tr("There is no math here.", &[]));
     }
     if source.chars().count() > MAX_SOURCE {
-        return Err(crate::i18n::tr("This is too long to typeset.", &[]).into());
+        return Err(crate::i18n::tr("This is too long to typeset.", &[]));
     }
     let key = format!("math\u{1}{display}\u{1}{size}\u{1}{}\u{1}{source}", hex(color));
     art(key, || {
@@ -119,7 +119,7 @@ pub fn math(source: &str, display: bool, size: f32, color: Color) -> Result<Art,
         let image = latex_rust::render_svg_with_metrics(&tree, font, &options).map_err(|e| e.to_string())?;
         let (w, h, b) = (pt_to_px(&image.width_pt), pt_to_px(&image.height_pt), pt_to_px(&image.baseline_pt));
         if !(w > 0.0 && h > 0.0) {
-            return Err(crate::i18n::tr("There is nothing to draw.", &[]).into());
+            return Err(crate::i18n::tr("There is nothing to draw.", &[]));
         }
         // the viewport of the SVG is exactly the ink: a rounded pixel at its edge would cut a stroke,
         // so it gets a margin of its own on every side (the baseline moves down with the top)
@@ -154,7 +154,7 @@ fn with_margin(svg: &str, margin: f32) -> (String, f32) {
 pub fn diagram(source: &str, t: Tokens, dark: bool) -> Result<Art, String> {
     let source = source.trim();
     if source.is_empty() {
-        return Err(crate::i18n::tr("There is no diagram here.", &[]).into());
+        return Err(crate::i18n::tr("There is no diagram here.", &[]));
     }
     if source.chars().count() > MAX_SOURCE {
         return Err(crate::i18n::tr("This is too long to draw.", &[]));
@@ -220,7 +220,7 @@ pub fn from_svg(source: &str) -> Result<Art, String> {
     let size = tree.size();
     let (w, h) = (size.width(), size.height());
     if !(w >= 1.0 && h >= 1.0 && w.is_finite() && h.is_finite()) {
-        return Err(crate::i18n::tr("This picture has no size.", &[]).into());
+        return Err(crate::i18n::tr("This picture has no size.", &[]));
     }
     Ok(Art::new(source.to_string(), w, h, h))
 }

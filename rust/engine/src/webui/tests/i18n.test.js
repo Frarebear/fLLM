@@ -259,6 +259,9 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
     'Search the ': 'the span before the first registry link',
     'Still to do: {0}. ': 'the middle span of the filled-in status line',
     'fill this in': 'the placeholder description of a form variable',
+    ' (the list is cut off)': 'a trailing tag on the repository skills line',
+    ' It is in your skills folder and can be edited there.': 'a trailing sentence on the installed line',
+    ' Security audits: {0}.': 'a trailing sentence on the installed line',
     ' · no prices entered, so no dollar amount': 'a trailing tag on the usage totals line',
     ' · prompt {0} tokens/s': 'a trailing tag on the tokens-per-second line',
     'and {0} more on the Models page': 'a continuation after the models already shown, not a glued sentence',
@@ -345,6 +348,8 @@ test('no multiword entry equals English unless allow-listed with a reason', () =
     '{0} ({1})', '{0} · {1}', // two values joined: the same in every language
     'NPU (experimental)', 'Tokens: {0}\nIDs: [{1}]\n\n{2}', // the same words in Spanish
     '{0} GB', '{0}: {1}', // a size and a colon join: the same in German
+    'image.png: {0}', // a file name and its error: the same in German
+    'project.docs.word', // document/documents are the same words in French
     '{0} tokens/s · {1} tokens{2}', ' · prompt {0} tokens/s', // unit lines: tokens per second reads the same in these languages
     // endpoint and format labels: the same wire text in every language
     'Format (apng / avi)', 'Format (chatml | alpaca | sharegpt)', 'Quant (auto/q4_k/q8_0/bf16/f32)',

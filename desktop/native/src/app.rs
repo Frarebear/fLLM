@@ -30,6 +30,9 @@ use chrono::TimeZone;
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// The tool result of a web call the server never answered: text for the model.
+const TOOL_WEB_FAILED: &str = "Error: the web request failed.";
+
 const STARTERS: [&str; 4] = [
     "Explain in simple words how a language model writes a text word by word.",
     "Write a fast Rust function for the dot product of two f32 slices.",
@@ -337,7 +340,7 @@ pub struct App {
     hero_hub_asked: bool,
     /// The prices per million tokens (the `prices` of the Studio's usage pane).
     pub prices: Vec<crate::usage::Price>,
-    /// What the last press of the usage pane said ("Prices saved." ...).
+    /// What the last press of the usage pane said (crate::i18n::tr("Prices saved.", &[]) ...).
     pub usage_status: Option<String>,
     /// What this machine has (`GET /api/studio/hardware`): the devices, the automatic choice and
     /// the lines of the hardware card; `None` until the report came back.
@@ -2333,7 +2336,7 @@ impl App {
             Message::AsstSave => {
                 let Some(editor) = self.asst_edit.clone() else { return Task::none() };
                 let Some(draft) = editor.draft() else {
-                    self.toast = Some("Give the assistant a name.".into());
+                    self.toast = Some(crate::i18n::tr("Give the assistant a name.", &[]));
                     return Task::none();
                 };
                 let was_new = editor.id.is_none();
@@ -2370,7 +2373,7 @@ impl App {
             Message::AsstExport => {
                 let Some(editor) = self.asst_edit.clone() else { return Task::none() };
                 let Some(a) = editor.draft() else {
-                    self.toast = Some("Give the assistant a name first.".into());
+                    self.toast = Some(crate::i18n::tr("Give the assistant a name first.", &[]));
                     return Task::none();
                 };
                 let body = assistants::export_json(&a);
@@ -2831,7 +2834,7 @@ impl App {
                     return Task::none();
                 }
                 if memory::secret(&text) {
-                    self.toast = Some("That looks like a password, key or card number. It is not saved to memory.".into());
+                    self.toast = Some(crate::i18n::tr("That looks like a password, key or card number. It is not saved to memory.", &[]));
                     return Task::none();
                 }
                 if let Some(m) = self.store.prefs.personal.memories.iter_mut().find(|m| m.id == id) {
@@ -2952,7 +2955,7 @@ impl App {
                     Ok(()) => {
                         self.store.prefs.session_sent.clear();
                         self.save();
-                        self.toast = Some("Copy deleted".into());
+                        self.toast = Some(crate::i18n::tr("Copy deleted", &[]));
                     }
                     Err(e) => self.toast = Some(e),
                 }
@@ -2964,8 +2967,8 @@ impl App {
                 let Some(text) = text.filter(|t| !t.is_empty()) else { return Task::none() };
                 let length = crate::sessions::utf16_len(&text);
                 if length > PASTE_AS_FILE {
-                    self.rag_place("Pasted text.txt".into(), text, length as u64, None, false);
-                    self.toast = Some("Long text attached as a file".into());
+                    self.rag_place(crate::i18n::tr("Pasted text.txt", &[]), text, length as u64, None, false);
+                    self.toast = Some(crate::i18n::tr("Long text attached as a file", &[]));
                     return Task::none();
                 }
                 self.update(Message::Edit(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(text)))))
@@ -2985,7 +2988,7 @@ impl App {
                                 match crate::sidecar::spawn_fresh(std::process::Command::new(&target).env("FLLM_RELAUNCH", "1")) {
                                     Ok(_) => iced::exit(),
                                     Err(e) => {
-                                        self.dk.update = crate::updates::State::Failed(format!("The update is installed, but the app could not be started again: {e}. Start it by hand."));
+                                        self.dk.update = crate::updates::State::Failed(crate::i18n::tr("The update is installed, but the app could not be started again: {0}. Start it by hand.", std::slice::from_ref(&e.to_string())));
                                         Task::none()
                                     }
                                 }
@@ -2998,7 +3001,7 @@ impl App {
                     }
                     // a deb belongs to the package manager: offer the command, write nothing in /opt
                     crate::selfupdate::PackageKind::Deb => {
-                        self.dk.update = crate::updates::State::Failed(format!("This installation is a Debian package. Install the new version with: sudo apt install {}", stage.display()));
+                        self.dk.update = crate::updates::State::Failed(crate::i18n::tr("This installation is a Debian package. Install the new version with: sudo apt install {0}", std::slice::from_ref(&stage.display().to_string())));
                         Task::none()
                     }
                     crate::selfupdate::PackageKind::Folder => {
@@ -3040,7 +3043,7 @@ impl App {
             }
             Message::PasteImage(result) => match result {
                 Ok(Some(png)) => Task::perform(
-                    async move { shrink_image(&png).map(|data_url| ("image.png".to_string(), data_url)).map_err(|e| format!("image.png: {e}")) },
+                    async move { shrink_image(&png).map(|data_url| ("image.png".to_string(), data_url)).map_err(|e| crate::i18n::tr("image.png: {0}", std::slice::from_ref(&e.to_string()))) },
                     Message::ImageReady,
                 ),
                 // text or nothing: the box has taken care of it
@@ -3078,7 +3081,7 @@ impl App {
                 Task::none()
             }
             Message::GeneralRefresh => {
-                self.toast = Some("Refreshed from the server".into());
+                self.toast = Some(crate::i18n::tr("Refreshed from the server", &[]));
                 self.update(Message::HeroPoll)
             }
             Message::ChatsDeleteAsk => {
@@ -3094,14 +3097,14 @@ impl App {
             Message::ChatsDeleteOk => {
                 self.chats_delete = false;
                 if self.live.is_some() {
-                    self.toast = Some("Stop the answer first.".into());
+                    self.toast = Some(crate::i18n::tr("Stop the answer first.", &[]));
                     return Task::none();
                 }
                 self.store.chats.clear();
                 self.current = None;
                 self.messages.clear();
                 self.save();
-                self.toast = Some("All chats deleted".into());
+                self.toast = Some(crate::i18n::tr("All chats deleted", &[]));
                 Task::none()
             }
             Message::RichAnswers(on) => {
@@ -3135,7 +3138,7 @@ impl App {
             }
             Message::RememberOpen(i) => {
                 if !self.store.prefs.personal.use_memory {
-                    self.toast = Some("Memory is switched off in Settings > Personalization.".into());
+                    self.toast = Some(crate::i18n::tr("Memory is switched off in Settings > Personalization.", &[]));
                     return Task::none();
                 }
                 let text = self.messages.get(i).map(|m| {
@@ -3248,8 +3251,7 @@ impl App {
                 self.use_web = !self.use_web;
                 if self.use_web {
                     self.toast = Some(
-                        "The model may now search the web and read pages when it needs to. Questions it can answer itself are not searched."
-                            .into(),
+                        crate::i18n::tr("The model may now search the web and read pages when it needs to. Questions it can answer itself are not searched.", &[]),
                     );
                 }
                 Task::none()
@@ -3275,7 +3277,7 @@ impl App {
                     if slot.is_none() && !asked.contains(&index) {
                         *slot = Some((
                             String::new(),
-                            "Error: the web request failed.".to_string(),
+                            TOOL_WEB_FAILED.to_string(),
                             crate::memory::ToolCard { label: "Web".into(), status: "error".into(), change: None, undone: false, quiet: false },
                         ));
                     }
@@ -3303,7 +3305,7 @@ impl App {
                     match chatlist::parse_import(&text, &mut next, &taken) {
                         Ok(chats) => {
                             if chats.is_empty() {
-                                self.toast = Some("No chats were found in the file.".into());
+                                self.toast = Some(crate::i18n::tr("No chats were found in the file.", &[]));
                             } else {
                                 let n = chats.len();
                                 for chat in chats {
@@ -3311,7 +3313,7 @@ impl App {
                                 }
                                 self.store.next_id = next;
                                 self.save();
-                                self.toast = Some(if n == 1 { "1 chat imported".into() } else { format!("{n} chats imported") });
+                                self.toast = Some(crate::i18n::tr_plural("chats.imported", n as i64, &[]));
                             }
                         }
                         Err(message) => self.toast = Some(message),
@@ -3410,7 +3412,7 @@ impl App {
                         if let Some((path, text)) = file {
                             // the file is small: written right here, like the exports of the chat list
                             let _ = std::fs::write(&path, text);
-                            self.toast = Some("Saved to your downloads.".into());
+                            self.toast = Some(crate::i18n::tr("Saved to your downloads.", &[]));
                         }
                     }
                 }
@@ -3419,7 +3421,7 @@ impl App {
             Message::SaveRich { name, svg } => {
                 let path = chatlist::export_dir().join(&name);
                 match std::fs::write(&path, svg.as_bytes()) {
-                    Ok(()) => self.toast = Some("Saved to your downloads.".into()),
+                    Ok(()) => self.toast = Some(crate::i18n::tr("Saved to your downloads.", &[])),
                     Err(e) => self.toast = Some(crate::i18n::tr("The picture could not be saved: {0}", &[e.to_string()])),
                 }
                 Task::none()
@@ -3491,8 +3493,7 @@ impl App {
                 self.research = !self.research;
                 if self.research {
                     self.toast = Some(
-                        "Research: your question is searched on the web in several steps and answered with a cited report. It takes longer than a normal answer."
-                            .into(),
+                        crate::i18n::tr("Research: your question is searched on the web in several steps and answered with a cited report. It takes longer than a normal answer.", &[]),
                     );
                 }
                 Task::none()
@@ -3667,7 +3668,7 @@ impl App {
             Message::UsageReset => {
                 self.store.usage = crate::usage::UsageData::default();
                 self.save();
-                self.usage_status = Some(String::from("Counters reset."));
+                self.usage_status = Some(crate::i18n::tr("Counters reset.", &[]));
                 Task::none()
             }
             Message::PricesLoaded(Ok(prices)) => {
@@ -3677,7 +3678,7 @@ impl App {
             Message::PricesLoaded(Err(_)) => Task::none(),
             Message::PricesSaved(Ok(prices)) => {
                 self.prices = prices;
-                self.usage_status = Some(String::from("Prices saved."));
+                self.usage_status = Some(crate::i18n::tr("Prices saved.", &[]));
                 Task::none()
             }
             Message::PricesSaved(Err(e)) => {
@@ -3700,7 +3701,7 @@ impl App {
             Message::PriceRemove(index) => {
                 if index < self.prices.len() {
                     self.prices.remove(index);
-                    self.usage_status = Some(String::from("Removed. Press Save prices to write it."));
+                    self.usage_status = Some(crate::i18n::tr("Removed. Press Save prices to write it.", &[]));
                 }
                 Task::none()
             }
@@ -3795,14 +3796,14 @@ impl App {
             Message::SpeedTest => {
                 // the Studio refuses a test without a model and says so (`btnSpeedTest`)
                 if self.hero.as_ref().is_some_and(|s| s.setup) {
-                    self.toast = Some(String::from("Load a model first."));
+                    self.toast = Some(crate::i18n::tr("Load a model first.", &[]));
                     return Task::none();
                 }
                 if self.speed_test_busy {
                     return Task::none();
                 }
                 self.speed_test_busy = true;
-                self.speed_test = Some(String::from("Testing, this takes a few seconds ..."));
+                self.speed_test = Some(crate::i18n::tr("Testing, this takes a few seconds ...", &[]));
                 let model = self
                     .hero
                     .as_ref()
@@ -3863,7 +3864,7 @@ impl App {
                     // the Studio says nothing when the setting could not be written
                     return Task::none();
                 }
-                self.toast = Some(toast.to_string());
+                self.toast = Some(crate::i18n::tr(toast, &[]));
                 let status =
                     Task::perform(models::fetch_status(self.base.clone()), Message::HeroStatus);
                 if hardware {
@@ -3877,7 +3878,7 @@ impl App {
                 status
             }
             Message::MeasureBandwidth => {
-                self.toast = Some(String::from("Measuring memory bandwidth ..."));
+                self.toast = Some(crate::i18n::tr("Measuring memory bandwidth ...", &[]));
                 let base = self.base.clone();
                 let report = Task::perform(
                     models::fetch_hardware_measured(base.clone()),
@@ -3887,7 +3888,7 @@ impl App {
                 Task::batch(vec![report, slots])
             }
             Message::SelftestCpu => {
-                self.toast = Some(String::from("Self test running, about 5 seconds ..."));
+                self.toast = Some(crate::i18n::tr("Self test running, about 5 seconds ...", &[]));
                 let base = self.base.clone();
                 Task::perform(models::selftest_cpu(base), Message::SelftestDone)
             }
@@ -4079,7 +4080,7 @@ impl App {
                     &model,
                     self.store.prefs.temperature,
                 );
-                self.toast = Some("Example copied".into());
+                self.toast = Some(crate::i18n::tr("Example copied", &[]));
                 iced::clipboard::write(example)
             }
             Message::ConnectLoaded(Ok(plan)) => {
@@ -4144,9 +4145,9 @@ impl App {
                 // which search runs with it
                 self.embed_url = status.url;
                 self.embed_status = if status.configured {
-                    "Hybrid search is on.".into()
+                    crate::i18n::tr("Hybrid search is on.", &[])
                 } else {
-                    "Keyword search only.".into()
+                    crate::i18n::tr("Keyword search only.", &[])
                 };
                 Task::none()
             }
@@ -4163,9 +4164,9 @@ impl App {
                 // the box holds what the server kept, and the line says which search is on now
                 self.embed_url = status.url;
                 self.embed_status = if status.configured {
-                    "Saved. The next question searches hybrid.".into()
+                    crate::i18n::tr("Saved. The next question searches hybrid.", &[])
                 } else {
-                    "Saved. Keyword search only.".into()
+                    crate::i18n::tr("Saved. Keyword search only.", &[])
                 };
                 Task::none()
             }
@@ -4176,7 +4177,7 @@ impl App {
             }
             Message::EmbedTest => {
                 // the line comes before the request, the way the button writes it
-                self.embed_status = "Asking the server ...".into();
+                self.embed_status = crate::i18n::tr("Asking the server ...", &[]);
                 Task::perform(models::test_embed(self.base.clone()), Message::EmbedTested)
             }
             Message::EmbedTested(Ok(vectors)) => {
@@ -4286,7 +4287,7 @@ impl App {
             }
             Message::EngSaved(Ok(answer)) => {
                 self.engines = answer.engines;
-                self.eng_status = "Saved. The next search uses these engines.".into();
+                self.eng_status = crate::i18n::tr("Saved. The next search uses these engines.", &[]);
                 Task::none()
             }
             Message::EngSaved(Err(e)) => {
@@ -4295,7 +4296,7 @@ impl App {
             }
             Message::EngTest => {
                 // the line comes before the request, the query is always the same one
-                self.eng_status = "Searching \"rust axum middleware\" ...".into();
+                self.eng_status = crate::i18n::tr("Searching \"rust axum middleware\" ...", &[]);
                 Task::perform(models::test_search(self.base.clone()), Message::EngTested)
             }
             Message::EngTested(Ok(answer)) => {
@@ -4513,7 +4514,7 @@ impl App {
                 self.reg_found = answer.servers;
                 self.reg_next = answer.next;
                 self.reg_status = if self.reg_found.is_empty() {
-                    "Nothing found.".into()
+                    crate::i18n::tr("Nothing found.", &[])
                 } else {
                     format!("{} servers.", self.reg_found.len())
                 };
@@ -4546,7 +4547,7 @@ impl App {
                 self.reg_found.extend(answer.servers);
                 self.reg_next = answer.next;
                 self.reg_status = if self.reg_found.is_empty() {
-                    "Nothing found.".into()
+                    crate::i18n::tr("Nothing found.", &[])
                 } else {
                     format!("{} servers.", self.reg_found.len())
                 };
@@ -4615,7 +4616,7 @@ impl App {
                 let name = self.sk_name.trim().to_string();
                 if !crate::skills::valid_name(&name) {
                     self.toast =
-                        Some("The name uses lowercase letters, digits, - and _ (up to 64 characters).".into());
+                        Some(crate::i18n::tr("The name uses lowercase letters, digits, - and _ (up to 64 characters).", &[]));
                     return Task::none();
                 }
                 Task::perform(
@@ -4625,7 +4626,7 @@ impl App {
             }
             Message::SkWritten(Ok(_)) => {
                 // `skSave`: the toast, the skill that is open in the form, and the list again
-                self.toast = Some("Skill saved".into());
+                self.toast = Some(crate::i18n::tr("Skill saved", &[]));
                 self.sk_current = Some(self.sk_name.clone());
                 self.sk_refresh()
             }
@@ -4696,7 +4697,7 @@ impl App {
             }
             Message::SkillsIndexLoaded(Err(_)) => Task::none(),
             Message::ScheduleToolCancel => match self.schedule_asks.front().filter(|ask| !ask.busy).map(|ask| ask.serial) {
-                Some(serial) => self.schedule_answered(serial, "The user declined to schedule the task.".into(), false),
+                Some(serial) => self.schedule_answered(serial, crate::i18n::tr("The user declined to schedule the task.", &[]), false),
                 None => Task::none(),
             },
             Message::ScheduleToolOk => match self.schedule_asks.front_mut().filter(|ask| !ask.busy) {
@@ -4715,7 +4716,7 @@ impl App {
                 };
                 let problem = match result {
                     Ok(check) if check.ok => None,
-                    Ok(check) => Some(check.error.unwrap_or_else(|| "the schedule does not work".into())),
+                    Ok(check) => Some(check.error.unwrap_or_else(|| crate::i18n::tr("the schedule does not work", &[]))),
                     Err(e) => Some(e),
                 };
                 if let Some(problem) = problem {
@@ -4819,7 +4820,7 @@ impl App {
             }
             Message::ScPreset(preset) => {
                 // a preset goes into the box and asks right away (`scWhenPresets` change)
-                self.sc_when = preset.into();
+                self.sc_when = preset;
                 self.update(Message::ScPreviewNow)
             }
             Message::ScPreviewNow => {
@@ -4836,7 +4837,7 @@ impl App {
             Message::ScPreviewed(Ok(check)) => {
                 if check.ok {
                     let times: Vec<String> = check.next.iter().map(|t| crate::skills::when(*t)).collect();
-                    self.sc_preview = format!("Next runs: {}", times.join("; "));
+                    self.sc_preview = crate::i18n::tr("Next runs: {0}", std::slice::from_ref(&times.join("; ")));
                     self.sc_preview_err = false;
                 } else {
                     self.sc_preview = check.error.unwrap_or_default();
@@ -4977,7 +4978,7 @@ impl App {
             }
             // the page writes this sentence where the list was
             Message::LibLoaded(Err(e)) => {
-                self.lib_list_say = format!("Could not read the library: {e}");
+                self.lib_list_say = crate::i18n::tr("Could not read the library: {0}", std::slice::from_ref(&e.to_string()));
                 Task::none()
             }
             Message::LibUrl(url) => {
@@ -4985,14 +4986,14 @@ impl App {
                 Task::none()
             }
             Message::LibInstall(name) => {
-                self.lib_status = format!("Installing {name} ...");
+                self.lib_status = crate::i18n::tr("Installing {0} ...", std::slice::from_ref(&name));
                 Task::perform(models::install_library(self.base.clone(), name.clone()), move |r| {
                     Message::LibInstalled(name, r)
                 })
             }
             Message::LibInstalled(name, Ok(_)) => {
                 self.lib_status =
-                    format!("Installed {name}. It is in your skills folder now and can be edited there.");
+                    crate::i18n::tr("Installed {0}. It is in your skills folder now and can be edited there.", std::slice::from_ref(&name));
                 Task::batch([
                     Task::perform(models::fetch_library(self.base.clone()), Message::LibLoaded),
                     self.sk_refresh(),
@@ -5023,7 +5024,7 @@ impl App {
                 let name = answer.get("name").and_then(serde_json::Value::as_str).unwrap_or_default();
                 let bytes = answer.get("bytes").and_then(serde_json::Value::as_u64).unwrap_or_default();
                 self.lib_url.clear();
-                self.lib_status = format!("Imported {name} ({bytes} bytes).");
+                self.lib_status = crate::i18n::tr("Imported {0} ({1} bytes).", &[name.to_string(), crate::app::group(bytes)]);
                 Task::batch([
                     Task::perform(models::fetch_library(self.base.clone()), Message::LibLoaded),
                     self.sk_refresh(),
@@ -5046,7 +5047,7 @@ impl App {
             Message::RepoGo => {
                 let repo = self.repo.trim().to_string();
                 if repo.is_empty() {
-                    self.repo_say = "Type a repository like owner/repo.".into();
+                    self.repo_say = crate::i18n::tr("Type a repository like owner/repo.", &[]);
                     return Task::none();
                 }
                 self.repo_say = "Looking ...".into();
@@ -5055,15 +5056,16 @@ impl App {
             }
             Message::RepoLoaded(Ok(answer)) => {
                 self.repo_say = if answer.skills.is_empty() {
-                    format!("{} has no SKILL.md files.", answer.repo)
+                    crate::i18n::tr("{0} has no SKILL.md files.", std::slice::from_ref(&answer.repo))
                 } else {
-                    format!(
-                        "{} skill{} in {}{}. ",
-                        answer.skills.len(),
-                        if answer.skills.len() == 1 { "" } else { "s" },
-                        answer.repo,
-                        if answer.truncated { " (the list is cut off)" } else { "" },
-                    )
+                    {
+                        let cut = if answer.truncated { crate::i18n::tr(" (the list is cut off)", &[]) } else { String::new() };
+                        crate::i18n::tr_plural(
+                            "{0} skill{1} in {2}",
+                            answer.skills.len() as i64,
+                            &[answer.repo.clone(), cut],
+                        )
+                    }
                 };
                 self.github = answer.skills;
                 Task::none()
@@ -5078,7 +5080,7 @@ impl App {
             }
             Message::GithubInstall(url, name) => {
                 // the row installs itself from the repository (`data-gh-install` of the page)
-                self.repo_say = format!("Installing {name} ...");
+                self.repo_say = crate::i18n::tr("Installing {0} ...", std::slice::from_ref(&name));
                 Task::perform(
                     models::import_skill(self.base.clone(), url.clone(), Some(name.clone())),
                     move |r| Message::GithubInstalled(name, url, r),
@@ -5086,7 +5088,7 @@ impl App {
             }
             Message::GithubInstalled(name, url, Ok(_)) => {
                 self.repo_say =
-                    format!("Installed {name}. It is in your skills folder now and can be edited there. Extra files of the skill (scripts, references) are not copied.");
+                    crate::i18n::tr("Installed {0}. It is in your skills folder now and can be edited there. Extra files of the skill (scripts, references) are not copied.", std::slice::from_ref(&name));
                 // the row says *installed* without being read again (`btn.textContent` of the page)
                 if let Some(skill) = self.github.iter_mut().find(|skill| skill.url == url) {
                     skill.installed = true;
@@ -5135,7 +5137,7 @@ impl App {
             ),
             Message::DirTokenDone(saved, Ok(_)) => {
                 self.dir_token.clear();
-                self.repo_say = if saved { "Token saved.".into() } else { "Token removed.".into() };
+                self.repo_say = if saved { crate::i18n::tr("Token saved.", &[]) } else { crate::i18n::tr("Token removed.", &[]) };
                 if saved {
                     // a saved token searches right away (`if (token) searchDirectory()`)
                     return self.update(Message::DirGo);
@@ -5164,13 +5166,13 @@ impl App {
             }
             Message::DirLoaded(Ok(answer)) => {
                 if !answer.configured {
-                    self.repo_say = "Save a Vercel token first.".into();
+                    self.repo_say = crate::i18n::tr("Save a Vercel token first.", &[]);
                     return Task::none();
                 }
                 self.repo_say = if answer.skills.is_empty() {
-                    "Nothing found.".into()
+                    crate::i18n::tr("Nothing found.", &[])
                 } else {
-                    format!("{} skills from skills.sh.", answer.skills.len())
+                    crate::i18n::tr("{0} skills from skills.sh.", std::slice::from_ref(&crate::app::group(answer.skills.len() as u64)))
                 };
                 self.dir = answer.skills;
                 Task::none()
@@ -5209,11 +5211,11 @@ impl App {
                             .collect()
                     })
                     .unwrap_or_default();
-                self.repo_say = format!("Installed {name}.");
+                self.repo_say = crate::i18n::tr("Installed {0}.", std::slice::from_ref(&name.to_string()));
                 if !audits.is_empty() {
-                    self.repo_say.push_str(&format!(" Security audits: {}.", audits.join(", ")));
+                    self.repo_say.push_str(&crate::i18n::tr(" Security audits: {0}.", std::slice::from_ref(&audits.join(", "))));
                 }
-                self.repo_say.push_str(" It is in your skills folder and can be edited there.");
+                self.repo_say.push_str(&crate::i18n::tr(" It is in your skills folder and can be edited there.", &[]));
                 if let Some(skill) = self.dir.iter_mut().find(|skill| skill.id == id) {
                     skill.installed = true;
                 }
@@ -5280,7 +5282,7 @@ impl App {
                 Task::perform(models::post_config(self.base.clone(), body), Message::RateSaved)
             }
             Message::RateSaved(Ok(_)) => {
-                self.toast = Some("Global limit saved".into());
+                self.toast = Some(crate::i18n::tr("Global limit saved", &[]));
                 Task::perform(crate::localapi::fetch_keys(self.base.clone()), Message::KeysLoaded)
             }
             Message::RateSaved(Err(e)) => {
@@ -5306,11 +5308,11 @@ impl App {
             Message::KeyCreate => {
                 if matches!(self.server, Server::NoModel) {
                     // `btnCreateKey` refuses the same way when the server runs without a model
-                    self.toast = Some("Load a model first: keys are made by the running server.".into());
+                    self.toast = Some(crate::i18n::tr("Load a model first: keys are made by the running server.", &[]));
                     return Task::none();
                 }
                 let label = if self.key_label.trim().is_empty() {
-                    "My key".to_string()
+                    crate::i18n::tr("My key", &[])
                 } else {
                     self.key_label.trim().to_string()
                 };
@@ -5338,7 +5340,7 @@ impl App {
             }
             Message::KeyRevoke(id) => Task::perform(crate::localapi::delete_key(self.base.clone(), id), Message::KeyRevoked),
             Message::KeyRevoked(Ok(_)) => {
-                self.toast = Some("API key revoked".into());
+                self.toast = Some(crate::i18n::tr("API key revoked", &[]));
                 Task::perform(crate::localapi::fetch_keys(self.base.clone()), Message::KeysLoaded)
             }
             Message::KeyRevoked(Err(e)) => {
@@ -5352,7 +5354,7 @@ impl App {
             }
             // `refreshLogs` of `models.js` writes its own sentence when the lines could not be read
             Message::LogsLoaded(Err(_)) => {
-                self.logs_text = "The logs could not be read.".into();
+                self.logs_text = crate::i18n::tr("The logs could not be read.", &[]);
                 Task::none()
             }
             Message::SaveDiagnostics => {
@@ -5387,7 +5389,7 @@ impl App {
             }
             Message::ProvLoad => Task::perform(crate::providers::fetch_providers(self.base.clone()), Message::ProvLoaded),
             Message::ProvLoaded(Ok(list)) => {
-                self.prov_file_info = format!("Saved in {}", list.config_file);
+                self.prov_file_info = crate::i18n::tr("Saved in {0}", std::slice::from_ref(&list.config_file));
                 self.providers = list;
                 self.prov_loaded = true;
                 // the models of the enabled providers come with them (`provLoadModels(false)`)
@@ -5550,7 +5552,7 @@ impl App {
                 Task::perform(crate::providers::fetch_providers(self.base.clone()), Message::ProvLoaded)
             }
             Message::ProvRefreshAll => {
-                self.prov_result = Some(("Refreshing the model lists...".into(), true));
+                self.prov_result = Some((crate::i18n::tr("Refreshing the model lists...", &[]), true));
                 Task::perform(
                     crate::providers::fetch_provider_models(self.base.clone(), true),
                     Message::ProvModelsRefreshed,
@@ -5776,7 +5778,7 @@ impl App {
             Message::ScResetAll => {
                 self.store.prefs.shortcut_overrides.clear();
                 self.sc_message =
-                    String::from("All shortcuts are back to their defaults.");
+                    crate::i18n::tr("All shortcuts are back to their defaults.", &[]);
                 self.save();
                 Task::none()
             }
@@ -5895,7 +5897,7 @@ impl App {
             Message::VoiceTest => {
                 // the sample of voice.js: the marks are left out while reading
                 speech::speak_with(
-                    "This is how **fLLM** sounds. Code blocks are skipped, and so are `marks` and [links](https://example.com).",
+                    &crate::i18n::tr("This is how **fLLM** sounds. Code blocks are skipped, and so are `marks` and [links](https://example.com).", &[]),
                     &self.store.prefs.voice.clone(),
                 );
                 Task::none()
@@ -5998,9 +6000,9 @@ impl App {
                             let _ = change;
                         }
                         self.save();
-                        self.toast = Some("Memory change undone".into());
+                        self.toast = Some(crate::i18n::tr("Memory change undone", &[]));
                     }
-                    None => self.toast = Some("That memory entry has changed since; it was left as it is.".into()),
+                    None => self.toast = Some(crate::i18n::tr("That memory entry has changed since; it was left as it is.", &[])),
                 }
                 Task::none()
             }
@@ -6131,17 +6133,17 @@ impl App {
                     chatlist::Effect::PersonalToggled(off) => {
                         self.save();
                         self.toast = Some(if off {
-                            "Your instructions and memory are not used in this chat.".into()
+                            crate::i18n::tr("Your instructions and memory are not used in this chat.", &[])
                         } else {
-                            "Your instructions and memory are used in this chat.".into()
+                            crate::i18n::tr("Your instructions and memory are used in this chat.", &[])
                         });
                     }
                     chatlist::Effect::MemoryToggled(off) => {
                         self.save();
                         self.toast = Some(if off {
-                            "Memory is not used or changed in this chat.".into()
+                            crate::i18n::tr("Memory is not used or changed in this chat.", &[])
                         } else {
-                            "Memory is used in this chat.".into()
+                            crate::i18n::tr("Memory is used in this chat.", &[])
                         });
                     }
                 }
@@ -6209,13 +6211,13 @@ impl App {
                 if text.is_empty() || speech::speak_out(&text) {
                     Task::none()
                 } else {
-                    self.toast = Some("This computer cannot read aloud.".into());
+                    self.toast = Some(crate::i18n::tr("This computer cannot read aloud.", &[]));
                     Task::none()
                 }
             }
             Message::RewindTo(i) => {
                 if i + 1 >= self.messages.len() {
-                    self.toast = Some("Nothing after this message to rewind.".into());
+                    self.toast = Some(crate::i18n::tr("Nothing after this message to rewind.", &[]));
                 } else {
                     self.messages.truncate(i + 1);
                     let now = chrono::Local::now().timestamp();
@@ -6247,7 +6249,7 @@ impl App {
                     self.messages.extend(restored.iter().map(Msg::from_record));
                     self.save();
                     self.rewind_notice = None;
-                    self.toast = Some("Rewind undone".into());
+                    self.toast = Some(crate::i18n::tr("Rewind undone", &[]));
                 }
                 Task::none()
             }
@@ -6429,21 +6431,21 @@ impl App {
             Message::EngineCacheCleared(r) => {
                 self.toast = Some(match r {
                     Ok(n) => format!("{n} saved answers removed."),
-                    Err(_) => "The cache could not be emptied.".into(),
+                    Err(_) => crate::i18n::tr("The cache could not be emptied.", &[]),
                 });
                 Task::perform(engine_settings::fetch_live(self.base.clone()), Message::EngineLive)
             }
             Message::EngineKvCleared(r) => {
                 self.toast = Some(match r {
                     Ok(n) => format!("{n} blocks deleted."),
-                    Err(_) => "The blocks could not be deleted.".into(),
+                    Err(_) => crate::i18n::tr("The blocks could not be deleted.", &[]),
                 });
                 Task::perform(engine_settings::fetch_live(self.base.clone()), Message::EngineLive)
             }
             Message::EnginePrefixCleared(r) => {
                 self.toast = Some(match r {
                     Ok(n) => format!("{n} shared prompts forgotten."),
-                    Err(_) => "The cache could not be emptied.".into(),
+                    Err(_) => crate::i18n::tr("The cache could not be emptied.", &[]),
                 });
                 Task::none()
             }
@@ -6453,11 +6455,11 @@ impl App {
             }
             Message::EngineDrained(r) => {
                 match r {
-                    Ok(on) => self.toast = Some(if on { "The server takes no new requests.".into() } else { "The server takes requests again.".into() }),
+                    Ok(on) => self.toast = Some(if on { crate::i18n::tr("The server takes no new requests.", &[]) } else { crate::i18n::tr("The server takes requests again.", &[]) }),
                     Err(_) => {
                         // the switch goes back to what the server has
                         self.engine.live.draining = !self.engine.live.draining;
-                        self.toast = Some("The server did not accept that.".into());
+                        self.toast = Some(crate::i18n::tr("The server did not accept that.", &[]));
                     }
                 }
                 Task::none()
@@ -6487,7 +6489,7 @@ impl App {
                             Task::perform(engine_settings::save_server(self.base.clone(), serde_json::json!({ key: m })), Message::EngineSaved)
                         }
                         _ => {
-                            self.engine.error = Some("The idle time is a whole number of minutes from 0 (never) to 10080.".into());
+                            self.engine.error = Some(crate::i18n::tr("The idle time is a whole number of minutes from 0 (never) to 10080.", &[]));
                             Task::none()
                         }
                     };
@@ -6595,7 +6597,7 @@ impl App {
                         None => self.models.pending_load = None, // cancelled
                         Some(d) if d.state == "failed" => {
                             self.models.pending_load = None;
-                            self.toast = Some(if d.error.is_empty() { "The download failed.".into() } else { d.error.clone() });
+                            self.toast = Some(if d.error.is_empty() { crate::i18n::tr("The download failed.", &[]) } else { d.error.clone() });
                         }
                         Some(d) if d.state == "done" => {
                             self.models.pending_load = None;
@@ -6626,8 +6628,8 @@ impl App {
             }
             Message::DefaultsSaved(answer) => {
                 self.defaults_note = Some(match answer {
-                    Ok(()) => "Saved as the engine default.".to_string(),
-                    Err(e) => format!("It could not be saved: {e}"),
+                    Ok(()) => crate::i18n::tr("Saved as the engine default.", &[]).to_string(),
+                    Err(e) => crate::i18n::tr("It could not be saved: {0}", std::slice::from_ref(&e.to_string())),
                 });
                 Task::none()
             }
@@ -6745,7 +6747,7 @@ impl App {
                     Err(_) => wait.saw_down = true,
                     Ok(status) => {
                         if status.setup && !status.setup_error.is_empty() {
-                            let msg = format!("The model could not be loaded: {}", status.setup_error);
+                            let msg = crate::i18n::tr("The model could not be loaded: {0}", std::slice::from_ref(&status.setup_error));
                             self.models.error = Some(msg.clone());
                             self.toast = Some(msg);
                             self.switch_wait = None;
@@ -6763,8 +6765,8 @@ impl App {
                 if wait.started.elapsed() > SWITCH_GIVE_UP {
                     self.switch_wait = None;
                     self.switching = false;
-                    self.models.error = Some("The server did not come back. Check the log in the data folder, then try again.".into());
-                    self.server = Server::Down("the server did not come back after the switch of the model".into());
+                    self.models.error = Some(crate::i18n::tr("The server did not come back. Check the log in the data folder, then try again.", &[]));
+                    self.server = Server::Down(crate::i18n::tr("the server did not come back after the switch of the model", &[]));
                     return Task::none();
                 }
                 Task::perform(switch_probe(self.base.clone()), Message::SwitchProbe)
@@ -6875,7 +6877,7 @@ impl App {
                     return Task::none();
                 }
                 if source.is_empty() {
-                    self.details.note = Some("Load a model first; another name points to the loaded model.".into());
+                    self.details.note = Some(crate::i18n::tr("Load a model first; another name points to the loaded model.", &[]));
                     return Task::none();
                 }
                 self.details.busy = true;
@@ -7331,7 +7333,7 @@ impl App {
             }
         }
         if ms >= 20_000 {
-            self.announce(String::from("Your answer is ready."));
+            self.announce(crate::i18n::tr("Your answer is ready.", &[]));
         }
     }
 
@@ -7573,11 +7575,13 @@ impl App {
         }
         if let Some(args) = self.schedule_asks.front().map(|ask| &ask.args) {
             // `askDialog` of `fllmScheduleToolRun`: the summary over the running answer
-            let summary = format!(
-                "Name: {}\nWhen: {}\nMode: chat answer\nPrompt: {}\nIt runs only while the app is open.",
-                args.get("name").and_then(serde_json::Value::as_str).unwrap_or(""),
-                args.get("when").and_then(serde_json::Value::as_str).unwrap_or(""),
-                args.get("prompt").and_then(serde_json::Value::as_str).unwrap_or("").chars().take(400).collect::<String>(),
+            let summary = crate::i18n::tr(
+                "Name: {0}\nWhen: {1}\nMode: chat answer\nPrompt: {2}\nIt runs only while the app is open.",
+                &[
+                    args.get("name").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+                    args.get("when").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+                    args.get("prompt").and_then(serde_json::Value::as_str).unwrap_or("").chars().take(400).collect::<String>(),
+                ],
             );
             layers = layers.push(backdrop(Message::ScheduleToolCancel)).push(crate::skills::schedule_window(
                 t,
@@ -7590,7 +7594,7 @@ impl App {
             // the `askDialog` of `skills.js` before a skill is deleted
             layers = layers.push(backdrop(Message::SkDeleteCancel)).push(crate::skills::delete_window(
                 t,
-                format!("Delete the skill \"{name}\"?"),
+                crate::i18n::tr("Delete the skill \"{0}\"?", std::slice::from_ref(name)),
                 "The file is removed from disk.",
                 Message::SkDeleteOk,
                 Message::SkDeleteCancel,
@@ -7600,7 +7604,7 @@ impl App {
             // the `askDialog` of `skills.js` before a task is deleted
             layers = layers.push(backdrop(Message::ScDeleteCancel)).push(crate::skills::delete_window(
                 t,
-                format!("Delete the task \"{name}\"?"),
+                crate::i18n::tr("Delete the task \"{0}\"?", std::slice::from_ref(name)),
                 "Its saved results are deleted too.",
                 Message::ScDeleteOk,
                 Message::ScDeleteCancel,
@@ -8223,10 +8227,9 @@ impl App {
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        let usage = text(format!(
-            "{} of {} characters used. Only the extracted text is stored, on this computer.",
-            group(p.used() as u64),
-            group(rag::limits::PROJECT_USAGES as u64)
+        let usage = text(crate::i18n::tr(
+            "{0} of {1} characters used. Only the extracted text is stored, on this computer.",
+            &[group(p.used() as u64), group(rag::limits::PROJECT_USAGES as u64)],
         ))
         .size(12)
         .color(t.muted);
@@ -8525,7 +8528,7 @@ impl App {
     /// groups with the active one marked, and the foot with its help and count.
     fn palette_window(&self, t: Tokens) -> Element<'_, Message> {
         let field = text_input(
-            "Type a command, or search chats and settings",
+            Box::leak(crate::i18n::tr("Type a command, or search chats and settings", &[]).into_boxed_str()),
             &self.palette_query,
         )
         .on_input(Message::PaletteQuery)
@@ -8831,13 +8834,11 @@ impl App {
         let Some(id) = self.prj_delete.clone() else { return Space::new().into() };
         let Some(p) = self.store.projects.iter().find(|p| p.id == id) else { return Space::new().into() };
         let n = self.store.chats.iter().filter(|c| c.project.as_deref() == Some(id.as_str())).count();
-        let text_line = format!(
-            "\"{}\" and its {} document{} will be deleted. Its {} chat{} stay in your list.",
-            p.name,
-            p.docs.len(),
-            if p.docs.len() == 1 { "" } else { "s" },
-            n,
-            if n == 1 { "" } else { "s" }
+        let docs_part = crate::i18n::tr_plural("project.docs.word", p.docs.len() as i64, &[]);
+        let text_line = crate::i18n::tr_plural(
+            "\"{1}\" and its {2} will be deleted. Its {0} chat stays in your list.",
+            n as i64,
+            &[p.name.clone(), docs_part],
         );
         let window = container(
             column![
@@ -8955,7 +8956,7 @@ impl App {
     /// The small window to choose the project of a move (the Studio's pickModal).
     fn prj_pick_window(&self, t: Tokens) -> Element<'_, Message> {
         let many = self.prj_pick.as_ref().is_some_and(|ids| ids.len() > 1);
-        let title = if many { "Move the chats to a project" } else { "Move the chat to a project" };
+        let title = crate::i18n::tr(if many { "Move the chats to a project" } else { "Move the chat to a project" }, &[]);
         let mut list = column![button(
             text(crate::i18n::tr("No project", &[])).size(13)
         )
@@ -9414,7 +9415,7 @@ impl App {
         let setup = status.is_some_and(|s| s.setup);
         // the name of the model that runs is what the Studio's hero says (its `model.name`)
         let heading = if setup {
-            String::from("No model loaded")
+            crate::i18n::tr("No model loaded", &[])
         } else {
             match status.map(|s| s.model_name.as_str()).filter(|n| !n.is_empty()) {
                 Some(name) => name.to_string(),
@@ -9426,14 +9427,14 @@ impl App {
         };
         let (sub, plan) = if setup {
             match self.hero_overview.as_ref() {
-                None => (String::from("Looking for models on this computer …"), None),
+                None => (crate::i18n::tr("Looking for models on this computer …", &[]), None),
                 Some(overview) => {
                     let last = status.map(|s| s.last_model.as_str()).unwrap_or("");
                     let plan = crate::hero::start_plan(overview, last);
                     let words = if plan.mode == "load" {
-                        String::from("A model on this computer is ready. Nothing to download.")
+                        crate::i18n::tr("A model on this computer is ready. Nothing to download.", &[])
                     } else {
-                        String::from("Download one, or choose a model file you already have.")
+                        crate::i18n::tr("Download one, or choose a model file you already have.", &[])
                     };
                     (words, Some(plan))
                 }
@@ -9838,20 +9839,22 @@ impl App {
         let usage = if memories.is_empty() {
             crate::i18n::tr("Nothing remembered yet.", &[])
         } else {
-            format!(
-                "{} of {} entries.{}",
-                memories.len(),
-                memory::limits::MEMORIES,
-                if dropped > 0 {
-                    format!(
-                        " The {} oldest do not fit into the {} characters sent to the model and are skipped.",
-                        dropped,
-                        group(memory::limits::PROMPT as u64)
-                    )
-                } else {
-                    " All of them are sent to the model.".to_string()
-                }
-            )
+            if dropped > 0 {
+                crate::i18n::tr(
+                    "{0} of {1} entries. The {2} oldest do not fit into the {3} characters sent to the model and are skipped.",
+                    &[
+                        group(memories.len() as u64),
+                        group(memory::limits::MEMORIES as u64),
+                        group(dropped as u64),
+                        group(memory::limits::PROMPT as u64),
+                    ],
+                )
+            } else {
+                crate::i18n::tr(
+                    "{0} of {1} entries. All of them are sent to the model.",
+                    &[group(memories.len() as u64), group(memory::limits::MEMORIES as u64)],
+                )
+            }
         };
         settings::PersonalView {
             about: &self.personal_about,
@@ -9938,18 +9941,18 @@ impl App {
         let (list, status, _) = memory::add(&self.store.prefs.personal.memories, &text, now, || store::uid("mem"), None);
         match status {
             "empty" => {}
-            "duplicate" => self.toast = Some("Already remembered.".into()),
-            "secret" => self.toast = Some("That looks like a password, key or card number. It is not saved to memory.".into()),
+            "duplicate" => self.toast = Some(crate::i18n::tr("Already remembered.", &[])),
+            "secret" => self.toast = Some(crate::i18n::tr("That looks like a password, key or card number. It is not saved to memory.", &[])),
             "full" => {
-                self.toast = Some(format!(
-                    "The memory is full ({} entries). Delete some in Settings > Personalization.",
-                    memory::limits::MEMORIES
+                self.toast = Some(crate::i18n::tr(
+                    "The memory is full ({0} entries). Delete some in Settings > Personalization.",
+                    std::slice::from_ref(&group(memory::limits::MEMORIES as u64)),
                 ))
             }
             _ => {
                 self.store.prefs.personal.memories = list;
                 self.save();
-                self.toast = Some("Remembered. See Settings > Personalization.".into());
+                self.toast = Some(crate::i18n::tr("Remembered. See Settings > Personalization.", &[]));
             }
         }
     }
@@ -10233,7 +10236,7 @@ impl App {
                 self.models.picker.busy = false;
                 let facts = match result {
                     Ok(f) => f,
-                    Err(e) => Facts { ok: false, kind: "not_a_model".into(), problem: format!("The model could not be checked: {e}"), fix: "The server may be restarting. Try again in a moment.".into(), ..Default::default() },
+                    Err(e) => Facts { ok: false, kind: "not_a_model".into(), problem: crate::i18n::tr("The model could not be checked: {0}", std::slice::from_ref(&e.to_string())), fix: crate::i18n::tr("The server may be restarting. Try again in a moment.", &[]), ..Default::default() },
                 };
                 let task = if facts.kind == "repo" {
                     if let Some(repo) = mp::hf_repo_name(&facts.path).or_else(|| mp::hf_repo_name(&path)) {
@@ -10259,12 +10262,12 @@ impl App {
                 match result {
                     Ok(files) => {
                         if files.is_empty() {
-                            self.models.picker.hf_files_note = "No GGUF files listed in this repository.".into();
+                            self.models.picker.hf_files_note = crate::i18n::tr("No GGUF files listed in this repository.", &[]);
                         }
                         self.models.picker.hf_files = files;
                     }
                     Err(e) => {
-                        self.models.picker.hf_files_note = format!("Could not list repository files: {e}");
+                        self.models.picker.hf_files_note = crate::i18n::tr("Could not list repository files: {0}", std::slice::from_ref(&e.to_string()));
                     }
                 }
                 Task::none()
@@ -10323,7 +10326,7 @@ impl App {
             }
             MpMsg::Added(Ok(_)) => {
                 self.models.picker.open = false;
-                self.toast = Some("Model added".into());
+                self.toast = Some(crate::i18n::tr("Model added", &[]));
                 Task::perform(models::fetch_overview(self.base.clone()), Message::OverviewLoaded)
             }
             MpMsg::Added(Err(e)) => {
@@ -10345,7 +10348,7 @@ impl App {
                 Task::batch([Task::perform(models::fetch_overview(self.base.clone()), Message::OverviewLoaded), self.update(Message::LoadModel(reference))])
             }
             MpMsg::Pulled(Ok(id)) => {
-                self.toast = Some("Added to the downloads".into());
+                self.toast = Some(crate::i18n::tr("Added to the downloads", &[]));
                 self.models.pending_load = Some(id);
                 Task::perform(models::fetch_downloads(base), Message::DownloadsLoaded)
             }
@@ -10945,7 +10948,7 @@ impl App {
                 if relaunch {
                     let started = crate::sidecar::spawn_fresh(std::process::Command::new(install.join(exe_name)).env("FLLM_RELAUNCH", "1"));
                     if let Err(e) = started {
-                        self.dk.update = crate::updates::State::Failed(format!("The update is installed, but the app could not be started again: {e}. Start it by hand."));
+                        self.dk.update = crate::updates::State::Failed(crate::i18n::tr("The update is installed, but the app could not be started again: {0}. Start it by hand.", std::slice::from_ref(&e.to_string())));
                         return Task::none();
                     }
                     return iced::exit();
@@ -11159,7 +11162,7 @@ impl App {
 
         let mut items: Vec<(PaletteItem, PaletteAction)> = vec![
             (
-                PaletteItem::new("new", Kind::Command, "New chat")
+                PaletteItem::new("new", Kind::Command, crate::i18n::tr("New chat", &[]))
                     .keywords("start conversation")
                     .hint(hint("newChat")),
                 PaletteAction::NewChat,
@@ -11168,62 +11171,58 @@ impl App {
         if chat_open {
             // the three the Studio puts behind the first one when a chat is open
             items.push((
-                PaletteItem::new("regen", Kind::Command, "Regenerate the last answer")
+                PaletteItem::new("regen", Kind::Command, crate::i18n::tr("Regenerate the last answer", &[]))
                     .keywords("again retry")
                     .hint(hint("regenerate")),
                 PaletteAction::Regenerate,
             ));
             if let Some(id) = self.current {
                 items.push((
-                    PaletteItem::new("export-md", Kind::Command, "Export this chat as Markdown")
+                    PaletteItem::new("export-md", Kind::Command, crate::i18n::tr("Export this chat as Markdown", &[]))
                         .keywords("save download"),
                     PaletteAction::ExportMarkdown(id),
                 ));
                 items.push((
-                    PaletteItem::new("export-json", Kind::Command, "Export this chat as JSON")
+                    PaletteItem::new("export-json", Kind::Command, crate::i18n::tr("Export this chat as JSON", &[]))
                         .keywords("save download backup"),
                     PaletteAction::ExportJson(id),
                 ));
             }
         }
         items.push((
-            PaletteItem::new("chat", Kind::Command, "Go to Chat").hint(hint("surfaceChat")),
+            PaletteItem::new("chat", Kind::Command, crate::i18n::tr("Go to Chat", &[])).hint(hint("surfaceChat")),
             PaletteAction::GoChat,
         ));
         items.push((
-            PaletteItem::new("models", Kind::Command, "Open Models")
+            PaletteItem::new("models", Kind::Command, crate::i18n::tr("Open Models", &[]))
                 .keywords("download hugging face gguf catalog load")
                 .hint(hint("openModels")),
             PaletteAction::GoModels,
         ));
         items.push((
-            PaletteItem::new("settings", Kind::Command, "Open Settings").hint(hint("openSettings")),
+            PaletteItem::new("settings", Kind::Command, crate::i18n::tr("Open Settings", &[])).hint(hint("openSettings")),
             PaletteAction::GoSettings,
         ));
         items.push((
-            PaletteItem::new("create", Kind::Command, "Go to Create")
+            PaletteItem::new("create", Kind::Command, crate::i18n::tr("Go to Create", &[]))
                 .keywords("image video arena recipe dataset gallery"),
             PaletteAction::GoCreate,
         ));
         // the title says which way it would go (the ternary of palette.js)
-        let theme_title = if self.dark() {
-            "Switch to the light theme"
-        } else {
-            "Switch to the dark theme"
-        };
+        let theme_title = crate::i18n::tr(if self.dark() { "Switch to the light theme" } else { "Switch to the dark theme" }, &[]);
         items.push((
             PaletteItem::new("theme", Kind::Command, theme_title)
                 .keywords("appearance colors mode"),
             PaletteAction::ToggleTheme,
         ));
         items.push((
-            PaletteItem::new("shortcuts", Kind::Command, "Keyboard shortcuts")
+            PaletteItem::new("shortcuts", Kind::Command, crate::i18n::tr("Keyboard shortcuts", &[]))
                 .keywords("keys hotkeys")
                 .hint(hint("shortcuts")),
             PaletteAction::Shortcuts,
         ));
         items.push((
-            PaletteItem::new("tour", Kind::Command, "Show the welcome tour"),
+            PaletteItem::new("tour", Kind::Command, crate::i18n::tr("Show the welcome tour", &[])),
             PaletteAction::Tour,
         ));
 
@@ -11536,10 +11535,10 @@ impl App {
         let head = button(
             row![
                 svg(icon(if open { ICON_CHEVRON } else { ICON_CHEVRON_RIGHT })).width(12).height(12).style(muted_svg(t)),
-                text(format!(
-                    "Using {} passage{} from {names}",
-                    passages.len(),
-                    if passages.len() == 1 { "" } else { "s" }
+                text(crate::i18n::tr_plural(
+                    "Using {0} passage from {1}",
+                    passages.len() as i64,
+                    std::slice::from_ref(&names),
                 ))
                 .size(12)
                 .color(t.muted),
@@ -11666,7 +11665,7 @@ impl App {
                     let starting = live && m.content.is_empty();
                     let label = if starting { "Thinking" } else { "Thought process" };
                     let head = button(
-                        text(crate::i18n::tr("{0} ({1} characters)", &[label.to_string(), m.reasoning.chars().count().to_string()]))
+                        text(crate::i18n::tr("{0} ({1} characters)", &[crate::i18n::tr(label, &[]), crate::app::group(m.reasoning.chars().count() as u64)]))
                             .size(12)
                             .color(t.muted),
                     )
@@ -12244,7 +12243,7 @@ fn shrink_image(bytes: &[u8]) -> Result<String, String> {
     let small = if scale < 1.0 { img.resize_exact(tw, th, image::imageops::FilterType::Lanczos3) } else { img };
     let mut out = Vec::new();
     let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 214);
-    encoder.encode_image(&small).map_err(|e| format!("the image could not be read: {e}"))?;
+    encoder.encode_image(&small).map_err(|e| crate::i18n::tr("the image could not be read: {0}", std::slice::from_ref(&e.to_string())))?;
     Ok(format!("data:image/jpeg;base64,{}", b64(&out)))
 }
 
@@ -12597,7 +12596,7 @@ async fn switch_probe(base: String) -> Result<models::Status, String> {
     tokio::time::sleep(Duration::from_millis(500)).await;
     match tokio::time::timeout(Duration::from_secs(4), models::fetch_status(base)).await {
         Ok(answer) => answer,
-        Err(_) => Err("no answer".into()),
+        Err(_) => Err(crate::i18n::tr("no answer", &[])),
     }
 }
 
