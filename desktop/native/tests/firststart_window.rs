@@ -389,14 +389,19 @@ fn a_press_right_after_the_swap_page_closes_by_itself_does_nothing() {
     assert!(matches!(app.fs.state, FsState::SwapPending { .. }), "the page stands: {:?}", app.fs.state);
     let _ = app.update(Message::Connected(Ok(ModelInfo::new("qwen", 8192))));
     assert!(!app.fs_open(), "the answer closed the page by itself");
-    let chats_before = app.chat_count();
-    let _ = app.update(Message::Tick);
-    let _ = app.update(Message::Starter(0));
-    assert_eq!(app.chat_count(), chats_before, "the late press sent no starter question (no chat was created)");
-    // after the half second the same press works again
-    std::thread::sleep(std::time::Duration::from_millis(650));
-    let _ = app.update(Message::Starter(0));
-    assert!(app.chat_count() > chats_before, "after the guard window the starter sends (a chat was created)");
+    let press_starter = |app: &App| -> Vec<String> {
+        let mut ui = sim(app);
+        ui.click("Explain in simple words how a language model writes a text word by word.").expect("the starter chip is drawn");
+        ui.into_messages().map(|m| format!("{m:?}")).collect()
+    };
+    let early = press_starter(&app);
+    assert!(!early.iter().any(|m| m.starts_with("Starter")), "the late press reached the starter chip: {early:?}");
+    // only presses are taken: what the app reads in the background arrives
+    let _ = app.update(Message::Fs(FsEvent::Looked(Ok(nvidia_machine()))));
+    assert!(app.fs.machine.is_some(), "the cards that were read in that half second are lost");
+    let _ = app.update(Message::LatePressGuardOver);
+    let later = press_starter(&app);
+    assert!(later.iter().any(|m| m.starts_with("Starter")), "the chip works again after the guard: {later:?}");
 }
 
 #[test]

@@ -88,6 +88,22 @@ pub fn free_port() -> u16 {
     TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map(|a| a.port()).unwrap_or(8080)
 }
 
+/// Starts a program that may have been written a moment ago (an installed engine, an updated app).
+/// It can still be open for writing in a process that another thread is just starting ("text file
+/// busy" on Linux); that ends within moments, so the start is tried again for up to two seconds.
+pub fn spawn_fresh(cmd: &mut Command) -> std::io::Result<Child> {
+    let mut tries = 0;
+    loop {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 40 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            started => return started,
+        }
+    }
+}
+
 impl Sidecar {
     /// Starts `binary studio --no-open --host 127.0.0.1 --port PORT` with its output in `log`.
     pub fn start(binary: &Path, port: u16, log: &Path) -> std::io::Result<Sidecar> {
@@ -119,7 +135,7 @@ impl Sidecar {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        let mut child = cmd.spawn()?;
+        let mut child = spawn_fresh(&mut cmd)?;
         let pipe = child.stdin.take();
         Ok((Sidecar { child, url: format!("http://127.0.0.1:{port}"), binary: binary.to_path_buf() }, pipe))
     }
@@ -260,6 +276,23 @@ mod tests {
         let mut s = Sidecar::start(&quick, 8125, &d.path().join("l2.log")).unwrap();
         std::thread::sleep(Duration::from_millis(400));
         assert!(!s.running());
+    }
+
+    /// A program that was written a moment ago can still be open for writing: another thread that
+    /// starts a process hands the open file to it until that process runs. The start waits for it.
+    #[test]
+    fn a_binary_that_is_still_open_for_writing_starts_a_moment_later() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tempfile::tempdir().unwrap();
+        let fresh = script(d.path(), "fllm-rs", "exec sleep 30");
+        let open = std::fs::OpenOptions::new().append(true).open(&fresh).unwrap();
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(open);
+        });
+        let started = Sidecar::start(&fresh, 8126, &d.path().join("l.log"));
+        closer.join().unwrap();
+        assert!(started.expect("the start gave up on a busy file").running());
     }
 
     #[test]

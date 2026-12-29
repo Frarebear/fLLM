@@ -638,11 +638,10 @@ pub struct App {
     fs_probe: Option<(std::path::PathBuf, std::path::PathBuf)>,
     /// A pending engine swap this start found (kept or rolled back on the page).
     fs_pending: Vec<crate::firststart::EnginePending>,
-    /// When the swap page last closed by itself (the started engine answered):
-    /// a press landing within about half a second at the page's place must
-    /// not reach what stands under it (a starter chip would send a question
-    /// nobody wrote).
-    swap_self_closed_at: Option<std::time::Instant>,
+    /// The swap page closed by itself (the started engine answered) less than half a second
+    /// ago: a layer over the window takes the presses, because one that was meant for a button
+    /// of the page would hit what stands under it (a starter chip sends its question).
+    late_press_guard: bool,
     /// Whether this start already looked at the engine offer.
     fs_offer_done: bool,
     /// Whether the engine page tasks of this start are on their way.
@@ -1344,6 +1343,8 @@ pub enum Message {
         overview: Result<models::Overview, String>,
         hardware: Result<tour::Hardware, String>,
     },
+    /// Half a second after the swap page closed by itself: presses count again.
+    LatePressGuardOver,
     /// The overview of the keyboard shortcuts opens (`Mod+/`, `?`, or Settings, General).
     ShortcutsOpen,
     /// The overview closes (*Close*, or the click beside it).
@@ -1724,7 +1725,7 @@ impl App {
             fs_stage_root: data_file_stage.with_file_name("engine-stage"),
             fs_probe: None,
             fs_pending: Vec::new(),
-            swap_self_closed_at: None,
+            late_press_guard: false,
             fs_offer_done: false,
             fs_offer_pending: false,
         };
@@ -2108,32 +2109,6 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        // The swap page closed by itself (its engine answered) moments ago:
-        // a press meant for the page's buttons can land on whatever stands
-        // at that place now. For about half a second such presses do
-        // nothing; timers, answers and results are not presses and pass.
-        if let Some(at) = self.swap_self_closed_at {
-            if at.elapsed() < std::time::Duration::from_millis(500) {
-                let press = matches!(message,
-                    Message::Starter(_) | Message::Send | Message::Go(_) | Message::NewChat
-                    | Message::OpenChat(_) | Message::DeleteChat(_) | Message::List(_)
-                    | Message::Dk(_) | Message::Mp(_) | Message::Create(_)
-                    | Message::ToggleTheme | Message::TogglePicker | Message::ClosePicker
-                    | Message::LoadModel(_) | Message::UnloadModel | Message::Pull(_)
-                    | Message::StartLocalServer | Message::RestartServer | Message::Stop
-                    | Message::Copy(_) | Message::CopyMd(_) | Message::Speak(_) | Message::Regenerate(_)
-                    | Message::EditMessage(_) | Message::SwitchVersion(_, _) | Message::RewindTo(_)
-                    | Message::RewindUndo | Message::ImportChats | Message::ArtOpen(_, _)
-                    | Message::LinkClicked(_) | Message::ResearchToggle | Message::PickQuant(_, _)
-                    | Message::LocalPath(_) | Message::Fs(_) | Message::EngineAsk(_) | Message::EngineAskOk
-                    | Message::AsstNew | Message::AsstMenuToggle | Message::PrjNewChat | Message::PrjChat(_));
-                if press {
-                    return Task::none();
-                }
-            } else {
-                self.swap_self_closed_at = None;
-            }
-        }
         match message {
             Message::FsFilePicked(Ok((path, _))) => {
                 self.fs.on(crate::firststart::FsEvent::FilePath(path));
@@ -3007,7 +2982,7 @@ impl App {
                             Ok(_) => {
                                 self.sidecar = None;
                                 self.dk.stage = None;
-                                match std::process::Command::new(&target).env("FLLM_RELAUNCH", "1").spawn() {
+                                match crate::sidecar::spawn_fresh(std::process::Command::new(&target).env("FLLM_RELAUNCH", "1")) {
                                     Ok(_) => iced::exit(),
                                     Err(e) => {
                                         self.dk.update = crate::updates::State::Failed(format!("The update is installed, but the app could not be started again: {e}. Start it by hand."));
@@ -3042,7 +3017,7 @@ impl App {
                     Ok(()) => {
                         self.dk.pending = None;
                         self.sidecar = None;
-                        match std::process::Command::new(install.join(&name)).env("FLLM_ROLLBACK", "1").spawn() {
+                        match crate::sidecar::spawn_fresh(std::process::Command::new(install.join(&name)).env("FLLM_ROLLBACK", "1")) {
                             Ok(_) => iced::exit(),
                             Err(e) => {
                                 self.dk.update = crate::updates::State::Failed(crate::i18n::tr("The previous version is back, but the app could not be started again: {0}. Start it by hand.", &[e.to_string()]));
@@ -5766,6 +5741,10 @@ impl App {
                 }
                 Task::none()
             }
+            Message::LatePressGuardOver => {
+                self.late_press_guard = false;
+                Task::none()
+            }
             Message::ShortcutsOpen => {
                 // openShortcuts of boot.js: the capture is empty and so is the message
                 self.shortcuts_open = true;
@@ -7643,6 +7622,10 @@ impl App {
             layers = layers
                 .push(backdrop(Message::OverlayClick))
                 .push(self.switching_card(t));
+        }
+        if self.late_press_guard {
+            // nothing is drawn; the press does what a click on the static backdrop does: nothing
+            layers = layers.push(mouse_area(Space::new().width(Length::Fill).height(Length::Fill)).on_press(Message::OverlayClick));
         }
         layers.into()
     }
@@ -10541,10 +10524,13 @@ impl App {
         let variant = pending.variant;
         self.take_fs_pending(variant);
         self.after_swap_decided();
-        if !self.fs_open() {
-            self.swap_self_closed_at = Some(std::time::Instant::now());
+        let tour = self.release_waiting_tour();
+        if self.fs_open() {
+            return tour;
         }
-        self.release_waiting_tour()
+        self.late_press_guard = true;
+        let over = Task::perform(async { tokio::time::sleep(std::time::Duration::from_millis(500)).await }, |()| Message::LatePressGuardOver);
+        Task::batch([tour, over])
     }
 
     /// The Settings card's *Back to the previous engine*: the same
@@ -10948,7 +10934,7 @@ impl App {
                 self.sidecar = None;
                 self.dk.stage = None;
                 if relaunch {
-                    let started = std::process::Command::new(install.join(exe_name)).env("FLLM_RELAUNCH", "1").spawn();
+                    let started = crate::sidecar::spawn_fresh(std::process::Command::new(install.join(exe_name)).env("FLLM_RELAUNCH", "1"));
                     if let Err(e) = started {
                         self.dk.update = crate::updates::State::Failed(format!("The update is installed, but the app could not be started again: {e}. Start it by hand."));
                         return Task::none();
