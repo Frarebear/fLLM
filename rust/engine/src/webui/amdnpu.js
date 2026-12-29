@@ -133,7 +133,7 @@
         if (!res.ok) { toast((data.error && data.error.message) || 'The NPU action failed.'); return; }
         amdNpuState = data;
         renderAmdNpuCard();
-      } catch { toast('The NPU action failed.'); }
+      } catch { toast(tr('The NPU action failed.')); }
       refreshAmdNpu();
     }
 

@@ -113,12 +113,12 @@
       const out = $('vidOutputBox');
       const prompt = $('vidPrompt')?.value.trim() || '';
       if (!prompt) {
-        toast('Enter a video prompt first.');
+        toast(tr('Enter a video prompt first.'));
         return;
       }
       const model = $('vidCheckpoint')?.value.trim() || $('vidPresetSel')?.value?.trim() || '';
       if (!model) {
-        toast('Choose a Wan checkpoint directory, HF repo id, or single file first.');
+        toast(tr('Choose a Wan checkpoint directory, HF repo id, or single file first.'));
         return;
       }
       const btn = $('vidGenerateBtn');
@@ -188,20 +188,20 @@
         const extLabel = isAvi ? tr("Download AVI") : tr("Download APNG");
         const dlLink = url ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(url)}" download="${escapeHtml(item.file || (isAvi ? 'video.avi' : 'video.png'))}">${extLabel}</a>` : '';
         const preview = url && !isAvi
-          ? `<img src="${escapeHtml(url)}" alt="Generated video (APNG)" style="max-width:100%;border-radius:var(--r-md);border:1px solid var(--border);">`
-          : `<div class="app-item-desc">MJPEG AVI saved (${escapeHtml(String(item.num_frames || num_frames))} frames @ ${escapeHtml(String(item.fps || fps))} fps). Download to play in a media player, or select <b>APNG</b> for inline browser playback.</div>`;
-        const reused = item.steps_reused ? ` · ${item.steps_reused} passes from step cache` : '';
+          ? `<img src="${escapeHtml(url)}" alt="${escapeHtml(tr('Generated video (APNG)'))}" style="max-width:100%;border-radius:var(--r-md);border:1px solid var(--border);">`
+          : `<div class="app-item-desc">${tr('MJPEG AVI saved ({0} frames @ {1} fps). Download to play in a media player, or select <b>APNG</b> for inline browser playback.', escapeHtml(String(item.num_frames || num_frames)), escapeHtml(String(item.fps || fps)))}</div>`;
+        const reused = item.steps_reused ? tr(' · {0} passes from the step cache', item.steps_reused) : '';
         const fallbacks = Array.isArray(item.cpu_fallbacks) && item.cpu_fallbacks.length
           ? ` · cpu_fallbacks=[${item.cpu_fallbacks.join(', ')}]`
           : '';
         const totalMs = Math.round(item.stage_ms?.total_ms || 0);
         if (progBar) progBar.style.width = '100%';
-        if (progTxt) progTxt.textContent = `Done in ${totalMs}ms`;
+        if (progTxt) progTxt.textContent = tr('Done in {0}ms', totalMs);
         out.innerHTML = `
           <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-start;">
             ${preview}
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="mono" style="font-size:12px;">${escapeHtml(item.family || 'wan')} · ${escapeHtml(String(item.width || ''))}x${escapeHtml(String(item.height || ''))} · ${escapeHtml(String(item.num_frames || ''))}f @ ${escapeHtml(String(item.fps || ''))}fps · quant=${escapeHtml(item.weight_quant || '')} · device=${escapeHtml(item.device || 'cpu')} · seed=${escapeHtml(String(item.seed ?? ''))}${escapeHtml(reused)}${escapeHtml(fallbacks)} · ${totalMs}ms</span>
+              <span class="mono" style="font-size:12px;">${escapeHtml(tr('{0} · {1}x{2} · {3}f @ {4}fps · quant={5} · device={6} · seed={7}{8}{9} · {10}ms', item.family || 'wan', String(item.width || ''), String(item.height || ''), String(item.num_frames || ''), String(item.fps || ''), item.weight_quant || '', item.device || 'cpu', String(item.seed ?? ''), reused, fallbacks, totalMs))}</span>
               ${dlLink}
             </div>
           </div>
@@ -209,7 +209,7 @@
         refreshCreateGallery();
       } catch (e) {
         if (progTxt) progTxt.textContent = tr("Stopped / failed");
-        out.innerHTML = `<div class="app-item-desc" style="color:var(--destructive);">${escapeHtml(e.message || 'Video generation failed')}</div>`;
+        out.innerHTML = `<div class="app-item-desc" style="color:var(--destructive);">${escapeHtml(e.message || tr('Video generation failed'))}</div>`;
       } finally {
         stopVideoPoll();
         btn.disabled = false;
@@ -225,12 +225,12 @@
       const out = $('imgOutputBox');
       const prompt = $('imgPrompt').value.trim();
       if (!prompt) {
-        toast('Enter a prompt first.');
+        toast(tr('Enter a prompt first.'));
         return;
       }
       const ckpt = $('imgCheckpoint').value.trim() || $('imgPresetSel')?.value?.trim() || '';
       if (!ckpt) {
-        toast('Choose a diffusers directory or Hugging Face repo id first.');
+        toast(tr('Choose a diffusers directory or Hugging Face repo id first.'));
         return;
       }
       const btn = $('imgGenerateBtn');
@@ -290,7 +290,7 @@
         `;
         refreshCreateGallery();
       } catch (e) {
-        out.innerHTML = `<div class="app-item-desc" style="color:var(--destructive);">${escapeHtml(e.message || 'Generation failed')}</div>`;
+        out.innerHTML = `<div class="app-item-desc" style="color:var(--destructive);">${escapeHtml(e.message || tr('Generation failed'))}</div>`;
       } finally {
         btn.disabled = false;
         btn.textContent = tr("Generate Image");
@@ -310,7 +310,7 @@
     async function runCreateArena() {
       const prompt = $('arenaPromptInput').value.trim();
       if (!prompt) {
-        toast('Enter a prompt to compare.');
+        toast(tr('Enter a prompt to compare.'));
         return;
       }
       const btn = $('arenaRunBtn');
@@ -396,7 +396,7 @@
       const system = $('recipeSystemPrompt')?.value.trim() || 'You are a helpful assistant.';
       const save_as = $('recipeSavePath').value.trim() || undefined;
       if (!raw.trim()) {
-        toast('Add examples (user<TAB>assistant, Q:/A:, or import a document) first.');
+        toast(tr('Add examples (user<TAB>assistant, Q:/A:, or import a document) first.'));
         return;
       }
       const examples = raw

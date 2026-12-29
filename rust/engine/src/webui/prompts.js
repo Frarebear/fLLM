@@ -219,7 +219,7 @@
       } catch { return { mode: 'default', text: '' }; }
     }
     function spSaveStored(v) {
-      try { localStorage.setItem(SP_KEY, JSON.stringify(v)); } catch { toast('The browser storage is full: the system prompt setting could not be saved.'); }
+      try { localStorage.setItem(SP_KEY, JSON.stringify(v)); } catch { toast(tr('The browser storage is full: the system prompt setting could not be saved.')); }
     }
 
     /** The default system prompt for chat `t` (null for a chat that is about to start), as sent to the model. */

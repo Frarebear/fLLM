@@ -117,7 +117,7 @@
         <div class="app-card-item">
           <div class="app-item-info">
             <div class="app-item-title">${escapeHtml(m.name || 'Model')} <span class="quant-chip">${escapeHtml(m.quantization || '')}</span></div>
-            <div class="app-item-desc mono">${escapeHtml(m.arch || '')} · ${escapeHtml(m.parameter_size || '')} · ${formatBytes(m.size_bytes)} · ${nf(m.max_context)} tokens of context</div>
+            <div class="app-item-desc mono">${escapeHtml(tr('{0} · {1} · {2} · {3} tokens of context', m.arch || '', m.parameter_size || '', formatBytes(m.size_bytes), nf(m.max_context)))}</div>
             ${shownOptions ? `<div class="app-item-desc mono">${escapeHtml(shownOptions)}</div>` : ''}
           </div>
           <div class="app-item-actions">
@@ -197,7 +197,7 @@
 
     async function searchHf() {
       const text = $('hfRepoInput').value.trim();
-      if (!text) { toast('Type what to search for, or paste a repository.'); return; }
+      if (!text) { toast(tr('Type what to search for, or paste a repository.')); return; }
       if (looksLikeRepo(text)) { await showFiles(repoOf(text)); return; }
       const box = $('hfFilesBox');
       box.style.display = 'block';
@@ -217,7 +217,7 @@
       $('hfRepoInput').value = repo;
       const box = $('hfFilesBox');
       box.style.display = 'block';
-      box.innerHTML = `<div class="app-item-desc">Reading the files of ${escapeHtml(repo)} ...</div>`;
+      box.innerHTML = `<div class="app-item-desc">${escapeHtml(tr('Reading the files of {0} ...', repo))}</div>`;
       const res = await apiFetch(`/api/studio/hf-files?repo=${encodeURIComponent(repo)}`);
       const data = await res.json().catch(() => ({}));
       if (!res.ok) { box.innerHTML = `<div class="msg-error">${escapeHtml(data.error?.message || 'The repository could not be read.')}</div>`; return; }
@@ -299,7 +299,7 @@
             misses = 0;
             renderDownloads();
             const done = new Set(list.filter((d) => d.state === 'done').map((d) => d.id));
-            if (seenDone && [...done].some((id) => !seenDone.has(id))) { toast('Download finished'); refreshHub(); }
+            if (seenDone && [...done].some((id) => !seenDone.has(id))) { toast(tr('Download finished')); refreshHub(); }
             seenDone = done;
             if (!list.some((d) => d.state === 'running' || d.state === 'queued')) break;
           } catch { if (++misses > 40) break; }
@@ -312,7 +312,7 @@
       const res = await apiFetch('/api/studio/models/pull', { method: 'POST', body: { model: spec, quant: quant || '' } });
       const started = await res.json().catch(() => ({}));
       if (!res.ok) { toast(started.error?.message || 'The download could not be started.'); return false; }
-      toast('Added to the downloads');
+      toast(tr('Added to the downloads'));
       await fetchDownloads().catch(() => {});
       renderDownloads();
       pollDownloads();
@@ -368,7 +368,7 @@
       const files = [...(hub.local || []), ...(hub.cached || []).filter((c) => /\.gguf$/i.test(c.path || ''))];
       const seen = new Set();
       const rows = files.filter((f) => f.path && !seen.has(f.path) && seen.add(f.path)).sort((a, b) => (a.size_bytes || 0) - (b.size_bytes || 0));
-      $('optDraftModel').innerHTML = `<option value="">Choose a model</option>${rows.map((f) => `<option value="${escapeHtml(f.path)}">${escapeHtml(f.name || baseName(f.path))} (${formatBytes(f.size_bytes)})</option>`).join('')}`;
+      $('optDraftModel').innerHTML = `<option value="">${tr('Choose a model')}</option>${rows.map((f) => `<option value="${escapeHtml(f.path)}">${escapeHtml(f.name || baseName(f.path))} (${formatBytes(f.size_bytes)})</option>`).join('')}`;
       if (selected) $('optDraftModel').value = selected;
     }
 
@@ -665,7 +665,7 @@
     });
     $('chkLoadOnStart').addEventListener('change', () => saveSettings({ load_on_start: $('chkLoadOnStart').checked }, $('chkLoadOnStart').checked ? tr("The last model loads when the app starts.") : tr("The last model loads with your first message.")));
     $('btnSaveIdle').addEventListener('click', () => saveSettings({ idle_unload_minutes: Number($('inpIdleMinutes').value || 0) }, 'Saved'));
-    $('btnUnloadSettings').addEventListener('click', () => (state.setup ? toast('No model is loaded.') : unloadModel()));
+    $('btnUnloadSettings').addEventListener('click', () => (state.setup ? toast(tr('No model is loaded.')) : unloadModel()));
 
     async function refreshLogs() {
       try {
@@ -685,7 +685,7 @@
     });
 
     $('btnSpeedTest').addEventListener('click', async () => {
-      if (state.setup) { toast('Load a model first.'); return; }
+      if (state.setup) { toast(tr('Load a model first.')); return; }
       const button = $('btnSpeedTest');
       const out = $('speedTestResult');
       button.disabled = true;
@@ -731,7 +731,7 @@
           }
           if (!s.running) {
             if ($('btnStartConvert')) $('btnStartConvert').disabled = false;
-            if (s.status === 'done') { toast('Conversion finished'); refreshHub(); }
+            if (s.status === 'done') { toast(tr('Conversion finished')); refreshHub(); }
             return;
           }
         } catch { return; }
@@ -739,7 +739,7 @@
     }
     $('btnStartConvert')?.addEventListener('click', async () => {
       const source = $('convSourceInput')?.value.trim();
-      if (!source) { toast('Choose a source model folder or .gguf file first.'); return; }
+      if (!source) { toast(tr('Choose a source model folder or .gguf file first.')); return; }
       const quant = $('convQuantSel')?.value || 'q4_k_m';
       const output = $('convOutputInput')?.value.trim() || undefined;
       const spec_head = $('convSpecHeadSel')?.value || undefined;
@@ -805,7 +805,7 @@
       if (del) {
         if (!(await askDialog({ title: 'Delete this download?', text: `${del.dataset.delCache} is removed from the model cache.`, ok: 'Delete', danger: true }))) return;
         const res = await apiFetch('/api/studio/models/cache', { method: 'DELETE', body: { name: del.dataset.delCache } });
-        if (res.ok) { toast('Deleted from the cache'); refreshHub(); }
+        if (res.ok) { toast(tr('Deleted from the cache')); refreshHub(); }
         else toast((await res.json().catch(() => ({}))).error?.message || 'Could not delete it.');
       }
     });

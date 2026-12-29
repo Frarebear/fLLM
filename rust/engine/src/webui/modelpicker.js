@@ -83,7 +83,7 @@
     function mpRender() {
       const box = mpEl('mpResult');
       const facts = mp.facts;
-      if (mp.busy) { box.innerHTML = '<p class="app-item-desc">Looking at it ...</p>'; mpSetButtons(); return; }
+      if (mp.busy) { box.innerHTML = '<p class="app-item-desc">' + tr('Looking at it ...') + '</p>'; mpSetButtons(); return; }
       if (!facts) { box.innerHTML = ''; mpSetButtons(); return; }
       let html = '';
       if (facts.problem) {
@@ -122,11 +122,11 @@
     // ---- the list of folders of this computer (for the browser version, where the system dialog is on the other screen) ----
     async function mpList(dir) {
       const list = mpEl('mpList');
-      list.innerHTML = '<p class="app-item-desc">Reading the folder ...</p>';
+      list.innerHTML = '<p class="app-item-desc">' + tr('Reading the folder ...') + '</p>';
       try {
         const res = await apiFetch(`/api/studio/fs/browse?path=${encodeURIComponent(dir || '')}`);
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) { list.innerHTML = `<p class="app-item-desc">${escapeHtml(data.error?.message || 'The folder could not be read.')}</p>`; return; }
+        if (!res.ok) { list.innerHTML = `<p class="app-item-desc">${escapeHtml(data.error?.message || tr('The folder could not be read.'))}</p>`; return; }
         mp.dir = data.path;
         const roots = (data.roots || []).map((r) => `<button type="button" class="btn btn-xs btn-ghost" data-mp-dir="${escapeHtml(r.path)}">${escapeHtml(r.label)}</button>`).join('');
         const up = data.parent ? `<button type="button" class="mp-entry" data-mp-dir="${escapeHtml(data.parent)}"><span aria-hidden="true">..</span><span>Up one folder</span></button>` : '';
@@ -137,7 +137,7 @@
           + `<div class="mp-entries">${up}${rows || '<p class="app-item-desc">No folders or model files here.</p>'}${data.truncated ? '<p class="app-item-desc">Only the first entries are shown.</p>' : ''}</div>`
           + '<button type="button" class="btn btn-sm btn-secondary" id="mpUseFolder">Use this folder</button>';
       } catch (e) {
-        list.innerHTML = `<p class="app-item-desc">The folder could not be read: ${escapeHtml(e.message)}</p>`;
+        list.innerHTML = `<p class="app-item-desc">${escapeHtml(tr('The folder could not be read: {0}', e.message))}</p>`;
       }
     }
 
@@ -190,7 +190,7 @@
       const res = await apiFetch('/api/studio/models/local', { method: 'POST', body: { path: mp.facts.path } });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) { if (!quiet) toast(d.error?.message || 'The model could not be added.'); return null; }
-      if (!quiet) toast('Model added');
+      if (!quiet) toast(tr('Model added'));
       refreshHub();
       return d.added && d.added[0];
     }

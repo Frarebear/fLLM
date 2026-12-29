@@ -170,7 +170,7 @@
             if (mine !== stamp || !modal.classList.contains('open')) return;
             sessionHits = (hits || []).map((h, n) => ({
               id: `hit-${n}-${h.threadId || h.title}`, kind: h.kind === 'code' ? tr("Code session") : tr("Chat"), title: h.title || 'Untitled', sub: h.snippet || '',
-              run: () => { if (h.threadId && state.threads.some((t) => t.id === h.threadId)) openThread(h.threadId); else toast('This chat is only in the search index of the app, not in this browser.'); },
+              run: () => { if (h.threadId && state.threads.some((t) => t.id === h.threadId)) openThread(h.threadId); else toast(tr('This chat is only in the search index of the app, not in this browser.')); },
             }));
             const keep = active >= 0 && items[active] ? items[active].id : '';
             build();

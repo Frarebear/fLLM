@@ -106,7 +106,7 @@
           system_prompt: p.system_prompt,
         },
       });
-      if (res.ok) { toast('Saved as the engine default'); refreshStudioStatus(); }
+      if (res.ok) { toast(tr('Saved as the engine default')); refreshStudioStatus(); }
     };
     $('btnSaveSamplerToRust').addEventListener('click', saveConfigToRust);
     $('btnSaveSystemPromptRust').addEventListener('click', saveConfigToRust);

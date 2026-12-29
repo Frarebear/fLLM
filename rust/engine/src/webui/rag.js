@@ -403,7 +403,7 @@
     $('btnToggleWeb').addEventListener('click', () => {
       state.useWeb = !state.useWeb;
       $('btnToggleWeb').classList.toggle('active', state.useWeb);
-      if (state.useWeb) toast('The model may now search the web and read pages when it needs to. Questions it can answer itself are not searched.');
+      if (state.useWeb) toast(tr('The model may now search the web and read pages when it needs to. Questions it can answer itself are not searched.'));
       updateContextMeter();
     });
     $('attachmentsRow').addEventListener('click', (e) => {

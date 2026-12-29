@@ -279,7 +279,7 @@
         if (!res.ok) { toast(data.error?.message || 'The NPU action failed.'); return; }
         state.npu = data;
         renderNpuCard();
-      } catch { toast('The NPU action failed.'); }
+      } catch { toast(tr('The NPU action failed.')); }
       refreshNpu();
     }
 

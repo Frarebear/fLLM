@@ -64,7 +64,7 @@
       } catch {
         if (!quotaWarned) {
           quotaWarned = true;
-          toast('The browser storage is full. Export or delete old chats, or new messages will be lost.');
+          toast(tr('The browser storage is full. Export or delete old chats, or new messages will be lost.'));
         }
       }
     }
@@ -732,7 +732,7 @@
       if (state.setup) {
         // the app opened without a model: the last one loads now and the message goes out when it is there
         if (state.status?.last_model && text && !state.attachments.length && await window.fllmLoadLastModelFor(text, 'chat')) return;
-        if (!state.status?.last_model) { toast('Load a model first.'); switchSurface('hub'); }
+        if (!state.status?.last_model) { toast(tr('Load a model first.')); switchSurface('hub'); }
         return;
       }
       if (text.startsWith('/') && state.attachments.length === 0 && (await runSlashCommand(text))) return;
@@ -894,7 +894,7 @@
 
     async function chatAction(action) {
       const t = currentThread();
-      if (!t) { toast('Open a chat first.'); return; }
+      if (!t) { toast(tr('Open a chat first.')); return; }
       if (prjChatAction(action, t)) return; // projects.js: archive, move to a project, personalization
       if (action === 'rename') {
         const name = await askDialog({ title: 'Rename chat', input: t.title, ok: 'Rename' });
@@ -902,7 +902,7 @@
       } else if (action === 'pin') {
         t.pinned = !t.pinned; saveThreads(); renderThreadList(); updateChatChrome();
       } else if (action === 'duplicate') {
-        const copy = copyThread(t); state.threads.unshift(copy); openThread(copy.id); toast('Chat duplicated');
+        const copy = copyThread(t); state.threads.unshift(copy); openThread(copy.id); toast(tr('Chat duplicated'));
       } else if (action === 'export-md') {
         download(`${fileSafe(t.title)}.md`, 'text/markdown', threadMarkdown(t));
       } else if (action === 'export-json') {
@@ -925,7 +925,7 @@
 
     function importThreads(text) {
       let list;
-      try { list = JSON.parse(text); } catch { toast('The file is not valid JSON.'); return; }
+      try { list = JSON.parse(text); } catch { toast(tr('The file is not valid JSON.')); return; }
       if (!Array.isArray(list)) list = [list];
       let added = 0;
       for (const raw of list) {
@@ -961,7 +961,7 @@
           done();
           const messages = pathOf(t).filter((n) => n.role === 'user' || n.role === 'assistant').map((n) => ({ role: n.role, content: String(n.content || '') }));
           const r = await window.fllmSkillPropose({ messages });
-          if (r && r.saved) toast('Skill saved');
+          if (r && r.saved) toast(tr('Skill saved'));
           return true;
         }
         case 'help': $('helpModal').classList.add('open'); return done();
@@ -1012,7 +1012,7 @@
       const copyCode = e.target.closest('[data-copy-code]');
       if (copyCode) {
         const pre = $(copyCode.dataset.copyCode);
-        if (pre) { await navigator.clipboard.writeText(pre.textContent); toast('Code copied'); }
+        if (pre) { await navigator.clipboard.writeText(pre.textContent); toast(tr('Code copied')); }
         return;
       }
       const wrapCode = e.target.closest('[data-wrap-code]');
@@ -1060,7 +1060,7 @@
       if (index < 0) return false;
       const node = path[index];
       const hidden = path.length - index - 1;
-      if (hidden < 1) { toast('Nothing after this message to rewind.'); return false; }
+      if (hidden < 1) { toast(tr('Nothing after this message to rewind.')); return false; }
       t.rewinds = t.rewinds || [];
       t.rewinds.push({ node: node.id, children: node.children.slice(), active: node.active, hidden, at: Date.now() });
       if (t.rewinds.length > 20) t.rewinds.shift();
@@ -1101,7 +1101,7 @@
       undo.className = 'btn btn-xs btn-ghost';
       undo.textContent = tr("Undo");
       undo.addEventListener('click', () => {
-        if (chatUndoRewind(t)) { toast('Rewind undone'); el.remove(); }
+        if (chatUndoRewind(t)) { toast(tr('Rewind undone')); el.remove(); }
       });
       el.appendChild(undo);
       $('toastStack').appendChild(el);
@@ -1160,7 +1160,7 @@
         e.preventDefault();
         ragPlace('Pasted text.txt', text, text.length);
         renderAttachments();
-        toast('Long text attached as a file');
+        toast(tr('Long text attached as a file'));
       }
     });
     $('btnSendChat').addEventListener('click', sendChatPrompt);
@@ -1207,6 +1207,6 @@
       saveThreads();
       renderThreadList();
       renderChatArea();
-      toast('All chats deleted');
+      toast(tr('All chats deleted'));
     });
     $('btnFactoryResetThreads').addEventListener('click', () => $('btnDeleteAllThreads').click());

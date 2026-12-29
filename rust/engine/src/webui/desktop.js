@@ -30,14 +30,14 @@
       const button = document.createElement('button');
       button.className = 'settings-nav-btn';
       button.dataset.spane = 'desktop';
-      button.innerHTML = '<svg viewBox="0 0 24 24" class="icon"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg><span>Desktop app</span>';
+      button.innerHTML = '<svg viewBox="0 0 24 24" class="icon"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg><span>' + tr('Desktop app') + '</span>';
       nav.insertBefore(button, nav.firstElementChild ? nav.children[1] : null);
 
       const pane = document.createElement('div');
       pane.className = 'settings-pane';
       pane.id = 'spane-desktop';
       pane.innerHTML =
-        '<div class="app-card"><div class="app-card-title">Desktop app</div>' +
+        '<div class="app-card"><div class="app-card-title">' + tr('Desktop app') + '</div>' +
         item('Keep running in the tray', 'Closing the window hides it instead of quitting. Quit from the tray icon.', toggle('chkDesktopTray')) +
         item('Start fLLM when I sign in', 'Starts the app when you sign in to this computer.', toggle('chkDesktopAutostart')) +
         item('Quick entry hotkey', 'Works from any program: brings fLLM to the front with a new chat. Click the field and press the keys; it needs Ctrl, Alt or Cmd. It does not work on some Linux desktops (Wayland).',
@@ -59,8 +59,8 @@
         defaultQuickEntry = s.defaultQuickEntry || '';
         const vs = s.variants || [];
         const sel = pane.querySelector('#selDesktopVariant');
-        sel.innerHTML = '<option value="auto">Automatic</option>' + vs.map((v) =>
-          `<option value="${v.name}"${v.installed ? '' : ' disabled'}>${v.label}${v.installed ? '' : ' (not installed)'}</option>`).join('');
+        sel.innerHTML = '<option value="auto">' + tr('Automatic') + '</option>' + vs.map((v) =>
+          `<option value="${v.name}"${v.installed ? '' : ' disabled'}>${v.label}${v.installed ? '' : ' (' + tr('not installed') + ')'}</option>`).join('');
         sel.value = s.variant || 'auto';
         sel.disabled = vs.filter((v) => v.installed).length < 2;
         const env = s.variantFromEnv ? ` The environment variable FLLM_DESKTOP_VARIANT=${s.variantFromEnv} overrides this choice.` : '';

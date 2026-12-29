@@ -379,7 +379,7 @@
             aNode.reasoning = '';
             if (grammar) { grammar = false; continue; }
             state.ctBroken = { ...(state.ctBroken || {}), [model]: true };
-            toast('This model or server does not accept tools. It answers without them.');
+            toast(tr('This model or server does not accept tools. It answers without them.'));
             opts = { ...opts, tools: [] };
           }
         }
@@ -457,7 +457,7 @@
       if (!card || !card.change || card.undone) return;
       const P = state.prj.personal;
       const next = memUndo(P.memories, card.change);
-      if (!next) { toast('That memory entry has changed since; it was left as it is.'); return; }
+      if (!next) { toast(tr('That memory entry has changed since; it was left as it is.')); return; }
       P.memories = next;
       card.undone = true;
       prjSavePersonal();
@@ -465,5 +465,5 @@
       updateContextMeter();
       saveThreads();
       renderChatArea();
-      toast('Memory change undone');
+      toast(tr('Memory change undone'));
     });

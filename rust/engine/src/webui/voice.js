@@ -85,7 +85,7 @@
         updateSpeakButton();
       };
       window.fllmSpeak = (text) => {
-        if (!synth || typeof SpeechSynthesisUtterance === 'undefined') { toast('This browser cannot read aloud.'); return; }
+        if (!synth || typeof SpeechSynthesisUtterance === 'undefined') { toast(tr('This browser cannot read aloud.')); return; }
         window.fllmStopSpeaking();
         const parts = chunkForSpeech(stripForSpeech(text));
         if (!parts.length) return;
@@ -261,8 +261,8 @@
           $$('selVoiceName').value = settings.voice;
         };
         const notifyNote = () => {
-          $$('notifyStatus').textContent = !canNotify ? 'This browser has no system notifications.'
-            : Notification.permission === 'denied' ? 'Notifications are blocked for this page. Allow them in the browser or system settings.' : '';
+          $$('notifyStatus').textContent = !canNotify ? tr('This browser has no system notifications.')
+            : Notification.permission === 'denied' ? tr('Notifications are blocked for this page. Allow them in the browser or system settings.') : '';
         };
         const show = () => {
           $$('selVoiceLang').value = settings.lang;

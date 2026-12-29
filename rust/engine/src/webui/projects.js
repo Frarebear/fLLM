@@ -550,7 +550,7 @@
       $('asTopK').value = a ? a.top_k : 20;
       const names = Array.from($('modelDropdownItems').querySelectorAll('[data-pick-model]')).map((b) => b.dataset.pickModel);
       if (a && a.model && !names.includes(a.model)) names.push(a.model);
-      $('asModel').innerHTML = `<option value="">Any (keep the current model)</option>${names.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('')}`;
+      $('asModel').innerHTML = `<option value="">${tr("Any (keep the current model)")}</option>${names.map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('')}`;
       $('asModel').value = a ? a.model : '';
       $('asStarters').value = a ? (a.starters || []).join('\n') : '';
       $('asSysMode').value = a && a.sysMode ? a.sysMode : 'inherit';
@@ -570,7 +570,7 @@
     }
     function asstEditorSave() {
       const a = asstEditorRead();
-      if (!a) { toast('Give the assistant a name.'); return; }
+      if (!a) { toast(tr('Give the assistant a name.')); return; }
       const list = state.prj.assistants;
       const i = list.findIndex((x) => x.id === a.id);
       if (i >= 0) list[i] = a; else list.push(a);
@@ -621,7 +621,7 @@
     $('asExport').addEventListener('click', () => {
       const a = asstEditorRead();
       if (a) download(`${fileSafe(a.name)}.assistant.json`, 'application/json', asstExport(a));
-      else toast('Give the assistant a name first.');
+      else toast(tr('Give the assistant a name first.'));
     });
 
     // ---- starter prompts ------------------------------------------------------------
@@ -960,7 +960,7 @@
     $('bulkBar').addEventListener('click', async (e) => {
       const b = e.target.closest('[data-bulk]');
       const ids = Array.from(state.prj.selected);
-      if (!b || !ids.length) { if (b) toast('Select some chats first.'); return; }
+      if (!b || !ids.length) { if (b) toast(tr('Select some chats first.')); return; }
       const action = b.dataset.bulk;
       if (action === 'move') {
         const id = await prjPick(`Move ${ids.length} chat${ids.length === 1 ? '' : 's'} to a project`);
@@ -1030,12 +1030,12 @@
     function memRemember(text) {
       const P = state.prj;
       const r = memAdd(P.personal.memories, text, Date.now(), prjMakeId('mem'));
-      if (r.status === 'duplicate') { toast('Already remembered.'); return; }
-      if (r.status === 'secret') { toast('That looks like a password, key or card number. It is not saved to memory.'); return; }
+      if (r.status === 'duplicate') { toast(tr('Already remembered.')); return; }
+      if (r.status === 'secret') { toast(tr('That looks like a password, key or card number. It is not saved to memory.')); return; }
       if (r.status === 'full') { toast(`The memory is full (${PRJ_LIMITS.memories} entries). Delete some in Settings > Personalization.`); return; }
       if (r.status !== 'added') return;
       P.personal.memories = r.list;
-      if (prjSavePersonal()) { memRender(); toast('Remembered. See Settings > Personalization.'); updateContextMeter(); }
+      if (prjSavePersonal()) { memRender(); toast(tr('Remembered. See Settings > Personalization.')); updateContextMeter(); }
     }
 
     /** Adds a "Remember" button to the action bar of every message. */
@@ -1057,7 +1057,7 @@
       const t = currentThread();
       const node = t?.nodes[b.closest('[data-node]')?.dataset.node];
       if (!node) return;
-      if (!state.prj.personal.useMemory) { toast('Memory is switched off in Settings > Personalization.'); return; }
+      if (!state.prj.personal.useMemory) { toast(tr('Memory is switched off in Settings > Personalization.')); return; }
       const text = await askDialog({ title: 'Remember', text: 'This is added to the instructions of every chat. Edit it first if you like. Memories stay in this browser.', input: messageText(node).replace(/\s+/g, ' ').trim().slice(0, 300), ok: 'Remember' });
       if (text) memRemember(text);
     });
@@ -1134,7 +1134,7 @@
       const m = inp && state.prj.personal.memories.find((x) => x.id === inp.dataset.memEdit);
       if (!m) return;
       const text = inp.value.replace(/\s+/g, ' ').trim().slice(0, PRJ_LIMITS.memory);
-      if (text && memSecret(text)) { toast('That looks like a password, key or card number. It is not saved to memory.'); memRender(); return; }
+      if (text && memSecret(text)) { toast(tr('That looks like a password, key or card number. It is not saved to memory.')); memRender(); return; }
       if (text) { m.text = text; m.updatedAt = Date.now(); } else state.prj.personal.memories = state.prj.personal.memories.filter((x) => x !== m);
       prjSavePersonal(); memRender(); updateContextMeter();
     });

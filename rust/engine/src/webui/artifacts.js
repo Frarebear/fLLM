@@ -163,7 +163,7 @@
       try {
         await navigator.clipboard.writeText(text);
         flashCopied(btn);
-      } catch { toast('The browser did not allow copying.'); }
+      } catch { toast(tr('The browser did not allow copying.')); }
     }
 
     /** The visible text of an answer (no Markdown marks), for "Copy" and read-aloud. */
@@ -200,7 +200,7 @@
       p = document.createElement('aside');
       p.id = 'artPanel';
       p.className = 'art-panel';
-      p.setAttribute('aria-label', 'Artifact preview');
+      p.setAttribute('aria-label', tr('Artifact preview'));
       p.innerHTML = `
         <div class="art-head">
           <div class="art-title"><strong data-art-title></strong><small data-art-kind></small></div>
@@ -362,7 +362,7 @@
       const code = $(btn.dataset.runCode)?.textContent ?? '';
       let out = card.querySelector('.run-out');
       if (!out) { out = document.createElement('div'); out.className = 'run-out'; card.appendChild(out); }
-      out.innerHTML = '<div class="run-status">Running...</div><pre class="run-lines"></pre>';
+      out.innerHTML = '<div class="run-status">' + tr('Running...') + '</div><pre class="run-lines"></pre>';
       const status = out.querySelector('.run-status');
       const lines = out.querySelector('.run-lines');
       let worker;

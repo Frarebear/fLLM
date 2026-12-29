@@ -164,11 +164,11 @@
             '    <div class="app-item-desc" style="font-size:11px;opacity:.75;">when: ' + escapeHtml(s.when) + '</div>' +
             '  </div>' +
             '  <button class="btn btn-xs ' + (s.installed ? 'btn-ghost' : 'btn-secondary') + '" data-lib-install="' + escapeHtml(s.name) + '"' + (s.installed ? ' disabled' : '') + '>' +
-            (s.installed ? 'installed' : 'Install') + '</button>' +
+            (s.installed ? tr('installed') : tr('Install')) + '</button>' +
             '</div>').join('');
           if (!skills.length) list.innerHTML = '<div class="app-item-desc">' + tr("The library is empty.") + '</div>';
         } catch (e) {
-          list.innerHTML = '<div class="app-item-desc">Could not read the library: ' + escapeHtml((e && e.message) || String(e)) + '</div>';
+          list.innerHTML = '<div class="app-item-desc">' + escapeHtml(tr('Could not read the library: {0}', (e && e.message) || String(e))) + '</div>';
         }
       }
 

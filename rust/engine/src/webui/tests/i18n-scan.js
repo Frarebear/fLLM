@@ -36,15 +36,40 @@ function scanWeb() {
   for (const rel of files) {
     if (rel.startsWith('tests')) continue;
     const src = fs.readFileSync(path.join(webui, rel), 'utf8');
-    // textContent / title / placeholder assignments with a bare literal that is not a tr() call
-    for (const m of src.matchAll(/\.(?:textContent|title|placeholder)\s*=\s*(['"`])([^'"`]{3,})\1/g)) {
-      const text = m[2];
-      if (/^\s*$/.test(text)) continue;
-      if (ALLOW.some((a) => text.trim() === a)) continue;
-      // pure interpolation of numbers/placeholders carries no words of its own
-      const words = text.replace(/\{[^}]*\}/g, '').replace(/[^A-Za-z ]/g, ' ').split(/\s+/).filter((w) => w.length > 2);
-      if (words.length < 2) continue;
-      findings.push(`${rel}: bare ${m[0].slice(0, 8)}… "${text.slice(0, 60)}"`);
+    // textContent / innerHTML / title / placeholder assignments and toast() calls with a
+    // bare literal that is not a tr() call. Markup is stripped before counting words, so a
+    // fragment like '<div class="app-card-title">' carries no words of its own; the visible
+    // text beside it must be tr()'d where it is built.
+    const bare = (text, how) => {
+      if (/^\s*$/.test(text)) return;
+      // example configuration text the user copies (a [section] of toml/ini): data, not labels
+      if (/^\s*\[[A-Za-z]/.test(text)) return;
+      if (ALLOW.some((a) => text.trim() === a)) return;
+      // strip ${…} holes with a brace counter (holes may nest templates), then tags
+      let stripped = '';
+      for (let i = 0; i < text.length; i++) {
+        if (text[i] === '$' && text[i + 1] === '{') {
+          let depth = 1; i += 2;
+          while (i < text.length && depth > 0) { if (text[i] === '{') depth++; else if (text[i] === '}') depth--; i++; }
+          i--;
+          stripped += ' ';
+          continue;
+        }
+        stripped += text[i];
+      }
+      // a fragment that ends inside a tag ('<button … title="') carries no text of its own
+      const words = stripped.replace(/<[^>]*>?/g, ' ').replace(/\{[^}]*\}/g, '').replace(/[^A-Za-z ]/g, ' ').split(/\s+/).filter((w) => w.length > 2);
+      if (words.length < 2) return;
+      findings.push(`${rel}: bare ${how} "${text.slice(0, 60)}"`);
+    };
+    for (const m of src.matchAll(/\.(?:textContent|innerHTML|title|placeholder)\s*=\s*(['"`])((?:(?!\1)[^\\]|\\.)*?)\1/g)) {
+      bare(m[2], m[0].slice(0, 10));
+    }
+    for (const m of src.matchAll(/\btoast\(\s*(['"])((?:(?!\1)[^\\]|\\.)*?)\1/g)) {
+      bare(m[2], 'toast()');
+    }
+    for (const m of src.matchAll(/\.setAttribute\(\s*(['"])(?:title|placeholder|aria-label)\1\s*,\s*(['"])((?:(?!\2)[^\\]|\\.)*?)\2/g)) {
+      bare(m[3], 'setAttribute');
     }
   }
   return findings;

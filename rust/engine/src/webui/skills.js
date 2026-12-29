@@ -261,13 +261,13 @@
       el.className = 'modal-backdrop';
       el.id = 'skProposalModal';
       el.innerHTML = `<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="skProposalTitle" style="width:min(640px,calc(100vw - 32px));">
-        <h3 id="skProposalTitle">Save this as a skill?</h3>
-        <p class="app-item-desc" id="skProposalNote" style="margin-bottom:8px;">The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.</p>
+        <h3 id="skProposalTitle">${tr('Save this as a skill?')}</h3>
+        <p class="app-item-desc" id="skProposalNote" style="margin-bottom:8px;">${tr('The model wrote this skill from the session. Edit it if needed; it is only saved when you press Save.')}</p>
         <div style="display:flex;gap:8px;margin-bottom:8px;">
           <input type="text" class="ui-input mono" id="skProposalName" placeholder="name" autocomplete="off" style="flex:1;">
         </div>
         <textarea class="ui-input mono" id="skProposalText" rows="16" spellcheck="false"></textarea>
-        <div class="dialog-actions"><button class="btn btn-ghost" id="skProposalCancel" data-dialog-cancel>Discard</button><button class="btn btn-primary" id="skProposalSave">Save skill</button></div>
+        <div class="dialog-actions"><button class="btn btn-ghost" id="skProposalCancel" data-dialog-cancel>${tr('Discard')}</button><button class="btn btn-primary" id="skProposalSave">${tr('Save skill')}</button></div>
       </div>`;
       document.body.appendChild(el);
       return el;
@@ -284,7 +284,7 @@
       el.querySelector('#skProposalCancel').onclick = () => done({ saved: false });
       el.querySelector('#skProposalSave').onclick = async () => {
         const name = nameEl.value.trim();
-        if (!skValidName(name)) { toast('The name uses lowercase letters, digits, - and _.'); return; }
+        if (!skValidName(name)) { toast(tr('The name uses lowercase letters, digits, - and _.')); return; }
         try {
           await skRequest('POST', '/api/studio/skills', { name, content: textEl.value });
           skCache = null;
@@ -361,11 +361,11 @@
 
     async function skSave() {
       const name = $('skName').value.trim();
-      if (!skValidName(name)) { toast('The name uses lowercase letters, digits, - and _ (up to 64 characters).'); return; }
+      if (!skValidName(name)) { toast(tr('The name uses lowercase letters, digits, - and _ (up to 64 characters).')); return; }
       try {
         await skRequest('POST', '/api/studio/skills', { name, content: $('skText').value });
         skCache = null;
-        toast('Skill saved');
+        toast(tr('Skill saved'));
         skCurrent = { name };
         skRefreshPane();
       } catch (e) { toast(e.message); }
@@ -460,7 +460,7 @@
       };
       try {
         await skRequest('POST', '/api/studio/schedule', body);
-        toast('Task saved');
+        toast(tr('Task saved'));
         scFill(null);
         scRefreshPane();
       } catch (e) { toast(e.message); }
@@ -539,7 +539,7 @@
         if (btn.dataset.scAct === 'results') scShowResults(card, id);
         if (btn.dataset.scAct === 'edit' && task) scFill(task);
         if (btn.dataset.scAct === 'run') {
-          try { await skRequest('POST', '/api/studio/schedule/run', { id }); toast('Task started'); setTimeout(scRefreshPane, 400); } catch (err) { toast(err.message); }
+          try { await skRequest('POST', '/api/studio/schedule/run', { id }); toast(tr('Task started')); setTimeout(scRefreshPane, 400); } catch (err) { toast(err.message); }
         }
         if (btn.dataset.scAct === 'remove') {
           if (!(await askDialog({ title: `Delete the task "${task ? task.name : ''}"?`, text: 'Its saved results are deleted too.', ok: 'Delete', danger: true }))) return;

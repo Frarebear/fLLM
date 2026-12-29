@@ -235,7 +235,7 @@
       $('btnSessionIndexNow').addEventListener('click', async () => { const n = await window.fllmSessionIndexNow(); toast(trPlural('sessions.count', n)); window.fllmSessionIndexInfo(); });
       $('btnSessionIndexClear').addEventListener('click', async () => {
         if (!(await askDialog({ title: 'Delete the copy?', text: 'The text copy of your chats on this computer is deleted. The chats in the browser stay.', ok: 'Delete the copy', danger: true }))) return;
-        try { await apiFetch('/api/studio/sessions/index?all=1', { method: 'DELETE' }); localStorage.removeItem(SS_SENT_KEY); toast('Copy deleted'); } catch (err) { toast(err.message); }
+        try { await apiFetch('/api/studio/sessions/index?all=1', { method: 'DELETE' }); localStorage.removeItem(SS_SENT_KEY); toast(tr('Copy deleted')); } catch (err) { toast(err.message); }
         window.fllmSessionIndexInfo();
       });
       window.setInterval(ssPush, 20000);

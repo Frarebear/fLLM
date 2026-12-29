@@ -35,7 +35,7 @@
 
     // Local API Server & Keys events
     $('btnCreateKey').addEventListener('click', async () => {
-      if (state.setup) { toast('Load a model first: keys are made by the running server.'); return; }
+      if (state.setup) { toast(tr('Load a model first: keys are made by the running server.')); return; }
       const label = $('inpKeyLabel').value.trim() || 'My key';
       const rpm = parseFloat($('inpKeyRpm').value) || null;
       const tpm = parseFloat($('inpKeyTpm').value) || null;
@@ -55,23 +55,23 @@
       toast(`API key "${data.key.label}" created`);
     });
     $('btnCopyNewKey').addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText($('newKeySecretText').textContent); toast('API key copied'); } catch { toast('The browser did not allow copying. Select the key and copy it by hand.'); }
+      try { await navigator.clipboard.writeText($('newKeySecretText').textContent); toast(tr('API key copied')); } catch { toast(tr('The browser did not allow copying. Select the key and copy it by hand.')); }
     });
     $('apiKeysTableContainer').addEventListener('click', async (e) => {
       const rev = e.target.closest('[data-revoke-key]');
       if (!rev) return;
       const res = await apiFetch(`/api/studio/keys/${encodeURIComponent(rev.dataset.revokeKey)}`, { method: 'DELETE' });
-      if (res.ok) { toast('API key revoked'); refreshApiKeys(); }
+      if (res.ok) { toast(tr('API key revoked')); refreshApiKeys(); }
     });
     $('btnSaveGlobalRate').addEventListener('click', async () => {
       const rpm = parseFloat($('inpGlobalRpm').value) || null;
       const tpm = parseFloat($('inpGlobalTpm').value) || null;
       const res = await apiFetch('/api/studio/config', { method: 'POST', body: { rate_limit: { requests_per_minute: rpm, tokens_per_minute: tpm } } });
-      if (res.ok) { toast('Global limit saved'); refreshApiKeys(); }
+      if (res.ok) { toast(tr('Global limit saved')); refreshApiKeys(); }
     });
     $('btnCopyServerUrl').addEventListener('click', async () => {
       await navigator.clipboard.writeText($('serverEndpointUrlText').textContent);
-      toast('Address copied');
+      toast(tr('Address copied'));
     });
     $('selRouteTest').addEventListener('change', updateRouteTesterSample);
     $('btnRunRouteTest').addEventListener('click', async () => {
@@ -90,18 +90,18 @@
     // Hardware & SIMD events
     $('selSimdTierCap').addEventListener('change', async () => {
       const res = await apiFetch('/api/studio/config', { method: 'POST', body: { cpu_tier_cap: $('selSimdTierCap').value } });
-      if (res.ok) { toast('CPU instruction set changed'); refreshStudioStatus(); refreshHardware(false); }
+      if (res.ok) { toast(tr('CPU instruction set changed')); refreshStudioStatus(); refreshHardware(false); }
     });
     $('chkCpuRepack').addEventListener('change', async () => {
       const res = await apiFetch('/api/studio/config', { method: 'POST', body: { cpu_repack: $('chkCpuRepack').checked } });
-      if (res.ok) { toast('Weight repacking changed'); refreshStudioStatus(); }
+      if (res.ok) { toast(tr('Weight repacking changed')); refreshStudioStatus(); }
     });
     $('btnMeasureBandwidth').addEventListener('click', () => {
-      toast('Measuring memory bandwidth ...');
+      toast(tr('Measuring memory bandwidth ...'));
       refreshHardware(true);
     });
     $('btnRunSimdSelftest').addEventListener('click', async () => {
-      toast('Self test running, about 5 seconds ...');
+      toast(tr('Self test running, about 5 seconds ...'));
       const res = await apiFetch('/api/studio/selftest-cpu', { method: 'POST', body: {} });
       const data = await res.json();
       $('simdSelftestCard').style.display = 'block';
@@ -109,7 +109,7 @@
       $('simdSelftestTitle').textContent = tr("Processor check: {0} of {1} checks passed in {2} ms, {3} skipped (feature not supported by this processor)", data.checks - data.failed, data.checks, Math.round(data.duration_ms), data.skipped);
       $('simdSelftestTableWrap').innerHTML = `
         <div class="table-scroll"><table class="app-table">
-          <thead><tr><th>Feature level</th><th>Checks</th><th>Passed</th><th>Failed</th><th>Result</th></tr></thead>
+          <thead><tr><th>${tr('Feature level')}</th><th>${tr('Checks')}</th><th>${tr('Passed')}</th><th>${tr('Failed')}</th><th>${tr('Result')}</th></tr></thead>
           <tbody>
             ${(data.tested_tiers || []).map((c) => `
               <tr>
@@ -122,7 +122,7 @@
             `).join('')}
           </tbody>
         </table></div>
-        <p class="app-item-desc" style="margin-top:8px;">The calculations the model needs are checked against exact results for every processor feature level. ${okAll ? 'All correct.' : 'Some results deviate.'}</p>
+        <p class="app-item-desc" style="margin-top:8px;">${tr('The calculations the model needs are checked against exact results for every processor feature level. {0}', okAll ? tr('All correct.') : tr('Some results deviate.'))}</p>
       `;
     });
 
@@ -137,7 +137,7 @@
       const dest = $('inpNewAlias').value.trim();
       if (!dest) return;
       const src = state.status?.model?.name || '';
-      if (!src) { toast('Load a model first; an alias points to the loaded model.'); return; }
+      if (!src) { toast(tr('Load a model first; an alias points to the loaded model.')); return; }
       const res = await apiFetch('/api/copy', { method: 'POST', body: { source: src, destination: dest } });
       if (res.ok) { $('inpNewAlias').value = ''; toast(`Alias "${dest}" added`); refreshStudioStatus(); }
     });
@@ -145,7 +145,7 @@
       const del = e.target.closest('[data-del-alias]');
       if (!del) return;
       const res = await apiFetch('/api/delete', { method: 'DELETE', body: { model: del.dataset.delAlias } });
-      if (res.ok) { toast('Alias removed'); refreshStudioStatus(); }
+      if (res.ok) { toast(tr('Alias removed')); refreshStudioStatus(); }
     });
 
     // SDK & CLI copy
@@ -160,18 +160,18 @@
     });
     $('btnCopySdkSnippet').addEventListener('click', async () => {
       await navigator.clipboard.writeText($('preSdkSnippet').textContent);
-      toast('Example copied');
+      toast(tr('Example copied'));
     });
     $('btnCopyCliCmd').addEventListener('click', async () => {
       await navigator.clipboard.writeText($('genCliPre').textContent);
-      toast('Command copied');
+      toast(tr('Command copied'));
     });
     $('btnCopyTomlCmd').addEventListener('click', async () => {
       await navigator.clipboard.writeText($('genTomlPre').textContent);
-      toast('fllm.toml copied');
+      toast(tr('fllm.toml copied'));
     });
     $('btnRefreshAllStatus').addEventListener('click', () => {
       refreshStudioStatus();
-      toast('Refreshed from the server');
+      toast(tr('Refreshed from the server'));
     });
 

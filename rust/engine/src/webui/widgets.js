@@ -206,7 +206,7 @@
 
       async function paste(field) {
         let text = '';
-        try { text = await navigator.clipboard.readText(); } catch { toast('Paste is not allowed here. Use Ctrl+V.'); return; }
+        try { text = await navigator.clipboard.readText(); } catch { toast(tr('Paste is not allowed here. Use Ctrl+V.')); return; }
         field.focus();
         if (typeof field.selectionStart === 'number') {
           field.setRangeText(text, field.selectionStart, field.selectionEnd, 'end');

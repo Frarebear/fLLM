@@ -198,7 +198,7 @@
       });
       el('engDrain').addEventListener('change', async (e) => {
         const res = await apiFetch('/admin/drain', { method: e.target.checked ? 'POST' : 'DELETE' });
-        if (!res.ok) { e.target.checked = !e.target.checked; toast('The server did not accept that.'); }
+        if (!res.ok) { e.target.checked = !e.target.checked; toast(tr('The server did not accept that.')); }
         else toast(e.target.checked ? 'The server takes no new requests.' : 'The server takes requests again.');
       });
 

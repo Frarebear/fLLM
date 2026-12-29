@@ -538,5 +538,5 @@
     $('btnToggleResearch').addEventListener('click', () => {
       state.research = !state.research;
       $('btnToggleResearch').classList.toggle('active', state.research);
-      if (state.research) toast('Research: your question is searched on the web in several steps and answered with a cited report. It takes longer than a normal answer.');
+      if (state.research) toast(tr('Research: your question is searched on the web in several steps and answered with a cited report. It takes longer than a normal answer.'));
     });

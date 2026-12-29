@@ -16,7 +16,7 @@
     function mcpRender() {
       const box = $('mcpServerList');
       if (!mcpServers.length) {
-        box.innerHTML = '<div class="app-item-desc">No MCP servers yet. Add one below.</div>';
+        box.innerHTML = '<div class="app-item-desc">' + tr('No MCP servers yet. Add one below.') + '</div>';
         return;
       }
       box.innerHTML = mcpServers.map((s) => {
@@ -110,7 +110,7 @@
         env[key] = value === '' && mcpEditing && (mcpEditing.env_keys || []).includes(key) ? null : value;
       }
       const headers = mcpPairs($('mcpHeaders').value);
-      if (headers === null) { toast('Header lines need the form NAME=value'); return; }
+      if (headers === null) { toast(tr('Header lines need the form NAME=value')); return; }
       const body = {
         name: $('mcpName').value.trim(),
         url: $('mcpUrl').value.trim(),
@@ -197,7 +197,7 @@
       const card = document.createElement('div');
       card.className = 'app-card';
       card.innerHTML =
-        '<div class="app-card-title">Find servers</div>' +
+        '<div class="app-card-title">' + tr('Find servers') + '</div>' +
         '<div class="app-item-desc" style="margin-bottom:8px;">Search the <a href="#" data-mcp-site="https://registry.modelcontextprotocol.io/">official MCP registry</a> or <a href="#" data-mcp-site="https://smithery.ai/servers">Smithery</a>. ' +
         '“Use” fills in the form below; read the command, fill in the values it asks for, and save. Anybody can publish to these lists: only run what you trust.</div>' +
         '<div style="display:flex;gap:6px;flex-wrap:wrap;"><select id="mcpRegSource" class="ui-select"><option value="official">Official registry</option><option value="smithery">Smithery</option></select>' +

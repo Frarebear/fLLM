@@ -75,12 +75,12 @@
       if (plan.mode === 'load') {
         const p = plan.primary;
         box.innerHTML =
-          '<div class="hero-start-main"><button class="btn btn-primary" id="btnHeroLoad" title="' + escapeHtml(p.ref) + '">Load ' + escapeHtml(p.title) + '</button>' +
-          '<span class="app-item-desc mono hero-start-meta">' + escapeHtml([sizeText(p.size), p.last ? 'used last' : p.where].filter(Boolean).join(', ')) + (p.fits ? '' : ', may not fit into free memory') + '</span></div>' +
+          '<div class="hero-start-main"><button class="btn btn-primary" id="btnHeroLoad" title="' + escapeHtml(p.ref) + '">' + escapeHtml(tr('Load {0}', p.title)) + '</button>' +
+          '<span class="app-item-desc mono hero-start-meta">' + escapeHtml([sizeText(p.size), p.last ? tr('used last') : p.where].filter(Boolean).join(', ')) + (p.fits ? '' : escapeHtml(tr(', may not fit into free memory'))) + '</span></div>' +
           (plan.others.length ? '<div class="hero-start-list">' + plan.others.slice(0, 4).map((o, i) =>
             '<div class="hero-start-row"><span class="mono hero-start-name" title="' + escapeHtml(o.ref) + '">' + escapeHtml(o.title) + '</span><span class="app-item-desc mono">' + escapeHtml(sizeText(o.size)) + '</span>' +
             '<button class="btn btn-xs btn-ghost" data-hero-load="' + i + '">' + tr("Load") + '</button></div>').join('') +
-            (plan.others.length > 4 ? '<div class="app-item-desc">and ' + (plan.others.length - 4) + ' more on the Models page</div>' : '') + '</div>' : '') +
+            (plan.others.length > 4 ? '<div class="app-item-desc">' + escapeHtml(tr('and {0} more on the Models page', plan.others.length - 4)) + '</div>' : '') + '</div>' : '') +
           '<div class="hero-start-more">' + chooseFile + browse + '</div>';
         box.querySelector('#btnHeroLoad').addEventListener('click', () => window.fllmLoadModelNow(p.ref, p.title));
         box.querySelectorAll('[data-hero-load]').forEach((btn) => btn.addEventListener('click', () => { const o = plan.others[Number(btn.dataset.heroLoad)]; window.fllmLoadModelNow(o.ref, o.title); }));
@@ -93,7 +93,7 @@
         const fitsMem = variant && variant.fits_memory !== undefined ? variant.fits_memory : rec.fits;
         box.innerHTML =
           '<div class="hero-start-main"><button class="btn btn-primary" id="btnHeroDownload">' + tr("Download and start") + '</button>' +
-          '<span class="app-item-desc mono hero-start-meta">' + escapeHtml(label) + (fitsMem === false ? ', may not fit into free memory' : '') + '</span></div>' +
+          '<span class="app-item-desc mono hero-start-meta">' + escapeHtml(label) + (fitsMem === false ? escapeHtml(tr(', may not fit into free memory')) : '') + '</span></div>' +
           '<div class="hero-start-more">' + chooseFile + browse + '</div>';
         const button = box.querySelector('#btnHeroDownload');
         button.addEventListener('click', async () => {
@@ -105,7 +105,7 @@
           } catch (e) {
             button.disabled = false;
             button.textContent = tr("Download and start");
-            if (typeof toast === 'function') toast((e && e.message) || 'The download failed.');
+            if (typeof toast === 'function') toast((e && e.message) || tr('The download failed.'));
           }
         });
       } else {
@@ -266,14 +266,14 @@
         }
         $('apiKeysTableContainer').innerHTML = `
           <div class="table-scroll"><table class="app-table">
-            <thead><tr><th>ID</th><th>Name</th><th>Key</th><th>Limit</th><th>Requests</th><th>Tokens</th><th>Refused</th><th></th></tr></thead>
+            <thead><tr><th>ID</th><th>${tr('Name')}</th><th>${tr('Key')}</th><th>${tr('Limit')}</th><th>${tr('Requests')}</th><th>${tr('Tokens')}</th><th>${tr('Refused')}</th><th></th></tr></thead>
             <tbody>
               ${keys.map((k) => `
                 <tr>
                   <td class="mono">${escapeHtml(k.id)}</td>
                   <td><strong>${escapeHtml(k.label)}</strong>${k.admin ? ' <span class="quant-chip">' + tr("admin") + '</span>' : ''}</td>
                   <td class="mono">${escapeHtml(k.masked)}</td>
-                  <td class="mono">${k.rpm_limit ? k.rpm_limit + ' per minute' : 'Default'}</td>
+                  <td class="mono">${k.rpm_limit ? k.rpm_limit + tr(' per minute') : tr('Default')}</td>
                   <td class="mono tabular">${k.requests_accepted}</td>
                   <td class="mono tabular">${k.tokens_used}</td>
                   <td class="mono tabular">${k.rejected}</td>
@@ -355,14 +355,14 @@
           const slots = Array.isArray(sData) ? sData : (sData.slots || []);
           $('hwSlotsTableWrap').innerHTML = `
             <div class="table-scroll"><table class="app-table">
-              <thead><tr><th>Slot</th><th>State</th><th>Max Context</th><th>Task</th></tr></thead>
+              <thead><tr><th>${tr('Slot')}</th><th>${tr('State')}</th><th>${tr('Max Context')}</th><th>${tr('Task')}</th></tr></thead>
               <tbody>
                 ${slots.map((s) => `
                   <tr>
                     <td class="mono">#${s.id}</td>
                     <td><span class="quant-chip">${escapeHtml(s.state)}</span></td>
                     <td class="mono">${s.n_ctx} tok</td>
-                    <td class="mono">${s.next_token !== null && s.next_token !== undefined ? "Running" : "Idle"}</td>
+                    <td class="mono">${s.next_token !== null && s.next_token !== undefined ? tr('Running') : tr('Idle')}</td>
                   </tr>
                 `).join('')}
               </tbody>
