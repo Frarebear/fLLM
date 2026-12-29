@@ -611,7 +611,7 @@ fn every_worded_literal_is_classed() {
         ("research.rs", "PLAN_SYSTEM"), ("research.rs", "REFLECT_SYSTEM"), ("research.rs", "REPORT_SYSTEM"),
         ("research.rs", "CONDENSE_SYSTEM"), ("research.rs", "note_system"),
         ("research.rs", "reflect_user"), ("research.rs", "report_user"),
-        ("skills.rs", "index_text"),
+        ("skills.rs", "index_text"), ("localapi.rs", "route_sample"),
     ];
     const MODEL_FN: &[(&str, &str)] = &[
         ("research.rs", "prompt"), ("research.rs", "plan_"), ("assistants.rs", "system"),
@@ -626,6 +626,7 @@ fn every_worded_literal_is_classed() {
         ("desktop.rs", "autostart_entry"), ("gpudetect.rs", "windows_present_vendors"),
         ("generalcards.rs", "snippets"), ("speech.rs", "tag"), ("speech.rs", "notify"),
         ("skills.rs", "template"), ("skills.rs", "TASKS_HELP"), ("skills.rs", "FINDER_HELP"),
+        ("localapi.rs", "TOKEN_TEXT"), ("localapi.rs", "JINJA_MESSAGES"),
         ("speech.rs", "can_notify"), ("speech.rs", "voice_args"), ("speech.rs", "LANGUAGES"),
         ("updates.rs", "CHECK_PREFIX"), ("updates.rs", "GITHUB_PREFIX"), ("research.rs", "NOTES_FAILED_PREFIX"),
         ("connect.rs", "SDKS"), ("connect.rs", "snippet"),
@@ -641,6 +642,10 @@ fn every_worded_literal_is_classed() {
         ("artifacts.rs", "label"), ("desktop.rs", "Refused"),
         ("shortcuts.rs", "SHORTCUTS"), ("shortcuts.rs", "FIXED_KEYS"),
         ("skills.rs", "write_card"), ("skills.rs", "tasks_card"), ("skills.rs", "task_row"),
+        ("localapi.rs", "LOGS_HELP"), ("localapi.rs", "SERVER_HELP"), ("localapi.rs", "RATE_HELP"), ("localapi.rs", "KEYS_HELP"),
+        ("localapi.rs", "server_card"), ("localapi.rs", "keys_card"), ("localapi.rs", "tester_card"),
+        ("localapi.rs", "token_card"), ("localapi.rs", "jinja_card"),
+        ("npu.rs", "NPU_SUMMARIES"), ("npu.rs", "DEVICE_BACKEND_NAMES"), ("npu.rs", "NPU_VENDOR_NAMES"), ("npu.rs", "NPU_WARNING"),
         ("skills.rs", "task_form_card"), ("skills.rs", "finder_card"), ("skills.rs", "library_card"),
         ("tour.rs", "WELCOME"),
     ];

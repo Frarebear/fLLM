@@ -21,7 +21,7 @@ pub struct Logs {
 /// the sentence for a log that has nothing in it yet.
 pub fn logs_text(lines: &[String]) -> String {
     if lines.is_empty() {
-        "Nothing has been logged yet.".into()
+        crate::i18n::tr("Nothing has been logged yet.", &[])
     } else {
         lines.join("\n")
     }
@@ -48,7 +48,7 @@ pub async fn build_diagnostics(base: String) -> Result<String, String> {
     }
     // No server (or no admin route): ask the engine binary beside the app.
     let Some(binary) = crate::sidecar::locate() else {
-        return Err("no running server answered, and no fllm-rs binary was found beside the app (set FLLM_RS to point at one)".into());
+        return Err(crate::i18n::tr("no running server answered, and no fllm-rs binary was found beside the app (set FLLM_RS to point at one)", &[]).into());
     };
     let shown = binary.display().to_string();
     let shown_path = binary.clone();
@@ -57,16 +57,15 @@ pub async fn build_diagnostics(base: String) -> Result<String, String> {
         std::process::Command::new(&shown_path)
             .args(["doctor", "--bundle", "--print", "--url", &url_arg])
             .output()
-            .map_err(|e| format!("cannot run {}: {e}", binary.display()))
+            .map_err(|e| crate::i18n::tr("cannot run {0}: {1}", &[binary.display().to_string(), e.to_string()]))
     })
     .await
-    .map_err(|e| format!("the bundle run was interrupted: {e}"))??;
+    .map_err(|e| crate::i18n::tr("the bundle run was interrupted: {0}", std::slice::from_ref(&e.to_string())))??;
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     if text.trim().is_empty() {
-        return Err(format!(
-            "{} doctor --bundle --print printed nothing ({})",
-            shown,
-            String::from_utf8_lossy(&output.stderr).trim()
+        return Err(crate::i18n::tr(
+            "{0} doctor --bundle --print printed nothing ({1})",
+            &[shown, String::from_utf8_lossy(&output.stderr).trim().to_string()],
         ));
     }
     Ok(text)
@@ -88,7 +87,7 @@ pub fn save_bundle_to_downloads(bundle: &str) -> Result<std::path::PathBuf, Stri
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let (y, mo, d, h, mi, s) = civil(now.max(0) as u64);
     let path = dir.join(format!("fllm-diagnostics-{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}.txt"));
-    std::fs::write(&path, bundle).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    std::fs::write(&path, bundle).map_err(|e| crate::i18n::tr("cannot write {0}: {1}", &[path.display().to_string(), e.to_string()]))?;
     Ok(path)
 }
 
@@ -233,14 +232,14 @@ pub async fn fetch_keys(base: String) -> Result<KeyList, String> {
 /// `POST /api/studio/keys` with `{label, rpm, tpm, admin}` — the secret comes back once
 /// (`btnCreateKey` of `listeners-panels.js`).
 pub async fn create_key(base: String, body: serde_json::Value) -> Result<CreatedKey, String> {
-    crate::models::post_fallback(&base, "/api/studio/keys", body, "The key could not be created")
+    crate::models::post_fallback(&base, "/api/studio/keys", body, &crate::i18n::tr("The key could not be created", &[]))
         .await
         .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
 }
 
 /// `DELETE /api/studio/keys/{id}` (`data-revoke-key` of `refreshApiKeys`).
 pub async fn delete_key(base: String, id: String) -> Result<serde_json::Value, String> {
-    crate::models::delete_json(&base, &format!("/api/studio/keys/{id}"), serde_json::json!({}), "The key could not be revoked").await
+    crate::models::delete_json(&base, &format!("/api/studio/keys/{id}"), serde_json::json!({}), &crate::i18n::tr("The key could not be revoked", &[])).await
 }
 
 /// The routes of the tester, as the select of `shell.html` offers them: the value
@@ -320,7 +319,11 @@ pub fn route_label(value: &str) -> &'static str {
 
 /// The value of a row the user chose in the select.
 pub fn route_value(label: &str) -> &'static str {
-    ROUTES.iter().find(|(_, l)| *l == label).map(|(v, _)| *v).unwrap_or(ROUTES[0].0)
+    ROUTES
+        .iter()
+        .find(|(_, l)| *l == label || crate::i18n::tr(l, &[]) == label)
+        .map(|(v, _)| *v)
+        .unwrap_or(ROUTES[0].0)
 }
 
 /// One token of `POST /tokenize` as the card shows it: its id and the piece of text it is
@@ -389,7 +392,7 @@ pub fn token_colour(hue: u16) -> iced::Color {
 /// `POST /tokenize` with the body of `runTokenize`.
 pub async fn tokenize(base: String, content: String, add_special: bool) -> Result<Tokenized, String> {
     let body = serde_json::json!({ "content": content, "add_special": add_special, "with_pieces": true });
-    crate::models::post_fallback(&base, "/tokenize", body, "The text could not be tokenized.")
+    crate::models::post_fallback(&base, "/tokenize", body, &crate::i18n::tr("The text could not be tokenized.", &[]))
         .await
         .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
 }
@@ -397,7 +400,7 @@ pub async fn tokenize(base: String, content: String, add_special: bool) -> Resul
 /// `POST /apply-template` with the messages of the box (`runJinjaTemplate` of `panels.js`).
 pub async fn apply_template(base: String, messages: serde_json::Value) -> Result<String, String> {
     let body = serde_json::json!({ "messages": messages });
-    let answer: serde_json::Value = crate::models::post_fallback(&base, "/apply-template", body, "The text could not be rendered.")
+    let answer: serde_json::Value = crate::models::post_fallback(&base, "/apply-template", body, &crate::i18n::tr("The text could not be rendered.", &[]))
         .await?;
     Ok(match answer.get("prompt").and_then(serde_json::Value::as_str) {
         Some(prompt) => prompt.to_string(),
@@ -430,7 +433,7 @@ pub fn format_render_ids(answer: &serde_json::Value) -> String {
         return serde_json::to_string_pretty(answer).unwrap_or_default();
     }
     let count = entry.get("token_count").and_then(serde_json::Value::as_u64).unwrap_or(ids.len() as u64);
-    format!("Tokens: {count}\nIDs: [{}]\n\n{prompt}", ids.join(", "))
+    crate::i18n::tr("Tokens: {0}\nIDs: [{1}]\n\n{2}", &[crate::app::group(count), ids.join(", "), prompt.to_string()])
 }
 
 /// `POST /v1/chat/completions/render` with the messages of the box (`btnRenderTokens` of `shell.html`).
@@ -440,7 +443,7 @@ pub async fn render_template_ids(base: String, messages: serde_json::Value) -> R
         &base,
         "/v1/chat/completions/render",
         body,
-        "The token IDs could not be rendered.",
+        &crate::i18n::tr("The token IDs could not be rendered.", &[]),
     )
     .await?;
     Ok(format_render_ids(&answer))
@@ -749,7 +752,11 @@ pub fn tester_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
     let mut body = column![].spacing(10);
     body = body.push(
         row![
-            pick_list(route_labels(), Some(route_label(v.route)), |label| Message::RouteSelect(route_value(label)))
+            pick_list(
+                route_labels().into_iter().map(|l| crate::i18n::tr(l, &[])).collect::<Vec<String>>(),
+                Some(crate::i18n::tr(route_label(v.route), &[])),
+                |label: String| Message::RouteSelect(route_value(&label)),
+            )
                 .padding([6, 10])
                 .style(select_style(t)),
             button(text(crate::i18n::tr("Send Request", &[])).size(13))

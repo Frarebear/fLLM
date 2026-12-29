@@ -756,7 +756,7 @@ fn hardware_card<'a>(t: Tokens, view: HardwareView<'a>) -> Element<'a, Message> 
     }
     for format in &npu.formats {
         npu_body = npu_body.push(
-            column![text(format.title).size(12).color(t.muted), text(format.items.join(", ")).size(13)]
+            column![text(format.title.clone()).size(12).color(t.muted), text(format.items.join(", ")).size(13)]
                 .spacing(3),
         );
     }

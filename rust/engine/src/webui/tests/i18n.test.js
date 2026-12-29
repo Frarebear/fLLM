@@ -245,6 +245,12 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
     ' (no prices entered)': 'a trailing tag on the usage totals line',
     ' ({0}/{1})': 'a count tag after the research phase',
     ' ({0} failed)': 'a trailing tag in the research log line',
+    ' (a download of about {0} MB)': 'a parenthetical tag on the runtime line',
+    ' (about {0} MB)': 'a parenthetical tag on the install button',
+    ' (generic)': 'a parenthetical tag on a backend name',
+    ' (platform {0})': 'a parenthetical tag in the NPU ready line',
+    ' ({0} of {1} MB)': 'a parenthetical tag on the download progress',
+    ' {0}{1}.': 'the continuation that ends the NPU ready summary',
     ' · no prices entered, so no dollar amount': 'a trailing tag on the usage totals line',
     ' · prompt {0} tokens/s': 'a trailing tag on the tokens-per-second line',
     'and {0} more on the Models page': 'a continuation after the models already shown, not a glued sentence',
@@ -328,6 +334,8 @@ test('no multiword entry equals English unless allow-listed with a reason', () =
     'AMD (HIP)', 'NVIDIA (CUDA)', // product names for the two GPU builds, spelled the same in every language
     '{0} MB', // a size with no words of its own, spelled the same in every language
     '{0} (error {1})', // error is the same word in Spanish
+    '{0} ({1})', '{0} · {1}', // two values joined: the same in every language
+    'NPU (experimental)', 'Tokens: {0}\nIDs: [{1}]\n\n{2}', // the same words in Spanish
     '{0} tokens/s · {1} tokens{2}', ' · prompt {0} tokens/s', // unit lines: tokens per second reads the same in these languages
     // endpoint and format labels: the same wire text in every language
     'Format (apng / avi)', 'Format (chatml | alpaca | sharegpt)', 'Quant (auto/q4_k/q8_0/bf16/f32)',

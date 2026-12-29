@@ -71,7 +71,7 @@ pub const DEVICE_BACKEND_NAMES: [(&str, &str); 6] = [
 
 /// Millions with one decimal (`npuMegabytes`).
 pub fn npu_megabytes(bytes: u64) -> String {
-    format!("{:.1}", bytes as f64 / 1e6)
+    crate::i18n::format_fixed(crate::i18n::current(), bytes as f64 / 1e6, 1)
 }
 
 /// The progress bar and its text for a setup run — `npuProgressModel` of `npu.js`.
@@ -90,17 +90,17 @@ pub fn npu_progress_model(progress: Option<&Value>) -> NpuProgress {
     let done = p.get("done_bytes").and_then(Value::as_u64).unwrap_or(0);
     let percent = if total > 0 { ((done as f64 / total as f64) * 100.0).round().min(100.0) as u64 } else { 0 };
     let detail = if total > 0 {
-        format!(" ({} of {} MB)", npu_megabytes(done), npu_megabytes(total))
+        crate::i18n::tr(" ({0} of {1} MB)", &[npu_megabytes(done), npu_megabytes(total)])
     } else {
         String::new()
     };
     let phase = p.get("phase").and_then(Value::as_str).unwrap_or("");
-    let label = match phase {
+    let label = crate::i18n::tr(match phase {
         "downloading" => "Downloading",
         "verifying" => "Checking the download",
         "unpacking" => "Unpacking",
         _ => "Working",
-    };
+    }, &[]);
     NpuProgress { visible: true, percent, text: format!("{label}{detail}") }
 }
 
@@ -123,7 +123,7 @@ pub struct NpuButton {
 /// The four formats the card lists when the API names some.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NpuFormat {
-    pub title: &'static str,
+    pub title: String,
     pub items: Vec<String>,
 }
 
@@ -169,24 +169,24 @@ pub fn npu_card_model(npu: Option<&Value>) -> NpuCard {
     let mut summary = NPU_SUMMARIES
         .iter()
         .find(|(key, _)| *key == state)
-        .map(|(_, s)| s.to_string())
+        .map(|(_, s)| crate::i18n::tr(s, &[]))
         .unwrap_or_else(|| text(npu, "state_text"));
     if state == "runtime_missing" {
         let mb = match setup.get("download_bytes").and_then(Value::as_u64) {
-            Some(bytes) if bytes > 0 => format!(" (a download of about {} MB)", (bytes as f64 / 1e6).round()),
+            Some(bytes) if bytes > 0 => crate::i18n::tr(" (a download of about {0} MB)", std::slice::from_ref(&crate::i18n::format_fixed(crate::i18n::current(), (bytes as f64 / 1e6).round(), 0))),
             _ => String::new(),
         };
-        summary = format!(
-            "An Intel NPU was found. The runtime that drives it (OpenVINO {}{mb}) is not installed yet.",
-            text(&setup, "pinned_version")
+        summary = crate::i18n::tr(
+            "An Intel NPU was found. The runtime that drives it (OpenVINO {0}{1}) is not installed yet.",
+            &[text(&setup, "pinned_version"), mb],
         );
     }
     if state == "ready" {
         let version = text(&runtime, "version");
         if !version.is_empty() {
-            summary = format!(
-                "Ready (experimental), OpenVINO {version}. Choose NPU under Advanced when you load a model; long \
-prompts then run on it."
+            summary = crate::i18n::tr(
+                "Ready (experimental), OpenVINO {0}. Choose NPU under Advanced when you load a model; long prompts then run on it.",
+                std::slice::from_ref(&version),
             );
         }
     }
@@ -196,10 +196,8 @@ prompts then run on it."
             let full = text(dev, "full_name");
             if !full.is_empty() {
                 let arch = text(dev, "architecture");
-                summary.push_str(&format!(
-                    " {full}{}.",
-                    if arch.is_empty() { String::new() } else { format!(" (platform {arch})") }
-                ));
+                let platform = if arch.is_empty() { String::new() } else { crate::i18n::tr(" (platform {0})", std::slice::from_ref(&arch)) };
+                summary.push_str(&crate::i18n::tr(" {0}{1}.", &[full.clone(), platform]));
             }
         }
     }
@@ -209,9 +207,9 @@ prompts then run on it."
         .map(|a| a.iter().any(|h| h.get("vendor").and_then(Value::as_str) == Some("amd")))
         .unwrap_or(false);
     if state == "unsupported_hardware" && amd_hardware {
-        summary = String::from(
-            "An AMD NPU was found. fLLM drives it with its own kernels (long prompts) or through FastFlowLM: see \
-the AMD NPU card below.",
+        summary = crate::i18n::tr(
+            "An AMD NPU was found. fLLM drives it with its own kernels (long prompts) or through FastFlowLM: see the AMD NPU card below.",
+            &[],
         );
     }
 
@@ -231,13 +229,13 @@ the AMD NPU card below.",
                     let vendor = text(h, "vendor");
                     let supported = h.get("supported").and_then(Value::as_bool).unwrap_or(false);
                     NpuHardwareRow {
-                        label: format!("{} ({})", text(h, "name"), vendor_name(&vendor)),
+                        label: crate::i18n::tr("{0} ({1})", &[text(h, "name"), crate::i18n::tr(vendor_name(&vendor), &[])]),
                         badge: if supported {
-                            String::from("Intel NPU")
+                            crate::i18n::tr("Intel NPU", &[])
                         } else if vendor == "amd" {
-                            String::from("AMD NPU: native kernels or FastFlowLM, see below")
+                            crate::i18n::tr("AMD NPU: native kernels or FastFlowLM, see below", &[])
                         } else {
-                            String::from("detected, not supported yet")
+                            crate::i18n::tr("detected, not supported yet", &[])
                         },
                         supported,
                         problem: h.get("problem").and_then(Value::as_str).map(str::to_string),
@@ -252,16 +250,16 @@ the AMD NPU card below.",
     let retry = phase == "failed" || phase == "cancelled";
     let can_install = !busy && state == "runtime_missing";
     let megabytes = match setup.get("download_bytes").and_then(Value::as_u64) {
-        Some(bytes) if bytes > 0 => format!(" (about {} MB)", (bytes as f64 / 1e6).round()),
+        Some(bytes) if bytes > 0 => crate::i18n::tr(" (about {0} MB)", std::slice::from_ref(&crate::i18n::format_fixed(crate::i18n::current(), (bytes as f64 / 1e6).round(), 0))),
         _ => String::new(),
     };
     let button = if can_install {
         Some(NpuButton {
             action: "install",
             label: if retry {
-                String::from("Try again")
+                crate::i18n::tr("Try again", &[])
             } else {
-                format!("Install the runtime{megabytes}")
+                crate::i18n::tr("Install the runtime{0}", std::slice::from_ref(&megabytes))
             },
         })
     } else {
@@ -300,7 +298,7 @@ the AMD NPU card below.",
     ];
     let formats = titles
         .iter()
-        .map(|(key, title)| NpuFormat { title, items: list(key) })
+        .map(|(key, title)| NpuFormat { title: crate::i18n::tr(title, &[]), items: list(key) })
         .filter(|f| !f.items.is_empty())
         .collect();
 
@@ -461,14 +459,17 @@ pub fn merge_devices(devices: &[Device], wanted_id: &str) -> Vec<DeviceGroup> {
 pub fn device_backend_label(d: &Device) -> String {
     let backend = d.backend.to_lowercase();
     if backend == "cpu" {
-        return String::from("Processor");
+        return crate::i18n::tr("Processor", &[]);
     }
-    let name = DEVICE_BACKEND_NAMES
-        .iter()
-        .find(|(key, _)| *key == backend)
-        .map(|(_, label)| *label)
-        .unwrap_or(backend.as_str());
-    format!("{name}{}", if d.api == "wgpu" { String::from(" (generic)") } else { String::new() })
+    let name = crate::i18n::tr(
+        DEVICE_BACKEND_NAMES
+            .iter()
+            .find(|(key, _)| *key == backend)
+            .map(|(_, label)| *label)
+            .unwrap_or(backend.as_str()),
+        &[],
+    );
+    format!("{name}{}", if d.api == "wgpu" { crate::i18n::tr(" (generic)", &[]) } else { String::new() })
 }
 
 /// One entry of the device choice in the load options: `automatic`, `the processor`, every
@@ -484,8 +485,8 @@ pub struct DeviceChoice {
 
 pub fn device_choices(devices: &[Device], npu: Option<&Value>, current: &str) -> Vec<DeviceChoice> {
     let mut out = vec![
-        DeviceChoice { value: String::from("auto"), label: String::from("Automatic (recommended)"), warning: None, alternative: false },
-        DeviceChoice { value: String::from("cpu"), label: String::from("Processor only"), warning: None, alternative: false },
+        DeviceChoice { value: String::from("auto"), label: crate::i18n::tr("Automatic (recommended)", &[]), warning: None, alternative: false },
+        DeviceChoice { value: String::from("cpu"), label: crate::i18n::tr("Processor only", &[]), warning: None, alternative: false },
     ];
     let usable: Vec<Device> = devices
         .iter()
@@ -499,7 +500,7 @@ pub fn device_choices(devices: &[Device], npu: Option<&Value>, current: &str) ->
         }
         out.push(DeviceChoice {
             value: g.primary.id.clone(),
-            label: format!("{} ({})", g.primary.name, device_backend_label(&g.primary)),
+            label: crate::i18n::tr("{0} ({1})", &[g.primary.name.clone(), device_backend_label(&g.primary)]),
             warning: None,
             alternative: false,
         });
@@ -511,7 +512,7 @@ pub fn device_choices(devices: &[Device], npu: Option<&Value>, current: &str) ->
             }
             out.push(DeviceChoice {
                 value: other.id.clone(),
-                label: format!("{} ({label}, other backend)", g.primary.name),
+                label: crate::i18n::tr("{0} ({1}, other backend)", &[g.primary.name.clone(), label.clone()]),
                 warning: None,
                 alternative: true,
             });
@@ -522,15 +523,15 @@ pub fn device_choices(devices: &[Device], npu: Option<&Value>, current: &str) ->
         let warning = npu
             .and_then(|n| n.get("warning").and_then(Value::as_str))
             .map(str::to_string)
-            .unwrap_or_else(|| NPU_WARNING.to_string());
-        out.push(DeviceChoice { value: String::from("npu"), label: String::from("NPU (experimental)"), warning: Some(warning), alternative: false });
+            .unwrap_or_else(|| crate::i18n::tr(NPU_WARNING, &[]));
+        out.push(DeviceChoice { value: String::from("npu"), label: crate::i18n::tr("NPU (experimental)", &[]), warning: Some(warning), alternative: false });
     }
     let wanted = current.to_lowercase();
     if !wanted.is_empty() && !out.iter().any(|o| o.value == wanted) {
         out.push(DeviceChoice {
             value: wanted.clone(),
-            label: format!("{wanted} (current)"),
-            warning: wanted.starts_with("npu").then(|| NPU_WARNING.to_string()),
+            label: crate::i18n::tr("{0} (current)", std::slice::from_ref(&wanted)),
+            warning: wanted.starts_with("npu").then(|| crate::i18n::tr(NPU_WARNING, &[])),
             alternative: false,
         });
     }
@@ -551,7 +552,7 @@ pub fn running_device(load_device: &str, devices: &[Device], auto_choice: &str, 
     let want = load_device.to_lowercase();
     let cpu = RunningDevice {
         label: format!("CPU · {}", if tier.is_empty() { "simd" } else { tier }),
-        title: String::from("The model runs on the processor."),
+        title: crate::i18n::tr("The model runs on the processor.", &[]),
         auto: want == "auto",
     };
     if want == "cpu" {
@@ -577,17 +578,13 @@ pub fn running_device(load_device: &str, devices: &[Device], auto_choice: &str, 
     let dev = devices.iter().find(|d| d.id.to_lowercase() == id);
     let backend = dev.map(|d| d.backend.to_lowercase()).unwrap_or_else(|| id.split(':').next().unwrap_or("").to_string());
     let plain = dev.map(|d| fold_marks(&d.name)).unwrap_or_else(|| id.clone());
-    let label = format!(
-        "{plain} · {}",
-        backends.iter().find(|(key, _)| *key == backend).map(|(_, name)| *name).unwrap_or(backend.as_str())
-    );
+    let backend_name = backends.iter().find(|(key, _)| *key == backend).map(|(_, name)| *name).unwrap_or(backend.as_str()).to_string();
+    let label = crate::i18n::tr("{0} · {1}", &[plain, backend_name]);
+    let shown_name = dev.map(|d| d.name.clone()).unwrap_or_else(|| id.clone());
     let title = if want == "auto" {
-        format!(
-            "{}: the automatic choice ({id}); layers that do not fit run on the processor.",
-            dev.map(|d| d.name.clone()).unwrap_or_else(|| id.clone())
-        )
+        crate::i18n::tr("{0}: the automatic choice ({1}); layers that do not fit run on the processor.", &[shown_name, id.clone()])
     } else {
-        format!("{}: chosen in the load options ({id}).", dev.map(|d| d.name.clone()).unwrap_or_else(|| id.clone()))
+        crate::i18n::tr("{0}: chosen in the load options ({1}).", &[shown_name, id.clone()])
     };
     RunningDevice { label, title, auto: want == "auto" }
 }

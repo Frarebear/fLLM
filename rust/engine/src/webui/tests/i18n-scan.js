@@ -122,8 +122,8 @@ function usedKeys() {
           // it catalogue-gated, exactly like a plain string literal.
           let j = i + 1; let tmpl = ''; let hole = 0;
           while (j < src.length) {
-            if (src[j] === '\\' && src[j + 1] === '$') { tmpl += '$'; j += 2; continue; }
-            if (src[j] === '\\') { tmpl += src[j + 1] || ''; j += 2; continue; }
+          if (src[j] === String.fromCharCode(92)) j += 2;
+          if (src[j] === String.fromCharCode(92)) j += 2;
             if (src[j] === '`') { j++; break; }
             if (src[j] === '$' && src[j + 1] === '{') {
               tmpl += `{${hole++}}`;
@@ -145,7 +145,7 @@ function usedKeys() {
           const q = c; let j = i + 1; let raw = '';
           let closed = false;
           while (j < src.length) {
-            if (src[j] === '\\') { raw += src[j] + (src[j + 1] || ''); j += 2; continue; }
+            if (src[j] === String.fromCharCode(92)) { raw += src[j] + (src[j + 1] || ''); j += 2; continue; }
             if (src[j] === q) { closed = true; break; }
             if (src[j] === '\n') break;
             raw += src[j]; j++;
@@ -249,13 +249,43 @@ function usedKeys() {
     }
     // Any other bare catalogue literal in an in-scope file (ternary arms fed to tr(), label_key
     // fields, const titles handed to card()): the same "used by code" rule, catalogue-gated so
-    // data strings that merely resemble a key cannot invent one.
-    for (const m of src.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
-      let key = m[1];
-      // Rust \u{XXXX} escapes spell the same character as the catalogue key's literal char
-      key = key.replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_, h) => String.fromCodePoint(parseInt(h, 16)));
-      try { key = JSON.parse('"' + key + '"'); } catch { continue; }
-      if (enKeysForHelpers.has(key)) used.add(key);
+    // data strings that merely resemble a key cannot invent one. Tokenized by hand: a regex over
+    // the raw file desyncs on a quote in a comment or a char literal and swallows the literals
+    // after it. Comments, char literals and lifetimes are skipped; string escapes are read.
+    {
+      let i = 0;
+      while (i < src.length) {
+        const c = src[i];
+        if (c === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
+        if (c === '/' && src[i + 1] === '*') { const e = src.indexOf('*/', i + 2); i = e < 0 ? src.length : e + 2; continue; }
+        if (c === "'") {
+          let j = i + 1;
+          if (src[j] === String.fromCharCode(92)) j += 2;
+          else if (j < src.length && src[j] !== '\n') j += 1;
+          if (src[j] === "'") { i = j + 1; continue; }
+          i++;
+          continue;
+        }
+        if (c === '"') {
+          let j = i + 1;
+          let raw = '';
+          let closed = false;
+          while (j < src.length) {
+            if (src[j] === String.fromCharCode(92)) { raw += src[j] + (src[j + 1] || ''); j += 2; continue; }
+            if (src[j] === '"') { closed = true; break; }
+            raw += src[j];
+            j++;
+          }
+          if (closed) {
+            let key = raw.replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_, h) => String.fromCodePoint(parseInt(h, 16)));
+            try { key = JSON.parse('"' + key + '"'); } catch { key = raw; }
+            if (enKeysForHelpers.has(key)) used.add(key);
+          }
+          i = closed ? j + 1 : j;
+          continue;
+        }
+        i++;
+      }
     }
   }
   // infrastructure keys the picker and the tests use directly
