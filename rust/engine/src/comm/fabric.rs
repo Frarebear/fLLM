@@ -37,6 +37,9 @@ struct InboxState {
     closed: HashSet<usize>,
 }
 
+/// The error of every send and every wait in an aborted group.
+pub(super) const ABORTED: &str = "communication aborted: another rank failed";
+
 /// Messages addressed to one rank, by (sender, channel).
 pub struct Inbox {
     state: Mutex<InboxState>,
@@ -78,7 +81,7 @@ impl Inbox {
                 return Ok(data);
             }
             if self.aborted.load(Ordering::Relaxed) {
-                return Err("communication aborted: another rank failed".into());
+                return Err(ABORTED.into());
             }
             if state.closed.contains(&src) {
                 return Err(format!("rank {src} disconnected"));
@@ -96,7 +99,7 @@ impl Inbox {
                 return Ok(data);
             }
             if self.aborted.load(Ordering::Relaxed) {
-                return Err("communication aborted: another rank failed".into());
+                return Err(ABORTED.into());
             }
             if state.closed.contains(&src) {
                 return Err(format!("rank {src} disconnected"));
@@ -146,6 +149,9 @@ impl Fabric for LocalFabric {
         self.rank
     }
     fn send(&self, dst: usize, chan: u32, data: Vec<u8>) -> CommResult<()> {
+        if self.aborted() {
+            return Err(ABORTED.into());
+        }
         let inbox = self.world.inboxes.get(dst).ok_or_else(|| format!("rank {dst} is outside the world of {}", self.world.inboxes.len()))?;
         inbox.push(self.rank, chan, data);
         Ok(())
@@ -198,6 +204,18 @@ mod tests {
         send.join().unwrap();
         // and the timed receive still times out on the same fabric
         assert!(ranks[1].recv(0, 3).unwrap_err().contains("timed out"));
+    }
+
+    /// An aborted group takes no new messages: a rank that has not noticed the abort yet would
+    /// otherwise read them and compute a step of a group that is already dead.
+    #[test]
+    fn an_aborted_group_takes_no_new_messages() {
+        let ranks = LocalFabric::create_with_timeout(2, Duration::from_millis(300));
+        ranks[0].send(1, 0, vec![1]).unwrap();
+        ranks[1].abort();
+        assert!(ranks[0].send(1, 0, vec![2]).unwrap_err().contains("aborted"));
+        assert_eq!(ranks[1].recv(0, 0).unwrap(), vec![1], "what was sent before the abort can still be read");
+        assert!(ranks[1].recv(0, 0).unwrap_err().contains("aborted"));
     }
 
     #[test]
