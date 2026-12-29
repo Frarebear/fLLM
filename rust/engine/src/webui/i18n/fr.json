@@ -1778,7 +1778,7 @@
   " an MCP server runs with your user rights and can read, change and delete what you can. Only add servers you trust, and check the command and arguments.": " un serveur MCP tourne avec vos droits d'utilisateur et peut lire, modifier et supprimer ce que vous pouvez. N'ajoutez que des serveurs de confiance, et vérifiez la commande et les arguments.",
   "official MCP registry": "registre MCP officiel",
   "Search the ": "Recherchez dans le ",
-  " or ": " ou ",
+  " or ": " ou sur ",
   ". “Use” fills in the form below; read the command, fill in the values it asks for, and save. Anybody can publish to these lists: only run what you trust.": ". « Utiliser » remplit le formulaire ci-dessous ; lisez la commande, saisissez les valeurs demandées et enregistrez. N'importe qui peut publier dans ces listes : n'exécutez que ce en quoi vous avez confiance.",
   "Official registry": "Registre officiel",
   "Built-in multi-token prediction heads were found. They can make answers faster (Load options, Speculative decoding), on the processor or a CUDA graphics card.": "Des têtes de prédiction multi-token intégrées ont été trouvées. Elles peuvent accélérer les réponses (Options de chargement, décodage spéculatif), sur le processeur ou une carte graphique CUDA.",
