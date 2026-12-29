@@ -59,6 +59,8 @@ arboard = { version = "3", default-features = false, features = ["image-data"] }
 winresource = "0.1"
 
 [dev-dependencies]
+# running the Task a start returns, to read the message it produces
+iced_runtime = "0.14"
 iced_test = "0.14"
 tempfile = "3"
 png = "0.18"

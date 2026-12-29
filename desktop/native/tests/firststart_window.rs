@@ -376,6 +376,53 @@ fn answering_swap(dir: &tempfile::TempDir) -> (std::path::PathBuf, std::path::Pa
     (path, exe, old_exe)
 }
 
+/// The task `start()` returns is the question to the chosen server: with
+/// a swap pending and the swapped engine answering, running that task
+/// must deliver the started engine's Connected answer (and so confirm).
+/// The old start returned `with`'s task against the empty base, whose
+/// error answer needlessly ended the switching state before the engine
+/// was chosen.
+#[test]
+fn the_first_question_of_a_start_goes_to_the_chosen_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, exe, old_exe) = answering_swap(&dir);
+    let journal_path = exe.parent().unwrap().join(fllm_app::firststart::ENGINE_PENDING);
+    let (mut app, task) = fllm_app::app::start(path, None, false);
+    assert!(matches!(app.fs.state, FsState::SwapPending { .. }), "the page stands: {:?}", app.fs.state);
+    assert_eq!(app.owned_binary(), Some(exe.clone()), "the app started the swapped engine");
+    // the started engine needs its moment before it listens; the window's
+    // own retry covers that in the program, here the test waits for the
+    // port instead of racing the start
+    let base = app.base_url().to_string();
+    for _ in 0..100 {
+        if fllm_app::sidecar::answers(&base) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(fllm_app::sidecar::answers(&base), "the started engine listens on {base}");
+    use futures::StreamExt as _;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let messages: Vec<Message> = runtime.block_on(async move {
+        let mut out = Vec::new();
+        let mut stream = iced_runtime::task::into_stream(task).expect("the start task is a stream");
+        // the task is a single fetch; run it to its one message
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(m) = action {
+                out.push(m);
+            }
+        }
+        out
+    });
+    assert_eq!(messages.len(), 1, "the start task answers once: {messages:?}");
+    for m in messages {
+        let _ = app.update(m);
+    }
+    assert!(!app.fs_open(), "the started engine's answer (from the task itself) closed the page");
+    assert!(!journal_path.exists(), "the answer commits the swap");
+    assert!(!old_exe.exists(), "the previous engine is deleted by the answer");
+}
+
 #[test]
 fn an_update_check_failure_is_classified_in_english_and_shown_in_german() {
     // The compared update error (point 3): the page classifies the canonical
