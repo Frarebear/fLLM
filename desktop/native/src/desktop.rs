@@ -194,8 +194,8 @@ pub fn set_autostart(os: Os, on: bool, exe: &Path, home: &Path, xdg_config: Opti
         };
         return match status {
             Ok(s) if s.success() || !on => Ok(()),
-            Ok(s) => Err(format!("The registry did not take the entry ({s}).")),
-            Err(e) => Err(format!("The registry could not be reached: {e}")),
+            Ok(s) => Err(crate::i18n::tr("The registry did not take the entry ({0}).", std::slice::from_ref(&s.to_string()))),
+            Err(e) => Err(crate::i18n::tr("The registry could not be reached: {0}", std::slice::from_ref(&e.to_string()))),
         };
     }
     let file = entry_base(os, home, xdg_config).join(rel);
@@ -215,7 +215,7 @@ pub fn set_autostart(os: Os, on: bool, exe: &Path, home: &Path, xdg_config: Opti
 
 /// `autostart` for this user, this system and this program.
 pub fn autostart_now(on: Option<bool>) -> Result<bool, String> {
-    let home = dirs::home_dir().ok_or("The home folder is not known.")?;
+    let home = dirs::home_dir().ok_or(crate::i18n::tr("The home folder is not known.", &[]))?;
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
     let os = Os::current();
     if let Some(on) = on {
@@ -234,7 +234,7 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
     } else {
         "xdg-open"
     };
-    std::process::Command::new(program).arg(path).spawn().map(|_| ()).map_err(|e| format!("The folder could not be opened: {e}"))
+    std::process::Command::new(program).arg(path).spawn().map(|_| ()).map_err(|e| crate::i18n::tr("The folder could not be opened: {0}", std::slice::from_ref(&e.to_string())))
 }
 
 /// The folder of the logs of the server (`server.log` lies in it): made when it is not there yet.

@@ -102,10 +102,10 @@ fn pt_to_px(d: &latex_rust::Dim) -> f32 {
 pub fn math(source: &str, display: bool, size: f32, color: Color) -> Result<Art, String> {
     let source = source.trim();
     if source.is_empty() {
-        return Err("There is no math here.".into());
+        return Err(crate::i18n::tr("There is no math here.", &[]).into());
     }
     if source.chars().count() > MAX_SOURCE {
-        return Err("This is too long to typeset.".into());
+        return Err(crate::i18n::tr("This is too long to typeset.", &[]).into());
     }
     let key = format!("math\u{1}{display}\u{1}{size}\u{1}{}\u{1}{source}", hex(color));
     art(key, || {
@@ -119,7 +119,7 @@ pub fn math(source: &str, display: bool, size: f32, color: Color) -> Result<Art,
         let image = latex_rust::render_svg_with_metrics(&tree, font, &options).map_err(|e| e.to_string())?;
         let (w, h, b) = (pt_to_px(&image.width_pt), pt_to_px(&image.height_pt), pt_to_px(&image.baseline_pt));
         if !(w > 0.0 && h > 0.0) {
-            return Err("There is nothing to draw.".into());
+            return Err(crate::i18n::tr("There is nothing to draw.", &[]).into());
         }
         // the viewport of the SVG is exactly the ink: a rounded pixel at its edge would cut a stroke,
         // so it gets a margin of its own on every side (the baseline moves down with the top)
@@ -154,10 +154,10 @@ fn with_margin(svg: &str, margin: f32) -> (String, f32) {
 pub fn diagram(source: &str, t: Tokens, dark: bool) -> Result<Art, String> {
     let source = source.trim();
     if source.is_empty() {
-        return Err("There is no diagram here.".into());
+        return Err(crate::i18n::tr("There is no diagram here.", &[]).into());
     }
     if source.chars().count() > MAX_SOURCE {
-        return Err("This is too long to draw.".into());
+        return Err(crate::i18n::tr("This is too long to draw.", &[]));
     }
     let key = format!("mermaid\u{1}{dark}\u{1}{}\u{1}{}\u{1}{source}", hex(t.fg), hex(t.primary));
     art(key, || diagram_svg(source, t, dark).map(|svg| text_to_paths(&svg)).and_then(|svg| from_svg(&svg)))
@@ -200,14 +200,14 @@ fn diagram_svg(source: &str, t: Tokens, _dark: bool) -> Result<String, String> {
         let options = mermaid_rs_renderer::RenderOptions { theme, ..Default::default() };
         mermaid_rs_renderer::render_with_options(&source, options).map_err(|e| e.to_string())
     })
-    .map_err(|_| "This diagram could not be drawn.".to_string())?
+    .map_err(|_| crate::i18n::tr("This diagram could not be drawn.", &[]).to_string())?
 }
 
 /// A picture of an SVG the model wrote: its size is the one it names, or its `viewBox`.
 pub fn picture(source: &str) -> Result<Art, String> {
     let source = source.trim();
     if source.chars().count() > MAX_SOURCE * 5 {
-        return Err("This is too long to draw.".into());
+        return Err(crate::i18n::tr("This is too long to draw.", &[]));
     }
     let key = format!("svg\u{1}{source}");
     art(key, || from_svg(source))
@@ -216,11 +216,11 @@ pub fn picture(source: &str) -> Result<Art, String> {
 /// The size of an SVG as the window draws it, and the SVG ready to be shown. Nothing in it is run: a
 /// script, a link to a file or an address is not followed by the renderer of the window.
 pub fn from_svg(source: &str) -> Result<Art, String> {
-    let tree = usvg::Tree::from_str(source, &usvg::Options::default()).map_err(|e| format!("This is not a picture the window can draw: {e}"))?;
+    let tree = usvg::Tree::from_str(source, &usvg::Options::default()).map_err(|e| crate::i18n::tr("This is not a picture the window can draw: {0}", std::slice::from_ref(&e.to_string())))?;
     let size = tree.size();
     let (w, h) = (size.width(), size.height());
     if !(w >= 1.0 && h >= 1.0 && w.is_finite() && h.is_finite()) {
-        return Err("This picture has no size.".into());
+        return Err(crate::i18n::tr("This picture has no size.", &[]).into());
     }
     Ok(Art::new(source.to_string(), w, h, h))
 }

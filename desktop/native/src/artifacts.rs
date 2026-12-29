@@ -580,7 +580,7 @@ pub fn run_javascript(code: &str, tx: futures::channel::mpsc::UnboundedSender<Ru
     let started = std::time::Instant::now();
     let timed_out = Arc::new(AtomicBool::new(false));
     let Ok(rt) = rquickjs::Runtime::new() else {
-        send(RunEvent::Failed("The runner could not start: no runtime".into()));
+        send(RunEvent::Failed(crate::i18n::tr("The runner could not start: no runtime", &[])));
         return;
     };
     {
@@ -594,7 +594,7 @@ pub fn run_javascript(code: &str, tx: futures::channel::mpsc::UnboundedSender<Ru
         })));
     }
     let Ok(ctx) = rquickjs::Context::full(&rt) else {
-        send(RunEvent::Failed("The runner could not start: no context".into()));
+        send(RunEvent::Failed(crate::i18n::tr("The runner could not start: no context", &[])));
         return;
     };
     let done = Arc::new(AtomicBool::new(false));
@@ -614,7 +614,7 @@ pub fn run_javascript(code: &str, tx: futures::channel::mpsc::UnboundedSender<Ru
             let tx = tx.clone();
             let f = rquickjs::Function::new(ctx.clone(), move |ok: bool, rest: rquickjs::prelude::Rest<rquickjs::Value>| {
                 if !ok {
-                    let parts: Vec<String> = std::iter::once("Assertion failed:".to_string())
+                    let parts: Vec<String> = std::iter::once(crate::i18n::tr("Assertion failed:", &[]))
                         .chain(rest.0.iter().filter_map(|v| v.as_string().and_then(|s| s.to_string().ok())))
                         .collect();
                     let _ = tx.unbounded_send(RunEvent::Log { level: "error", text: parts.join(" ") });
@@ -653,16 +653,16 @@ pub fn run_javascript(code: &str, tx: futures::channel::mpsc::UnboundedSender<Ru
     if let Err(e) = ran {
         if timed_out.load(Ordering::SeqCst) {
             // the five seconds ended the script itself (the interrupt of the runtime)
-            send(RunEvent::Failed(format!("Stopped after {} s (time limit)", limits::RUN_MS / 1000)));
+            send(RunEvent::Failed(crate::i18n::tr("Stopped after {0} s (time limit)", std::slice::from_ref(&(limits::RUN_MS / 1000).to_string()))));
         } else {
-            send(RunEvent::Failed(format!("The runner could not start: {e}")));
+            send(RunEvent::Failed(crate::i18n::tr("The runner could not start: {0}", std::slice::from_ref(&e.to_string()))));
         }
         return;
     }
     // the pending jobs of an async answer are driven here; five seconds are the limit of the Studio
     while !done.load(Ordering::SeqCst) {
         if started.elapsed() > std::time::Duration::from_millis(limits::RUN_MS) {
-            send(RunEvent::Failed(format!("Stopped after {} s (time limit)", limits::RUN_MS / 1000)));
+            send(RunEvent::Failed(crate::i18n::tr("Stopped after {0} s (time limit)", std::slice::from_ref(&(limits::RUN_MS / 1000).to_string()))));
             return;
         }
         match rt.execute_pending_job() {
@@ -671,7 +671,7 @@ pub fn run_javascript(code: &str, tx: futures::channel::mpsc::UnboundedSender<Ru
             Err(e) => {
                 done.store(true, Ordering::SeqCst);
                 if timed_out.load(Ordering::SeqCst) {
-                    send(RunEvent::Failed(format!("Stopped after {} s (time limit)", limits::RUN_MS / 1000)));
+                    send(RunEvent::Failed(crate::i18n::tr("Stopped after {0} s (time limit)", std::slice::from_ref(&(limits::RUN_MS / 1000).to_string()))));
                 } else {
                     send(RunEvent::Done { ms: started.elapsed().as_millis() as u64, value: None, error: Some(format!("{e}")) });
                 }
@@ -689,7 +689,7 @@ pub fn csv_markdown(rows: &[Vec<String>]) -> String {
     let escape = |c: &str| c.replace('|', "\\|").replace('\n', " ");
     let shown: &[Vec<String>] = &rows[..rows.len().min(limits::CSV_ROWS)];
     if shown.is_empty() {
-        return "The table is empty.".to_string();
+        return crate::i18n::tr("The table is empty.", &[]);
     }
     let mut out = String::new();
     out.push_str("| ");
@@ -703,7 +703,7 @@ pub fn csv_markdown(rows: &[Vec<String>]) -> String {
         out.push_str(" |\n");
     }
     if rows.len() > shown.len() {
-        out.push_str(&format!("\nShowing the first {} of {} rows.", shown.len(), rows.len()));
+        out.push_str(&crate::i18n::tr("\nShowing the first {0} of {1} rows.", &[shown.len().to_string(), rows.len().to_string()]));
     }
     out
 }

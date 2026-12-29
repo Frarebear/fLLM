@@ -957,9 +957,9 @@ pub fn windows_cards(reg_text: &str, present: &[String], driver: Option<(u64, u6
 /// needs no card facts; the probe names the chip for the page.
 #[cfg(target_os = "macos")]
 fn probe_macos() -> Vec<Card> {
-    let name = run_limited("sysctl", &["-n", "machdep.cpu.brand_string"], 4).map_or_else(|| "Apple silicon".into(), |o| {
+    let name = run_limited("sysctl", &["-n", "machdep.cpu.brand_string"], 4).map_or_else(|| crate::i18n::tr("Apple silicon", &[]), |o| {
         let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
-        if t.is_empty() { "Apple silicon".into() } else { t }
+        if t.is_empty() { crate::i18n::tr("Apple silicon", &[]) } else { t }
     });
     vec![Card { name, kind: CardKind::Other, vendor: String::new(), device: String::new(), target: None, compute: None, driver: None, driver_text: String::new(), hip_runtime: None }]
 }

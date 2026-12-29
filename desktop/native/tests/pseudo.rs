@@ -616,13 +616,21 @@ fn every_worded_literal_is_classed() {
         ("tex.rs", "to_html"), ("tex.rs", "span"), ("settingssearch.rs", "PAGES"), ("settingssearch.rs", "KEYS"),
         ("sidecar.rs", ""), ("api.rs", "wire"), ("chatlist.rs", "group_of"),
         ("i18n.rs", "font_family_for"), ("theme.rs", "iced_theme"), ("models.rs", "REQUEST_FAILED_PREFIX"),
-        ("api.rs", "NO_SERVER_PREFIX"),
+        ("api.rs", "NO_SERVER_PREFIX"), ("artifacts.rs", "RUNNER_SCRIPT"),
+        ("search.rs", "test_text"), ("search.rs", "embed_line"),
+        ("desktop.rs", "autostart_entry"), ("gpudetect.rs", "windows_present_vendors"),
+        ("generalcards.rs", "snippets"),
+        ("connect.rs", "SDKS"), ("connect.rs", "snippet"),
     ];
     // functions that hand catalogue keys to a draw site that looks them up
     const KEY_SUPPLIERS: &[(&str, &str)] = &[
         ("chatlist.rs", "view"), ("chatlist.rs", "row"), ("palette.rs", "label"),
         ("pastsearch.rs", "HELP"), ("modeldetails.rs", "cards"), ("tour.rs", "STEPS"),
-        ("amdnpu.rs", "AMD_NPU_NOTE"),
+        ("amdnpu.rs", "AMD_NPU_NOTE"), ("runtime.rs", "TURBO_HELP"), ("runtime.rs", "question"),
+        ("search.rs", "DOC_HELP"), ("search.rs", "ENGINES_HELP"),
+        ("connect.rs", "SDK_HELP"), ("connect.rs", "CONNECT_HELP"), ("connect.rs", "section"),
+        ("desktopcards.rs", "const "), ("generalcards.rs", "view"),
+        ("artifacts.rs", "label"), ("desktop.rs", "Refused"),
         ("tour.rs", "WELCOME"),
     ];
     let worded = |s: &str| {
@@ -645,13 +653,35 @@ fn every_worded_literal_is_classed() {
             if trimmed.starts_with("//") || trimmed.starts_with("#[") {
                 continue;
             }
-            let mut rest = *line;
+            // blank char literals so a quote inside one ('\'') is not read as a string start
+            let mut masked: Vec<char> = line.chars().collect();
+            {
+                let mut i = 0;
+                while i + 1 < masked.len() {
+                    if masked[i] == '\'' {
+                        let mut j = i + 1;
+                        let mut closed = false;
+                        while j < masked.len() && j <= i + 4 {
+                            if masked[j] == '\'' { closed = true; break; }
+                            if masked[j] == '\\' { j += 1; }
+                            j += 1;
+                        }
+                        if closed && j > i + 1 {
+                            for k in i..=j { masked[k] = ' '; }
+                            i = j;
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            let line_masked: String = masked.into_iter().collect();
+            let mut rest = line_masked.as_str();
             while let Some(q) = rest.find('"') {
                 let after = &rest[q + 1..];
                 let Some(end) = after.find('"') else { break };
                 let raw = &after[..end];
                 let lit = raw.replace("\\\"", "\"").replace("\\\\", "\\").replace("\\n", "\n").replace("\\t", "\t");
-                let pre = &line[..line.len() - rest.len() + q];
+                let pre = &line_masked[..line_masked.len() - rest.len() + q];
                 if worded(&lit) {
                     // enclosing fn/const: nearest fn/const at or above this line
                     let mut here = "?".to_string();
@@ -676,7 +706,7 @@ fn every_worded_literal_is_classed() {
                         "panic"
                     } else if is_key(&lit) && in_class(KEY_SUPPLIERS, &file, &here) {
                         "key-supplying"
-                    } else if lit.starts_with("http://") || lit.starts_with("https://") || lit.starts_with('<') || lit.starts_with('{') {
+                    } else if lit.starts_with("http://") || lit.starts_with("https://") || lit.starts_with('<') || lit.starts_with('{') || lit.starts_with("fllm-rs ") {
                         "protocol"
                     } else if in_class(MODEL, &file, &here) || in_class(MODEL_FN, &file, &here) {
                         "model"

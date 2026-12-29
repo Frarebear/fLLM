@@ -4,7 +4,7 @@
 
 /// The picture on the clipboard as PNG, or `None` when there is none, or there is text on it.
 pub fn read() -> Result<Option<Vec<u8>>, String> {
-    let mut clipboard = arboard::Clipboard::new().map_err(|e| format!("The clipboard could not be read: {e}"))?;
+    let mut clipboard = arboard::Clipboard::new().map_err(|e| crate::i18n::tr("The clipboard could not be read: {0}", std::slice::from_ref(&e.to_string())))?;
     if clipboard.get_text().is_ok_and(|t| !t.is_empty()) {
         return Ok(None);
     }
@@ -12,15 +12,15 @@ pub fn read() -> Result<Option<Vec<u8>>, String> {
         Ok(img) => png_of(img.width, img.height, &img.bytes).map(Some),
         // nothing of a picture on it: not an error
         Err(arboard::Error::ContentNotAvailable) => Ok(None),
-        Err(e) => Err(format!("The clipboard could not be read: {e}")),
+        Err(e) => Err(crate::i18n::tr("The clipboard could not be read: {0}", std::slice::from_ref(&e.to_string()))),
     }
 }
 
 /// RGBA pixels as a PNG file.
 pub fn png_of(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8>, String> {
-    let buffer = image::RgbaImage::from_raw(width as u32, height as u32, rgba.to_vec()).ok_or("The picture on the clipboard is not whole.")?;
+    let buffer = image::RgbaImage::from_raw(width as u32, height as u32, rgba.to_vec()).ok_or_else(|| crate::i18n::tr("The picture on the clipboard is not whole.", &[]))?;
     let mut out = std::io::Cursor::new(Vec::new());
-    buffer.write_to(&mut out, image::ImageFormat::Png).map_err(|e| format!("The picture could not be made: {e}"))?;
+    buffer.write_to(&mut out, image::ImageFormat::Png).map_err(|e| crate::i18n::tr("The picture could not be made: {0}", std::slice::from_ref(&e.to_string())))?;
     Ok(out.into_inner())
 }
 

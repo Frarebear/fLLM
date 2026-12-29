@@ -103,10 +103,10 @@ pub fn add_engine(
     key: &str,
 ) -> Result<Engine, String> {
     if kind == "searxng" && url.is_empty() {
-        return Err("A SearXNG engine needs its address.".into());
+        return Err(crate::i18n::tr("A SearXNG engine needs its address.", &[]));
     }
     if kind == "brave" && key.is_empty() {
-        return Err("A Brave engine needs an API key.".into());
+        return Err(crate::i18n::tr("A Brave engine needs an API key.", &[]));
     }
     Ok(Engine {
         kind: kind.to_string(),

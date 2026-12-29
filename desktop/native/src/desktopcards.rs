@@ -211,7 +211,7 @@ impl DesktopPane {
         }
         match desktop::hotkey_of(key, mods) {
             Hotkey::Waiting => {}
-            Hotkey::Refused(sentence) => self.status = sentence.to_string(),
+            Hotkey::Refused(sentence) => self.status = crate::i18n::tr(sentence, &[]),
             Hotkey::Chosen(keys) => {
                 self.recording = false;
                 self.set_quick_entry(&keys, shell);

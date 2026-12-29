@@ -3115,7 +3115,7 @@ impl App {
                 Task::none()
             }
             Message::CopyWithToast(text, toast) => {
-                self.toast = Some(toast.to_string());
+                self.toast = Some(crate::i18n::tr(toast, &[]));
                 iced::clipboard::write(text)
             }
             Message::ChatTitled(id, raw) => {
@@ -7955,8 +7955,8 @@ impl App {
     fn art_panel(&self, t: Tokens) -> Element<'_, Message> {
         use artifacts::{ArtAction as Act, Kind, Tab};
         let Some(p) = &self.art else { return Space::new().width(0).height(0).into() };
-        let kind_label = if p.fam.title.is_empty() { "" } else { p.fam.kind.label() };
-        let title = if p.fam.title.is_empty() { p.fam.kind.label().to_string() } else { p.fam.title.clone() };
+        let kind_label = if p.fam.title.is_empty() { String::new() } else { crate::i18n::tr(p.fam.kind.label(), &[]) };
+        let title = if p.fam.title.is_empty() { crate::i18n::tr(p.fam.kind.label(), &[]) } else { p.fam.title.clone() };
         let head = row![
             column![text(title).size(13.5).font(bold()), text(kind_label).size(11.5).color(t.muted)].spacing(1),
             Space::new().width(Length::Fill),

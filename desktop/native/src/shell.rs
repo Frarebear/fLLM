@@ -29,7 +29,7 @@ pub enum ShellEvent {
 
 /// `Ctrl+Alt+Space` as the hotkey of the system, or the sentence of the page that says it is not one.
 pub fn parse_hotkey(keys: &str) -> Result<HotKey, String> {
-    keys.parse::<HotKey>().map_err(|_| format!("\"{keys}\" is not a valid key combination."))
+    keys.parse::<HotKey>().map_err(|_| crate::i18n::tr("\"{0}\" is not a valid key combination.", std::slice::from_ref(&keys.to_string())))
 }
 
 pub struct Shell {
@@ -44,7 +44,7 @@ impl Shell {
     pub fn new() -> Shell {
         let (manager, manager_error) = match GlobalHotKeyManager::new() {
             Ok(m) => (Some(m), None),
-            Err(e) => (None, Some(format!("The hotkey could not be set up: {e}"))),
+            Err(e) => (None, Some(crate::i18n::tr("The hotkey could not be set up: {0}", std::slice::from_ref(&e.to_string())))),
         };
         Shell {
             manager,
@@ -57,7 +57,7 @@ impl Shell {
     /// Registers `keys` as the only global hotkey; an empty text switches it off (`register_quick_entry` of the old shell).
     pub fn set_hotkey(&mut self, keys: &str) -> Result<(), String> {
         let Some(manager) = self.manager.as_ref() else {
-            return if keys.is_empty() { Ok(()) } else { Err(self.manager_error.clone().unwrap_or_else(|| "The hotkey could not be set up.".into())) };
+            return if keys.is_empty() { Ok(()) } else { Err(self.manager_error.clone().unwrap_or_else(|| crate::i18n::tr("The hotkey could not be set up.", &[]))) };
         };
         if let Some(old) = self.registered.take() {
             let _ = manager.unregister(old);
@@ -66,7 +66,7 @@ impl Shell {
             return Ok(());
         }
         let hotkey = parse_hotkey(keys)?;
-        manager.register(hotkey).map_err(|e| format!("The hotkey could not be registered (another program may use it): {e}"))?;
+        manager.register(hotkey).map_err(|e| crate::i18n::tr("The hotkey could not be registered (another program may use it): {0}", std::slice::from_ref(&e.to_string())))?;
         self.registered = Some(hotkey);
         Ok(())
     }
@@ -118,10 +118,10 @@ mod tray {
     impl Tray {
         /// The menu of the old shell: *Open fLLM*, *Restart server*, *Open log folder*, *Quit*.
         pub fn new() -> Option<Tray> {
-            let open = MenuItem::new("Open fLLM", true, None);
-            let restart = MenuItem::new("Restart server", true, None);
-            let logs = MenuItem::new("Open log folder", true, None);
-            let quit = MenuItem::new("Quit", true, None);
+            let open = MenuItem::new(&crate::i18n::tr("Open fLLM", &[]), true, None);
+            let restart = MenuItem::new(&crate::i18n::tr("Restart server", &[]), true, None);
+            let logs = MenuItem::new(&crate::i18n::tr("Open log folder", &[]), true, None);
+            let quit = MenuItem::new(&crate::i18n::tr("Quit", &[]), true, None);
             let menu = Menu::with_items(&[&open, &restart, &logs, &quit]).ok()?;
             let image = image::load_from_memory(ICON).ok()?.into_rgba8();
             let (w, h) = image.dimensions();

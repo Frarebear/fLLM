@@ -153,16 +153,16 @@ pub fn fallback_notice(df: Option<&Value>) -> FallbackNotice {
     let device = text(&crate::i18n::tr("device", &[]));
     let backend = text(&crate::i18n::tr("backend", &[]));
     let where_ = if device.is_empty() {
-        String::from("the graphics card")
+        crate::i18n::tr("the graphics card", &[])
     } else if backend.is_empty() {
         device.clone()
     } else {
         format!("{device} ({backend})")
     };
     let title = match mode.as_str() {
-        "cpu" => String::from("The whole model runs on the CPU"),
-        "mostly_cpu" => String::from("Weights in GPU memory, compute mostly on the CPU"),
-        _ => String::from("Part of this model runs on the CPU"),
+        "cpu" => crate::i18n::tr("The whole model runs on the CPU", &[]),
+        "mostly_cpu" => crate::i18n::tr("Weights in GPU memory, compute mostly on the CPU", &[]),
+        _ => crate::i18n::tr("Part of this model runs on the CPU", &[]),
     };
     let reasons: Vec<String> = df
         .get("reasons")
@@ -208,17 +208,17 @@ pub fn fallback_notice(df: Option<&Value>) -> FallbackNotice {
     let whole_model = df.get("whole_model_on_cpu").and_then(Value::as_bool).unwrap_or(false);
     let operations_on_cpu = df.get("operations_on_cpu").and_then(Value::as_u64).unwrap_or(0);
     if whole_model {
-        lines.push(format!("{where_} is not used for this model."));
+        lines.push(crate::i18n::tr("{0} is not used for this model.", std::slice::from_ref(&where_)));
     } else if operations_on_cpu > 0 {
         let operations_total = df.get("operations_total").and_then(Value::as_u64).unwrap_or(0);
         let layers_on_device = df.get("layers_on_device").and_then(Value::as_u64).unwrap_or(0);
-        lines.push(format!(
-            "{operations_on_cpu} of {operations_total} operations (attention or feed-forward blocks of the layers) run on the CPU. \
-             {layers_on_device} layers run completely on {where_}."
+        lines.push(crate::i18n::tr(
+            "{0} of {1} operations (attention or feed-forward blocks of the layers) run on the CPU. {2} layers run completely on {3}.",
+            &[crate::app::group(operations_on_cpu), crate::app::group(operations_total), crate::app::group(layers_on_device), where_.clone()],
         ));
     }
     for r in &reasons {
-        lines.push(format!("Why: {r}"));
+        lines.push(crate::i18n::tr("Why: {0}", std::slice::from_ref(r)));
     }
     for o in &ops {
         lines.push(format!("Operation on the CPU: {o}"));

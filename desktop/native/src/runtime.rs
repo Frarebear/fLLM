@@ -132,7 +132,7 @@ pub fn confirm_window<'a>(t: Tokens, kind: Confirm) -> Element<'a, Message> {
     let window = container(
         column![
             text(kind.title()).size(16).font(bold()),
-            text(kind.question()).size(13).color(t.fg_soft),
+            text(crate::i18n::tr(kind.question(), &[])).size(13).color(t.fg_soft),
             row![
                 Space::new().width(Length::Fill),
                 button(text(crate::i18n::tr("Cancel", &[])).size(13))
