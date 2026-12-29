@@ -302,7 +302,7 @@ fn a_failed_download_can_be_resumed_and_a_finished_one_ends_ready() {
 
 /// The variant this system starts alone (macOS has one build; elsewhere the
 /// tests use CUDA, whose folder the fitting-build order prefers).
-fn platform_variant() -> Variant {
+pub(crate) fn platform_variant() -> Variant {
     if cfg!(target_os = "macos") { Variant::Base } else { Variant::Cuda }
 }
 
@@ -497,8 +497,15 @@ fn every_pending_variant_is_kept_and_a_recovery_error_is_shown() {
     let path = dir.path().join("chats.json");
     fllm_app::store::Store { theme: "light".into(), ..Default::default() }.save(&path).unwrap();
     let root = fllm_app::firststart::engine_root(&path);
+    // the variants this system starts (on macOS only the standard one: a
+    // swap of a variant it never starts gets no page there by design)
+    let starters: Vec<Variant> = [Variant::Base, Variant::Cuda, Variant::Amd].into_iter().filter(|v| fllm_app::selfupdate::asset_name(std::env::consts::OS, std::env::consts::ARCH, *v).is_some()).collect();
     let mut pendings = Vec::new();
-    for variant in [Variant::Cuda, Variant::Amd] {
+    for variant in &starters {
+        let variant = *variant;
+        if variant == Variant::Base {
+            continue; // Base carries the unreadable journal below
+        }
         let vdir = fllm_app::firststart::variant_dir(&root, variant);
         std::fs::create_dir_all(&vdir).unwrap();
         let exe = fllm_app::firststart::engine_binary(&vdir);
@@ -511,13 +518,12 @@ fn every_pending_variant_is_kept_and_a_recovery_error_is_shown() {
         std::fs::write(vdir.join(fllm_app::firststart::ENGINE_PENDING), journal).unwrap();
         pendings.push(variant);
     }
-    let _ = pendings;
-    // a third variant whose journal cannot be read: it must be named, not dropped
+    // the standard variant's journal cannot be read: it must be named, not dropped
     let bdir = fllm_app::firststart::variant_dir(&root, Variant::Base);
     std::fs::create_dir_all(&bdir).unwrap();
     std::fs::write(bdir.join(fllm_app::firststart::ENGINE_PENDING), "not json").unwrap();
     let (app, _t) = fllm_app::app::start(path, None, false);
-    assert!(app.fs_pending_count() >= 2, "each pending variant is handled, got {}", app.fs_pending_count());
+    assert_eq!(app.fs_pending_count(), pendings.len(), "each pending variant is handled, got {} for {} seeded", app.fs_pending_count(), pendings.len());
     assert!(app.toast().is_some_and(|t| t.contains("engine")), "a recovery note is shown: {:?}", app.toast());
 }
 
@@ -554,7 +560,7 @@ fn an_install_in_this_session_leaves_the_settings_card_the_way_back() {
 /// Copies the real fake-engine test binary to `dir/name` (the engine file of
 /// a swap) and returns that path. With `answered` false the copy never
 /// answers (the `<exe>.never` marker the binary reads).
-fn fake_engine(dir: &std::path::Path, name: &str, answered: bool) -> std::path::PathBuf {
+pub(crate) fn fake_engine(dir: &std::path::Path, name: &str, answered: bool) -> std::path::PathBuf {
     let src = std::path::PathBuf::from(env!("CARGO_BIN_EXE_fllm-fake-engine"));
     let p = dir.join(name);
     std::fs::copy(&src, &p).unwrap();

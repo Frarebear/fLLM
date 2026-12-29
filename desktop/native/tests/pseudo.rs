@@ -418,21 +418,19 @@ fn every_visible_text_reaches_the_lookup() {
         // the starting form with nothing loading or unloading: the state a
         // real start is in while the sidecar it started has not answered
         // (App::with sets switching for it, busy stays None). The stored
-        // engine of the folder is the fake of firststart_window's tests:
-        // a script that never answers, started through the same start().
-        #[cfg(unix)]
+        // engine of the folder is the fake engine of the window tests in
+        // its never-answer mode, started through the same start() -- in the
+        // variant this system starts (a CUDA folder is never started on a
+        // Mac, and a script is startable nowhere but unix).
         {
             let dir2 = tempfile::tempdir().unwrap();
             let path2 = dir2.path().join("chats.json");
             Store::default().save(&path2).unwrap();
             let root = fllm_app::firststart::engine_root(&path2);
-            let vdir = fllm_app::firststart::variant_dir(&root, fllm_app::selfupdate::Variant::Cuda);
+            let vdir = fllm_app::firststart::variant_dir(&root, crate::firststart_window::platform_variant());
             std::fs::create_dir_all(&vdir).unwrap();
             let exe = fllm_app::firststart::engine_binary(&vdir);
-            let script = "#!/usr/bin/env python3\nimport time; time.sleep(60)\n";
-            std::fs::write(&exe, script).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::firststart_window::fake_engine(&vdir, exe.file_name().unwrap().to_str().unwrap(), false);
             std::fs::write(vdir.join("version.txt"), env!("CARGO_PKG_VERSION")).unwrap();
             let (starting, _t2) = fllm_app::app::start(path2, None, false);
             assert!(starting.switching(), "a started sidecar that has not answered switches (owned: {:?})", starting.owned_binary());
@@ -473,7 +471,7 @@ fn every_visible_text_reaches_the_lookup() {
         let _ = app.update(Message::Fs(FsEvent::ReleaseRead(Ok(Some(release)))));
         let _ = app.update(Message::Fs(FsEvent::Build));
         check("first-start Offer", &app, &mut leaks);
-        let _ = app.update(Message::Fs(FsEvent::Download(fllm_app::selfupdate::Variant::Cuda)));
+        let _ = app.update(Message::Fs(FsEvent::Download(crate::firststart_window::platform_variant())));
         let _ = app.update(Message::FsPhase(app.fs.run, Phase::Download { written: 60_000_000, total: 240_000_000 }));
         check("first-start Downloading", &app, &mut leaks);
         let _ = app.update(Message::Fs(FsEvent::Pause));
@@ -493,7 +491,7 @@ fn every_visible_text_reaches_the_lookup() {
             ("first-start Installing", FsState::Installing),
             ("first-start Ready", FsState::Ready),
             ("first-start Failed", FsState::Failed { message: "failed-detail".into(), can_resume: false }),
-            ("swap page", FsState::SwapPending { from_version: "0.2.5".into(), to_version: "0.2.6".into(), variant: fllm_app::selfupdate::Variant::Cuda }),
+            ("swap page", FsState::SwapPending { from_version: "0.2.5".into(), to_version: "0.2.6".into(), variant: crate::firststart_window::platform_variant() }),
         ] {
             app.fs.state = state;
             let state_word = label.split(' ').nth(1).unwrap_or("");
