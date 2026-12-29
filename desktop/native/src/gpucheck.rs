@@ -218,7 +218,7 @@ pub fn fallback_notice(df: Option<&Value>) -> FallbackNotice {
         lines.push(crate::i18n::tr("Why: {0}", std::slice::from_ref(r)));
     }
     for o in &ops {
-        lines.push(crate::i18n::tr("Operation on the CPU: {0}", std::slice::from_ref(&o)));
+        lines.push(crate::i18n::tr("Operation on the CPU: {0}", std::slice::from_ref(o)));
     }
 
     let summary = {
