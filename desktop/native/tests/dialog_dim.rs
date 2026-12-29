@@ -28,7 +28,9 @@ fn click_at(app: &App, x: f32, y: f32) -> Vec<Message> {
 }
 
 /// (name, open it, the message a click beside the dialog must give)
-fn dialogs() -> Vec<(&'static str, Box<dyn Fn(&mut App)>, &'static str)> {
+type DialogCase = (&'static str, Box<dyn Fn(&mut App)>, &'static str);
+
+fn dialogs() -> Vec<DialogCase> {
     vec![
         ("shortcuts", Box::new(|a: &mut App| { let _ = a.update(Message::ShortcutsOpen); }), "ShortcutsClose"),
         ("palette", Box::new(|a: &mut App| { let _ = a.update(Message::PaletteOpen); }), "PaletteClose"),

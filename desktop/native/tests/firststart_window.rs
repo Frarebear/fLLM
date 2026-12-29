@@ -377,7 +377,6 @@ fn answering_swap(dir: &tempfile::TempDir) -> (std::path::PathBuf, std::path::Pa
 }
 
 #[test]
-#[test]
 fn a_press_right_after_the_swap_page_closes_by_itself_does_nothing() {
     // The started engine answers: the swap page closes by itself between
     // the user's looking at it and their press. A press landing within
@@ -400,6 +399,7 @@ fn a_press_right_after_the_swap_page_closes_by_itself_does_nothing() {
     assert!(app.chat_count() > chats_before, "after the guard window the starter sends (a chat was created)");
 }
 
+#[test]
 fn a_broken_engine_survives_two_starts_and_never_deletes_the_previous_engine() {
     // (b): the started engine never answers (Down): the page stands on the
     // first start and on the second, and the previous engine file stays.
