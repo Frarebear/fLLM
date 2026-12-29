@@ -1708,5 +1708,18 @@
   "Thinking: {0}. Click to change.": "Thinking: {0}. Click to change.",
   "Notes were cut to fit the context and {0} were left out.": "Notes were cut to fit the context and {0} were left out.",
   "Notes were cut to fit the context.": "Notes were cut to fit the context.",
-  " ({0} failed)": " ({0} failed)"
+  " ({0} failed)": " ({0} failed)",
+  "Your skills are saved in {0}.": "Your skills are saved in {0}.",
+  "The scheduler starts when a model is loaded. Tasks can be defined now.": "The scheduler starts when a model is loaded. Tasks can be defined now.",
+  "Next run: {0}.": "Next run: {0}.",
+  "Last run: {0} ({1}).": "Last run: {0} ({1}).",
+  "Last run: {0} ({1}; delivery {2}).": "Last run: {0} ({1}; delivery {2}).",
+  "failed": "failed",
+  "ok": "ok",
+  " Use when: {0}": " Use when: {0}",
+  "Edit the task": "Edit the task",
+  " · {0} installs": " · {0} installs",
+  "A task runs a prompt on a schedule and keeps the last results here. ": "A task runs a prompt on a schedule and keeps the last results here. ",
+  "; a run that was missed while it was closed is not made up.": "; a run that was missed while it was closed is not made up.",
+  "Skills are folders with a SKILL.md in a GitHub repository, for example anthropics/skills or vercel-labs/skills. Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it. ": "Skills are folders with a SKILL.md in a GitHub repository, for example anthropics/skills or vercel-labs/skills. Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it. "
 }

@@ -1714,5 +1714,18 @@
   "Thinking: {0}. Click to change.": "חשיבה: {0}. לחצו לשינוי.",
   "Notes were cut to fit the context and {0} were left out.": "ההערות נחתכו כדי להתאים להקשר ו־{0} הושמטו.",
   "Notes were cut to fit the context.": "ההערות נחתכו כדי להתאים להקשר.",
-  " ({0} failed)": " ({0} נכשלו)"
+  " ({0} failed)": " ({0} נכשלו)",
+  "Your skills are saved in {0}.": "המיומנויות שלך נשמרות ב־{0}.",
+  "The scheduler starts when a model is loaded. Tasks can be defined now.": "המתזמן מתחיל כשהמודל נטען. ניתן להגדיר משימות עכשיו.",
+  "Next run: {0}.": "ההרצה הבאה: {0}.",
+  "Last run: {0} ({1}).": "ההרצה האחרונה: {0} ({1}).",
+  "Last run: {0} ({1}; delivery {2}).": "ההרצה האחרונה: {0} ({1}; מסירה {2}).",
+  "failed": "נכשל",
+  "ok": "הצליח",
+  " Use when: {0}": " לשימוש כש: {0}",
+  "Edit the task": "עריכת המשימה",
+  " · {0} installs": " · {0} התקנות",
+  "A task runs a prompt on a schedule and keeps the last results here. ": "משימה מריצה פרומפט לפי לוח זמנים ושומרת כאן את התוצאות האחרונות. ",
+  "; a run that was missed while it was closed is not made up.": "; הרצה שהוחמצה בזמן שהאפליקציה סגורה לא תושלם.",
+  "Skills are folders with a SKILL.md in a GitHub repository, for example anthropics/skills or vercel-labs/skills. Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it. ": "מיומנויות הן תיקיות עם SKILL.md במאגר GitHub, למשל anthropics/skills או vercel-labs/skills. הקלידו את המאגר (או הדביקו את פקודת ספריית המיומנויות) כדי לראות מה הוא מציע. מיומנות היא קובץ טקסט האומר לעוזר איך לעשות משהו: קראו אותו לפני ההתקנה. "
 }

@@ -1192,7 +1192,7 @@ pub enum Message {
     ScName(String),
     ScPrompt(iced::widget::text_editor::Action),
     ScWhen(String),
-    ScPreset(&'static str),
+    ScPreset(String),
     ScDeliver(String),
     ScNotify(bool),
     ScEnabled(bool),

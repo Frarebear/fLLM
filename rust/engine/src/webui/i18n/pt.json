@@ -1708,5 +1708,18 @@
   "Thinking: {0}. Click to change.": "Reflexão: {0}. Clique para alterar.",
   "Notes were cut to fit the context and {0} were left out.": "As notas foram cortadas para caber no contexto e {0} foram omitidas.",
   "Notes were cut to fit the context.": "As notas foram cortadas para caber no contexto.",
-  " ({0} failed)": " ({0} falharam)"
+  " ({0} failed)": " ({0} falharam)",
+  "Your skills are saved in {0}.": "As tuas competências são guardadas em {0}.",
+  "The scheduler starts when a model is loaded. Tasks can be defined now.": "O agendador arranca quando um modelo é carregado. Podes definir tarefas agora.",
+  "Next run: {0}.": "Próxima execução: {0}.",
+  "Last run: {0} ({1}).": "Última execução: {0} ({1}).",
+  "Last run: {0} ({1}; delivery {2}).": "Última execução: {0} ({1}; entrega {2}).",
+  "failed": "falhou",
+  "ok": "ok",
+  " Use when: {0}": " Usar quando: {0}",
+  "Edit the task": "Editar a tarefa",
+  " · {0} installs": " · {0} instalações",
+  "A task runs a prompt on a schedule and keeps the last results here. ": "Uma tarefa executa um prompt agendado e guarda os últimos resultados aqui. ",
+  "; a run that was missed while it was closed is not made up.": "; uma execução perdida enquanto estava fechada não é recuperada.",
+  "Skills are folders with a SKILL.md in a GitHub repository, for example anthropics/skills or vercel-labs/skills. Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it. ": "As competências são pastas com um SKILL.md num repositório GitHub, por exemplo anthropics/skills ou vercel-labs/skills. Escreve o repositório (ou cola o comando de um diretório de competências) para veres o que oferece. Uma competência é um ficheiro de texto que diz ao assistente como fazer algo: lê-o antes de instalar. "
 }

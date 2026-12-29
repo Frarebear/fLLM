@@ -611,6 +611,7 @@ fn every_worded_literal_is_classed() {
         ("research.rs", "PLAN_SYSTEM"), ("research.rs", "REFLECT_SYSTEM"), ("research.rs", "REPORT_SYSTEM"),
         ("research.rs", "CONDENSE_SYSTEM"), ("research.rs", "note_system"),
         ("research.rs", "reflect_user"), ("research.rs", "report_user"),
+        ("skills.rs", "index_text"),
     ];
     const MODEL_FN: &[(&str, &str)] = &[
         ("research.rs", "prompt"), ("research.rs", "plan_"), ("assistants.rs", "system"),
@@ -624,6 +625,7 @@ fn every_worded_literal_is_classed() {
         ("search.rs", "test_text"), ("search.rs", "embed_line"),
         ("desktop.rs", "autostart_entry"), ("gpudetect.rs", "windows_present_vendors"),
         ("generalcards.rs", "snippets"), ("speech.rs", "tag"), ("speech.rs", "notify"),
+        ("skills.rs", "template"), ("skills.rs", "TASKS_HELP"), ("skills.rs", "FINDER_HELP"),
         ("speech.rs", "can_notify"), ("speech.rs", "voice_args"), ("speech.rs", "LANGUAGES"),
         ("updates.rs", "CHECK_PREFIX"), ("updates.rs", "GITHUB_PREFIX"), ("research.rs", "NOTES_FAILED_PREFIX"),
         ("connect.rs", "SDKS"), ("connect.rs", "snippet"),
@@ -638,6 +640,8 @@ fn every_worded_literal_is_classed() {
         ("desktopcards.rs", "const "), ("generalcards.rs", "view"),
         ("artifacts.rs", "label"), ("desktop.rs", "Refused"),
         ("shortcuts.rs", "SHORTCUTS"), ("shortcuts.rs", "FIXED_KEYS"),
+        ("skills.rs", "write_card"), ("skills.rs", "tasks_card"), ("skills.rs", "task_row"),
+        ("skills.rs", "task_form_card"), ("skills.rs", "finder_card"), ("skills.rs", "library_card"),
         ("tour.rs", "WELCOME"),
     ];
     let worded = |s: &str| {

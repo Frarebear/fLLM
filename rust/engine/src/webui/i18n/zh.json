@@ -1708,5 +1708,18 @@
   "Thinking: {0}. Click to change.": "思考：{0}。点击更改。",
   "Notes were cut to fit the context and {0} were left out.": "笔记已裁剪以适应上下文，另有 {0} 个被舍弃。",
   "Notes were cut to fit the context.": "笔记已裁剪以适应上下文。",
-  " ({0} failed)": "（失败 {0} 个）"
+  " ({0} failed)": "（失败 {0} 个）",
+  "Your skills are saved in {0}.": "你的技能保存在 {0} 中。",
+  "The scheduler starts when a model is loaded. Tasks can be defined now.": "调度器在模型加载时启动。现在可以定义任务。",
+  "Next run: {0}.": "下次运行：{0}。",
+  "Last run: {0} ({1}).": "上次运行：{0}（{1}）。",
+  "Last run: {0} ({1}; delivery {2}).": "上次运行：{0}（{1}；投递 {2}）。",
+  "failed": "失败",
+  "ok": "成功",
+  " Use when: {0}": " 适用情形：{0}",
+  "Edit the task": "编辑任务",
+  " · {0} installs": " · 安装量 {0}",
+  "A task runs a prompt on a schedule and keeps the last results here. ": "任务按计划运行提示，并在此保留最近的结果。",
+  "; a run that was missed while it was closed is not made up.": "；应用关闭时错过的运行不会补跑。",
+  "Skills are folders with a SKILL.md in a GitHub repository, for example anthropics/skills or vercel-labs/skills. Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it. ": "技能是 GitHub 仓库中包含 SKILL.md 的文件夹，例如 anthropics/skills 或 vercel-labs/skills。输入仓库（或粘贴技能目录的命令）查看其内容。技能是告诉助手如何做某事的文本文件：安装前请先阅读。"
 }

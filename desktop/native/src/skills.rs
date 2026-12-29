@@ -158,7 +158,7 @@ pub struct SkillsAnswer {
 
 /// The line under the list (`skFolderInfo` of `skills.js`).
 pub fn folder_info(answer: &SkillsAnswer) -> String {
-    format!("Your skills are saved in {}.", answer.user_folder)
+    crate::i18n::tr("Your skills are saved in {0}.", std::slice::from_ref(&answer.user_folder))
 }
 
 /// One task as the list has it (`GET /api/studio/schedule`).
@@ -215,7 +215,7 @@ pub fn schedule_note(answer: &ScheduleAnswer) -> String {
     if answer.clock_running {
         answer.note.clone()
     } else {
-        "The scheduler starts when a model is loaded. Tasks can be defined now.".into()
+        crate::i18n::tr("The scheduler starts when a model is loaded. Tasks can be defined now.", &[]).into()
     }
 }
 
@@ -241,25 +241,21 @@ pub fn deliver_chip(deliver: &str) -> String {
 /// What a task's line says about its runs (`render()` of `scRefreshPane`): when it runs next, when
 /// it last ran and how that went — or that it has not run yet.
 pub fn task_runs_line(task: &Task) -> String {
-    let mut out = String::new();
+    let mut parts: Vec<String> = Vec::new();
     if let Some(next) = task.next_run {
-        out.push_str(&format!("Next run: {}. ", when(next)));
+        parts.push(crate::i18n::tr("Next run: {0}.", std::slice::from_ref(&when(next))));
     }
     match &task.last {
         Some(run) => {
-            out.push_str(&format!(
-                "Last run: {} ({}{}).",
-                when(run.time),
-                if run.ok { "ok" } else { "failed" },
-                match &run.delivery {
-                    Some(delivery) => format!("; delivery {delivery}"),
-                    None => String::new(),
-                }
-            ));
+            let state = crate::i18n::tr(if run.ok { "ok" } else { "failed" }, &[]);
+            parts.push(match &run.delivery {
+                Some(delivery) => crate::i18n::tr("Last run: {0} ({1}; delivery {2}).", &[when(run.time), state, delivery.clone()]),
+                None => crate::i18n::tr("Last run: {0} ({1}).", &[when(run.time), state]),
+            });
         }
-        None => out.push_str(&crate::i18n::tr("Has not run yet.", &[])),
+        None => parts.push(crate::i18n::tr("Has not run yet.", &[])),
     }
-    out
+    parts.join(" ")
 }
 
 /// An epoch in seconds as the page writes it (`scWhen` of `skills.js`). The Studio writes
@@ -635,9 +631,9 @@ pub const TASKS_HELP: &str = "A task runs a prompt on a schedule and keeps the l
 
 fn tasks_help_spans() -> Vec<Span<'static, String>> {
     vec![
-        Span::new("A task runs a prompt on a schedule and keeps the last results here. "),
-        Span::new("Tasks run only while the app is running").font(Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT }),
-        Span::new("; a run that was missed while it was closed is not made up."),
+        Span::new(crate::i18n::tr("A task runs a prompt on a schedule and keeps the last results here. ", &[])),
+        Span::new(crate::i18n::tr("Tasks run only while the app is running", &[])).font(Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT }),
+        Span::new(crate::i18n::tr("; a run that was missed while it was closed is not made up.", &[])),
     ]
 }
 
@@ -655,7 +651,7 @@ fn divider(t: Tokens) -> Element<'static, Message> {
 
 /// A small button of a row (`.btn-xs` of the page).
 fn small_button(t: Tokens, label: &'static str, message: Message) -> Element<'static, Message> {
-    button(text(label).size(12))
+    button(text(crate::i18n::tr(label, &[])).size(12))
         .on_press(message)
         .padding([2, 8])
         .style(theme::ghost_button(t))
@@ -711,7 +707,7 @@ fn skill_row<'a>(t: Tokens, skill: &'a Skill) -> Element<'a, Message> {
     head = head.push(small_button(t, "Delete", Message::SkDelete(skill.name.clone())));
     let mut description = skill.description.clone();
     if !skill.when.is_empty() {
-        description.push_str(&format!(" Use when: {}", skill.when));
+        description.push_str(&crate::i18n::tr(" Use when: {0}", std::slice::from_ref(&skill.when)));
     }
     column![
         head,
@@ -874,7 +870,7 @@ fn area<'a>(
 ) -> Element<'a, Message> {
     text_editor(content)
         .on_action(action)
-        .placeholder(placeholder)
+        .placeholder(&*Box::leak(crate::i18n::tr(placeholder, &[]).into_boxed_str()))
         .padding(8)
         .size(13)
         .font(Font::MONOSPACE)
@@ -923,9 +919,16 @@ fn task_form_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
         row![
             input(t, "daily at 08:30", v.task_when, Message::ScWhen),
             pick_list(
-                WHEN_PRESETS,
-                Some("Examples"),
-                |preset: &'static str| Message::ScPreset(preset),
+                WHEN_PRESETS.iter().map(|p| crate::i18n::tr(p, &[])).collect::<Vec<String>>(),
+                Some(crate::i18n::tr("Examples", &[])),
+                |preset: String| {
+                    let value = WHEN_PRESETS
+                        .iter()
+                        .find(|p| crate::i18n::tr(p, &[]) == preset)
+                        .map(|p| (*p).to_string())
+                        .unwrap_or(preset);
+                    Message::ScPreset(value)
+                },
             )
             .padding([6, 10]),
         ]
@@ -970,7 +973,7 @@ fn task_form_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
         ]
         .spacing(6),
     );
-    let title = if v.task_editing { "Edit the task".into() } else { "New task".into() };
+    let title = if v.task_editing { "Edit the task".to_string() } else { "New task".to_string() };
     titled_card(t, title, body.into())
 }
 
@@ -1051,9 +1054,9 @@ fn library_row<'a>(t: Tokens, skill: &'a LibrarySkill) -> Element<'a, Message> {
 pub const FINDER_HELP: &str = "Skills are folders with a SKILL.md in a GitHub repository, for example anthropics/skills or vercel-labs/skills. Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it. Browse the directory at skills.sh";
 
 fn finder_spans(link_colour: Option<iced::Color>) -> Vec<Span<'static, String>> {
-    let browse = Span::new("Browse the directory at skills.sh");
+    let browse = Span::new(crate::i18n::tr("Browse the directory at skills.sh", &[]));
     vec![
-        Span::new("Skills are folders with a SKILL.md in a GitHub repository, for example anthropics/skills or vercel-labs/skills. Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it. "),
+        Span::new(crate::i18n::tr("Skills are folders with a SKILL.md in a GitHub repository, for example anthropics/skills or vercel-labs/skills. Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it. ", &[])),
         Span {
             link: Some("https://www.skills.sh/".into()),
             underline: true,
@@ -1099,7 +1102,7 @@ fn finder_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
         let mut detail = skill.id.clone();
         let installs = installs_text(&skill.installs);
         if !installs.is_empty() {
-            detail.push_str(&format!(" · {installs} installs"));
+            detail.push_str(&crate::i18n::tr(" · {0} installs", std::slice::from_ref(&installs)));
         }
         body = body.push(installable_row(
             t,
@@ -1135,12 +1138,12 @@ fn finder_card<'a>(t: Tokens, v: &SkillsView<'a>) -> Element<'a, Message> {
             row![
                 input(t, "Search skills (empty: the most installed)", v.directory_q, Message::DirQuery),
                 pick_list(
-                    ["Most installed", "Trending", "Hot"],
-                    Some(view_label(v.dir_view)),
-                    |label: &'static str| Message::DirView(
+                    VIEWS.iter().map(|(_, l)| crate::i18n::tr(l, &[])).collect::<Vec<String>>(),
+                    Some(crate::i18n::tr(view_label(v.dir_view), &[])),
+                    |label: String| Message::DirView(
                         VIEWS
                             .iter()
-                            .find(|(_, l)| *l == label)
+                            .find(|(_, l)| crate::i18n::tr(l, &[]) == label)
                             .map(|(id, _)| id.to_string())
                             .unwrap_or_else(|| "all-time".into()),
                     ),

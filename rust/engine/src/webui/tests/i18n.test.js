@@ -237,6 +237,11 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
   const KEEP = {
     ' · saved to {0}': 'a trailing tag on the built-records line',
     '\nShowing the first {0} of {1} rows.': 'a caption whose newline is content, not glue',
+    ' Use when: {0}': 'a trailing tag on the skill description',
+    ' · {0} installs': 'a trailing tag on a directory row',
+    'A task runs a prompt on a schedule and keeps the last results here. ': 'the first span of the tasks help sentence; the space joins the spans',
+    '; a run that was missed while it was closed is not made up.': 'the last span of the tasks help sentence',
+    'Skills are folders with a SKILL.md in a GitHub repository, for example anthropics/skills or vercel-labs/skills. Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it. ': 'the span before the skills.sh link; the space joins the spans',
     ' (no prices entered)': 'a trailing tag on the usage totals line',
     ' ({0}/{1})': 'a count tag after the research phase',
     ' ({0} failed)': 'a trailing tag in the research log line',

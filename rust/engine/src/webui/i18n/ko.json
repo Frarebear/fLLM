@@ -1708,5 +1708,18 @@
   "Thinking: {0}. Click to change.": "생각 중: {0}. 클릭하여 변경.",
   "Notes were cut to fit the context and {0} were left out.": "메모가 컨텍스트에 맞게 잘렸고 {0}개는 제외되었습니다.",
   "Notes were cut to fit the context.": "메모가 컨텍스트에 맞게 잘렸습니다.",
-  " ({0} failed)": " (실패 {0}개)"
+  " ({0} failed)": " (실패 {0}개)",
+  "Your skills are saved in {0}.": "스킬은 {0}에 저장됩니다.",
+  "The scheduler starts when a model is loaded. Tasks can be defined now.": "스케줄러는 모델이 로드될 때 시작됩니다. 지금 작업을 정의할 수 있습니다.",
+  "Next run: {0}.": "다음 실행: {0}.",
+  "Last run: {0} ({1}).": "마지막 실행: {0} ({1}).",
+  "Last run: {0} ({1}; delivery {2}).": "마지막 실행: {0} ({1}; 전달 {2}).",
+  "failed": "실패",
+  "ok": "성공",
+  " Use when: {0}": " 사용할 때: {0}",
+  "Edit the task": "작업 편집",
+  " · {0} installs": " · 설치 수 {0}",
+  "A task runs a prompt on a schedule and keeps the last results here. ": "작업은 일정에 따라 프롬프트를 실행하고 마지막 결과를 여기에 보관합니다. ",
+  "; a run that was missed while it was closed is not made up.": "; 닫혀 있는 동안 놓친 실행은 나중에 실행되지 않습니다.",
+  "Skills are folders with a SKILL.md in a GitHub repository, for example anthropics/skills or vercel-labs/skills. Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it. ": "스킬은 GitHub 저장소의 SKILL.md가 있는 폴더입니다(예: anthropics/skills 또는 vercel-labs/skills). 저장소를 입력하거나(스킬 디렉터리 명령을 붙여넣어) 제공 내용을 확인하세요. 스킬은 어시스턴트에게 방법을 알려주는 텍스트 파일입니다. 설치 전에 읽어보세요. "
 }

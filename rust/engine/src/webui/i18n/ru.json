@@ -1714,5 +1714,18 @@
   "Thinking: {0}. Click to change.": "Рассуждение: {0}. Щёлкните, чтобы изменить.",
   "Notes were cut to fit the context and {0} were left out.": "Заметки обрезаны под контекст, и {0} были опущены.",
   "Notes were cut to fit the context.": "Заметки обрезаны под контекст.",
-  " ({0} failed)": " (не удалось: {0})"
+  " ({0} failed)": " (не удалось: {0})",
+  "Your skills are saved in {0}.": "Ваши навыки сохраняются в {0}.",
+  "The scheduler starts when a model is loaded. Tasks can be defined now.": "Планировщик запускается при загрузке модели. Задачи можно задавать уже сейчас.",
+  "Next run: {0}.": "Следующий запуск: {0}.",
+  "Last run: {0} ({1}).": "Последний запуск: {0} ({1}).",
+  "Last run: {0} ({1}; delivery {2}).": "Последний запуск: {0} ({1}; доставка {2}).",
+  "failed": "не удалось",
+  "ok": "успешно",
+  " Use when: {0}": " Использовать, когда: {0}",
+  "Edit the task": "Изменить задачу",
+  " · {0} installs": " · установок: {0}",
+  "A task runs a prompt on a schedule and keeps the last results here. ": "Задача запускает промпт по расписанию и хранит последние результаты здесь. ",
+  "; a run that was missed while it was closed is not made up.": "; пропущенный при закрытии запуск не навёрстывается.",
+  "Skills are folders with a SKILL.md in a GitHub repository, for example anthropics/skills or vercel-labs/skills. Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it. ": "Навыки — это папки с SKILL.md в репозитории GitHub, например anthropics/skills или vercel-labs/skills. Введите репозиторий (или вставьте команду каталога навыков), чтобы посмотреть предложения. Навык — это текстовый файл, который говорит ассистенту, как что-то сделать: прочитайте его перед установкой. "
 }

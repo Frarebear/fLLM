@@ -1708,5 +1708,18 @@
   "Thinking: {0}. Click to change.": "Réflexion : {0}. Cliquez pour changer.",
   "Notes were cut to fit the context and {0} were left out.": "Les notes ont été coupées pour tenir dans le contexte et {0} ont été laissées de côté.",
   "Notes were cut to fit the context.": "Les notes ont été coupées pour tenir dans le contexte.",
-  " ({0} failed)": " ({0} ont échoué)"
+  " ({0} failed)": " ({0} ont échoué)",
+  "Your skills are saved in {0}.": "Vos compétences sont enregistrées dans {0}.",
+  "The scheduler starts when a model is loaded. Tasks can be defined now.": "Le planificateur démarre quand un modèle est chargé. Vous pouvez définir des tâches maintenant.",
+  "Next run: {0}.": "Prochain passage : {0}.",
+  "Last run: {0} ({1}).": "Dernier passage : {0} ({1}).",
+  "Last run: {0} ({1}; delivery {2}).": "Dernier passage : {0} ({1} ; livraison {2}).",
+  "failed": "échec",
+  "ok": "ok",
+  " Use when: {0}": " À utiliser quand : {0}",
+  "Edit the task": "Modifier la tâche",
+  " · {0} installs": " · {0} installations",
+  "A task runs a prompt on a schedule and keeps the last results here. ": "Une tâche exécute un prompt selon un horaire et garde les derniers résultats ici. ",
+  "; a run that was missed while it was closed is not made up.": " ; un passage manqué pendant la fermeture n'est pas rattrapé.",
+  "Skills are folders with a SKILL.md in a GitHub repository, for example anthropics/skills or vercel-labs/skills. Type the repository (or paste the command of a skills directory) to see what it offers. A skill is a text file that tells the assistant how to do something: read it before you install it. ": "Les compétences sont des dossiers avec un SKILL.md dans un dépôt GitHub, par exemple anthropics/skills ou vercel-labs/skills. Tapez le dépôt (ou collez la commande d'un répertoire de compétences) pour voir ce qu'il offre. Une compétence est un fichier texte qui dit à l'assistant comment faire quelque chose : lisez-le avant de l'installer. "
 }
