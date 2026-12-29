@@ -458,6 +458,9 @@ impl Fabric for SocketFabric {
         self.shared.rank
     }
     fn send(&self, dst: usize, chan: u32, data: Vec<u8>) -> CommResult<()> {
+        if self.aborted() {
+            return Err(super::fabric::ABORTED.into());
+        }
         if dst == self.shared.rank {
             self.shared.inbox.push(dst, chan, data);
             return Ok(());
