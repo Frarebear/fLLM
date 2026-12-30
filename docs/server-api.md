@@ -467,8 +467,8 @@ Request fields:
 | Field | Notes |
 | --- | --- |
 | `messages` | Required, non-empty array. Roles: `system`, `developer`, `user`, `assistant`, `tool`, `function`. Content is a string, or an array of `{"type":"text","text":…}` parts (vision models also accept `image_url` parts with PNG/JPEG data URLs, at most four images). Assistant messages may carry `tool_calls`. |
-| `model` | Optional; echoed back, not validated against the loaded model |
-| `max_tokens`, `max_completion_tokens` | Integer; default `128` |
+| `model` | Optional; a name that is neither the loaded model nor one of its aliases is answered with 404 `model_not_found` |
+| `max_tokens`, `max_completion_tokens` | Integer; default: the rest of the context |
 | `stream` | Boolean; default `false` |
 | `temperature`, `top_p`, `top_k`, … | See the shared sampling table |
 | `stop` | String or array of strings |

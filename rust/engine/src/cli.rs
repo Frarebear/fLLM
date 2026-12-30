@@ -231,7 +231,7 @@ TYPE: q4_0, q4_1, q5_0, q5_1, q8_0, q4_k_s, q4_k_m, q5_k_s, q5_k_m, q6_k. Float 
         "connect" => crate::connect_cli::HELP,
         "plan" => crate::plan::HELP,
         "launch" => crate::launch::HELP,
-        "chat" => "usage: fllm-rs chat [--url http://127.0.0.1:8000] [--model MODEL_ID] [--api-key KEY] [--max-new N] [--temperature T] [--top-p P]\nConnects to an already running OpenAI-compatible chat-completions server.",
+        "chat" => "usage: fllm-rs chat [--url http://127.0.0.1:8000] [--model MODEL_ID] [--api-key KEY] [--max-new N] [--temperature T] [--top-p P]\nConnects to an already running OpenAI-compatible chat-completions server. Without --model it uses the first model of /v1/models; without --max-new an answer may use the rest of the context.",
         "cp" => "usage: fllm-rs cp SOURCE DEST\nCopy or alias a model in the local server catalog or registry.",
         "create" => "usage: fllm-rs create MODEL [-f Modelfile]\nCreate a model definition or alias from a Modelfile.",
         "push" => "usage: fllm-rs push MODEL\nPush a model to an upstream registry.",
@@ -878,9 +878,11 @@ fn formats(args: &[String]) -> Result<(), String> {
 #[derive(Clone, Debug)]
 struct HttpOptions {
     base_url: String,
-    model: String,
+    /// `None`: the model the server has loaded, asked for when the chat starts.
+    model: Option<String>,
     api_key: Option<String>,
-    max_new: usize,
+    /// `None`: no limit in the request, so an answer may use the rest of the context.
+    max_new: Option<usize>,
     temperature: f64,
     top_p: f64,
 }
@@ -911,9 +913,9 @@ fn http_client() -> Result<reqwest::blocking::Client, String> {
 fn parse_chat_args(args: &[String]) -> Result<HttpOptions, String> {
     let mut options = HttpOptions {
         base_url: "http://127.0.0.1:8000".into(),
-        model: "fllm-model".into(),
+        model: None,
         api_key: std::env::var("FLLM_API_KEY").ok(),
-        max_new: 512,
+        max_new: None,
         temperature: 0.7,
         top_p: 0.9,
     };
@@ -922,10 +924,10 @@ fn parse_chat_args(args: &[String]) -> Result<HttpOptions, String> {
         let flag = args[i].as_str();
         match flag {
             "--url" => options.base_url = option_value(args, &mut i, flag)?,
-            "--model" => options.model = option_value(args, &mut i, flag)?,
+            "--model" => options.model = Some(option_value(args, &mut i, flag)?),
             "--api-key" => options.api_key = Some(option_value(args, &mut i, flag)?),
             "--max-new" => {
-                options.max_new = parse_positive(&option_value(args, &mut i, flag)?, flag)?
+                options.max_new = Some(parse_positive(&option_value(args, &mut i, flag)?, flag)?)
             }
             "--temperature" => {
                 options.temperature = parse_float(&option_value(args, &mut i, flag)?, flag)?
@@ -1286,6 +1288,25 @@ fn push(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The name of the model the server behind `url` (its chat-completions address) has loaded.
+fn served_model(client: &reqwest::blocking::Client, url: &str, api_key: Option<&str>) -> Result<String, String> {
+    let list = format!("{}/models", url.strip_suffix("/chat/completions").unwrap_or(url));
+    let mut request = client.get(&list);
+    if let Some(key) = api_key {
+        request = request.bearer_auth(key);
+    }
+    let response = request.send().map_err(|e| format!("cannot reach {list}: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("{list} answered HTTP {}; pass --model MODEL_ID (and --api-key when the server needs one)", response.status()));
+    }
+    let answer: serde_json::Value = response.json().map_err(|e| format!("{list}: {e}"))?;
+    answer
+        .pointer("/data/0/id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{list} lists no model; pass --model MODEL_ID"))
+}
+
 fn chat(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{}", help("chat"));
@@ -1294,7 +1315,14 @@ fn chat(args: &[String]) -> Result<(), String> {
     let mut options = parse_chat_args(args)?;
     let url = endpoint(&options.base_url)?;
     let client = http_client()?;
+    let model = match options.model.clone() {
+        Some(name) => name,
+        None => served_model(&client, &url, options.api_key.as_deref())?,
+    };
     let stdin = io::stdin();
+    // a question that comes from a pipe has nobody who reads the message, so a failed one is the exit code
+    let piped = !io::IsTerminal::is_terminal(&stdin);
+    let mut failed = None;
     let mut input = stdin.lock();
     let mut history = Vec::<serde_json::Value>::new();
     println!("fLLM chat (Ctrl-D to exit; connects to {url})");
@@ -1378,7 +1406,7 @@ fn chat(args: &[String]) -> Result<(), String> {
                     }
                     "max_tokens" | "max_new" => {
                         if let Ok(v) = parts[1].parse::<usize>() {
-                            options.max_new = v;
+                            options.max_new = Some(v);
                             println!("[max_tokens set to {v}]");
                         } else {
                             println!("[invalid max_tokens value]");
@@ -1415,10 +1443,10 @@ fn chat(args: &[String]) -> Result<(), String> {
                 _ => {
                     println!("[settings]");
                     println!("  url: {}", options.base_url);
-                    println!("  model: {}", options.model);
+                    println!("  model: {model}");
                     println!("  temperature: {}", options.temperature);
                     println!("  top_p: {}", options.top_p);
-                    println!("  max_new: {}", options.max_new);
+                    println!("  max_new: {}", options.max_new.map_or_else(|| "<rest of the context>".to_owned(), |n| n.to_string()));
                     println!("  system: {}", system.as_deref().unwrap_or("<none>"));
                     println!("  messages in history: {}", history.len());
                 }
@@ -1451,13 +1479,15 @@ fn chat(args: &[String]) -> Result<(), String> {
 
         history.push(serde_json::json!({"role":"user","content":message}));
         let mut body = serde_json::json!({
-            "model": options.model,
+            "model": model,
             "messages": history,
-            "max_tokens": options.max_new,
             "temperature": options.temperature,
             "top_p": options.top_p,
             "stream": true
         });
+        if let Some(n) = options.max_new {
+            body["max_tokens"] = serde_json::json!(n);
+        }
         let mut msgs = history.clone();
         if let Some(sys) = &system {
             if !msgs.iter().any(|m| m["role"] == "system") {
@@ -1475,6 +1505,7 @@ fn chat(args: &[String]) -> Result<(), String> {
             Err(e) => {
                 history.pop();
                 eprintln!("[chat request failed: {e}]");
+                failed = Some(format!("chat request failed: {e}"));
                 continue;
             }
         };
@@ -1483,6 +1514,7 @@ fn chat(args: &[String]) -> Result<(), String> {
             let text = response.text().unwrap_or_default();
             history.pop();
             eprintln!("[server returned HTTP {status}: {text}]");
+            failed = Some(format!("the server returned HTTP {status}"));
             continue;
         }
         use std::io::BufRead;
@@ -1521,7 +1553,10 @@ fn chat(args: &[String]) -> Result<(), String> {
         println!();
         history.push(serde_json::json!({"role":"assistant","content":assistant}));
     }
-    Ok(())
+    match failed {
+        Some(e) if piped => Err(e),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
