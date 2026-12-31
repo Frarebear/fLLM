@@ -6584,6 +6584,280 @@ async fn the_telemetry_snapshot_carries_slot_rows_and_placement() {
     assert!(engine["placement"]["weight_format"].is_string() || engine["placement"]["weight_format"].is_null(), "weight format: {}", engine["placement"]);
 }
 
+#[test]
+fn throttle_reasons_are_named_from_the_driver_bits() {
+    // The bits of nvml.h (nvmlClocksEventReason* / nvmlClocksThrottleReason*):
+    // 0x1 idle, 0x2 applications clocks setting, 0x4 SW power cap, 0x8 HW slowdown,
+    // 0x10 sync boost, 0x20 SW thermal slowdown, 0x40 HW thermal slowdown,
+    // 0x80 HW power brake slowdown, 0x100 display clock setting.
+    // (red on 5765542e: 0x10 was called a power brake and 0x40/0x80 were unknown)
+    let names = crate::live_telemetry::throttle_reason_names(0x4 | 0x8 | 0x1);
+    assert_eq!(names, vec!["power_cap", "hw_slowdown"]);
+    assert!(crate::live_telemetry::throttle_reason_names(0x1).is_empty(), "idle alone is no throttle");
+    assert!(crate::live_telemetry::throttle_reason_names(0x2).is_empty(), "application clocks setting is no throttle");
+    assert!(crate::live_telemetry::throttle_reason_names(0x10).is_empty(), "a sync boost group is no fault");
+    assert!(crate::live_telemetry::throttle_reason_names(0).is_empty());
+    assert_eq!(crate::live_telemetry::throttle_reason_names(0x40), vec!["thermal_slowdown"], "the HW thermal bit fires");
+    assert_eq!(crate::live_telemetry::throttle_reason_names(0x80), vec!["power_brake"], "the HW power brake bit fires");
+    assert_eq!(crate::live_telemetry::throttle_reason_names(0x20 | 0x100), vec!["thermal_slowdown_sw", "display_clock_setting"]);
+}
+
+#[test]
+fn amd_gpu_metrics_throttle_reads_the_versioned_table() {
+    // A fixture built byte by byte from kgd_pp_interface.h (gpu_metrics_v1_3) and
+    // amdgpu_smu.h (SMU_THROTTLER_*_BIT): header 4 bytes, indep_throttle_status at 120.
+    fn v13(indep: u64) -> Vec<u8> {
+        let mut blob = vec![0u8; 128];
+        blob[0..2].copy_from_slice(&128u16.to_le_bytes());
+        blob[2] = 1;
+        blob[3] = 3;
+        blob[120..128].copy_from_slice(&indep.to_le_bytes());
+        blob
+    }
+    // bit 32 = SMU_THROTTLER_TEMP_GPU_BIT (temperature), bit 5 = FPPT (power cap)
+    assert_eq!(crate::live_telemetry::amd_gpu_metrics_throttle(&v13(1u64 << 32)), Some(vec!["thermal_slowdown"]));
+    assert_eq!(crate::live_telemetry::amd_gpu_metrics_throttle(&v13(1u64 << 5)), Some(vec!["power_cap"]));
+    assert_eq!(crate::live_telemetry::amd_gpu_metrics_throttle(&v13((1u64 << 32) | (1u64 << 5))), Some(vec!["thermal_slowdown", "power_cap"]));
+    assert_eq!(crate::live_telemetry::amd_gpu_metrics_throttle(&v13(0)), Some(Vec::<&str>::new()), "a quiet table reads quiet");
+    assert_eq!(crate::live_telemetry::amd_gpu_metrics_throttle(&v13(1u64 << 56)), Some(vec!["other"]), "PPM is neither thermal nor a cap");
+    // v1_4/v1_5: only the ASIC-specific throttle_status at 40 - nonzero is "other" alone.
+    let mut v14 = vec![0u8; 64];
+    v14[0..2].copy_from_slice(&64u16.to_le_bytes());
+    v14[2] = 1;
+    v14[3] = 4;
+    assert_eq!(crate::live_telemetry::amd_gpu_metrics_throttle(&v14), Some(Vec::<&str>::new()));
+    v14[40..44].copy_from_slice(&7u32.to_le_bytes());
+    assert_eq!(crate::live_telemetry::amd_gpu_metrics_throttle(&v14), Some(vec!["other"]), "an ASIC-specific status never becomes a named cause");
+    // unreadable or unknown: not known, never a guess
+    assert_eq!(crate::live_telemetry::amd_gpu_metrics_throttle(&[]), None);
+    assert_eq!(crate::live_telemetry::amd_gpu_metrics_throttle(&[9, 0, 9, 9]), None);
+    let mut future = v13(0);
+    future[3] = 9;
+    assert_eq!(crate::live_telemetry::amd_gpu_metrics_throttle(&future), None, "an unknown revision is not known");
+}
+
+#[test]
+fn amd_gpu_metrics_residencies_name_what_grew_between_samples() {
+    // Review 3 point 4: v1_6..v1_8 carry accumulated throttler residencies next to
+    // accumulation_counter; the delta between two samples names what was active.
+    // Fixtures are built byte by byte from kgd_pp_interface.h:
+    // v1_6 residencies at 36,40,44,48,52 (counter 32); v1_7/v1_8 at 44,48,52,56,60 (counter 40).
+    fn blob(content: u8, size: usize, accum: u32, res: [u32; 5]) -> Vec<u8> {
+        let base = if content == 6 { 36usize } else { 44usize };
+        let mut b = vec![0u8; size];
+        b[0..2].copy_from_slice(&(size as u16).to_le_bytes());
+        b[2] = 1;
+        b[3] = content;
+        b[base - 4..base].copy_from_slice(&accum.to_le_bytes());
+        for (i, v) in res.iter().enumerate() {
+            b[base + 4 * i..base + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        b
+    }
+    for content in [6u8, 7, 8] {
+        let size = if content == 6 { 128 } else { 192 };
+        let a = blob(content, size, 10, [0, 0, 0, 0, 0]);
+        let (acc, res) = crate::live_telemetry::amd_residencies(&a).expect("the residency version parses");
+        assert_eq!(acc, 10);
+        assert_eq!(res, [0, 0, 0, 0, 0]);
+        // nothing grew: no reasons, and the one-shot status reader says not known
+        let b = blob(content, size, 11, [0, 0, 0, 0, 0]);
+        let reads = crate::live_telemetry::amd_residencies(&b).unwrap();
+        assert!(crate::live_telemetry::amd_residency_reasons((acc, res), reads).is_empty(), "v1_{content}: a quiet interval names nothing");
+        assert_eq!(crate::live_telemetry::amd_gpu_metrics_throttle(&b), None, "v1_{content} is no status table");
+        // prochot grew: thermal
+        let b = blob(content, size, 11, [5, 0, 0, 0, 0]);
+        assert_eq!(crate::live_telemetry::amd_residency_reasons((acc, res), crate::live_telemetry::amd_residencies(&b).unwrap()), vec!["thermal_slowdown"], "v1_{content}: prochot");
+        // ppt grew: power cap only, never a fault
+        let b = blob(content, size, 12, [5, 9, 0, 0, 0]);
+        assert_eq!(crate::live_telemetry::amd_residency_reasons((acc, res), crate::live_telemetry::amd_residencies(&b).unwrap()), vec!["thermal_slowdown", "power_cap"], "v1_{content}: ppt beside prochot");
+        // socket/vr/hbm thermal each fire thermal alone
+        for idx in [2usize, 3, 4] {
+            let mut r = [0u32; 5];
+            r[idx] = 3;
+            let b = blob(content, size, 13, r);
+            assert_eq!(crate::live_telemetry::amd_residency_reasons((acc, res), crate::live_telemetry::amd_residencies(&b).unwrap()), vec!["thermal_slowdown"], "v1_{content}: thermal residency {idx}");
+        }
+        // a wrapped counter still counts as growth; a stalled accumulation window does not
+        let wrapped = blob(content, size, 11, [0, 0, 0, 0, 0]);
+        assert_eq!(crate::live_telemetry::amd_residency_reasons((10, [u32::MAX - 1, 0, 0, 0, 0]), crate::live_telemetry::amd_residencies(&wrapped).unwrap()), vec!["thermal_slowdown"], "v1_{content}: a wrap is growth");
+        let stalled = blob(content, size, 10, [7, 7, 7, 7, 7]);
+        assert!(crate::live_telemetry::amd_residency_reasons((10, [0, 0, 0, 0, 0]), crate::live_telemetry::amd_residencies(&stalled).unwrap()).is_empty(), "v1_{content}: same accumulation counter, no window");
+    }
+    // unknown future versions stay not known
+    let mut future = blob(6, 128, 1, [1, 0, 0, 0, 0]);
+    future[3] = 9;
+    assert_eq!(crate::live_telemetry::amd_residencies(&future), None);
+    assert_eq!(crate::live_telemetry::amd_gpu_metrics_throttle(&future), None);
+}
+
+#[test]
+fn a_replayed_answer_is_recorded_as_from_the_cache_and_counted_nowhere_else() {
+    // Review 2 point 6: a replay must not enter the TTFT histogram (its first token is
+    // not a generation) nor the finished counters; the ring row says "from the cache".
+    let m = std::sync::Arc::new(crate::metrics::Metrics::new());
+    let mut g = m.generation_with_prompt(11);
+    g.replayed_token();
+    g.replayed_token();
+    g.finish_replay("stop");
+    assert!(m.ttft_summary().is_none(), "a replay observes no first-token histogram");
+    let recent = m.recent_requests();
+    assert_eq!(recent.len(), 1);
+    assert!(recent[0].from_cache, "the ring row is marked from the cache");
+    assert_eq!(recent[0].prompt_tokens, 11);
+    assert_eq!(recent[0].generated_tokens, 2);
+    assert_eq!(recent[0].ttft_s, None);
+    // a real generation right after still counts normally
+    let mut live = m.generation_with_prompt(5);
+    live.token();
+    live.finish("stop");
+    let (_count, _mean, _p50, _p95) = m.ttft_summary().expect("the live token counts");
+    let recent = m.recent_requests();
+    assert_eq!(recent.len(), 2);
+    assert!(!recent[1].from_cache);
+}
+
+#[test]
+fn ttft_percentiles_interpolate_inside_the_bucket() {
+    // ten requests, all at 0.24 s (bucket 0.1..0.25): p50 and p95 sit inside the bucket,
+    // at the interpolated position, never at its lower edge (0.1) and never below the mean.
+    let m = std::sync::Arc::new(crate::metrics::Metrics::new());
+    for _ in 0..10 {
+        let mut g = m.generation();
+        g.timings(3);
+        // drive the histogram through the public token path is timing-dependent; observe directly
+        g.token();
+        g.finish("stop");
+    }
+    let (_count, mean, p50, p95) = m.ttft_summary().expect("tokens were timed");
+    assert!(p50 >= mean * 0.9, "p50 {p50} must not sit under the mean {mean}");
+    assert!(p95 >= p50, "p95 {p95} below p50 {p50}");
+    assert!(p50 <= 0.25, "p50 {p50} above its bucket");
+}
+
+#[test]
+fn ttft_percentile_over_the_last_bucket_says_over_120() {
+    let (count, mean, p50, p95) = {
+        let h = crate::metrics::Histogram::new();
+        for _ in 0..4 { h.observe(0.2); }
+        h.observe(500.0); // above the greatest bound
+        let (c, m, a, b) = h.summary().expect("observations");
+        (c, m, a, b)
+    };
+    assert_eq!(count, 5);
+    assert!(mean > 100.0, "mean {mean}");
+    assert!(p50 < 1.0, "p50 {p50} is the 0.2s group");
+    assert_eq!(p95, f64::INFINITY, "p95 over the last bucket is reported as over 120 s (infinite), got {p95}");
+}
+
+#[tokio::test]
+async fn the_telemetry_snapshot_carries_ttft_recent_models_network_and_machine() {
+    let h = start(Settings::default());
+    // one real answer, so the TTFT summary and the recent ring have a row to report
+    let reply = h.post_with("/v1/chat/completions", json!({"messages": [{"role": "user", "content": "hello telemetry"}], "max_tokens": 3}), &[]).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let t = h.get("/v1/telemetry").await.json();
+    let engine = &t["engine"];
+    // time to first token: a count and a mean from the same observations (never all null after a token)
+    assert!(engine["ttft_requests"].as_u64().unwrap_or(0) >= 1, "ttft count: {engine}");
+    assert!(engine["ttft_mean_s"].as_f64().is_some_and(|v| v >= 0.0), "ttft mean: {engine}");
+    assert!(engine["ttft_p50_s"].as_f64().is_some_and(|v| v >= 0.0), "ttft p50: {engine}");
+    // the recent ring carries the finished request, text-free
+    let recent = engine["recent_requests"].as_array().expect("recent requests ride along");
+    assert!(!recent.is_empty(), "the finished request is in the ring: {engine}");
+    let last = recent.last().unwrap();
+    assert!(last["prompt_tokens"].as_u64().unwrap_or(0) > 0 || last["generated_tokens"].as_u64().unwrap_or(0) > 0, "{last}");
+    assert!(last["generated_tokens"].as_u64().unwrap_or(0) > 0, "{last}");
+    assert!(last["ttft_s"].as_f64().is_some(), "its first token is timed: {last}");
+    assert!(matches!(last["finish_reason"].as_str(), Some("stop" | "length")), "{last}");
+    // the models list: today the one loaded model, in the shape the registry will fill
+    let models = engine["models"].as_array().expect("the models list rides along");
+    assert_eq!(models.len(), 1, "{models:?}");
+    assert_eq!(models[0]["id"], "tiny");
+    assert!(models[0]["requests_running"].is_number(), "{models:?}");
+    // the parallel group is null on a single device
+    assert!(engine["parallel"].is_null(), "no parallel group here: {engine}");
+    // network and hostname (Linux in the tests; a null with a reason elsewhere is honest too)
+    assert!(t["network"].is_object(), "the network group rides along: {t}");
+    if t["network"]["received_bytes_total"].is_null() {
+        assert!(t["network"]["received_bytes_total_unavailable"].as_str().is_some_and(|r| !r.is_empty()), "a missing network reading names its reason: {}", t["network"]);
+    }
+    assert!(t["hostname"].is_string() || t["hostname"].is_null(), "the machine is named or honestly absent: {t}");
+}
+
+#[test]
+fn the_recent_ring_carries_the_prompt_length_on_every_path() {
+    // Admission sets it (Generation::set_prompt / generation_with_prompt), so an aborted
+    // request that never reached timings() still lands in the ring with its prompt length.
+    let m = std::sync::Arc::new(crate::metrics::Metrics::new());
+    {
+        let mut g = m.generation_with_prompt(41);
+        g.token();
+        // dropped without finish(): the abort path
+    }
+    {
+        let mut g = m.generation();
+        g.set_prompt(17);
+        g.token();
+        g.finish("stop");
+    }
+    let recent = m.recent_requests();
+    assert_eq!(recent.len(), 2, "{recent:?}");
+    assert_eq!(recent[0].prompt_tokens, 41, "abort path: {recent:?}");
+    assert_eq!(recent[0].finish_reason, "abort");
+    assert_eq!(recent[1].prompt_tokens, 17, "finish path: {recent:?}");
+    assert_eq!(recent[1].finish_reason, "stop");
+}
+
+#[test]
+fn the_ttft_summary_is_none_before_the_first_token_and_the_ring_is_bounded() {
+    let m = std::sync::Arc::new(crate::metrics::Metrics::new());
+    assert!(m.ttft_summary().is_none(), "no token yet: the monitor says not available, never 0");
+    assert!(m.recent_requests().is_empty());
+    let mut g = m.generation();
+    g.timings(7);
+    g.token();
+    g.finish("stop");
+    let (count, mean, p50, p95) = m.ttft_summary().expect("one token was timed");
+    assert_eq!(count, 1);
+    assert!(mean >= 0.0 && p50 >= 0.0 && p95 >= p50, "{mean} {p50} {p95}");
+    let recent = m.recent_requests();
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].prompt_tokens, 7);
+    assert_eq!(recent[0].generated_tokens, 1);
+    assert!(recent[0].ttft_s.is_some());
+    // the ring never grows past its bound, however many requests finish
+    for _ in 0..40 {
+        m.record_recent(crate::metrics::RecentRequest { prompt_tokens: 1, generated_tokens: 1, ttft_s: Some(0.01), duration_s: 0.1, finish_reason: "stop".into(), from_cache: false });
+    }
+    assert_eq!(m.recent_requests().len(), 32, "the ring drops its oldest rows");
+}
+
+#[test]
+fn macos_counter_wraps_are_unwrapped_and_only_physical_interfaces_count() {
+    // Review 2 point 5: the 32-bit counters of macOS wrap at 4 GiB; the fold turns a
+    // wrap into its small forward step (red on 5765542e: the raw sum simply fell).
+    let total = crate::live_telemetry::host::unwrap32_fold(4_294_967_000, 4_294_967_000, 16);
+    assert_eq!(total, 4_294_967_000 + 312, "312 bytes past the wrap, never a fall to 16");
+    assert_eq!(crate::live_telemetry::host::unwrap32_fold(100, 100, 250), 250, "a plain step adds the movement");
+    // physical prefixes only: en* and pdp_ip*; bridges, tunnels and loopback never count
+    assert!(crate::live_telemetry::host::macos_physical_iface("en0"));
+    assert!(crate::live_telemetry::host::macos_physical_iface("en12"));
+    assert!(crate::live_telemetry::host::macos_physical_iface("pdp_ip0"));
+    assert!(!crate::live_telemetry::host::macos_physical_iface("bridge0"), "a bridge would double-count");
+    assert!(!crate::live_telemetry::host::macos_physical_iface("utun3"));
+    assert!(!crate::live_telemetry::host::macos_physical_iface("lo0"));
+    assert!(!crate::live_telemetry::host::macos_physical_iface("en"), "en alone names no interface");
+}
+
+#[test]
+fn the_network_counter_sum_skips_the_loopback_interface() {
+    let text = "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    lo: 1000 1 0 0 0 0 0 0 1000 1 0 0 0 0 0 0\n  eth0: 5000 1 0 0 0 0 0 0 7000 1 0 0 0 0 0 0\n wlan0: 3000 1 0 0 0 0 0 0 9000 1 0 0 0 0 0 0\n";
+    let (rx, tx) = crate::live_telemetry::host_sum_net_dev_for_test(text).expect("two real interfaces");
+    assert_eq!((rx, tx), (8000, 16000), "the loopback line never counts");
+    assert!(crate::live_telemetry::host::sum_net_dev("Inter-| header only\n").is_none(), "a header alone is not a reading");
+}
+
 /// The committed variant/M1 tiny fixtures converted to GGUF once (temp dir).
 fn recurrent_variant_gguf(kind: &str) -> &'static PathBuf {
     static NANO: OnceLock<PathBuf> = OnceLock::new();

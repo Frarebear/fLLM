@@ -154,12 +154,17 @@ fn the_sidebar_fits_every_language_at_the_normal_window_size() {
                 "down" => { let _ = app.update(Message::Connected(Err("no server at http://127.0.0.1:9".into()))); }
                 _ => { let _ = app.update(Message::Connected(Err(fllm_app::models::NO_MODEL.into()))); }
             }
+            // eight chats: the long-list case whose footer was cut off at 1280x800
+            for _i in 0..8 {
+                let _ = app.update(fllm_app::app::Message::NewChat);
+            }
+            // App::with set the process language from the (empty) store; this thread wins
             fllm_app::i18n::set_language_here(lang);
             let texts: Arc<Mutex<Vec<(String, iced::Rectangle)>>> = Arc::new(Mutex::new(Vec::new()));
             let inputs: Arc<Mutex<Vec<(iced::Rectangle, String)>>> = Arc::new(Mutex::new(Vec::new()));
             let texts2 = texts.clone();
             let inputs2 = inputs.clone();
-            let mut ui = Simulator::with_size(settings.clone(), iced::Size::new(1280.0, 820.0), app.view());
+            let mut ui = Simulator::with_size(settings.clone(), iced::Size::new(1280.0, 800.0), app.view());
             let _ = ui.find(move |c: Candidate<'_>| -> Option<String> {
                 match c {
                     Candidate::Text { content, bounds, .. } => texts2.lock().unwrap().push((content.to_string(), bounds)),
@@ -184,6 +189,9 @@ fn the_sidebar_fits_every_language_at_the_normal_window_size() {
             let overlap = status.x < toggle.x + toggle.width && toggle.x < status.x + status.width && status.y < toggle.y + toggle.height && toggle.y < status.y + status.height;
             if overlap {
                 bad.push(format!("{lang}/{state}: the status {want_status:?} overlaps the toggle {want_toggle:?}"));
+            }
+            if toggle.y + toggle.height > 800.0 || toggle.y < 0.0 {
+                bad.push(format!("{lang}/{state}: the theme toggle {want_toggle:?} is cut off at 1280x800 (y={} h={})", toggle.y, toggle.height));
             }
             // the chat search field: its candidate carries the placeholder as its text while empty
             let want_ph = fllm_app::i18n::text_in(lang, "Search chats");

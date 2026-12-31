@@ -1140,8 +1140,7 @@ async fn fetch_bytes(base: String, rel_path: String) -> Result<Vec<u8>, String> 
     } else {
         format!("{base}{rel_path}")
     };
-    let resp = reqwest::Client::new()
-        .get(url)
+    let resp = crate::api::server_request(&crate::api::plain_client(), reqwest::Method::GET, &base, &url)
         .send()
         .await
         .map_err(|e| crate::i18n::tr("no server at {0}: {1}", &[base.clone(), e.to_string()]))?;
@@ -1282,9 +1281,9 @@ async fn fetch_gallery(base: String) -> Result<Vec<GalleryItem>, String> {
 }
 
 async fn delete_gallery_item(base: String, file: String) -> Result<Vec<GalleryItem>, String> {
-    let client = reqwest::Client::new();
+    let client = crate::api::plain_client();
     let url = format!("{base}/api/studio/media/file/{}", crate::modelpicker::urlencode(&file));
-    let resp = client.delete(url).send().await.map_err(|e| crate::i18n::tr("no server at {0}: {1}", &[base.clone(), e.to_string()]))?;
+    let resp = crate::api::server_request(&client, reqwest::Method::DELETE, &base, &url).send().await.map_err(|e| crate::i18n::tr("no server at {0}: {1}", &[base.clone(), e.to_string()]))?;
     let status = resp.status();
     if !status.is_success() {
         let data: Value = resp.json().await.unwrap_or(Value::Null);
@@ -1410,8 +1409,7 @@ async fn extract_recipe_file(base: String, path: String) -> Result<(String, Stri
         .unwrap_or("document.txt")
         .to_owned();
     let url = format!("{base}/api/studio/extract?name={}", crate::modelpicker::urlencode(&name));
-    let resp = reqwest::Client::new()
-        .post(url)
+    let resp = crate::api::server_request(&crate::api::plain_client(), reqwest::Method::POST, &base, &url)
         .body(bytes)
         .send()
         .await
@@ -1461,7 +1459,7 @@ async fn fetch_datasets(base: String) -> Result<Vec<DatasetItem>, String> {
 
 async fn load_dataset_text(base: String, name: String) -> Result<String, String> {
     let url = format!("{base}/api/studio/tune/datasets/{}", crate::modelpicker::urlencode(&name));
-    let resp = reqwest::Client::new().get(url).send().await.map_err(|e| crate::i18n::tr("no server at {0}: {1}", &[base.clone(), e.to_string()]))?;
+    let resp = crate::api::server_request(&crate::api::plain_client(), reqwest::Method::GET, &base, &url).send().await.map_err(|e| crate::i18n::tr("no server at {0}: {1}", &[base.clone(), e.to_string()]))?;
     if !resp.status().is_success() {
         return Err(crate::i18n::tr("the server answered {0}", std::slice::from_ref(&resp.status().to_string())));
     }
@@ -1470,7 +1468,7 @@ async fn load_dataset_text(base: String, name: String) -> Result<String, String>
 
 async fn delete_dataset_item(base: String, name: String) -> Result<Vec<DatasetItem>, String> {
     let url = format!("{base}/api/studio/tune/datasets/{}", crate::modelpicker::urlencode(&name));
-    let resp = reqwest::Client::new().delete(url).send().await.map_err(|e| crate::i18n::tr("no server at {0}: {1}", &[base.clone(), e.to_string()]))?;
+    let resp = crate::api::server_request(&crate::api::plain_client(), reqwest::Method::DELETE, &base, &url).send().await.map_err(|e| crate::i18n::tr("no server at {0}: {1}", &[base.clone(), e.to_string()]))?;
     if !resp.status().is_success() {
         return Err(crate::i18n::tr("the server answered {0}", std::slice::from_ref(&resp.status().to_string())));
     }

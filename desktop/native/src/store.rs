@@ -407,6 +407,32 @@ fn auto_approve_on() -> bool {
 }
 
 
+/// The Monitor page's own settings (`fllm.studio.monitor.v1` of the Studio): how often it polls,
+/// over which range it draws, and whether it is paused. The defaults are the Studio's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorPrefs {
+    #[serde(default = "monitor_interval_default")]
+    pub interval_s: u64,
+    #[serde(default)]
+    pub range_s: u64,
+    #[serde(default)]
+    pub paused: bool,
+    /// Hide the server machine name in the Monitor grouping labels (Review 2 point 11:
+    /// it was forgotten at restart because it lived only in the page state).
+    #[serde(default)]
+    pub hide_machine_name: bool,
+}
+
+fn monitor_interval_default() -> u64 {
+    1
+}
+
+impl Default for MonitorPrefs {
+    fn default() -> Self {
+        MonitorPrefs { interval_s: 1, range_s: 300, paused: false, hide_machine_name: false }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Prefs {
 /// The language of the interface (`fllm.studio.lang.v1` of the Studio; empty means follow the system).
@@ -477,6 +503,14 @@ pub struct Prefs {
     /// The assistant chosen for new chats (the Studio's current preset).
     #[serde(default)]
     pub assistant: String,
+    /// The Monitor page's settings (its own small store of the Studio).
+    #[serde(default)]
+    pub monitor: MonitorPrefs,
+    /// The key for a locked server, mirrored at runtime only. It is NOT serialized into
+    /// `chats.json`: the durable copy is the user-only `server-key.txt` beside it
+    /// (`save_server_key`), and `FLLM_API_KEY` wins over both.
+    #[serde(skip)]
+    pub server_key: String,
 }
 
 /// The more advanced sampling values. The neutral value of each is the default, and a neutral value is not sent.
@@ -651,7 +685,7 @@ fn default_top_p() -> f32 {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { ui_lang: String::new(), auto_title: true, rich_answers: true, session_index: true, session_sent: std::collections::BTreeMap::new(), personal: Personal::default(), personal_loaded: false, tour_seen: false, shortcut_overrides: std::collections::HashMap::new(), voice: VoicePrefs::default(), saved_prompts: Vec::new(), manual_sampling: false, temperature: default_temperature(), top_p: default_top_p(), custom_system: false, system_prompt: String::new(), max_tokens: 0, system_append: false, prompt_length: crate::prompts::Length::Full, sampling: Sampling::default(), thinking_level: String::new(), assistant: String::new() }
+        Prefs { ui_lang: String::new(), auto_title: true, rich_answers: true, session_index: true, session_sent: std::collections::BTreeMap::new(), personal: Personal::default(), personal_loaded: false, tour_seen: false, shortcut_overrides: std::collections::HashMap::new(), voice: VoicePrefs::default(), saved_prompts: Vec::new(), manual_sampling: false, temperature: default_temperature(), top_p: default_top_p(), custom_system: false, system_prompt: String::new(), max_tokens: 0, system_append: false, prompt_length: crate::prompts::Length::Full, sampling: Sampling::default(), thinking_level: String::new(), assistant: String::new(), monitor: MonitorPrefs::default(), server_key: String::new() }
     }
 }
 
@@ -736,6 +770,71 @@ fn default_font_size() -> u16 {
 
 fn default_true() -> bool {
     true
+}
+
+/// The key the app uses for a server that wants one (`FLLM_API_KEY` wins over the file;
+/// the file is the user's own, 0600, never inside `chats.json` and never logged).
+pub fn server_key_file(data_file: &Path) -> PathBuf {
+    data_file.with_file_name("server-key.txt")
+}
+
+/// The saved server key beside the data file, trimmed; `None` when there is none.
+pub fn load_server_key(data_file: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(server_key_file(data_file)).ok()?;
+    let key = text.trim().to_owned();
+    (!key.is_empty()).then_some(key)
+}
+
+/// Save the server key (empty deletes it). The file is user-only (0600 on Unix); the key
+/// itself is never written anywhere else and never printed.
+pub fn save_server_key(data_file: &Path, key: &str) -> std::io::Result<()> {
+    let path = server_key_file(data_file);
+    let key = key.trim();
+    if key.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        };
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path)?;
+        use std::io::Write;
+        f.write_all(key.as_bytes())?;
+        // an existing file keeps its old mode across truncate: tighten it now
+        let _ = std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600));
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&path, key)
+    }
+}
+
+/// The saved key together with the origin it belongs to: the pair `api::remember_server_key`
+/// takes at start. The file holds the key alone; the origin is the base the app talks to,
+/// recorded beside it at save time so the pair can never drift apart.
+pub fn saved_server_key_pair(data_file: &Path, base: &str) -> Option<crate::api::ServerKey> {
+    let key = load_server_key(data_file)?;
+    let origin = crate::api::origin_of(base)?;
+    Some(crate::api::ServerKey { origin, key })
+}
+
+/// The key every request to the server carries: the environment first (`FLLM_API_KEY`,
+/// the same name `fllm-rs monitor` reads), then the saved one.
+pub fn effective_server_key(data_file: &Path) -> Option<String> {
+    if let Ok(k) = std::env::var("FLLM_API_KEY") {
+        let k = k.trim().to_owned();
+        if !k.is_empty() {
+            return Some(k);
+        }
+    }
+    load_server_key(data_file)
 }
 
 /// Where the chats live: `$FLLM_APP_DATA` (tests, portable use), else the user's data folder.
@@ -984,5 +1083,26 @@ mod tests {
         let t = title_from("Explain in simple words how a language model writes a text word by word");
         assert!(t.ends_with('…') && t.chars().count() <= 41, "{t}");
         assert!(!t.contains("wor…"), "no word is cut in half: {t}");
+    }
+
+    #[test]
+    fn the_server_key_lives_in_its_own_user_only_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("chats.json");
+        assert!(load_server_key(&data).is_none());
+        save_server_key(&data, "  sk-test-123  ").unwrap();
+        assert_eq!(load_server_key(&data).as_deref(), Some("sk-test-123"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(server_key_file(&data)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "the key file is readable only by its owner: {mode:o}");
+        }
+        // never serialized into chats.json: the field is skipped, the file holds it alone
+        let prefs = Prefs { server_key: "sk-test-123".into(), ..Default::default() };
+        let json = serde_json::to_string(&prefs).unwrap();
+        assert!(!json.contains("sk-test-123"), "the key must not ride in chats.json: {json}");
+        save_server_key(&data, "").unwrap();
+        assert!(load_server_key(&data).is_none(), "an empty value deletes the saved key");
     }
 }

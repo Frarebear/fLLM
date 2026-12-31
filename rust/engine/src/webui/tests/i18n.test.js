@@ -319,6 +319,14 @@ test('no catalogue key is a sentence fragment (one key per sentence, parts over 
     'AMD (HIP)': 'a product name (the AMD HIP build), identical in every language',
     'NVIDIA (CUDA)': 'a product name (the NVIDIA CUDA build), identical in every language',
     '{0} MB': 'a size with no words of its own, identical in every language',
+    'Expert cache: on': 'a state label (the word "on" is the state, not a preposition)',
+    'Graphics cards of': 'a heading prefix naming whose cards follow',
+    'Server up for': 'a duration label prefix, the time follows it',
+    'and {0} more': 'the tail of a list whose count is the subject',
+    'in': 'the direction word of the network line (in/out)',
+    'layers on the card,': 'the first half of a two-part layers line',
+    'layers on the processor,': 'the second half of a two-part layers line',
+    'of': 'the ratio word of the clock line (x of peak)'
   };
   const bad = [];
   for (const k of enKeys) {
@@ -369,7 +377,7 @@ test('no multiword entry equals English unless allow-listed with a reason', () =
     'F32', 'Q4_K', 'Q8_0', 'fLLM Studio', 'Ollama', 'OpenAI Python', 'OpenAI TypeScript', 'OpenAI-compatible',
     'Tie', 'Top K', 'Top P', 'Min P', 'Top-k', 'Top-p', 'Typical P', 'ShareGPT (conversations)',
     'AMD (HIP)', 'NVIDIA (CUDA)', // product names for the two GPU builds, spelled the same in every language
-    '{0} MB', // a size with no words of its own, spelled the same in every language
+    '{0} MB', '{0} ms', // a size/time with no words of its own, spelled the same in every language
     '{0} (error {1})', // error is the same word in Spanish
     '{0} ({1})', '{0} · {1}', // two values joined: the same in every language
     'NPU (experimental)', 'Tokens: {0}\nIDs: [{1}]\n\n{2}', // the same words in Spanish

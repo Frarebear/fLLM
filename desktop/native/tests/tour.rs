@@ -63,6 +63,7 @@ fn the_shortcut_keys_are_written_the_way_the_studio_writes_them() {
 /// how much memory a model may use (`describeComputer` of `models.js`).
 #[test]
 fn the_line_about_the_computer_says_the_processor_and_the_graphics_devices() {
+    fllm_app::i18n::set_language_here("en");
     let hw = Hardware {
         auto_choice: String::from("cuda:0"),
         devices: vec![
@@ -89,6 +90,7 @@ fn the_line_about_the_computer_says_the_processor_and_the_graphics_devices() {
 /// (`names.join(' · ') || 'Unknown processor'` and `usable ? … : 'memory unknown'`).
 #[test]
 fn the_line_falls_back_the_way_the_studio_falls_back() {
+    fllm_app::i18n::set_language_here("en");
     let line = describe_computer(
         Some(&Hardware { auto_choice: String::from("cpu"), devices: vec![], ..Hardware::default() }),
         0,
@@ -226,6 +228,7 @@ fn every_step_says_what_the_studio_says() {
 /// its loaded model and the names of its suggestions (at most four, by display name).
 #[test]
 fn the_tour_data_reads_the_two_answers() {
+    fllm_app::i18n::set_language_here("en");
     let mut data = TourData::default();
     assert_eq!(data.body(1), Body::Computer { text: "Looking at your computer ...".into(), hint: String::new() });
 
@@ -319,6 +322,7 @@ fn a_catalog_entry_keeps_the_name_people_see() {
 /// the bar and how much of the bar is filled (`refreshHardware` of `panels.js`).
 #[test]
 fn the_system_memory_row_reads_the_report_the_way_the_studio_does() {
+    fllm_app::i18n::set_language_here("en");
     let hw = Hardware {
         devices: vec![dev("Intel Core i5", "cpu", "native", "cpu", 16_000_000_000u64)],
         host_free_memory_bytes: 4_000_000_000u64,
@@ -376,6 +380,7 @@ fn the_system_memory_row_reads_the_report_the_way_the_studio_does() {
 /// The choices of the *Processor feature limit* and how one of them is written in the select.
 #[test]
 fn the_feature_limit_offers_auto_and_every_supported_instruction_set() {
+    fllm_app::i18n::set_language_here("en");
     let hw = Hardware {
         supported_cpu_tiers: vec![String::from("avx512-vnni"), String::from("avx2-fma")],
         ..Hardware::default()

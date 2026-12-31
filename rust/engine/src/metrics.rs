@@ -6,6 +6,7 @@ use axum::{
     response::Response,
 };
 use std::{
+    collections::VecDeque,
     fmt::Write,
     sync::{
         atomic::{AtomicU64, Ordering::Relaxed},
@@ -17,18 +18,24 @@ use std::{
 const BOUNDS: [f64; 16] = [
     0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0,
 ];
-struct Histogram {
+pub struct Histogram {
     bins: [AtomicU64; 17],
     sum_ns: AtomicU64,
 }
+
+impl Default for Histogram {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl Histogram {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             bins: std::array::from_fn(|_| AtomicU64::new(0)),
             sum_ns: AtomicU64::new(0),
         }
     }
-    fn observe(&self, seconds: f64) {
+    pub fn observe(&self, seconds: f64) {
         let bin = BOUNDS
             .iter()
             .position(|&bound| seconds <= bound)
@@ -36,6 +43,41 @@ impl Histogram {
         self.bins[bin].fetch_add(1, Relaxed);
         self.sum_ns.fetch_add((seconds * 1e9) as u64, Relaxed);
     }
+    /// Count, mean and the p50/p95 read off the buckets, interpolated inside the bucket the
+    /// way Prometheus' `histogram_quantile` does (uniform assumption inside the bucket, first
+    /// bucket from 0). A percentile in the overflow bucket (above the greatest bound) reads
+    /// `f64::INFINITY`; the caller words that as "over 120 s", never as a made-up number.
+    pub fn summary(&self) -> Option<(u64, f64, f64, f64)> {
+        let counts: Vec<u64> = self.bins.iter().map(|b| b.load(Relaxed)).collect();
+        let total: u64 = counts.iter().sum();
+        if total == 0 {
+            return None;
+        }
+        let mean = self.sum_ns.load(Relaxed) as f64 / 1e9 / total as f64;
+        let at = |pct: f64| -> f64 {
+            let rank = pct * total as f64;
+            let mut seen = 0.0f64;
+            for (i, c) in counts.iter().enumerate() {
+                let c = *c as f64;
+                if c == 0.0 {
+                    continue;
+                }
+                if seen + c >= rank {
+                    if i >= BOUNDS.len() {
+                        return f64::INFINITY;
+                    }
+                    let lo = if i == 0 { 0.0 } else { BOUNDS[i - 1] };
+                    let hi = BOUNDS[i];
+                    let within = if c > 0.0 { (rank - seen) / c } else { 0.0 };
+                    return lo + (hi - lo) * within.clamp(0.0, 1.0);
+                }
+                seen += c;
+            }
+            f64::INFINITY
+        };
+        Some((total, mean, at(0.50), at(0.95)))
+    }
+
     /// `labels` is empty or `key="value"`; it goes in front of `le` and on the sum and count lines.
     fn render(&self, name: &str, help: &str, labels: &str, out: &mut String) {
         let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} histogram");
@@ -99,6 +141,8 @@ pub struct Metrics {
     kv_resident_misses: AtomicU64,
     kv_resident_bytes: AtomicU64,
     kv_resident_evictions: AtomicU64,
+    /// The newest finished requests (ring of the last 32), for the telemetry snapshot.
+    recent: std::sync::Mutex<VecDeque<RecentRequest>>,
 }
 impl Default for Metrics {
     fn default() -> Self {
@@ -146,6 +190,7 @@ impl Metrics {
             kv_resident_misses: AtomicU64::new(0),
             kv_resident_bytes: AtomicU64::new(0),
             kv_resident_evictions: AtomicU64::new(0),
+            recent: std::sync::Mutex::new(VecDeque::with_capacity(33)),
         }
     }
     /// The `model_name` label of the `vllm:*` series.
@@ -308,6 +353,27 @@ impl Metrics {
             verify_ns: self.spec_verify_ns.load(Relaxed),
         }
     }
+    /// Push one finished request onto the recent ring (bounded: the oldest falls out).
+    pub fn record_recent(&self, row: RecentRequest) {
+        let mut ring = self.recent.lock().unwrap_or_else(|p| p.into_inner());
+        if ring.len() >= 32 {
+            ring.pop_front();
+        }
+        ring.push_back(row);
+    }
+
+    /// The recent ring, newest last.
+    pub fn recent_requests(&self) -> Vec<RecentRequest> {
+        self.recent.lock().unwrap_or_else(|p| p.into_inner()).iter().cloned().collect()
+    }
+
+    /// Time to first token (seconds) over every request that produced a token: count, mean,
+    /// p50 and p95 from the same histogram the Prometheus series renders. `None` before the
+    /// first token, so a monitor says "not available" instead of a made-up 0.
+    pub fn ttft_summary(&self) -> Option<(u64, f64, f64, f64)> {
+        self.first_token.summary()
+    }
+
     /// Seconds a sequence waited between submission and admission to the running set.
     pub fn queue_wait(&self, seconds: f64) {
         self.queue_wait.observe(seconds);
@@ -345,6 +411,12 @@ impl Metrics {
         self.prefix_hits.store(hits, Relaxed);
     }
     pub fn generation(self: &Arc<Self>) -> Generation {
+        self.generation_with_prompt(0)
+    }
+    /// A generation that already knows its prompt length (set at admission, so the recent
+    /// ring is right on every path: streamed, not streamed, aborted before `timings`, and
+    /// every API shape that submits through the same two functions).
+    pub fn generation_with_prompt(self: &Arc<Self>, prompt_tokens: usize) -> Generation {
         Generation {
             metrics: self.clone(),
             started: Instant::now(),
@@ -352,6 +424,7 @@ impl Metrics {
             last: None,
             finished: false,
             tokens: 0,
+            prompt_tokens,
             diffusion_passes: 0,
             diffusion_committed: 0,
         }
@@ -569,11 +642,17 @@ pub struct Generation {
     last: Option<Instant>,
     finished: bool,
     tokens: usize,
+    /// Prompt tokens of this request, set by `timings` (the one call every answer path makes).
+    prompt_tokens: usize,
     /// Block-diffusion counters (passes, committed tokens), set by the diffusion path.
     pub diffusion_passes: usize,
     pub diffusion_committed: usize,
 }
 impl Generation {
+    /// Count one replayed token without touching any histogram (see `finish_replay`).
+    pub fn replayed_token(&mut self) {
+        self.tokens += 1;
+    }
     pub fn token(&mut self) {
         let now = Instant::now();
         match self.last {
@@ -591,16 +670,48 @@ impl Generation {
         self.last = Some(now);
         self.tokens += 1;
     }
+    /// Record a replayed answer from the output cache (Review 2 point 6): the recent
+    /// ring gets its row marked `from_cache`, and nothing else is counted - no
+    /// first-token or inter-token histogram, no end-to-end, no finished counter, because
+    /// no token was generated. The caller counts the delivered tokens itself.
+    pub fn finish_replay(&mut self, reason: &str) {
+        if !self.finished {
+            self.finished = true;
+            let dur = self.started.elapsed().as_secs_f64();
+            self.metrics.record_recent(RecentRequest {
+                prompt_tokens: self.prompt_tokens,
+                generated_tokens: self.tokens,
+                ttft_s: None,
+                duration_s: dur,
+                finish_reason: reason.to_owned(),
+                from_cache: true,
+            });
+        }
+    }
+    /// Set (or correct) the prompt length after admission; the ring row and `timings` agree.
+    pub fn set_prompt(&mut self, prompt_tokens: usize) {
+        self.prompt_tokens = prompt_tokens;
+    }
     /// The request ended on its own (`stop` or `length`); a request that is dropped before this counts as aborted.
     pub fn finish(&mut self, reason: &str) {
         if !self.finished {
             self.finished = true;
             let slot = if reason == "length" { 1 } else { 0 };
             self.metrics.finished[slot].fetch_add(1, Relaxed);
-            self.metrics.e2e.observe(self.started.elapsed().as_secs_f64());
+            let dur = self.started.elapsed().as_secs_f64();
+            self.metrics.e2e.observe(dur);
+            self.metrics.record_recent(RecentRequest {
+                prompt_tokens: self.prompt_tokens,
+                generated_tokens: self.tokens,
+                ttft_s: self.first.map(|t| t.duration_since(self.started).as_secs_f64()),
+                duration_s: dur,
+                finish_reason: reason.to_owned(),
+                from_cache: false,
+            });
         }
     }
-    pub fn timings(&self, prompt: usize) -> serde_json::Value {
+    pub fn timings(&mut self, prompt: usize) -> serde_json::Value {
+        self.prompt_tokens = prompt;
         let prompt_secs = self
             .first
             .map_or_else(
@@ -622,6 +733,14 @@ impl Drop for Generation {
     fn drop(&mut self) {
         if !self.finished {
             self.metrics.finished[2].fetch_add(1, Relaxed);
+            self.metrics.record_recent(RecentRequest {
+                prompt_tokens: self.prompt_tokens,
+                generated_tokens: self.tokens,
+                ttft_s: self.first.map(|t| t.duration_since(self.started).as_secs_f64()),
+                duration_s: self.started.elapsed().as_secs_f64(),
+                finish_reason: "abort".to_owned(),
+                from_cache: false,
+            });
         }
     }
 }
@@ -631,6 +750,26 @@ impl Drop for Embedding {
         self.0.running.fetch_sub(1, Relaxed);
     }
 }
+/// One finished request for the monitor's Recent requests card: counters only, never text.
+/// It rides out on `GET /v1/telemetry` (`engine.recent_requests`), newest last.
+#[derive(Debug, Clone)]
+pub struct RecentRequest {
+    /// Length of the prompt in tokens.
+    pub prompt_tokens: usize,
+    /// Tokens the answer produced.
+    pub generated_tokens: usize,
+    /// Seconds from admission to the first token (`null` when no token came).
+    pub ttft_s: Option<f64>,
+    /// Seconds from admission to the end of the answer.
+    pub duration_s: f64,
+    /// `stop`, `length` or `abort` (a dropped or failed stream).
+    pub finish_reason: String,
+    /// The answer was replayed from the output cache: recorded here so the page can say
+    /// "from the cache", and counted in no histogram or finished counter (its first
+    /// token is not a generation).
+    pub from_cache: bool,
+}
+
 struct Lifetime {
     metrics: Arc<Metrics>,
     started: Instant,

@@ -157,12 +157,13 @@
     function switchSurface(surfaceName, settingsPane) {
       state.surface = surfaceName;
       if (surfaceName === 'chat') state.tab = surfaceName;
-      ['chat', 'create', 'hub', 'settings'].forEach((s) => {
+      ['chat', 'create', 'hub', 'monitor', 'settings'].forEach((s) => {
         $(`surface-${s}`).classList.toggle('active', s === surfaceName);
       });
       document.querySelectorAll('#sidebarModeTabs .nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
       $('navCreate').classList.toggle('active', surfaceName === 'create');
       $('navHub').classList.toggle('active', surfaceName === 'hub');
+      $('navMonitor').classList.toggle('active', surfaceName === 'monitor');
       $('navSettings').classList.toggle('active', surfaceName === 'settings');
       $('threadGroupTitle').textContent = 'Chats';
       renderThreadList();

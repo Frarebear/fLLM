@@ -140,7 +140,7 @@ fn amd_sample_reads_the_fixture_tree() {
     let sys = root.join("sys");
     assert_eq!(amd_gpu_count(&sys), 2);
     let dev0 = amd_device_dir(&sys, 0).unwrap();
-    let s0 = amd_sample_full(&dev0, 0);
+    let s0 = amd_sample_full(&dev0, 0, None);
     assert_eq!(s0.name.value.as_deref(), Some("AMD Radeon RX 7900 XTX"));
     assert_eq!(s0.utilisation_percent.value, Some(42));
     assert_eq!(s0.memory_used_bytes.value, Some(3_000_000_000));
@@ -158,7 +158,7 @@ fn amd_sample_reads_the_fixture_tree() {
     assert_eq!(s0.pcie_width_max.value, Some(16));
 
     let dev1 = amd_device_dir(&sys, 1).unwrap();
-    let s1 = amd_sample_full(&dev1, 1);
+    let s1 = amd_sample_full(&dev1, 1, None);
     assert_eq!(s1.utilisation_percent.value, Some(0), "an idle card reports a real 0, not null");
     assert_eq!(s1.pcie_generation.value, Some(4));
     assert!(s1.power_w.value.is_none(), "no power file: null, never 0");
@@ -263,6 +263,14 @@ int nvmlDeviceGetPcieThroughput(nvmlDevice_t d, unsigned int counter, unsigned i
 int nvmlDeviceGetClockInfo(nvmlDevice_t d, unsigned int id, unsigned int *v) {
     (void)d; *v = id == 2 ? 10501 : 2610; return 0;
 }
+int nvmlDeviceGetMaxClockInfo(nvmlDevice_t d, unsigned int id, unsigned int *v) {
+    (void)d; *v = id == 2 ? 14001 : 2790; return 0;
+}
+int nvmlDeviceGetCurrentClocksEventReasons(nvmlDevice_t d, unsigned long long *v) {
+    unsigned long i = (unsigned long)(void*)d - 1;
+    *v = i == 0 ? 0x40ULL : 0x10ULL;
+    return 0;
+}
 int nvmlSystemGetDriverVersion(char *buf, unsigned int len) {
     if (len < 16) return 7;
     memset(buf, 0, len); strncpy(buf, "555.42.02", len - 1); return 0;
@@ -305,6 +313,8 @@ fn fake_nvml_library_is_read_with_the_official_signatures() {
         assert_eq!(a.power_w.value, Some(231.5), "231500 mW");
         assert_eq!(a.power_limit_w.value, Some(450.0));
         assert_eq!(a.clock_mhz.value, Some(2610));
+        assert_eq!(a.clock_mhz_max.value, Some(2790));
+        assert_eq!(a.throttle_reasons, vec!["thermal_slowdown"]);
         assert_eq!(a.memory_clock_mhz.value, Some(10501));
         assert_eq!(a.pcie_generation.value, Some(4));
         assert_eq!(a.pcie_width.value, Some(16));
@@ -314,6 +324,7 @@ fn fake_nvml_library_is_read_with_the_official_signatures() {
         let b = &samples[1];
         assert_eq!(b.utilisation_percent.value, Some(0), "a real 0 from the second card");
         assert_eq!(b.memory_used_bytes.value, Some(0));
+        assert!(b.throttle_reasons.is_empty(), "an idle card (0% load, idle bit only) reports no throttle reason: {:?}", b.throttle_reasons);
         let j = b.to_json();
         assert_eq!(j["utilisation_percent"], 0);
         assert_eq!(j["name"], "Fake RTX 2048");
@@ -506,3 +517,13 @@ fn slow_nvml_path() -> Option<PathBuf> {
     let ok = std::process::Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(&lib).arg(&src).status().map(|s| s.success()).unwrap_or(false);
     ok.then_some(lib)
 }
+
+#[test]
+fn network_counting_skips_bridges_and_names_what_it_counts() {
+    let text = "Inter-| Receive | Transmit\n  eth0: 5000 1 0 0 0 0 0 0 7000 1 0 0 0 0 0 0\n docker0: 5000 1 0 0 0 0 0 0 7000 1 0 0 0 0 0 0\n veth1a2b: 5000 1 0 0 0 0 0 0 7000 1 0 0 0 0 0 0\n    lo: 1000 1 0 0 0 0 0 0 1000 1 0 0 0 0 0 0\n";
+    let picked = crate::live_telemetry::host::sum_net_dev_selected(text, &["eth0".to_owned()]).expect("the physical interface counts once");
+    assert_eq!(picked, (5000, 7000, vec!["eth0".to_owned()]), "bridges and tunnels never double-count");
+    assert_eq!(crate::live_telemetry::host::default_route_iface("Iface Destination Gateway\n eth0 00000000 0101A8C0 0003\n"), Some("eth0".to_owned()));
+    assert_eq!(crate::live_telemetry::host::default_route_iface("Iface Destination\n wlan0 0101A8C0\n"), None);
+}
+

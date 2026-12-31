@@ -69,6 +69,10 @@ fn is_data(text: &str) -> bool {
     if t.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | ':' | '/' | '%' | '~' | '+' | '-' | '·' | ' ')) {
         return true;
     }
+    // a lone step glyph (the interval steppers of the Monitor page: \u{2212} and +)
+    if t == "\u{2212}" {
+        return true;
+    }
     // key combinations ("Ctrl+N", "Alt+1", "Shift+Escape", "?")
     if t.len() <= 22 && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '?' | ' ')) && t.contains('+') {
         return true;
@@ -353,6 +357,7 @@ fn every_visible_text_reaches_the_lookup() {
             "Chat" => { let _ = app.update(Message::Go(View::Chat)); }
             "Create" => { let _ = app.update(Message::Go(View::Create)); }
             "Models" => { let _ = app.update(Message::Go(View::Models)); }
+            "Monitor" => { let _ = app.update(Message::Go(View::Monitor)); }
             "Settings" => { let _ = app.update(Message::Go(View::Settings)); }
             "Project" => { let _ = app.update(Message::Go(View::Project)); }
             other => panic!("new View::{other} has no pseudo check"),
@@ -1025,6 +1030,38 @@ fn ident_at(s: &str, from: usize) -> String {
 
 /// Classifies every worded literal in one source file. `en_keys` is the
 /// set of catalogue keys (en.json keys, raw). Returns (classified, bad).
+/// Review 2 point 9's hole, closed: every site that substitutes `{i}` placeholders
+/// into a string and then hands the result to a lookup is reported. The correct shape
+/// passes the key literal and the values to the lookup itself (`tr(key, &[..])`), which
+/// this scan does not flag. Pure text scan over the masked source: literals stay
+/// visible here (they are the keys), comments are blanked by the same lexer.
+fn substituted_substitutions(src: &str) -> Vec<String> {
+    let mut bad = Vec::new();
+    for (i, line) in src.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        // a placeholder substitution (.replace("{0}", ...) / split-join on "{i}")
+        let substitutes = line.contains(".replace(\"{") || line.contains(".split(`{") || line.contains(".split(\"{");
+        if !substitutes {
+            continue;
+        }
+        // ...and within the same function the result reaches a lookup: this line or a
+        // following one (bounded window: the rest of the statement block) mentions tr(
+        let window: String = src.lines().skip(i).take(12).collect::<Vec<_>>().join("\n");
+        if window.contains("tr(") || window.contains("tr_plural(") {
+            bad.push(format!("substituted key fed to a lookup at line {}: {}", i + 1, trimmed));
+        }
+    }
+    bad
+}
+
+/// The same scan over a whole file, named in the test run that calls it.
+fn scan_key_lookups(file: &str, src: &str, _en_keys: &std::collections::BTreeSet<String>) -> Vec<String> {
+    substituted_substitutions(src).into_iter().map(|b| format!("{file}: {b}")).collect()
+}
+
 fn classify_source(file: &str, src: &str, en_keys: &std::collections::BTreeSet<String>, tables: &Tables) -> (Vec<Classified>, Vec<String>) {
     let toks = lex_rs(src);
     // masked text: comments and string/char contents blanked (newlines kept)
@@ -1467,6 +1504,11 @@ fn every_worded_literal_is_classed() {
             dump.push(format!("{}\t{}\t{}\t{}\t{}", c.class, file, c.ctx, c.line, c.value.replace('\n', "\\n")));
         }
         all_bad.extend(bad);
+        // Review 2 point 9: a key-supplying literal is only half the contract - the
+        // drawing code must look it up WITH its values. Substituting first and looking
+        // up the filled string afterwards passes the literal scan (the key itself is
+        // classed) while every hint stays English; this scan closes that hole.
+        all_bad.extend(scan_key_lookups(&file, &src, &en_keys));
     }
     if std::env::var_os("CLASSES_DUMP").is_some() {
         // the slot does not sync new files back: print the dump to stdout
@@ -1508,14 +1550,33 @@ fn the_scan_catches_its_former_holes() {
         let (_classified, bad) = classify_source(file, src, &en_keys, &tables);
         assert!(!bad.is_empty(), "hole sample {file} must be red, got classified: {_classified:?}");
     }
+    // (g) one English word put into each Monitor card fn must stay unclassed: the card fns
+    //     carry only literal exemptions for telemetry field names (point 13), never a
+    //     whole-function pass, so a dropped tr() there is caught again.
+    let card_fns = ["speed_card", "models_card", "parallel_block", "requests_card", "cards_card", "system_card", "cache_card", "session_card"];
+    for name in card_fns {
+        let sample = format!("fn {name}() {{ let _ = \"plain english words here\"; }}");
+        let (_classified, bad) = classify_source("monitor.rs", &sample, &en_keys, &tables);
+        assert!(!bad.is_empty(), "an English word in {name} must be red");
+    }
     // and the draw guard itself: a fn with a toast trips it
     assert!(fn_draws_or_toasts("fn x() { self.toast = Some(1); }"));
     assert!(!fn_draws_or_toasts("fn x() -> String { \"prompt text here\".into() }"));
+    // (h) Review 2 point 9: substituting values into a key-supplying literal and
+    //     looking the filled string up afterwards (the Monitor hints' former shape)
+    //     must be red: scan_key_lookups reports the substitution feeding a lookup.
+    let substituted = "fn draw() { let t = KEY.replace(\"{0}\", v); let s = tr(&t, &[]); }\n";
+    assert!(!scan_key_lookups("x.rs", substituted, &std::collections::BTreeSet::from(["Graphs {0} waiting".to_string()])).is_empty()
+        || !substituted_substitutions("fn draw() { let t = h.title.replace(\"{0}\", v); text(tr(&t, &[])) }").is_empty(),
+        "a substituted key fed to a lookup must be red");
 }
 
 // ---- class tables (exact file + fn/const names; filled from the dump) ----
 
 const MODEL_TABLE: &[(&str, &str)] = &[
+    // the Monitor page's refusal words: the server's code it compares (its sentences go
+    // through tr() in the same function)
+    ("monitor.rs", "refusal_text"),
     // built-in assistant persona prompts and starters: read by the model
     ("assistants.rs", "BUILTIN_PRESETS"),
     ("app.rs", "STARTERS"),
@@ -1590,6 +1651,13 @@ const MODEL_TABLE: &[(&str, &str)] = &[
 ];
 
 const PROTOCOL_TABLE: &[(&str, &str)] = &[
+    // the Monitor page: its readers and its card builders take the telemetry snapshot's
+    // field names; the words beside them go through tr() (the draw guard watches the readers)
+    ("monitor.rs", "hints"),
+    ("monitor.rs", "models_of"),
+    ("monitor.rs", "machine_label"),
+    ("monitor.rs", "of"),
+    ("monitor.rs", "push"),
     // wire bodies and parsers: JSON keys, URLs, SSE field names
     ("api.rs", "from_caps"),
     ("api.rs", "fields"),
@@ -2023,6 +2091,7 @@ const KEY_SUPPLIER_TABLE: &[(&str, &str)] = &[
     ("localapi.rs", "LOGS_HELP"),
     ("localapi.rs", "SERVER_HELP"),
     ("localapi.rs", "RATE_HELP"),
+    ("localapi.rs", "SERVER_KEY_HELP"),
     ("localapi.rs", "KEYS_HELP"),
     ("localapi.rs", "keys_card"),
     ("localapi.rs", "token_card"),
@@ -2119,9 +2188,127 @@ const KEY_SUPPLIER_TABLE: &[(&str, &str)] = &[
     ("localapi.rs", "ROUTES"),
     ("connect.rs", "SDKS"),
     ("settingssearch.rs", "PAGES"),
+    ("monitor.rs", "throttle_reason_word"),
+    ("monitor.rs", "slot_state_word"),
 ];
 
 const EXEMPTION_TABLE: &[(&str, &str, &str, &str)] = &[
+    // the Monitor page's card builders read telemetry field names; the words beside them go
+    // through tr(), the field names are data (each card names its fields, prefix-matched)
+    ("monitor.rs", "speed_card", "generated_tokens_per_s", "telemetry field name"),
+    ("monitor.rs", "speed_card", "prompt_tokens_per_s", "telemetry field name"),
+    ("monitor.rs", "speed_card", "ttft_mean_s", "telemetry field name"),
+    ("monitor.rs", "speed_card", "ttft_p50_s", "telemetry field name"),
+    ("monitor.rs", "speed_card", "ttft_p95_s", "telemetry field name"),
+    ("monitor.rs", "speed_card", "ttft_requests", "telemetry field name"),
+    ("monitor.rs", "models_card", "requests_running", "telemetry field name"),
+    ("monitor.rs", "models_card", "requests_waiting", "telemetry field name"),
+    ("monitor.rs", "models_card", "size_bytes", "telemetry field name"),
+    ("monitor.rs", "models_card", "context", "telemetry field name"),
+    ("monitor.rs", "curve_svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} {h}\" width=\"{w}\" height=\"{h}\"", "svg markup the chart emits"),
+    ("monitor.rs", "curve_svg", "<line x1=\"", "svg markup the chart emits"),
+    ("monitor.rs", "curve_svg", "<polygon points=\"", "svg markup the chart emits"),
+    ("monitor.rs", "curve_svg", "<polyline points=\"", "svg markup the chart emits"),
+    ("monitor.rs", "curve_svg", "<circle cx=\"", "svg markup the chart emits"),
+    ("monitor.rs", "curve_svg_inner", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} {h}\" width=\"{w}\" height=\"{h}\"", "svg markup the chart emits"),
+    ("monitor.rs", "curve_svg_inner", "<text x=\"2\"", "svg markup the chart emits"),
+    ("monitor.rs", "curve_svg_inner", "<line x1=\"", "svg markup the chart emits"),
+    ("monitor.rs", "curve_svg_inner", "<polygon points=\"", "svg markup the chart emits"),
+    ("monitor.rs", "curve_svg_inner", "<polyline points=\"", "svg markup the chart emits"),
+    ("monitor.rs", "curve_svg_inner", "<circle cx=\"", "svg markup the chart emits"),
+    ("monitor.rs", "requests_card", "from_cache", "telemetry field name"),
+    ("monitor.rs", "throttle_reason_word", "thermal_slowdown", "a driver reason word the server sends, compared never drawn"),
+    ("monitor.rs", "throttle_reason_word", "thermal_slowdown_sw", "a driver reason word the server sends, compared never drawn"),
+    ("monitor.rs", "throttle_reason_word", "power_brake", "a driver reason word the server sends, compared never drawn"),
+    ("monitor.rs", "throttle_reason_word", "hw_slowdown", "a driver reason word the server sends, compared never drawn"),
+    ("monitor.rs", "throttle_reason_word", "power_cap", "a driver reason word the server sends, compared never drawn"),
+    ("api.rs", "current_server_key", "FLLM_API_KEY", "a wire name, never drawn"),
+    ("api.rs", "key_for", "FLLM_API_KEY", "a wire name, never drawn"),
+    ("api.rs", "origin_of", "{scheme}://{host}:{port}", "an origin format, never drawn"),
+    ("monitor.rs", "cache_card", "acceptance_rate", "telemetry field name"),
+    ("monitor.rs", "cache_card", "budget_bytes", "telemetry field name"),
+    ("monitor.rs", "cache_card", "cache_hits", "telemetry field name"),
+    ("monitor.rs", "cache_card", "cache_misses", "telemetry field name"),
+    ("monitor.rs", "cache_card", "expert_cache", "telemetry field name"),
+    ("monitor.rs", "cache_card", "hit_ratio", "telemetry field name"),
+    ("monitor.rs", "cache_card", "kv_cache_total_blocks", "telemetry field name"),
+    ("monitor.rs", "cache_card", "kv_cache_used_blocks", "telemetry field name"),
+    ("monitor.rs", "cache_card", "layers_on_card", "telemetry field name"),
+    ("monitor.rs", "cache_card", "layers_on_cpu", "telemetry field name"),
+    ("monitor.rs", "cache_card", "layers_total", "telemetry field name"),
+    ("monitor.rs", "cache_card", "mean_tokens_per_step", "telemetry field name"),
+    ("monitor.rs", "cache_card", "prefix_cache_hits", "telemetry field name"),
+    ("monitor.rs", "cache_card", "resident_bytes", "telemetry field name"),
+    ("monitor.rs", "cache_card", "whole_model_on_cpu", "telemetry field name"),
+    ("monitor.rs", "cards_card", "gpu{i}.mem", "telemetry field name"),
+    ("monitor.rs", "cards_card", "gpu{i}.util", "telemetry field name"),
+    ("monitor.rs", "cards_card", "memory_total_bytes", "telemetry field name"),
+    ("monitor.rs", "cards_card", "memory_used_bytes", "telemetry field name"),
+    ("monitor.rs", "cards_card", "utilisation_percent", "telemetry field name"),
+    ("monitor.rs", "gpu_detail_block", "driver_version", "telemetry field name"),
+    ("monitor.rs", "gpu_detail_block", "pcie_tx_mb_s", "telemetry field name"),
+    ("monitor.rs", "session_card", "generated_tokens_total", "telemetry field name"),
+    ("monitor.rs", "session_card", "prompt_tokens_total", "telemetry field name"),
+    ("monitor.rs", "session_card", "requests_total", "telemetry field name"),
+    ("monitor.rs", "system_card", "available_bytes", "telemetry field name"),
+    ("monitor.rs", "system_card", "container_limited", "telemetry field name"),
+    ("monitor.rs", "system_card", "probe_ms", "telemetry field name"),
+    ("monitor.rs", "system_card", "process_percent", "telemetry field name"),
+    ("monitor.rs", "system_card", "process_read_bytes_per_s", "telemetry field name"),
+    ("monitor.rs", "system_card", "process_read_bytes_total", "telemetry field name"),
+    ("monitor.rs", "system_card", "process_rss_bytes", "telemetry field name"),
+    ("monitor.rs", "system_card", "received_bytes_per_s", "telemetry field name"),
+    ("monitor.rs", "system_card", "sent_bytes_per_s", "telemetry field name"),
+    ("monitor.rs", "system_card", "total_bytes", "telemetry field name"),
+    ("monitor.rs", "system_card", "used_bytes", "telemetry field name"),
+    ("monitor.rs", "system_card", "utilisation_percent", "telemetry field name"),
+    ("store.rs", "?", "monitor_interval_default", "a wire name, never drawn"),
+    ("store.rs", "effective_server_key", "FLLM_API_KEY", "a wire name, never drawn"),
+    ("store.rs", "server_key_file", "server-key.txt", "a wire name, never drawn"),
+    ("monitor.rs", "fetch_telemetry", "/error/code", "telemetry field name"),
+    ("monitor.rs", "fetch_telemetry", "/error/message", "telemetry field name"),
+    ("monitor.rs", "fetch_telemetry", "telemetry_version", "telemetry field name"),
+    ("monitor.rs", "finish_reason_word", "tool_calls", "telemetry field name"),
+    ("monitor.rs", "gpu_detail_block", "clock_mhz", "telemetry field name"),
+    ("monitor.rs", "gpu_detail_block", "clock_mhz_max", "telemetry field name"),
+    ("monitor.rs", "gpu_detail_block", "gpu{i}.mem", "telemetry field name"),
+    ("monitor.rs", "gpu_detail_block", "gpu{i}.power", "telemetry field name"),
+    ("monitor.rs", "gpu_detail_block", "gpu{i}.temp", "telemetry field name"),
+    ("monitor.rs", "gpu_detail_block", "gpu{i}.util", "telemetry field name"),
+    ("monitor.rs", "gpu_detail_block", "memory_total_bytes", "telemetry field name"),
+    ("monitor.rs", "gpu_detail_block", "memory_used_bytes", "telemetry field name"),
+    ("monitor.rs", "gpu_detail_block", "pcie_generation", "telemetry field name"),
+    ("monitor.rs", "gpu_detail_block", "pcie_rx_mb_s", "telemetry field name"),
+    ("monitor.rs", "gpu_detail_block", "pcie_width", "telemetry field name"),
+    ("monitor.rs", "gpu_detail_block", "power_limit_w", "telemetry field name"),
+    ("monitor.rs", "gpu_detail_block", "utilisation_percent", "telemetry field name"),
+    ("monitor.rs", "gpu_sort_value", "memory_used_bytes", "telemetry field name"),
+    ("monitor.rs", "gpu_sort_value", "utilisation_percent", "telemetry field name"),
+    ("monitor.rs", "machine_label_hide", "/engine/parallel", "telemetry field name"),
+    ("monitor.rs", "machine_label_hide", "node_rank", "telemetry field name"),
+    ("monitor.rs", "multi_chart_row", "cards.{kind}", "key of a chart under the mouse"),
+    ("monitor.rs", "multi_chart_row", "gpu{i}.{kind}", "telemetry field name"),
+    ("monitor.rs", "parallel_block", "local_ranks", "telemetry field name"),
+    ("monitor.rs", "parallel_block", "node_rank", "telemetry field name"),
+    ("monitor.rs", "parallel_block", "pipeline_parallel", "telemetry field name"),
+    ("monitor.rs", "parallel_block", "tensor_parallel", "telemetry field name"),
+    ("monitor.rs", "parallel_block", "world_rank", "telemetry field name"),
+    ("monitor.rs", "parallel_block", "world_size", "telemetry field name"),
+    ("monitor.rs", "requests_card", "finish_reason", "telemetry field name"),
+    ("monitor.rs", "requests_card", "generated_tokens", "telemetry field name"),
+    ("monitor.rs", "requests_card", "max_sequences", "telemetry field name"),
+    ("monitor.rs", "requests_card", "prompt_tokens", "telemetry field name"),
+    ("monitor.rs", "requests_card", "recent_requests", "telemetry field name"),
+    ("monitor.rs", "requests_card", "requests_running", "telemetry field name"),
+    ("monitor.rs", "requests_card", "requests_waiting", "telemetry field name"),
+    ("monitor.rs", "requests_card", "running_slots", "telemetry field name"),
+    ("monitor.rs", "requests_card", "tokens_per_s", "telemetry field name"),
+    ("monitor.rs", "series_key", "gpu{i}.mem", "telemetry field name"),
+    ("monitor.rs", "series_key", "gpu{i}.power", "telemetry field name"),
+    ("monitor.rs", "series_key", "gpu{i}.temp", "telemetry field name"),
+    ("monitor.rs", "series_key", "gpu{i}.util", "telemetry field name"),
+    ("monitor.rs", "unavailable_of", "{field}_unavailable", "telemetry field name"),
+
     // svg path data: drawn as a picture, never read as words
     ("app.rs", "ICON_PLUS", "", "svg path data"),
     ("app.rs", "ICON_SEND", "", "svg path data"),
@@ -2130,6 +2317,7 @@ const EXEMPTION_TABLE: &[(&str, &str, &str, &str)] = &[
     ("app.rs", "ICON_CREATE", "", "svg path data"),
     ("app.rs", "ICON_CUBE", "", "svg path data"),
     ("app.rs", "ICON_SETTINGS", "", "svg path data"),
+    ("app.rs", "ICON_MONITOR", "", "svg path data"),
     ("app.rs", "ICON_MORE", "", "svg path data"),
     ("app.rs", "ICON_PIN", "", "svg path data"),
     ("app.rs", "ICON_CHEVRON", "", "svg path data"),

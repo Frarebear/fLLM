@@ -441,7 +441,7 @@ impl ChatList {
                     .style(theme::ghost_button(t)),
             );
         }
-        col.push(iced::widget::scrollable(list).height(Length::Fill)).height(Length::Fill).into()
+        col.push(iced::widget::scrollable(list).width(Length::Fill).height(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
     }
 
     fn row<'a>(&'a self, t: Tokens, c: &'a ChatRecord, current: Option<u64>, hover: Option<u64>, can_act: bool) -> Element<'a, Message> {
@@ -510,7 +510,9 @@ impl ChatList {
             more,
         ]
         .align_y(Alignment::Center);
-        let mut block = column![container(line).padding(Padding { top: 0.0, right: 4.0, bottom: 0.0, left: 4.0 })];
+        // The line fills the sidebar width: in a column whose width comes from its widest
+        // child the fill button measured the longest title instead of the sidebar.
+        let mut block = column![container(line).padding(Padding { top: 0.0, right: 4.0, bottom: 0.0, left: 4.0 }).width(Length::Fill)];
         if open_menu {
             let item = |label: &'static str, msg: ListMsg, enabled: bool| button(text(crate::i18n::tr(label, &[])).size(12)).on_press_maybe(enabled.then_some(Message::List(msg))).padding([3, 8]).style(theme::secondary_button(t));
             block = block.push(
@@ -558,7 +560,7 @@ impl ChatList {
                 .padding(Padding { top: 2.0, right: 8.0, bottom: 6.0, left: 12.0 }),
             );
         }
-        let framed = container(block).style(move |_| container::Style {
+        let framed = container(block).width(Length::Fill).style(move |_| container::Style {
             background: if selected { Some(iced::Background::Color(t.primary_soft)) } else if hovered || open_menu { Some(iced::Background::Color(t.fill)) } else { None },
             border: iced::border::rounded(theme::R_SM),
             ..Default::default()

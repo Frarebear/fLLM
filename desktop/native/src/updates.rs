@@ -98,7 +98,10 @@ pub fn display_error(e: &str) -> String {
 }
 
 pub async fn check(url: &str) -> Result<Option<Release>, String> {
-    let resp = reqwest::Client::new()
+    // The update check talks to GitHub, never to the saved server: a plain client
+    // that cannot know the server key (a keyed client sent it to api.github.com and
+    // GitHub answered 401 to the foreign bearer token).
+    let resp = crate::api::plain_client()
         .get(url)
         .header("User-Agent", concat!("fllm-app/", env!("CARGO_PKG_VERSION")))
         .header("Accept", "application/vnd.github+json")

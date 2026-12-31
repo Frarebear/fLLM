@@ -14,6 +14,15 @@ const KV_HEADS: usize = 2;
 const HEAD_DIM: usize = 16;
 const INTER: usize = 128;
 const LAYERS: usize = 2;
+/// The larger test model (`--larger`): a real little transformer (768 hidden, 12 layers),
+/// still random weights and the byte vocabulary, so the serving layer can be exercised at
+/// a size where prefill and decode take measurable time. About 85 MB in F32.
+const REAL_HIDDEN: usize = 768;
+const REAL_HEADS: usize = 12;
+const REAL_KV_HEADS: usize = 12;
+const REAL_HEAD_DIM: usize = 64;
+const REAL_INTER: usize = 3072;
+const REAL_LAYERS: usize = 12;
 /// Trained context of the tiny model.
 pub const CONTEXT: usize = 512;
 
@@ -29,6 +38,8 @@ pub struct Options {
     pub seed: u64,
     pub generation_config: Option<Value>,
     pub chat_template: String,
+    /// The larger shape (768 hidden, 12 layers) instead of the two-layer tiny one.
+    pub larger: bool,
 }
 
 impl Default for Options {
@@ -37,6 +48,7 @@ impl Default for Options {
             seed: 0x0005_eed0_ff11,
             generation_config: Some(default_generation_config()),
             chat_template: CHAT_TEMPLATE.to_owned(),
+            larger: false,
         }
     }
 }
@@ -78,10 +90,15 @@ pub fn write_checkpoint(dir: &Path, options: &Options) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(io)?;
     let pieces = tokens();
     let vocab = pieces.len();
+    let (hidden, heads, kv_heads, head_dim, inter, layers) = if options.larger {
+        (REAL_HIDDEN, REAL_HEADS, REAL_KV_HEADS, REAL_HEAD_DIM, REAL_INTER, REAL_LAYERS)
+    } else {
+        (HIDDEN, HEADS, KV_HEADS, HEAD_DIM, INTER, LAYERS)
+    };
     let config = json!({
-        "model_type": "llama", "architectures": ["LlamaForCausalLM"], "hidden_size": HIDDEN,
-        "num_attention_heads": HEADS, "num_key_value_heads": KV_HEADS, "num_hidden_layers": LAYERS,
-        "intermediate_size": INTER, "vocab_size": vocab, "rms_norm_eps": 1e-5, "rope_theta": 10000.0,
+        "model_type": "llama", "architectures": ["LlamaForCausalLM"], "hidden_size": hidden,
+        "num_attention_heads": heads, "num_key_value_heads": kv_heads, "num_hidden_layers": layers,
+        "intermediate_size": inter, "vocab_size": vocab, "rms_norm_eps": 1e-5, "rope_theta": 10000.0,
         "max_position_embeddings": CONTEXT, "hidden_act": "silu", "tie_word_embeddings": false,
         "bos_token_id": 1, "eos_token_id": 2, "torch_dtype": "float32"
     });
@@ -110,22 +127,22 @@ pub fn write_checkpoint(dir: &Path, options: &Options) -> Result<(), String> {
 
     let mut rng = Rng(options.seed | 1);
     let mut entries = vec![
-        tensor(&mut rng, "model.embed_tokens.weight", &[vocab, HIDDEN], 1.0, 0.0),
-        tensor(&mut rng, "lm_head.weight", &[vocab, HIDDEN], 0.3, 0.0),
-        tensor(&mut rng, "model.norm.weight", &[HIDDEN], 0.1, 1.0),
+        tensor(&mut rng, "model.embed_tokens.weight", &[vocab, hidden], 1.0, 0.0),
+        tensor(&mut rng, "lm_head.weight", &[vocab, hidden], 0.3, 0.0),
+        tensor(&mut rng, "model.norm.weight", &[hidden], 0.1, 1.0),
     ];
-    for layer in 0..LAYERS {
+    for layer in 0..layers {
         let p = format!("model.layers.{layer}");
-        entries.push(tensor(&mut rng, &format!("{p}.input_layernorm.weight"), &[HIDDEN], 0.1, 1.0));
-        entries.push(tensor(&mut rng, &format!("{p}.post_attention_layernorm.weight"), &[HIDDEN], 0.1, 1.0));
+        entries.push(tensor(&mut rng, &format!("{p}.input_layernorm.weight"), &[hidden], 0.1, 1.0));
+        entries.push(tensor(&mut rng, &format!("{p}.post_attention_layernorm.weight"), &[hidden], 0.1, 1.0));
         for (name, out, inp) in [
-            ("self_attn.q_proj", HEADS * HEAD_DIM, HIDDEN),
-            ("self_attn.k_proj", KV_HEADS * HEAD_DIM, HIDDEN),
-            ("self_attn.v_proj", KV_HEADS * HEAD_DIM, HIDDEN),
-            ("self_attn.o_proj", HIDDEN, HEADS * HEAD_DIM),
-            ("mlp.gate_proj", INTER, HIDDEN),
-            ("mlp.up_proj", INTER, HIDDEN),
-            ("mlp.down_proj", HIDDEN, INTER),
+            ("self_attn.q_proj", heads * head_dim, hidden),
+            ("self_attn.k_proj", kv_heads * head_dim, hidden),
+            ("self_attn.v_proj", kv_heads * head_dim, hidden),
+            ("self_attn.o_proj", hidden, heads * head_dim),
+            ("mlp.gate_proj", inter, hidden),
+            ("mlp.up_proj", inter, hidden),
+            ("mlp.down_proj", hidden, inter),
         ] {
             entries.push(tensor(&mut rng, &format!("{p}.{name}.weight"), &[out, inp], 0.15, 0.0));
         }
@@ -173,7 +190,7 @@ pub fn write_gguf(out: &Path, options: &Options) -> Result<(), String> {
     built
 }
 
-/// `fllm-rs make-tiny-model OUT.gguf [--seed N] [--no-generation-config]`
+/// `fllm-rs make-tiny-model OUT.gguf [--seed N] [--no-generation-config] [--larger]`
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut options = Options::default();
     let mut out = None;
@@ -187,11 +204,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     .ok_or("--seed needs an integer")?
             }
             "--no-generation-config" => options.generation_config = None,
+            "--larger" => options.larger = true,
             other if !other.starts_with('-') && out.is_none() => out = Some(other.to_owned()),
-            other => return Err(format!("usage: fllm-rs make-tiny-model OUT.gguf [--seed N] [--no-generation-config] (got {other})")),
+            other => return Err(format!("usage: fllm-rs make-tiny-model OUT.gguf [--seed N] [--no-generation-config] [--larger] (got {other})")),
         }
     }
-    let out = out.ok_or("usage: fllm-rs make-tiny-model OUT.gguf [--seed N] [--no-generation-config]")?;
+    let out = out.ok_or("usage: fllm-rs make-tiny-model OUT.gguf [--seed N] [--no-generation-config] [--larger]")?;
     write_gguf(Path::new(&out), &options)?;
     println!("wrote {out}");
     Ok(())

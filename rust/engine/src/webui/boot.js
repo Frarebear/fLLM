@@ -7,7 +7,7 @@
         $(id).style.display = collapsed ? 'inline-flex' : 'none';
       });
     }
-    ['btnCollapseSidebar', 'btnExpandSidebarChat', 'btnExpandSidebarCreate', 'btnExpandSidebarHub', 'btnExpandSidebarSettings'].forEach((id) => $(id).addEventListener('click', toggleSidebar));
+    ['btnCollapseSidebar', 'btnExpandSidebarChat', 'btnExpandSidebarCreate', 'btnExpandSidebarHub', 'btnExpandSidebarMonitor', 'btnExpandSidebarSettings'].forEach((id) => $(id).addEventListener('click', toggleSidebar));
 
     // On a phone the sidebar is a drawer over the page: closed at the start, closed again after a choice or a tap on the dimmed page.
     const narrowScreen = window.matchMedia('(max-width: 760px)');
@@ -27,6 +27,7 @@
     $('navNewChat').addEventListener('click', startNewChat);
     $('navCreate').addEventListener('click', () => switchSurface('create'));
     $('navHub').addEventListener('click', () => switchSurface('hub'));
+    $('navMonitor').addEventListener('click', () => switchSurface('monitor'));
     $('navSettings').addEventListener('click', () => switchSurface('settings'));
     $('btnGenGoHub').addEventListener('click', () => switchSurface('hub'));
     $('btnModelMenuGoHub').addEventListener('click', () => { $('modelDropdownMenu').classList.remove('open'); switchSurface('hub'); });

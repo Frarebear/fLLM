@@ -53,6 +53,8 @@ mod look_window;
 mod math_window;
 #[path = "mcp_window.rs"]
 mod mcp_window;
+#[path = "monitor_window.rs"]
+mod monitor_window;
 #[path = "model_details.rs"]
 mod model_details;
 #[path = "modelpicker_window.rs"]

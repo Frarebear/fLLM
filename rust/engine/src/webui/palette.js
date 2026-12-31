@@ -95,6 +95,7 @@
           { id: 'chat', kind: 'Command', title: 'Go to Chat', hint: key('surfaceChat'), run: () => surfaceTab('chat') },
           { id: 'create', kind: 'Command', title: tr("Open Create Studio"), keywords: 'image video arena compare dataset recipe jsonl', run: () => switchSurface('create') },
           { id: 'models', kind: 'Command', title: 'Open Models', hint: key('openModels'), keywords: 'download hugging face gguf catalog load convert quantize', run: () => switchSurface('hub') },
+          { id: 'monitor', kind: 'Command', title: tr('Open Monitor'), keywords: 'monitor telemetry gpu cpu memory speed requests live', run: () => switchSurface('monitor') },
           { id: 'settings', kind: 'Command', title: 'Open Settings', hint: key('openSettings'), run: () => switchSurface('settings') },
           { id: 'theme', kind: 'Command', title: document.documentElement.classList.contains('dark') ? tr("Switch to the light theme") : tr("Switch to the dark theme"), keywords: 'appearance colors mode',
             run: () => { const sel = $('selThemeMode'); sel.value = document.documentElement.classList.contains('dark') ? 'light' : 'dark'; sel.dispatchEvent(new Event('change')); } },

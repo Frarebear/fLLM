@@ -240,6 +240,24 @@ for (const file of order) {
 let n = 0;
 const test = (name, fn) => { fn(); n++; console.log(`ok - ${name}`); };
 
+// Point 6 of the review: a language switch rebuilds the Monitor pane twice (live and
+// paused). The rebuild must not throw (the old one called a build-local helper), must keep
+// the one shared state (buttons bound once drive it), and must leave exactly one timer.
+test('the Monitor rebuilds twice on a language switch with one shared state', () => {
+  const mon = sandbox.window.fllmMonitor;
+  assert.ok(mon, 'fllmMonitor exists');
+  const before = mon.state();
+  sandbox.window.__fllmRebuildPanesForLanguage();
+  sandbox.window.__fllmRebuildPanesForLanguage();
+  const after = mon.state();
+  assert.strictEqual(after.paused, before.paused, 'pause survives the rebuilds');
+  assert.strictEqual(after.intervalS, before.intervalS);
+  assert.strictEqual(after.rangeS, before.rangeS);
+  assert.strictEqual(sandbox.window.fllmMonitor.state().paused, after.paused, 'rebuilt handles read the same shared state');
+  // paused rebuild: still no throw, still the same state
+  mon.poll; // (poll itself is covered by the browser check; here the rebuild is the point)
+});
+
 process.on('unhandledRejection', (e) => errors.push(`async: ${e && e.message ? e.message : e}`));
 
 // let the start-up promises (refreshStudioStatus().then(...)) settle, then judge

@@ -1,4 +1,131 @@
 //! The server side: what the window asks an fLLM server over HTTP (`/v1/models`, `/v1/chat/completions` with a stream).
+//!
+//! The server key never rides in a shared client: a `reqwest` client sends its default
+//! headers to every host, so a client built with the key in them would hand the server
+//! key to GitHub, the Hub and every redirect target. The key is therefore attached per
+//! request, by [`server_request`], and only when scheme, host and port of the request
+//! URL equal the server address the key was saved for. Everything that is not the saved
+//! server uses [`plain_client`], which cannot know the key by construction.
+
+use std::sync::{Mutex, OnceLock};
+
+/// The key the app sends to the server it was saved for, together with that server's
+/// origin (`scheme://host:port`): the only origin the key may ever be sent to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerKey {
+    /// `scheme://host:port` the key belongs to (no trailing slash, no path).
+    pub origin: String,
+    /// The key itself; never logged, never shown back in a field.
+    pub key: String,
+}
+
+static SERVER_KEY_SLOT: OnceLock<Mutex<Option<ServerKey>>> = OnceLock::new();
+
+fn key_slot() -> &'static Mutex<Option<ServerKey>> {
+    SERVER_KEY_SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// Remember the saved key (called at start from `App::with`): replaces whatever was
+/// remembered, so a changed connection takes effect at once. An empty key clears.
+/// `FLLM_API_KEY` still wins over the saved pair wherever both exist.
+pub fn remember_server_key(key: Option<ServerKey>) {
+    let clean = key.filter(|pair| !pair.key.trim().is_empty() && !pair.origin.trim().is_empty());
+    if let Ok(mut guard) = key_slot().lock() {
+        *guard = clean;
+    }
+}
+
+/// Replace the remembered key (the settings field saved a new one) together with the
+/// server it belongs to. An empty key clears, effective for the very next request:
+/// no restart, no stale value kept by a lock that could only be set once.
+pub fn set_server_key(origin: &str, key: &str) {
+    let key = key.trim();
+    let pair = (!key.is_empty() && !origin.trim().is_empty()).then(|| ServerKey { origin: origin.trim().trim_end_matches('/').to_owned(), key: key.to_owned() });
+    if let Ok(mut guard) = key_slot().lock() {
+        *guard = pair;
+    }
+}
+
+/// The saved key and its origin, if any (without the environment override).
+pub fn saved_server_key() -> Option<ServerKey> {
+    key_slot().lock().ok().and_then(|guard| guard.clone())
+}
+
+/// The origin of a base URL or a full URL: `scheme://host:port`, with the scheme's
+/// default port filled in when the URL carries none, so `http://127.0.0.1` and
+/// `http://127.0.0.1:80` are the same origin. `None` for a URL without scheme or host.
+pub fn origin_of(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    let scheme = parsed.scheme().to_lowercase();
+    let port = match parsed.port() {
+        Some(port) => port,
+        None => match scheme.as_str() {
+            "http" | "ws" => 80,
+            "https" | "wss" => 443,
+            _ => return None,
+        },
+    };
+    Some(format!("{scheme}://{host}:{port}"))
+}
+
+/// Whether `target` is the origin `saved_origin` names (case, default ports and a
+/// trailing slash do not matter). This is the one comparison every keyed request makes.
+pub fn key_belongs_to(target: &str, saved_origin: &str) -> bool {
+    match (origin_of(target), origin_of(saved_origin)) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(&b),
+        _ => false,
+    }
+}
+
+/// The key to send to `target`, if any: `FLLM_API_KEY` first (it accompanies only the
+/// base the app talks to now), then the saved pair when `target` is its origin. A key
+/// saved for server A is never returned for server B, and never for a foreign host.
+pub fn key_for(target: &str, current_base: Option<&str>) -> Option<String> {
+    if let Ok(k) = std::env::var("FLLM_API_KEY") {
+        let k = k.trim().to_owned();
+        if !k.is_empty() {
+            if let Some(base) = current_base {
+                if key_belongs_to(target, base) {
+                    return Some(k);
+                }
+            }
+        }
+    }
+    let saved = saved_server_key()?;
+    key_belongs_to(target, &saved.origin).then_some(saved.key)
+}
+
+/// The key a request to the app's current server carries right now.
+pub fn current_server_key(current_base: Option<&str>) -> Option<String> {
+    match current_base {
+        Some(base) => key_for(base, Some(base)),
+        None => None,
+    }
+}
+
+/// A request to the server at `base`: the one builder every server-bound call goes
+/// through. It attaches the saved key only when the full URL's scheme, host and port
+/// are the saved server's (or the environment key's base). `base` is the server base
+/// URL as the app holds it; `url` is the full request URL.
+pub fn server_request(client: &reqwest::Client, method: reqwest::Method, base: &str, url: &str) -> reqwest::RequestBuilder {
+    let mut request = client.request(method, url);
+    if let Some(k) = key_for(url, Some(base)) {
+        request = request.bearer_auth(k);
+    }
+    request
+}
+
+/// A client that cannot know the key: for updates, the Hub, first start and every
+/// other address that is not the saved server. No key is ever put into its defaults.
+pub fn plain_client() -> reqwest::Client {
+    reqwest::Client::builder().build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
+/// A plain client with a timeout (bounded foreign fetches; still keyless by construction).
+pub fn plain_client_with_timeout(dur: std::time::Duration) -> reqwest::Client {
+    reqwest::Client::builder().timeout(dur).build().unwrap_or_else(|_| reqwest::Client::new())
+}
 
 use futures::stream::{self, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -258,8 +385,8 @@ impl<T> SyncAnswer<T> {
 /// The copy of the memory the server keeps (`GET /api/studio/memory`): its entries, empty when the
 /// server has none.
 pub async fn get_memory(base: &str) -> SyncAnswer<Vec<serde_json::Value>> {
-    let http = reqwest::Client::new();
-    let resp = match http.get(format!("{base}/api/studio/memory")).send().await {
+    let http = plain_client();
+    let resp = match server_request(&http, reqwest::Method::GET, base, &format!("{base}/api/studio/memory")).send().await {
         Ok(resp) => resp,
         Err(_) => return SyncAnswer::Unreachable,
     };
@@ -277,8 +404,8 @@ pub async fn get_memory(base: &str) -> SyncAnswer<Vec<serde_json::Value>> {
 /// Puts the memory to the server (`PUT /api/studio/memory` with `{version, memories}`), the copy
 /// next to `studio.json` (the Studio's memSyncSoon).
 pub async fn put_memory(base: &str, body: serde_json::Value) -> SyncAnswer<()> {
-    let http = reqwest::Client::new();
-    let resp = match http.put(format!("{base}/api/studio/memory")).json(&body).send().await {
+    let http = plain_client();
+    let resp = match server_request(&http, reqwest::Method::PUT, base, &format!("{base}/api/studio/memory")).json(&body).send().await {
         Ok(resp) => resp,
         Err(_) => return SyncAnswer::Unreachable,
     };
@@ -459,8 +586,8 @@ impl std::fmt::Display for FetchError {
     }
 }
 pub async fn fetch_model(base: &str) -> Result<ModelInfo, FetchError> {
-    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).build().map_err(|e| FetchError::Msg(e.to_string()))?;
-    let resp = http.get(format!("{base}/v1/models")).send().await.map_err(|e| FetchError::no_server(base, e.to_string()))?;
+    let http = plain_client_with_timeout(std::time::Duration::from_secs(5));
+    let resp = server_request(&http, reqwest::Method::GET, base, &format!("{base}/v1/models")).send().await.map_err(|e| FetchError::no_server(base, e.to_string()))?;
     // the Studio of an fLLM server that has unloaded its model answers only its own pages: `/v1/models` is not a route then
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Err(FetchError::Msg(crate::models::NO_MODEL.to_string()));
@@ -477,7 +604,7 @@ pub async fn fetch_model(base: &str) -> Result<ModelInfo, FetchError> {
         id,
     };
     // name, architecture, size and template: for the system prompt; a server without the route just gives less
-    if let Ok(resp) = http.get(format!("{base}/api/studio/status")).send().await {
+    if let Ok(resp) = server_request(&http, reqwest::Method::GET, base, &format!("{base}/api/studio/status")).send().await {
         if let Ok(v) = resp.json::<serde_json::Value>().await {
             if let Some(m) = v.get("model") {
                 info.detail = crate::prompts::ModelDetail {
@@ -498,9 +625,8 @@ pub async fn fetch_model(base: &str) -> Result<ModelInfo, FetchError> {
 /// through `extract_file` instead), or an empty error when the dialog was closed; no timeout, because a
 /// dialog waits for the person at the computer.
 pub async fn pick_file_with_text(base: String) -> Result<(String, Option<String>), FetchError> {
-    let http = reqwest::Client::new();
-    let resp = http
-        .post(format!("{base}/api/studio/pick-file"))
+    let http = plain_client();
+    let resp = server_request(&http, reqwest::Method::POST, &base, &format!("{base}/api/studio/pick-file"))
         .json(&serde_json::json!({ "kind": "file" }))
         .send()
         .await
@@ -528,9 +654,8 @@ pub async fn pick_file_with_text(base: String) -> Result<(String, Option<String>
 /// server's extract route (`POST /api/studio/extract?name=…`, the body is the file). The answer is the
 /// text, the pages it had and whether only its beginning was read.
 pub async fn extract_file(base: String, name: String, bytes: Vec<u8>) -> Result<(String, Option<u64>, bool), FetchError> {
-    let http = reqwest::Client::new();
-    let resp = http
-        .post(format!("{base}/api/studio/extract"))
+    let http = plain_client();
+    let resp = server_request(&http, reqwest::Method::POST, &base, &format!("{base}/api/studio/extract"))
         .query(&[("name", name.as_str())])
         .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
         .body(bytes)
@@ -584,7 +709,7 @@ pub fn chat_stream_with_tools(base: String, model: String, messages: Vec<WireMes
                 return None;
             }
             if let Some((url, body)) = st.request.take() {
-                let sent = reqwest::Client::new().post(url).json(&body).send().await;
+                let sent = server_request(&plain_client(), reqwest::Method::POST, &url, &url).json(&body).send().await;
                 match sent {
                     Ok(resp) if resp.status().is_success() => {
                         let s = resp.bytes_stream().map(|r| r.map(|b| b.to_vec()));
@@ -642,12 +767,13 @@ pub async fn chat_once(
         body["response_format"] = serde_json::json!({ "type": "json_schema", "json_schema": { "name": "research", "strict": true, "schema": schema } });
     }
     let url = format!("{base}/v1/chat/completions");
-    let mut resp = reqwest::Client::new().post(&url).json(&body).send().await.map_err(|e| e.to_string())?;
+    let http = plain_client();
+    let mut resp = server_request(&http, reqwest::Method::POST, base, &url).json(&body).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() && body.get("response_format").is_some() && resp.status().as_u16() == 400 {
         // this server does not take the schema: the tolerant parser reads plain text
         refused = true;
         body.as_object_mut().map(|o| o.remove("response_format"));
-        resp = reqwest::Client::new().post(&url).json(&body).send().await.map_err(|e| e.to_string())?;
+        resp = server_request(&http, reqwest::Method::POST, base, &url).json(&body).send().await.map_err(|e| e.to_string())?;
     }
     if !resp.status().is_success() {
         let status = resp.status().as_u16();
@@ -665,7 +791,7 @@ pub async fn chat_once(
 pub async fn complete_title(base: String, model: String, messages: Vec<(&'static str, String)>) -> Result<String, String> {
     let wire: Vec<WireMessage> = messages.into_iter().map(|(role, content)| WireMessage::new(role, content)).collect();
     let body = serde_json::json!({ "model": model, "messages": wire, "stream": false, "temperature": 0.3, "max_tokens": 40, "chat_template_kwargs": { "enable_thinking": false } });
-    let resp = reqwest::Client::new().post(format!("{base}/v1/chat/completions")).json(&body).send().await.map_err(|e| e.to_string())?;
+    let resp = server_request(&plain_client(), reqwest::Method::POST, &base, &format!("{base}/v1/chat/completions")).json(&body).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("The server answered with error {}", resp.status().as_u16()));
     }
@@ -682,8 +808,9 @@ pub struct EngineFetcher {
 impl crate::tools::Fetcher for EngineFetcher {
     fn get(&self, route: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::tools::Resp, String>> + Send>> {
         let url = format!("{}{}", self.base, route);
+        let base = self.base.clone();
         Box::pin(async move {
-            let resp = reqwest::Client::new().get(&url).send().await.map_err(|e| e.to_string())?;
+            let resp = server_request(&plain_client(), reqwest::Method::GET, &base, &url).send().await.map_err(|e| e.to_string())?;
             let status = resp.status().as_u16();
             let value = resp.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
             Ok(crate::tools::Resp { status, body: value })
@@ -691,8 +818,9 @@ impl crate::tools::Fetcher for EngineFetcher {
     }
     fn del(&self, route: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::tools::Resp, String>> + Send>> {
         let url = format!("{}{}", self.base, route);
+        let base = self.base.clone();
         Box::pin(async move {
-            let resp = reqwest::Client::new().delete(&url).send().await.map_err(|e| e.to_string())?;
+            let resp = server_request(&plain_client(), reqwest::Method::DELETE, &base, &url).send().await.map_err(|e| e.to_string())?;
             let status = resp.status().as_u16();
             let value = resp.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
             Ok(crate::tools::Resp { status, body: value })
@@ -700,8 +828,9 @@ impl crate::tools::Fetcher for EngineFetcher {
     }
     fn post(&self, route: String, body: serde_json::Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::tools::Resp, String>> + Send>> {
         let url = format!("{}{}", self.base, route);
+        let base = self.base.clone();
         Box::pin(async move {
-            let resp = reqwest::Client::new().post(&url).json(&body).send().await.map_err(|e| e.to_string())?;
+            let resp = server_request(&plain_client(), reqwest::Method::POST, &base, &url).json(&body).send().await.map_err(|e| e.to_string())?;
             let status = resp.status().as_u16();
             let value = resp.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
             Ok(crate::tools::Resp { status, body: value })
@@ -792,5 +921,29 @@ mod tests {
         let all = "data: ä\n".as_bytes();
         assert!(b.push(&all[..7]).is_empty());
         assert_eq!(b.push(&all[7..]), vec!["data: ä".to_string()]);
+    }
+
+    #[test]
+    fn a_key_saved_for_one_server_is_never_sent_to_another_origin() {
+        // red on 5765542e: this checked nothing of a request and the key rode in a
+        // shared client's defaults, so it went to every host (GitHub included).
+        set_server_key("http://127.0.0.1:8000", "key-for-a");
+        assert_eq!(saved_server_key(), Some(ServerKey { origin: "http://127.0.0.1:8000".into(), key: "key-for-a".into() }));
+        assert_eq!(key_for("http://127.0.0.1:8000/v1/models", Some("http://127.0.0.1:8000")).as_deref(), Some("key-for-a"), "the saved server gets its key");
+        assert_eq!(key_for("http://127.0.0.1:8000", Some("http://127.0.0.1:8000")).as_deref(), Some("key-for-a"));
+        assert_eq!(key_for("http://127.0.0.1:9000/v1/models", Some("http://127.0.0.1:9000")), None, "server B never receives server A's key");
+        assert_eq!(key_for("https://api.github.com/repos/x/y", Some("http://127.0.0.1:8000")), None, "GitHub never receives the server key");
+        assert!(key_belongs_to("http://127.0.0.1:8000/v1/x", "http://127.0.0.1:8000/"));
+        assert!(!key_belongs_to("https://127.0.0.1:8000/v1/x", "http://127.0.0.1:8000"), "the scheme is part of the origin");
+        // changing and removing the key takes effect at once (no OnceLock value kept)
+        set_server_key("http://127.0.0.1:8000", "key-two");
+        assert_eq!(key_for("http://127.0.0.1:8000/v1/models", Some("http://127.0.0.1:8000")).as_deref(), Some("key-two"), "the changed key is sent from the next request");
+        set_server_key("http://127.0.0.1:8000", "");
+        assert_eq!(saved_server_key(), None, "an emptied key is forgotten at once");
+        assert_eq!(key_for("http://127.0.0.1:8000/v1/models", Some("http://127.0.0.1:8000")), None);
+        remember_server_key(Some(ServerKey { origin: "http://127.0.0.1:8000".into(), key: "restored".into() }));
+        assert_eq!(current_server_key(Some("http://127.0.0.1:8000")).as_deref(), Some("restored"));
+        remember_server_key(None);
+        assert_eq!(saved_server_key(), None);
     }
 }

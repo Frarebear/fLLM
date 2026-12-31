@@ -379,6 +379,14 @@ Fields by group:
   `host_statistics64`/`task_info`.
 - `disk`: bytes this process read from storage since start (Linux `/proc/self/io`, Windows
   `GetProcessIoCounters`, macOS `proc_pid_rusage`) and the rate over the last sample interval.
+- `network`: bytes in and out over the physical interfaces (Linux `/sys/class/net/*/device`, else the default route) with the counted interface names in `interfaces`
+  in total and per second; `null` with a reason where the system does not expose totals.
+- `hostname`: the name of the machine the server runs on, or `null`; the clients group cards by
+  it. Set `FLLM_HIDE_HOSTNAME=1` on the server to report `null` instead: the name is only a
+  grouping label, and a telemetry-only key can read it (the key sees the route's counters
+  below, including `recent_requests` — token counts and timings only, never prompt or answer
+  text, and the machine name unless hidden as above). Reading shape v1 carries these additions
+  without a version bump.
 - `engine`: the loaded model (`model`, `loaded_model`, `model_arch`), requests running/waiting
   and totals, prompt and generated token rates (both over the last ten seconds, the same
   window the Prometheus `fllm_tokens_per_second` gauge uses; an idle server reports 0),
@@ -388,11 +396,18 @@ Fields by group:
   host), text-free per-sequence rows (`running_slots`: `slot`, `state`, `prompt_tokens`,
   `generated_tokens`, `age_s`, `tokens_per_s`), the placement (`placement`: layers on the
   card and on the CPU, whole-model-on-CPU, the weight format, and the KV cache blocks in use
-  and in total) and the OTLP tracer stats. No prompt, answer or client address is ever
-  included.
+  and in total) and the OTLP tracer stats. Further additions of the same reading: the time to
+  the first token (`ttft_requests`, `ttft_mean_s`, `ttft_p50_s`, `ttft_p95_s`; all `null`
+  with a reason until a request has produced its first token), the newest finished requests
+  (`recent_requests`: `prompt_tokens`, `generated_tokens`, `ttft_s`, `duration_s`,
+  `finish_reason`; the last 32, text-free), the loaded models (`models`: `id`, `arch`,
+  `size_bytes`, `context`, `max_sequences`, per-model running and waiting counts; today the
+  one loaded model) and the parallel group (`parallel`: tensor/pipeline sizes, world size,
+  node of this process and its local ranks with device, stage and layer range; `null` on a
+  single device). No prompt, answer or client address is ever included.
 
-Sampling costs nothing when nobody polls: the sampler thread starts at the first telemetry
-request and stops after 10 s without one, so decoding speed is unchanged with no monitor attached.
+Sampling stops after 10 s when nobody polls: the sampler thread starts at the first telemetry
+request and stops after 10 s without one, so no sample passes run with no monitor attached.
 One sample pass runs at a time. Reads never happen on the inference step thread. A request
 whose newest sample is older than three seconds (for example the first poll after a pause)
 takes a new sample instead of answering with the old one; the handler waits at most two
@@ -401,11 +416,14 @@ driver call delays the sample (visible as `age_s`/`stale`), never a request with
 limit.
 
 Polling once per second costs the sampler one pass per second (a few milliseconds of file
-reads and driver calls on its own thread; the passes land in `probe_ms`). Measured on a
-release build against a small model (see the table in `docs/user/commands.md`, "monitor"):
-12 alternating rounds with and without polling leave the decode rate unchanged within the
-round-to-round spread, and one telemetry request answers in a few milliseconds (it reuses
-the running sampler's newest sample).
+reads and driver calls on its own thread; the passes land in `probe_ms`). Measured with a
+paired, randomised design (Qwen3-0.6B Q4_K_M on the CPU, a busy build machine with load
+average 11 to 17, 24 blocks of the same work in random order, release binary,
+2026-12-30): polling once per second changed the chunk rate by +1.0 % (95 % interval
+±7.3), twenty polls per second by +2.9 % (±5.6) against no polling — on a busy machine
+even at 20 polls per second no slowdown was measurable, the resolution of the measurement
+being about 6 percent. One telemetry request answers in 1–2 ms (it reuses the running
+sampler's newest sample).
 
 A telemetry-only key reads this route and no other (`--telemetry-key KEY`, comma-separated
 `FLLM_TELEMETRY_KEY`, or a Studio key created with `"telemetry": true`); it gets

@@ -520,3 +520,47 @@ html[dir="rtl"] body { direction: rtl; }
 html[dir="rtl"] .sidebar-outer, html[dir="rtl"] .app-shell { direction: rtl; }
 html[dir="rtl"] .nav-item, html[dir="rtl"] .thread-row, html[dir="rtl"] .app-card-item { flex-direction: row-reverse; }
 html[dir="rtl"] .kbd-group { margin-inline-start: 0; margin-inline-end: 0; }
+
+/* ---- the Monitor page: label/value rows on cards, curves as drawn charts --------------------------- */
+.monitor-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 14px; border-bottom: 1px solid var(--border); }
+/* a control and its name wrap together */
+.monitor-control { display: inline-flex; align-items: center; gap: 10px; }
+.monitor-card { margin-bottom: 12px; }
+.monitor-row { display: flex; align-items: baseline; gap: 12px; padding: 2px 0; }
+.monitor-label { flex: 0 0 220px; color: var(--muted-foreground); font-size: 12.5px; }
+.monitor-value { color: var(--fg-soft); font-size: 13px; overflow-wrap: anywhere; }
+.monitor-na { color: var(--muted-foreground); }
+.monitor-spark { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; letter-spacing: 0; color: var(--fg-soft); white-space: pre; }
+.monitor-spark-value { color: var(--muted-foreground); font-size: 12px; }
+.monitor-sub, .monitor-model-name { font-weight: 600; color: var(--fg-soft); margin: 10px 0 4px; }
+.monitor-model, .monitor-card-block { padding: 6px 0; }
+.monitor-line { font-size: 12.5px; color: var(--fg-soft); padding: 1px 0; overflow-wrap: anywhere; }
+.monitor-hint { padding: 4px 0; color: var(--fg-soft); }
+@media (max-width: 640px) { .monitor-label { flex-basis: 150px; } }
+
+:root { --card-line-1: #1f6fb2; --card-line-2: #1f7a4d; --card-line-3: #7448c8; --card-line-4: #c23a76; --card-line-5: #1b7a74; --card-line-6: #75680f; --card-line-7: #5c6470; }
+html.dark { --card-line-1: #5aa9e6; --card-line-2: #4cc38a; --card-line-3: #b794f6; --card-line-4: #f083b0; --card-line-5: #4fd1c5; --card-line-6: #d4c24a; --card-line-7: #b8bec8; }
+.monitor-chart { width: 100%; height: 90px; display: block; }
+.monitor-chart-head { font-size: 12.5px; color: var(--fg-soft); padding: 6px 0 2px; }
+.monitor-chart-times { display: flex; font-size: 11px; color: var(--muted-foreground); padding-top: 2px; }
+.monitor-chart-times > span { flex: 1; text-align: center; }
+.monitor-chart-times > span:first-child { text-align: start; }
+.monitor-chart-times > span:last-child { text-align: end; }
+.monitor-chart-head > span { white-space: nowrap; }
+.monitor-row { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 2px 0; }
+.monitor-label { color: var(--muted-foreground); font-size: 12.5px; }
+.monitor-value { color: var(--fg-soft); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+.monitor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
+
+.monitor-table { display: table; width: 100%; font-size: 12.5px; }
+.monitor-thead, .monitor-trow { display: table-row; }
+.monitor-thead > span, .monitor-trow > span { display: table-cell; padding: 3px 8px 3px 0; vertical-align: middle; }
+.monitor-thead > span { color: var(--muted-foreground); font-size: 11.5px; }
+.monitor-tname { color: var(--fg-soft); }
+.monitor-bar { display: inline-block; width: 72px; height: 4px; border-radius: 2px; background: var(--border); vertical-align: middle; margin-right: 6px; }
+.monitor-bar i { display: block; height: 100%; border-radius: 2px; background: var(--primary); }
+.monitor-btn { font-size: 11.5px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border); background: transparent; color: var(--fg-soft); cursor: pointer; }
+.monitor-chart-scale { font-size: 11px; color: var(--muted-foreground); padding: 1px 0; font-variant-numeric: tabular-nums; }
+.monitor-chart-hover { font-size: 11px; color: var(--fg-soft); min-height: 14px; padding: 1px 0; font-variant-numeric: tabular-nums; }
+.monitor-tname { min-width: 190px; }
+@media (max-width: 1100px) { .monitor-tname { min-width: 130px; } }

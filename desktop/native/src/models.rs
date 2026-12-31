@@ -573,7 +573,7 @@ pub fn duration(seconds: u64) -> String {
 // ---- asking the server -----------------------------------------------------------------------------------------------------------
 
 pub(crate) async fn get_json(base: &str, path: &str) -> Result<Value, crate::api::FetchError> {
-    reqwest::get(format!("{base}{path}"))
+    crate::api::server_request(&crate::api::plain_client(), reqwest::Method::GET, base, &format!("{base}{path}")).send()
         .await
         .map_err(|e| crate::api::FetchError::no_server(base, e.to_string()))?
         .error_for_status()
@@ -587,7 +587,7 @@ pub(crate) async fn get_json(base: &str, path: &str) -> Result<Value, crate::api
 /// Prometheus exposition format). Whatever status came, the text is the answer — the window shows
 /// it the way `refreshPrometheus` shows it.
 pub(crate) async fn get_text(base: &str, path: &str) -> Result<String, crate::api::FetchError> {
-    reqwest::get(format!("{base}{path}"))
+    crate::api::server_request(&crate::api::plain_client(), reqwest::Method::GET, base, &format!("{base}{path}")).send()
         .await
         .map_err(|e| crate::api::FetchError::no_server(base, e.to_string()))?
         .text()
@@ -597,7 +597,7 @@ pub(crate) async fn get_text(base: &str, path: &str) -> Result<String, crate::ap
 
 /// A POST that the server answers with a JSON error body on failure: that message is what the user should read.
 pub(crate) async fn post(base: &str, path: &str, body: Value) -> Result<Value, crate::api::FetchError> {
-    let resp = reqwest::Client::new().post(format!("{base}{path}")).json(&body).send().await.map_err(|e| crate::api::FetchError::no_server(base, e.to_string()))?;
+    let resp = crate::api::server_request(&crate::api::plain_client(), reqwest::Method::POST, base, &format!("{base}{path}")).json(&body).send().await.map_err(|e| crate::api::FetchError::no_server(base, e.to_string()))?;
     let status = resp.status();
     let data: Value = resp.json().await.unwrap_or(Value::Null);
     if status.is_success() {
@@ -736,11 +736,10 @@ pub async fn gpu_check_members(
     card: String,
     members: Vec<String>,
 ) -> Vec<crate::gpucheck::GpuResult> {
-    let client = reqwest::Client::new();
+    let client = crate::api::plain_client();
     let mut out = Vec::new();
     for member in members {
-        let resp = match client
-            .post(format!("{base}/api/studio/gpu-check"))
+        let resp = match crate::api::server_request(&client, reqwest::Method::POST, &base, &format!("{base}/api/studio/gpu-check"))
             .json(&json!({ "device": member }))
             .send()
             .await
@@ -834,11 +833,11 @@ pub(crate) async fn mcp_request(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, crate::api::FetchError> {
+    let client = crate::api::plain_client();
+    let url = format!("{base}{path}");
     let request = match body {
-        Some(body) => reqwest::Client::new()
-            .request(method, format!("{base}{path}"))
-            .json(&body),
-        None => reqwest::Client::new().request(method, format!("{base}{path}")),
+        Some(body) => crate::api::server_request(&client, method, base, &url).json(&body),
+        None => crate::api::server_request(&client, method, base, &url),
     };
     let resp = request.send().await.map_err(|e| crate::api::FetchError::Msg(e.to_string()))?;
     let status = resp.status();
@@ -1126,7 +1125,7 @@ pub async fn fetch_embed(base: String) -> Result<crate::search::EmbedConfig, Str
 /// `plugins.js` and `load()` of `hooks.js` read whatever came and only fail when the answer was
 /// not an answer at all.
 pub(crate) async fn get_json_any(base: &str, path: &str) -> Result<Value, crate::api::FetchError> {
-    let resp = match reqwest::get(format!("{base}{path}")).await {
+    let resp = match crate::api::server_request(&crate::api::plain_client(), reqwest::Method::GET, base, &format!("{base}{path}")).send().await {
         Ok(resp) => resp,
         Err(e) => return Err(crate::api::FetchError::no_server(base, e.to_string())),
     };
@@ -1265,8 +1264,7 @@ pub(crate) fn fail_words(data: &Value, fallback: &str) -> String {
 /// `fallback` when it sent none — and when the server could not be reached at all
 /// (`npuSetupAction` of `npu.js` shows `The NPU action failed.` for every failure but a message).
 pub(crate) async fn post_fallback(base: &str, path: &str, body: Value, fallback: &str) -> Result<Value, String> {
-    let resp = match reqwest::Client::new()
-        .post(format!("{base}{path}"))
+    let resp = match crate::api::server_request(&crate::api::plain_client(), reqwest::Method::POST, base, &format!("{base}{path}"))
         .json(&body)
         .send()
         .await
@@ -1285,7 +1283,7 @@ pub(crate) async fn post_fallback(base: &str, path: &str, body: Value, fallback:
 /// A DELETE whose failures read the way the POSTs of the window do: the message of the server,
 /// `fallback` when it sent none (`fail_words` above).
 pub(crate) async fn delete_json(base: &str, path: &str, body: Value, fallback: &str) -> Result<Value, String> {
-    let resp = match reqwest::Client::new().delete(format!("{base}{path}")).json(&body).send().await {
+    let resp = match crate::api::server_request(&crate::api::plain_client(), reqwest::Method::DELETE, base, &format!("{base}{path}")).json(&body).send().await {
         Ok(r) => r,
         Err(_) => return Err(fallback.to_string()),
     };
@@ -1381,8 +1379,7 @@ pub fn speed_test_line(
 pub async fn npu_setup(base: String, action: &'static str) -> Result<Value, String> {
     const FALLBACK: &str = "The NPU action failed.";
     if action.is_empty() {
-        let resp = match reqwest::Client::new()
-            .delete(format!("{base}/api/studio/npu/setup"))
+        let resp = match crate::api::server_request(&crate::api::plain_client(), reqwest::Method::DELETE, &base, &format!("{base}/api/studio/npu/setup"))
             .send()
             .await
         {

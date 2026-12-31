@@ -54,6 +54,7 @@ const ICON_CHAT: &[u8] = include_bytes!("../icons/chat.svg");
 const ICON_CREATE: &[u8] = include_bytes!("../icons/spark.svg");
 const ICON_CUBE: &[u8] = include_bytes!("../icons/cube.svg");
 const ICON_SETTINGS: &[u8] = include_bytes!("../icons/settings.svg");
+const ICON_MONITOR: &[u8] = include_bytes!("../icons/monitor.svg");
 /// How many of the newest messages a chat draws before "Show earlier messages" asks for more.
 pub const CHAT_WINDOW: usize = 60;
 
@@ -154,6 +155,7 @@ pub enum View {
     Chat,
     Create,
     Models,
+    Monitor,
     Settings,
     /// The page of one project (the Studio's project window).
     Project,
@@ -166,6 +168,7 @@ pub enum PaletteAction {
     GoChat,
     GoCreate,
     GoModels,
+    GoMonitor,
     GoSettings,
     ToggleTheme,
     Shortcuts,
@@ -187,6 +190,7 @@ impl PaletteAction {
             PaletteAction::GoChat => Message::Go(View::Chat),
             PaletteAction::GoCreate => Message::Go(View::Create),
             PaletteAction::GoModels => Message::Go(View::Models),
+            PaletteAction::GoMonitor => Message::Go(View::Monitor),
             PaletteAction::GoSettings => Message::Go(View::Settings),
             PaletteAction::FindSetting(text) => Message::SettingsSearch(text.clone()),
             PaletteAction::ToggleTheme => Message::ToggleTheme,
@@ -380,6 +384,9 @@ pub struct App {
     prov_file_info: String,
     /// The group of *Other servers on your network* is open.
     prov_net_open: bool,
+    /// The Monitor page: its latest snapshot, its refusal and its curve ring; it polls only
+    /// while the page is on screen (the subscription reads `should_poll` with the page).
+    monitor: crate::monitor::MonitorState,
     /// The provider waiting for the answer of *Remove this provider and its saved key?*
     pub prov_remove: Option<String>,
     prov_loaded: bool,
@@ -398,6 +405,10 @@ pub struct App {
     pub rate_tpm: String,
     /// The boxes above the table (`inpKeyLabel`, `inpKeyRpm`, `inpKeyTpm`, `chkKeyAdmin`).
     key_label: String,
+    /// What stands in the server-key field (typed, not yet saved; empty shows no key).
+    server_key_input: String,
+    /// Whether a key is saved on this computer (drives the note under the field).
+    server_key_saved: bool,
     key_rpm: String,
     key_tpm: String,
     key_admin: bool,
@@ -661,6 +672,25 @@ pub struct App {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    /// One `GET /v1/telemetry` of the Monitor page answered (its sequence, so a late answer of a hidden page is dropped).
+    MonitorFetched(u64, crate::monitor::Fetch),
+    /// The Monitor page's *Pause* / *Resume* button.
+    MonitorPauseToggle,
+    /// The Monitor page's *Refresh now* button.
+    MonitorRefreshNow,
+    /// A range button of the Monitor page (seconds).
+    MonitorRange(u64),
+    /// An interval step of the Monitor page (+1 / -1 over the offered values).
+    MonitorInterval(i64),
+    /// Sort the Monitor graphics-card table by this key ("index", "name", "load", "memory").
+    MonitorCardSort(String),
+    /// Open one graphics card in detail, or close it (`None`) back to the table.
+    MonitorCardDetail(Option<u64>),
+    /// Hide the server machine name in the Monitor grouping labels.
+    MonitorHideMachine(bool),
+    /// The mouse moved over one Monitor chart (series key, x position in the plot,
+    /// 0..=1 across [now-range, now]); `None` clears the hover readout.
+    MonitorChartHover(String, Option<f32>),
     Connected(Result<ModelInfo, crate::api::FetchError>),
     Retry,
     Tick,
@@ -1116,6 +1146,11 @@ pub enum Message {
     RateSaved(Result<serde_json::Value, String>),
     /// The boxes above the table (`inpKeyLabel`, `inpKeyRpm`, `inpKeyTpm`, `chkKeyAdmin`).
     KeyLabel(String),
+    /// The key field of the Server card: typing (never shown back), and saving it.
+    ServerKeyInput(String),
+    ServerKeySave,
+    /// The *Remove the saved key* button beside the key field.
+    ServerKeyRemove,
     KeyRpm(String),
     KeyTpm(String),
     KeyAdmin(bool),
@@ -1448,6 +1483,7 @@ impl App {
         let data = store::data_file();
         let (url_now, eighty_now) = crate::sidecar::env_inputs();
         let (mut app, task) = start(data, url_now, eighty_now);
+        app.server_key_saved = crate::store::load_server_key(&app.data_file).is_some();
         // the first-start engine page opens when this installation has no engine
         // that fits the card (no stored engine, or the stored one is older than
         // the release the offer comes from); it is armed here and read by the
@@ -1490,6 +1526,9 @@ impl App {
             crate::i18n::from_tag(&store.prefs.ui_lang).unwrap_or("en").to_string()
         };
         crate::i18n::set_language(&lang_code);
+        let (mon_interval, mon_range, mon_paused, mon_hide) = crate::monitor::clamp_prefs(&store.prefs.monitor);
+        // the key for a locked server: FLLM_API_KEY wins, then the saved file beside the data
+        crate::api::remember_server_key(crate::store::saved_server_key_pair(&data_file, &base));
         let lang_first_start = first_start && store.prefs.ui_lang.is_empty() && std::env::var_os("FLLM_UI_LANG").is_none();
         let dk = crate::desktopcards::DesktopPane::load(&data_file.with_file_name("desktop.json"));
         let system_dark = std::env::var("FLLM_THEME").map(|v| v == "dark").unwrap_or(false);
@@ -1582,6 +1621,13 @@ impl App {
             prov_result: None,
             prov_file_info: String::new(),
             prov_net_open: false,
+            monitor: crate::monitor::MonitorState {
+                interval_s: mon_interval,
+                range_s: mon_range,
+                paused: mon_paused,
+                hide_machine_name: mon_hide,
+                ..Default::default()
+            },
             prov_remove: None,
             prov_loaded: false,
             logs_text: crate::i18n::tr("Loading ...", &[]),
@@ -1591,6 +1637,8 @@ impl App {
             rate_rpm: String::new(),
             rate_tpm: String::new(),
             key_label: String::new(),
+            server_key_input: String::new(),
+            server_key_saved: false,
             key_rpm: String::new(),
             key_tpm: String::new(),
             key_admin: false,
@@ -3581,6 +3629,11 @@ impl App {
                 Task::none()
             }
             Message::HeroPoll => {
+                // The Monitor page paused: nothing polls and nothing redraws. The status
+                // line this poll feeds is not drawn there, so skip the fetch outright.
+                if self.page == View::Monitor && self.monitor.paused {
+                    return Task::none();
+                }
                 let base = self.base.clone();
                 let mut tasks = vec![Task::perform(
                     async move { models::fetch_status(base).await },
@@ -5301,6 +5354,41 @@ impl App {
                 self.key_label = v;
                 Task::none()
             }
+            Message::ServerKeyInput(v) => {
+                self.server_key_input = v;
+                Task::none()
+            }
+            Message::ServerKeySave => {
+                let key = self.server_key_input.trim().to_owned();
+                if key.is_empty() {
+                    // An empty field keeps the saved key, exactly as the help under the
+                    // field says. Removing it has its own button (ServerKeyRemove).
+                    self.toast = Some(crate::i18n::tr("Nothing typed: the saved key stays as it is. To delete it, use Remove the saved key.", &[]));
+                } else if let Err(e) = crate::store::save_server_key(&self.data_file, &key) {
+                    self.toast = Some(crate::i18n::tr("The key could not be saved: {0}", &[e.to_string()]));
+                } else {
+                    self.store.prefs.server_key = key.clone();
+                    // The pair takes effect for the very next request (no restart): the
+                    // in-memory copy is replaced, and it is bound to this server's origin.
+                    crate::api::set_server_key(&self.base, &key);
+                    self.server_key_input.clear();
+                    self.server_key_saved = true;
+                    self.toast = Some(crate::i18n::tr("Key saved. It is sent with every request now.", &[]));
+                }
+                Task::none()
+            }
+            Message::ServerKeyRemove => {
+                if let Err(e) = crate::store::save_server_key(&self.data_file, "") {
+                    self.toast = Some(crate::i18n::tr("The key could not be saved: {0}", &[e.to_string()]));
+                } else {
+                    self.store.prefs.server_key.clear();
+                    crate::api::set_server_key(&self.base, "");
+                    self.server_key_input.clear();
+                    self.server_key_saved = false;
+                    self.toast = Some(crate::i18n::tr("The saved key was removed.", &[]));
+                }
+                Task::none()
+            }
             Message::KeyRpm(v) => {
                 self.key_rpm = v;
                 Task::none()
@@ -6024,9 +6112,12 @@ impl App {
                     api::SyncAnswer::Got(PersonalSync::Stored(text)) => self.mem_synced_text = Some(text),
                     api::SyncAnswer::Got(PersonalSync::Import(list)) => {
                         let list = memory::sanitize(&list, || store::uid("mem"));
+                        // An empty import still ends the loading: without this the tick asked
+                        // the server again every second for ever (and redrew rows while a
+                        // paused page was meant to stand still).
+                        self.store.prefs.personal_loaded = true;
                         if !list.is_empty() {
                             self.store.prefs.personal.memories = list;
-                            self.store.prefs.personal_loaded = true;
                             self.save();
                             let n = self.store.prefs.personal.memories.len();
                             self.toast = Some(crate::i18n::tr_plural("facts.restored", n as i64, &[]));
@@ -6053,7 +6144,71 @@ impl App {
                 let base = self.base.clone();
                 Task::perform(async move { api::fetch_model(&base).await }, Message::Connected)
             }
+            Message::MonitorFetched(seq, fetch) => {
+                self.monitor.on_fetched(seq, fetch);
+                Task::none()
+            }
+            Message::MonitorPauseToggle => {
+                self.monitor.paused = !self.monitor.paused;
+                self.store.prefs.monitor.paused = self.monitor.paused;
+                self.save();
+                if self.monitor.paused {
+                    self.monitor.leave();
+                    Task::none()
+                } else {
+                    let base = self.base.clone();
+                    self.monitor.poll_now(&base, None, self.page == View::Monitor).unwrap_or_else(Task::none)
+                }
+            }
+            Message::MonitorRefreshNow => {
+                if self.page == View::Monitor {
+                    let base = self.base.clone();
+                    self.monitor.poll_now(&base, None, true).unwrap_or_else(Task::none)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::MonitorRange(range_s) => {
+                let offered: [u64; 5] = [60, 300, 900, 3600, 86400];
+                self.monitor.range_s = offered.iter().min_by_key(|&&v| v.abs_diff(range_s)).copied().unwrap_or(300);
+                self.monitor.history.prune(self.monitor.range_s as f64);
+                self.store.prefs.monitor.range_s = self.monitor.range_s;
+                self.save();
+                Task::none()
+            }
+            Message::MonitorCardSort(key) => {
+                self.monitor.card_sort = key;
+                Task::none()
+            }
+            Message::MonitorCardDetail(index) => {
+                self.monitor.card_detail = index;
+                Task::none()
+            }
+            Message::MonitorHideMachine(hide) => {
+                self.monitor.hide_machine_name = hide;
+                self.store.prefs.monitor.hide_machine_name = hide;
+                self.save();
+                Task::none()
+            }
+            Message::MonitorChartHover(key, frac) => {
+                self.monitor.hover = frac.map(|f| (key, f.clamp(0.0, 1.0)));
+                Task::none()
+            }
+            Message::MonitorInterval(step) => {
+                let offered = [1u64, 2, 5, 10, 30];
+                let pos = offered.iter().position(|&v| v == self.monitor.interval_s).unwrap_or(0);
+                let next = if step > 0 { (pos + 1).min(offered.len() - 1) } else { pos.saturating_sub(1) };
+                self.monitor.interval_s = offered[next];
+                self.store.prefs.monitor.interval_s = self.monitor.interval_s;
+                self.save();
+                Task::none()
+            }
             Message::Tick => {
+                // The Monitor page paused: the page stands still, so the tick does no work
+                // at all here (no memory sync, no sidecar check - both would redraw rows).
+                if self.page == View::Monitor && self.monitor.paused {
+                    return Task::none();
+                }
                 // the notice of a rewind stands nine seconds (the Studio removes it after 9000 ms)
                 if self.rewind_notice.is_some_and(|(_, until)| chrono::Local::now().timestamp() as u64 > until) {
                     self.rewind_notice = None;
@@ -6275,7 +6430,17 @@ impl App {
                 Task::none()
             }
             Message::Go(page) => {
+                if page != View::Monitor && self.page == View::Monitor {
+                    self.monitor.leave();
+                }
                 self.page = page;
+                if page == View::Monitor {
+                    let base = self.base.clone();
+                    if let Some(task) = self.monitor.poll_now(&base, None, true) {
+                        return task;
+                    }
+                    return Task::none();
+                }
                 self.picker_open = false;
                 if page == View::Settings {
                     self.refresh_past_info();
@@ -6721,7 +6886,7 @@ impl App {
             Message::StartLocalServer => {
                 let log = self.data_file.with_file_name("server.log");
                 let chosen = crate::sidecar::choose_for(&self.data_file, self.server_inputs.0.clone(), self.server_inputs.1, &log);
-                self.base = chosen.url.clone();
+                self.adopt_base(&chosen.url);
                 self.take_chosen(chosen);
                 if self.sidecar.is_some() || self.sidecar_note.is_none() {
                     self.switching = true;
@@ -7397,6 +7562,11 @@ impl App {
             _ => None,
         });
         let closes = iced::window::close_requests().map(Message::CloseRequested);
+        let monitor = if self.page == View::Monitor && self.monitor.should_poll(true) {
+            time::every(Duration::from_secs(self.monitor.interval_s.max(1))).map(|_| Message::MonitorRefreshNow)
+        } else {
+            Subscription::none()
+        };
         let video = if self.page == View::Create && self.create.preview_frames.len() > 1 {
             time::every(Duration::from_secs(1) / self.create.preview_fps.max(1)).map(|_| Message::Create(crate::create::CreateMsg::PreviewTick))
         } else {
@@ -7417,7 +7587,7 @@ impl App {
         let shell = if self.desktop_live { iced::time::every(std::time::Duration::from_millis(250)).map(|_| Message::ShellTick) } else { Subscription::none() };
         // the copy on the computer is brought up to date every twenty seconds (`ssPush`)
         let past = if self.store.prefs.session_index && !matches!(self.server, Server::Down(_)) { iced::time::every(std::time::Duration::from_secs(20)).map(|_| Message::PastPush) } else { Subscription::none() };
-        Subscription::batch([retry, poll, hero, dropped, closes, shell, past, place, instance, paste, video])
+        Subscription::batch([retry, poll, hero, dropped, closes, shell, past, place, instance, paste, video, monitor])
     }
 
     // ---- view ------------------------------------------------------------------------------------------------------------
@@ -7715,6 +7885,7 @@ impl App {
             nav_item(t, ICON_CHAT, crate::i18n::tr("Chat", &[]), self.page == View::Chat, Some(Message::Go(View::Chat))),
             nav_item(t, ICON_CREATE, crate::i18n::tr("Create", &[]), self.page == View::Create, online.then_some(Message::Go(View::Create))),
             nav_item(t, ICON_CUBE, crate::i18n::tr("Models", &[]), self.page == View::Models, online.then_some(Message::Go(View::Models))),
+            nav_item(t, ICON_MONITOR, crate::i18n::tr("Monitor", &[]), self.page == View::Monitor, Some(Message::Go(View::Monitor))),
             nav_item(t, ICON_SETTINGS, crate::i18n::tr("Settings", &[]), self.page == View::Settings, Some(Message::Go(View::Settings))),
         ]
         .spacing(2);
@@ -7726,7 +7897,11 @@ impl App {
                 nav,
                 projects,
                 container(text(crate::i18n::tr("Chats", &[])).size(12).font(bold()).color(t.muted)).padding(Padding { top: 16.0, right: 10.0, bottom: 4.0, left: 10.0 }),
-                chats,
+                // The chat list takes the space the window leaves, and only that: with a
+                // fixed height the column runs past the window bottom and the footer (status
+                // and theme switch) is drawn off-screen instead of the list scrolling. The
+                // width stays the sidebar's, so the rows keep their fill width.
+                container(chats).width(Length::Fill).height(Length::FillPortion(1)),
                 footer,
             ]
             .spacing(4)
@@ -7755,6 +7930,11 @@ impl App {
         }
         if self.page == View::Create && up_or_switching {
             return create::page(&self.create, t);
+        }
+        if self.page == View::Monitor {
+            // the monitor never asks the chat state machine: a down server is its own card, and
+            // while the server starts it says so instead of asking for numbers that cannot come
+            return crate::monitor::page(&self.monitor, t, !matches!(self.server, Server::Down(_)), self.switching);
         }
         let page: Element<'_, Message> = if self.page == View::Settings {
             // the dialogs of this page (forget everything) open over it: it joins the stack below
@@ -7859,6 +8039,8 @@ impl App {
                     answer: &self.route_res,
                     metrics_open: self.metrics_open,
                     metrics: &self.metrics,
+                    server_key: &self.server_key_input,
+                    server_key_saved: self.server_key_saved,
                 },
                 &self.logs_text,
                 crate::modeldetails::View { state: &self.details },
@@ -10402,7 +10584,7 @@ impl App {
     pub(crate) fn start_engine_with(&mut self, explicit_url: Option<String>, eighty_answers: bool) {
         let log = self.data_file.with_file_name("server.log");
         let chosen = crate::sidecar::choose_for(&self.data_file, explicit_url, eighty_answers, &log);
-        self.base = chosen.url.clone();
+        self.adopt_base(&chosen.url);
         self.take_chosen(chosen);
     }
 
@@ -10428,7 +10610,7 @@ impl App {
         let log = self.data_file.with_file_name("server.log");
         let (url_in, eighty_in) = (self.server_inputs.0.clone(), self.server_inputs.1);
         let chosen = crate::sidecar::choose_from(url_in, eighty_in, binary, &log);
-        self.base = chosen.url.clone();
+        self.adopt_base(&chosen.url);
         self.take_chosen(chosen);
         if self.sidecar.is_some() || self.sidecar_note.is_none() {
             self.switching = true;
@@ -10442,6 +10624,13 @@ impl App {
     /// Takes the result of `sidecar::choose_managed`: the sidecar this app
     /// started (if any) and the binary it runs, which is how the app knows
     /// that an answer really came from the server it started.
+    /// Adopt a new server base: the saved key is re-paired with the new origin, so it
+    /// follows the connection the user picked and never the old address.
+    pub(crate) fn adopt_base(&mut self, base: &str) {
+        self.base = base.to_owned();
+        crate::api::remember_server_key(crate::store::saved_server_key_pair(&self.data_file, base));
+    }
+
     pub(crate) fn take_chosen(&mut self, chosen: crate::sidecar::Chosen) {
         self.owned_binary = chosen.sidecar.as_ref().map(|s| s.binary.clone());
         let started = chosen.sidecar.is_some();
@@ -10943,7 +11132,7 @@ impl App {
                 self.owned_binary = None;
                 let log = self.data_file.with_file_name("server.log");
                 let chosen = crate::sidecar::choose_for(&self.data_file, self.server_inputs.0.clone(), self.server_inputs.1, &log);
-                self.base = chosen.url.clone();
+                self.adopt_base(&chosen.url);
                 self.take_chosen(chosen);
                 if self.sidecar.is_some() || self.sidecar_note.is_none() {
                     self.switching = true;
@@ -11392,6 +11581,41 @@ impl App {
     /// The line for the user, when there is one.
     pub fn toast(&self) -> Option<&str> {
         self.toast.as_deref()
+    }
+
+    /// The Monitor page's sequence of its newest poll (for the window tests, which feed the
+    /// answer by hand).
+    pub fn monitor_seq(&self) -> u64 {
+        self.monitor.seq
+    }
+
+    /// Whether the Monitor page is paused.
+    pub fn monitor_hide_machine(&self) -> bool {
+        self.monitor.hide_machine_name
+    }
+
+    pub fn monitor_paused(&self) -> bool {
+        self.monitor.paused
+    }
+
+    /// How many polls the Monitor page has sent (the cost proof beside the decode rate).
+    pub fn monitor_polls_sent(&self) -> u64 {
+        self.monitor.polls_sent
+    }
+
+    /// Whether the Monitor page holds a snapshot.
+    pub fn monitor_latest(&self) -> Option<&serde_json::Value> {
+        self.monitor.latest.as_ref()
+    }
+
+    /// The Monitor page's refresh interval in seconds.
+    pub fn monitor_interval(&self) -> u64 {
+        self.monitor.interval_s
+    }
+
+    /// The Monitor page's curve range in seconds.
+    pub fn monitor_range(&self) -> u64 {
+        self.monitor.range_s
     }
 
 

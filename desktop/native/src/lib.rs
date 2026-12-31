@@ -16,6 +16,7 @@ pub mod hero;
 pub mod md;
 pub mod npu;
 pub mod models;
+pub mod monitor;
 pub mod palette;
 pub mod prompts;
 pub mod providers;

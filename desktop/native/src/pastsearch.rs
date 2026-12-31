@@ -242,7 +242,7 @@ pub async fn search_all(base: String, docs: Vec<Doc>, query: String, limit: usiz
         return local;
     }
     let url = format!("{base}/api/studio/sessions/search?q={}&limit={limit}", crate::modelpicker::urlencode(&query));
-    let remote = match reqwest::get(url).await {
+    let remote = match crate::api::server_request(&crate::api::plain_client(), reqwest::Method::GET, &base, &url).send().await {
         Ok(r) if r.status().is_success() => r.json::<Value>().await.map(|v| parse_remote(&v)).unwrap_or_default(),
         _ => Vec::new(),
     };
@@ -283,7 +283,7 @@ pub fn push_plan(chats: &[&ChatRecord], codes: &[(String, &sessions::Record)], d
 
 /// `ssPush` without the choosing: the documents go out one by one (the first refusal stops it), then the copies of the chats that are gone are removed.
 pub async fn run_push(base: String, plan: PushPlan) -> (BTreeMap<String, f64>, usize) {
-    let http = reqwest::Client::new();
+    let http = crate::api::plain_client();
     let mut done = plan.done;
     for (id, updated) in plan.empty {
         done.insert(id, updated);
@@ -291,7 +291,7 @@ pub async fn run_push(base: String, plan: PushPlan) -> (BTreeMap<String, f64>, u
     let mut sent = 0;
     for d in plan.send {
         let body = json!({ "id": d.id, "title": d.title, "text": d.text, "kind": d.kind.word(), "updated": d.updated });
-        match http.post(format!("{base}/api/studio/sessions/index")).json(&body).send().await {
+        match crate::api::server_request(&http, reqwest::Method::POST, &base, &format!("{base}/api/studio/sessions/index")).json(&body).send().await {
             Ok(r) if r.status().is_success() => {
                 done.insert(d.id, d.updated);
                 sent += 1;
@@ -301,7 +301,7 @@ pub async fn run_push(base: String, plan: PushPlan) -> (BTreeMap<String, f64>, u
     }
     let gone: Vec<String> = done.keys().filter(|id| !id.starts_with("code:") && !plan.live.contains(*id)).cloned().collect();
     for id in gone {
-        match http.delete(format!("{base}/api/studio/sessions/index?id={}", crate::modelpicker::urlencode(&id))).send().await {
+        match crate::api::server_request(&http, reqwest::Method::DELETE, &base, &format!("{base}/api/studio/sessions/index?id={}", crate::modelpicker::urlencode(&id))).send().await {
             Ok(r) if r.status().is_success() => {
                 done.remove(&id);
             }
@@ -313,7 +313,7 @@ pub async fn run_push(base: String, plan: PushPlan) -> (BTreeMap<String, f64>, u
 
 /// `DELETE /api/studio/sessions/index?all=1`.
 pub async fn delete_copy(base: String) -> Result<(), String> {
-    let r = reqwest::Client::new().delete(format!("{base}/api/studio/sessions/index?all=1")).send().await.map_err(|e| e.to_string())?;
+    let r = crate::api::server_request(&crate::api::plain_client(), reqwest::Method::DELETE, &base, &format!("{base}/api/studio/sessions/index?all=1")).send().await.map_err(|e| e.to_string())?;
     if r.status().is_success() {
         Ok(())
     } else {
@@ -323,7 +323,7 @@ pub async fn delete_copy(base: String) -> Result<(), String> {
 
 /// `fllmSessionForget`: the copy of one session goes (a chat that was deleted).
 pub async fn forget(base: String, id: String) {
-    let _ = reqwest::Client::new().delete(format!("{base}/api/studio/sessions/index?id={}", crate::modelpicker::urlencode(&id))).send().await;
+    let _ = crate::api::server_request(&crate::api::plain_client(), reqwest::Method::DELETE, &base, &format!("{base}/api/studio/sessions/index?id={}", crate::modelpicker::urlencode(&id))).send().await;
 }
 
 // ---- the card ---------------------------------------------------------------------------------------------------

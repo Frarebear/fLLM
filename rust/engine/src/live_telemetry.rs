@@ -12,7 +12,12 @@
 //! on Linux the cgroup memory figures replace the host ones when they are smaller.
 //!
 //! The wire format is documented in `docs/server-api.md`, "Live telemetry".
-mod host;
+pub mod host;
+
+/// The network counter sum (see `host::sum_net_dev`), re-exported for the server tests.
+pub fn host_sum_net_dev_for_test(text: &str) -> Option<(u64, u64)> {
+    host::sum_net_dev(text)
+}
 
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -25,7 +30,7 @@ pub const TELEMETRY_VERSION: u64 = 1;
 /// One sample per second while somebody polls; 60 samples (one minute) are kept per series.
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const HISTORY: usize = 60;
-/// After this long without a telemetry request the sampler stops, so polling nothing costs nothing.
+/// After this long without a telemetry request the sampler stops, so no sample passes run while nobody polls.
 const STOP_AFTER: Duration = Duration::from_secs(10);
 /// A sample older than this is not handed out as fresh: a request after a pause takes a new one.
 const FRESH_AFTER: Duration = Duration::from_secs(3);
@@ -113,7 +118,13 @@ pub struct GpuSample {
     pub power_w: Reading<f64>,
     pub power_limit_w: Reading<f64>,
     pub clock_mhz: Reading<u32>,
+    /// Graphics clock at the card's own peak (NVML `nvmlDeviceGetMaxClockInfo`), where read.
+    pub clock_mhz_max: Reading<u32>,
     pub memory_clock_mhz: Reading<u32>,
+    /// Why the driver is holding the clock back right now, in the driver's own names
+    /// (NVML clocks-event reasons; AMD throttle status). Empty when the driver gives no
+    /// reason or none is active. A card idling clocks down without any reason here.
+    pub throttle_reasons: Vec<&'static str>,
     pub pcie_generation: Reading<u32>,
     /// The widest generation the card itself supports.
     pub pcie_generation_max: Reading<u32>,
@@ -145,7 +156,9 @@ impl GpuSample {
             power_w: Reading::none(reason),
             power_limit_w: Reading::none(reason),
             clock_mhz: Reading::none(reason),
+            clock_mhz_max: Reading::none(reason),
             memory_clock_mhz: Reading::none(reason),
+            throttle_reasons: Vec::new(),
             pcie_generation: Reading::none(reason),
             pcie_generation_max: Reading::none(reason),
             pcie_width: Reading::none(reason),
@@ -185,6 +198,7 @@ impl GpuSample {
         num!(memory_used_bytes, "memory_used_bytes");
         num!(memory_total_bytes, "memory_total_bytes");
         num!(clock_mhz, "clock_mhz");
+        num!(clock_mhz_max, "clock_mhz_max");
         num!(memory_clock_mhz, "memory_clock_mhz");
         num!(pcie_generation, "pcie_generation");
         num!(pcie_generation_max, "pcie_generation_max");
@@ -198,6 +212,7 @@ impl GpuSample {
         self.pcie_rx_mb_s.to_json_f64(&mut out, "pcie_rx_mb_s");
         self.pcie_tx_mb_s.to_json_f64(&mut out, "pcie_tx_mb_s");
         self.driver_version.to_json_str(&mut out, "driver_version");
+        out.insert("throttle_reasons".into(), json!(self.throttle_reasons));
         let free = match (&self.memory_used_bytes.value, &self.memory_total_bytes.value) {
             (Some(used), Some(total)) => Some(total.saturating_sub(*used)),
             _ => None,
@@ -237,6 +252,18 @@ pub struct MemorySample {
     pub unavailable: Vec<String>,
 }
 
+/// Network bytes over the physical interfaces (or the default-route one), named in `interfaces`.
+#[derive(Debug, Clone)]
+pub struct NetworkSample {
+    pub received_bytes_total: Reading<u64>,
+    pub sent_bytes_total: Reading<u64>,
+    pub received_bytes_per_s: Reading<f64>,
+    pub sent_bytes_per_s: Reading<f64>,
+    /// The interfaces counted (physical ones, or the default-route one in a container).
+    pub interfaces: Vec<String>,
+    pub unavailable: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct DiskSample {
     /// Bytes this process has read from storage since it started (Linux `/proc/self/io`).
@@ -254,6 +281,9 @@ pub struct Sample {
     pub cpu: CpuSample,
     pub memory: MemorySample,
     pub disk: DiskSample,
+    pub network: NetworkSample,
+    /// Name of the machine the server runs on (read once per sample; `None` where the system does not say).
+    pub hostname: Option<String>,
     /// How long this sample pass took, in nanoseconds (the monitor's own honesty about cost).
     pub probe_ns: u64,
 }
@@ -614,9 +644,166 @@ pub fn parse_pcie_bw(text: &str) -> (Option<u64>, Option<u64>, Option<i64>) {
     (sent, received, mps)
 }
 
+/// NVML clocks-event reason bits, copied from `nvml.h` (`nvmlClocksEventReason*` /
+/// `nvmlClocksThrottleReason*`; a name or bit that is not in the header does not exist):
+/// 0x1 idle, 0x2 applications clocks setting, 0x4 SW power cap, 0x8 HW slowdown,
+/// 0x10 sync boost, 0x20 SW thermal slowdown, 0x40 HW thermal slowdown, 0x80 HW power
+/// brake slowdown, 0x100 display clock setting. The names below are the driver's own
+/// words for the bits that hold a card back, cap it, or were set by the display driver;
+/// the informational idle/app-clocks/sync-boost bits never appear, so a sync-boost
+/// group is never reported as throttling (the display bit is listed because the
+/// driver reports it, and the page words it as what it is).
+pub fn throttle_reason_names(bits: u64) -> Vec<&'static str> {
+    const NAMES: [(u64, &str); 6] = [
+        (0x4, "power_cap"),
+        (0x8, "hw_slowdown"),
+        (0x20, "thermal_slowdown_sw"),
+        (0x40, "thermal_slowdown"),
+        (0x80, "power_brake"),
+        (0x100, "display_clock_setting"),
+    ];
+    NAMES.iter().filter(|(bit, _)| bits & bit == *bit).map(|(_, name)| *name).collect()
+}
+
+/// The AMD throttle reasons of a card, parsed from the binary `gpu_metrics` sysfs table
+/// by its version header (`drivers/gpu/drm/amd/include/kgd_pp_interface.h`,
+/// `metrics_table_header { structure_size u16, format_revision u8, content_revision u8 }`).
+///
+/// v1_3 (and the later revisions that keep the field) carries `indep_throttle_status`,
+/// the ASIC-independent bits of `amdgpu_smu.h` (`SMU_THROTTLER_*_BIT`): the power
+/// throttlers 0-7 (PPT/SPL/FPPT/SPPT), the current throttlers 16-23 (TDC/EDC/APCC) and
+/// the temperature throttlers 32-47 (TEMP_*/VRHOT*/PROCHOT*) plus 56/57. They are grouped
+/// here into the page's words: any temperature bit is `thermal_slowdown`, the electrical
+/// power/current bits are `power_cap` (the card at its enforced limit does its job),
+/// anything else set is `other`. v1_4/v1_5 carry only the ASIC-specific
+/// `throttle_status`, whose bit meanings differ per ASIC: a nonzero value means some
+/// throttler is active, reported as `other` alone, never as a fabricated cause.
+///
+/// `None` when the table cannot be read or names a revision this parser does not know:
+/// the reasons are then *not known*, and the page says so instead of guessing.
+pub fn amd_gpu_metrics_throttle(blob: &[u8]) -> Option<Vec<&'static str>> {
+    if blob.len() < 4 {
+        return None;
+    }
+    let structure_size = u16::from_le_bytes([blob[0], blob[1]]) as usize;
+    let (format, content) = (blob[2], blob[3]);
+    if format != 1 || structure_size < 4 || structure_size > blob.len() {
+        return None;
+    }
+    // Offsets walk the C layout of kgd_pp_interface.h (natural alignment, little endian);
+    // each is also checked against the header's own structure size for that revision.
+    let u32_at = |off: usize| -> Option<u32> { blob.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) };
+    let u64_at = |off: usize| -> Option<u64> { blob.get(off..off + 8).map(|b| u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])) };
+    match content {
+        // gpu_metrics_v1_3: header 4; 6 temps 12; 3 activity 18; power u16 20; pad to 24;
+        // energy u64 24..32; clock counter 32..40; 7 avg clocks 40..54; 7 cur clocks 54..68;
+        // throttle_status u32 at 68 (aligned from 68); fan u16 72; link w/s 74/76; padding
+        // 78; gfx/mem acc 80/84; hbm temps 88..96; pad to 104; firmware ts 104..112;
+        // voltages 112..118; padding1 118..120; indep_throttle_status u64 at 120.
+        3 => {
+            let indep = u64_at(120)?;
+            let mut out = Vec::new();
+            // SMU_THROTTLER bits (amdgpu_smu.h): power 0-7, current 16-23, temperature
+            // 32-47, other 56/57. Temperature is a fault; the electrical power/current
+            // limits are the card at its enforced limit (no fault); the rest is "other".
+            const THERMAL: u64 = 0xFFFF_0000_0000u64; // bits 32..47
+            const POWER: u64 = 0x00FF_FFFFu64; // bits 0..7 and 16..23
+            if indep & THERMAL != 0 {
+                out.push("thermal_slowdown");
+            }
+            if indep & POWER != 0 {
+                out.push("power_cap");
+            }
+            if indep & !(THERMAL | POWER) != 0 {
+                out.push("other");
+            }
+            Some(out)
+        }
+        // gpu_metrics_v1_4: header 4; temps 4..10; power 10..12; activity 12..16; vcn[4]
+        // 16..24; energy u64 24..32; clock counter 32..40; throttle_status u32 at 40.
+        // gpu_metrics_v1_5 keeps the same head (see the header) - same offset.
+        4 | 5 => {
+            let status = u32_at(40)?;
+            Some(if status == 0 { Vec::new() } else { vec!["other"] })
+        }
+        _ => None,
+    }
+}
+
+/// The accumulated throttler residencies of a v1_6/v1_7/v1_8 table, in header order
+/// (prochot, ppt, socket_thm, vr_thm, hbm_thm), with the accumulation counter. `None`
+/// for any other revision or an unreadable table: those versions carry no residencies.
+pub fn amd_residencies(blob: &[u8]) -> Option<(u32, [u32; 5])> {
+    if blob.len() < 4 {
+        return None;
+    }
+    let structure_size = u16::from_le_bytes([blob[0], blob[1]]) as usize;
+    let (format, content) = (blob[2], blob[3]);
+    if format != 1 || structure_size < 4 || structure_size > blob.len() {
+        return None;
+    }
+    // Offsets from kgd_pp_interface.h (natural alignment):
+    // v1_6: header 4; 3 temps 4..10; power 10..12; activity 12..16; energy u64 16..24;
+    //       clock counter 24..32; accumulation_counter 32; residencies 36,40,44,48,52.
+    // v1_7/v1_8: same head plus mem_max_bandwidth u64 16..24; energy 24..32;
+    //       clock counter 32..40; accumulation_counter 40; residencies 44,48,52,56,60.
+    let base = match content {
+        6 => 36usize,
+        7 | 8 => 44usize,
+        _ => return None,
+    };
+    let u32_at = |off: usize| -> Option<u32> { blob.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) };
+    let accum = u32_at(base - 4)?;
+    let mut res = [0u32; 5];
+    for (i, slot) in res.iter_mut().enumerate() {
+        *slot = u32_at(base + 4 * i)?;
+    }
+    Some((accum, res))
+}
+
+/// The throttle reasons a residency pair proves active: a residency that grew since the
+/// previous sample was throttling in between. prochot and the three thermal residencies
+/// are `thermal_slowdown`; ppt is the power limit, `power_cap`. A wrapped counter
+/// (accumulation_counter went backwards, or a residency fell) still counts as growth:
+/// the counters wrap at 2^32, and a fall with a forward accumulation counter is a wrap.
+pub fn amd_residency_reasons(prev: (u32, [u32; 5]), cur: (u32, [u32; 5])) -> Vec<&'static str> {
+    let (pacc, pres) = prev;
+    let (cacc, cres) = cur;
+    if cacc == pacc {
+        return Vec::new();
+    }
+    let grew = |p: u32, c: u32| c != p;
+    let mut out: Vec<&'static str> = Vec::new();
+    // prochot (0), socket_thm (2), vr_thm (3), hbm_thm (4): thermal
+    if grew(pres[0], cres[0]) || grew(pres[2], cres[2]) || grew(pres[3], cres[3]) || grew(pres[4], cres[4]) {
+        out.push("thermal_slowdown");
+    }
+    // ppt (1): the enforced power limit - the card doing its job, never a fault
+    if grew(pres[1], cres[1]) && !out.contains(&"power_cap") {
+        out.push("power_cap");
+    }
+    out
+}
+
+/// The reasons of one v1_6+ table against the previous reading; `None` when the table
+/// is not a residency version at all (the caller then reads the status path).
+fn amd_residency_reasons_opt(prev: Option<(u32, [u32; 5])>, blob: &[u8]) -> Option<Vec<&'static str>> {
+    let cur = amd_residencies(blob)?;
+    Some(match prev {
+        Some(p) => amd_residency_reasons(p, cur),
+        None => Vec::new(),
+    })
+}
+
 /// One AMD sample from a sysfs tree. `idle_since`/`last` implement the runtime-PM politeness above:
 /// pass the previous full reading and the instant it was taken; returns the reading to reuse.
 pub fn amd_sample(sysfs: &std::path::Path, index: usize, last: Option<&(GpuSample, Instant)>) -> GpuSample {
+    amd_sample_prev(sysfs, index, last, None)
+}
+
+/// As `amd_sample`, with the previous residency reading for the v1_6+ delta (Review 3
+/// point 4); the plain form keeps the older callers (tests, one-shot reads) working.
+pub fn amd_sample_prev(sysfs: &std::path::Path, index: usize, last: Option<&(GpuSample, Instant)>, prev_residency: Option<(u32, [u32; 5])>) -> GpuSample {
     let dev = match amd_device_dir(sysfs, index) {
         Ok(d) => d,
         Err(e) => return GpuSample::blank(index, "amd", &e),
@@ -631,6 +818,8 @@ pub fn amd_sample(sysfs: &std::path::Path, index: usize, last: Option<&(GpuSampl
         s.temperature_c = Reading::none("card suspended (runtime power management)");
         s.power_w = Reading::none("card suspended (runtime power management)");
         s.clock_mhz = Reading::none("card suspended (runtime power management)");
+        s.clock_mhz_max = Reading::none("card suspended (runtime power management)");
+        s.throttle_reasons = Vec::new();
         s.memory_clock_mhz = Reading::none("card suspended (runtime power management)");
         s.pcie_rx_mb_s = Reading::none("card suspended (runtime power management)");
         s.pcie_tx_mb_s = Reading::none("card suspended (runtime power management)");
@@ -652,10 +841,10 @@ pub fn amd_sample(sysfs: &std::path::Path, index: usize, last: Option<&(GpuSampl
             }
         }
     }
-    amd_sample_full(&dev, index)
+    amd_sample_full(&dev, index, prev_residency)
 }
 
-fn amd_sample_full(dev: &std::path::Path, index: usize) -> GpuSample {
+fn amd_sample_full(dev: &std::path::Path, index: usize, prev_residency: Option<(u32, [u32; 5])>) -> GpuSample {
     let mut unavailable: Vec<String> = Vec::new();
     let mut note = |r: &Reading<u32>, field: &str| {
         if let Some(reason) = &r.reason {
@@ -680,6 +869,18 @@ fn amd_sample_full(dev: &std::path::Path, index: usize) -> GpuSample {
             let r = "no hwmon folder under the AMD device";
             (Reading::none(r), Reading::none(r), Reading::none(r), Reading::none(r), Reading::none(r))
         }
+    };
+    // The reasons come from the binary gpu_metrics table; unreadable means not known,
+    // and the page then shows exactly that (no clock rule at a power cap either).
+    // v1_6+ tables carry residencies instead of a status: the reasons are the delta
+    // against the previous sample's reading (the sampler threads it through `Prev`).
+    let blob = std::fs::read(dev.join("gpu_metrics")).ok();
+    let throttle_reasons = blob.as_deref().and_then(|b| amd_residency_reasons_opt(prev_residency, b)).or_else(|| blob.as_deref().and_then(amd_gpu_metrics_throttle));
+    // (the not-known line is pushed with the other unavailable lines below: `note`
+    // holds the mutable borrow of `unavailable` until its last use)
+    let (throttle_reasons, throttle_unknown) = match throttle_reasons {
+        Some(list) => (list, false),
+        None => (Vec::new(), true),
     };
     let (gen, width, gen_max, width_max, path_gen, path_width) = amd_pcie_link(dev);
     for (r, f) in [(&util, "utilisation_percent"), (&gen, "pcie_generation"), (&gen_max, "pcie_generation_max"), (&width, "pcie_width"), (&width_max, "pcie_width_max")] {
@@ -712,6 +913,9 @@ fn amd_sample_full(dev: &std::path::Path, index: usize) -> GpuSample {
     if let Some(reason) = &path_width.reason {
         unavailable.push(format!("pcie_path_width: {reason}"));
     }
+    if throttle_unknown {
+        unavailable.push("throttle_reasons: not known (no readable gpu_metrics table)".into());
+    }
     // `pcie_bw` exists on pre-RDNA discrete cards (the kernel waits one second per read and
     // counts messages, not bytes), so a throughput in MB/s would be an MPS estimate, never a
     // measurement: the counts stay available in the docs, the rate stays null with this reason.
@@ -729,7 +933,9 @@ fn amd_sample_full(dev: &std::path::Path, index: usize) -> GpuSample {
         power_w: power,
         power_limit_w: power_limit,
         clock_mhz,
+        clock_mhz_max: Reading::none("the amdgpu sysfs files do not report a peak clock"),
         memory_clock_mhz,
+        throttle_reasons,
         pcie_generation: gen,
         pcie_generation_max: gen_max,
         pcie_width: width,
@@ -760,7 +966,7 @@ fn amd_sample_full(dev: &std::path::Path, index: usize) -> GpuSample {
 // --------------------------------------------------------------------------------------------------
 
 mod nvml {
-    use super::{GpuSample, Reading};
+    use super::{throttle_reason_names, GpuSample, Reading};
     use std::ffi::{c_char, c_uint, c_ulonglong, c_void, CStr};
 
     #[repr(C)]
@@ -786,6 +992,7 @@ mod nvml {
     type UintDevFn = unsafe extern "C" fn(*mut c_void, *mut c_uint) -> std::ffi::c_int;
     type TempFn = unsafe extern "C" fn(*mut c_void, c_uint, *mut c_uint) -> std::ffi::c_int;
     type ClockFn = unsafe extern "C" fn(*mut c_void, c_uint, *mut c_uint) -> std::ffi::c_int;
+    type ClockEventsFn = unsafe extern "C" fn(*mut c_void, *mut c_ulonglong) -> std::ffi::c_int;
     type ThroughputFn = unsafe extern "C" fn(*mut c_void, c_uint, *mut c_uint) -> std::ffi::c_int;
     type DriverFn = unsafe extern "C" fn(*mut c_char, c_uint) -> std::ffi::c_int;
     type ShutdownFn = unsafe extern "C" fn() -> std::ffi::c_int;
@@ -810,6 +1017,8 @@ mod nvml {
         pcie_throughput: Option<ThroughputFn>,
         clock_graphics: Option<ClockFn>,
         clock_memory: Option<ClockFn>,
+        clock_events: Option<ClockEventsFn>,
+        clock_max: Option<ClockFn>,
         driver: Option<DriverFn>,
     }
 
@@ -877,6 +1086,10 @@ mod nvml {
                 pcie_throughput: opt!(ThroughputFn, "nvmlDeviceGetPcieThroughput"),
                 clock_graphics: opt!(ClockFn, "nvmlDeviceGetClockInfo"),
                 clock_memory: opt!(ClockFn, "nvmlDeviceGetClockInfo"),
+                // also the max-clock lookup and the throttle-reasons call share these fields;
+                // `nvmlDeviceGetMaxClockInfo` takes the same (device, clock id, out) shape
+                clock_events: opt!(ClockEventsFn, "nvmlDeviceGetCurrentClocksEventReasons"),
+                clock_max: opt!(ClockFn, "nvmlDeviceGetMaxClockInfo"),
                 driver: opt!(DriverFn, "nvmlSystemGetDriverVersion"),
                 shutdown: opt!(ShutdownFn, "nvmlShutdown"),
                 _lib: lib,
@@ -1004,7 +1217,19 @@ mod nvml {
             };
             // NVML_CLOCK_GRAPHICS = 0, NVML_CLOCK_SM = 1, NVML_CLOCK_MEM = 2; GetClockInfo takes the id.
             let clock_mhz = clock(0, self.clock_graphics);
+            let clock_mhz_max = clock(0, self.clock_max);
             let mem_clock_mhz = clock(2, self.clock_memory);
+            let throttle_reasons: Vec<&'static str> = match self.clock_events {
+                Some(f) => unsafe {
+                    let mut bits: c_ulonglong = 0;
+                    if f(dev, &mut bits) == 0 {
+                        throttle_reason_names(bits as u64)
+                    } else {
+                        Vec::new()
+                    }
+                },
+                None => Vec::new(),
+            };
             let throughput = |counter: u32| -> Reading<f64> {
                 let Some(f) = self.pcie_throughput else { return Reading::none("the NVML library has no nvmlDeviceGetPcieThroughput") };
                 let mut v = 0u32;
@@ -1044,6 +1269,7 @@ mod nvml {
                 ("power_w", &power.reason),
                 ("power_limit_w", &power_limit.reason),
                 ("clock_mhz", &clock_mhz.reason),
+                ("clock_mhz_max", &clock_mhz_max.reason),
                 ("memory_clock_mhz", &mem_clock_mhz.reason),
                 ("pcie_generation", &gen.reason),
                 ("pcie_generation_max", &gen_max.reason),
@@ -1068,7 +1294,9 @@ mod nvml {
                 power_w: power,
                 power_limit_w: power_limit,
                 clock_mhz,
+                clock_mhz_max,
                 memory_clock_mhz: mem_clock_mhz,
+                throttle_reasons,
                 pcie_generation: gen.clone(),
                 pcie_generation_max: gen_max,
                 pcie_width: width.clone(),
@@ -1167,7 +1395,14 @@ struct Prev {
     ticks_at: Option<Instant>,
     read_bytes: Option<u64>,
     read_at: Option<Instant>,
+    net_bytes: Option<(u64, u64)>,
+    /// The previous raw (possibly 32-bit wrapped) network sums, for unwrapping.
+    net_raw: Option<(u32, u32)>,
+    net_at: Option<Instant>,
     amd_last: Vec<Option<(GpuSample, Instant)>>,
+    /// The previous v1_6+ residency reading per AMD card (counter + five accumulators);
+    /// a sample's reasons are the delta against it (Review 3 point 4).
+    amd_residency: Vec<Option<(u32, [u32; 5])>>,
     /// The previous whole `/proc/stat` text, for the per-class window of the next pass.
     prev_stat_text: Option<String>,
     /// The loaded NVML library, kept for the sampler's life: opened once, shut down on drop.
@@ -1227,8 +1462,18 @@ fn sample_once(prev: &mut Prev, nvml_path: &str, sysfs: &std::path::Path) -> Sam
         if prev.amd_last.len() < n_amd {
             prev.amd_last.resize_with(n_amd, || None);
         }
+        if prev.amd_residency.len() < n_amd {
+            prev.amd_residency.resize_with(n_amd, || None);
+        }
         for i in 0..n_amd {
-            let s = amd_sample(sysfs, i, prev.amd_last.get(i).and_then(Option::as_ref));
+            let prev_res = prev.amd_residency.get(i).copied().flatten();
+            let s = amd_sample_prev(sysfs, i, prev.amd_last.get(i).and_then(Option::as_ref), prev_res);
+            // remember this pass's residency reading for the next pass's delta
+            if let Ok(dev) = amd_device_dir(sysfs, i) {
+                if let Some(blob) = std::fs::read(dev.join("gpu_metrics")).ok().as_deref().and_then(amd_residencies) {
+                    prev.amd_residency[i] = Some(blob);
+                }
+            }
             if s.utilisation_percent.is_some() || s.memory_total_bytes.is_some() {
                 prev.amd_last[i] = Some((s.clone(), Instant::now()));
             }
@@ -1320,6 +1565,60 @@ fn sample_once(prev: &mut Prev, nvml_path: &str, sysfs: &std::path::Path) -> Sam
     };
     prev.read_bytes = read_now;
     prev.read_at = Some(Instant::now());
+    // Network: the physical interfaces (or the default-route one in a container), and the
+    // rate over the last interval. The counted names ride along in the sample.
+    let net_now = host::network_bytes();
+    // macOS counters are 32-bit and wrap at 4 GiB: fold each reading into the running
+    // total (forward movement only), so a wrap is a small step, never a fall to zero.
+    // Other systems report 64-bit totals, which the fold reproduces unchanged.
+    let (net_totals, net_ifaces): (Option<(u64, u64)>, Vec<String>) = match (&net_now, prev.net_bytes, prev.net_raw) {
+        (Some((rx, tx, names)), Some((rx0, tx0)), Some((prx, ptx))) => {
+            // Unwrap against the previous raw reading: on macOS the sums arrive wrapped
+            // at 4 GiB and the fold turns each wrap into its small forward step; on
+            // 64-bit systems the fold against the previous total is the identity step.
+            let folded = (host::unwrap32_fold(rx0, prx, *rx as u32), host::unwrap32_fold(tx0, ptx, *tx as u32));
+            (Some(folded), names.clone())
+        }
+        (Some((rx, tx, names)), _, _) => (Some((*rx, *tx)), names.clone()),
+        _ => (None, Vec::new()),
+    };
+    let network = match (prev.net_bytes, net_totals, prev.net_at) {
+        (Some((rx0, tx0)), Some((rx1, tx1)), Some(at)) => {
+            let span = at.elapsed().as_secs_f64();
+            let (rx_rate, tx_rate, why) = if span > 0.0 {
+                (Reading::some(rx1.saturating_sub(rx0) as f64 / span), Reading::some(tx1.saturating_sub(tx0) as f64 / span), None::<String>)
+            } else {
+                (Reading::none("zero-length sample span"), Reading::none("zero-length sample span"), Some("zero-length sample span".to_owned()))
+            };
+            NetworkSample {
+                received_bytes_total: Reading::some(rx1),
+                sent_bytes_total: Reading::some(tx1),
+                received_bytes_per_s: rx_rate,
+                sent_bytes_per_s: tx_rate,
+                interfaces: net_ifaces.clone(),
+                unavailable: why.map(|w| vec![format!("received_bytes_per_s: {w}"), format!("sent_bytes_per_s: {w}")]).unwrap_or_default(),
+            }
+        }
+        (_, Some((rx1, tx1)), _) => NetworkSample {
+            received_bytes_total: Reading::some(rx1),
+            sent_bytes_total: Reading::some(tx1),
+            received_bytes_per_s: Reading::none("first sample: no earlier network reading"),
+            sent_bytes_per_s: Reading::none("first sample: no earlier network reading"),
+            interfaces: net_ifaces.clone(),
+            unavailable: vec!["received_bytes_per_s: first sample".into(), "sent_bytes_per_s: first sample".into()],
+        },
+        _ => NetworkSample {
+            received_bytes_total: Reading::none("network totals are not exposed on this system"),
+            sent_bytes_total: Reading::none("network totals are not exposed on this system"),
+            received_bytes_per_s: Reading::none("network totals are not exposed on this system"),
+            sent_bytes_per_s: Reading::none("network totals are not exposed on this system"),
+            interfaces: Vec::new(),
+            unavailable: vec!["network: not exposed on this system".into()],
+        },
+    };
+    prev.net_bytes = net_totals;
+    prev.net_raw = net_now.as_ref().map(|(rx, tx, _)| (*rx as u32, *tx as u32));
+    prev.net_at = Some(Instant::now());
     let mut cpu = cpu_reading;
     if let Some(r) = &cpu.utilisation_percent.reason {
         cpu.unavailable.push(format!("utilisation_percent: {r}"));
@@ -1333,6 +1632,8 @@ fn sample_once(prev: &mut Prev, nvml_path: &str, sysfs: &std::path::Path) -> Sam
         cpu,
         memory: mem,
         disk,
+        network,
+        hostname: host::hostname(),
         probe_ns: started.elapsed().as_nanos() as u64,
     }
 }
@@ -1569,6 +1870,15 @@ pub fn empty_sample(reason: &str) -> Sample {
             process_read_bytes_per_s: Reading::none(reason),
             unavailable: vec![format!("process_read_bytes_total: {reason}"), format!("process_read_bytes_per_s: {reason}")],
         },
+        network: NetworkSample {
+            received_bytes_total: Reading::none(reason),
+            sent_bytes_total: Reading::none(reason),
+            received_bytes_per_s: Reading::none(reason),
+            sent_bytes_per_s: Reading::none(reason),
+            interfaces: Vec::new(),
+            unavailable: vec![format!("network: {reason}")],
+        },
+        hostname: None,
         probe_ns: 0,
     }
 }
@@ -1634,6 +1944,22 @@ pub fn snapshot_json(sample: &Sample, age: Duration, engine: &serde_json::Map<St
     sample.disk.process_read_bytes_per_s.to_json_f64(&mut disk, "process_read_bytes_per_s");
     disk.insert("unavailable".into(), json!(sample.disk.unavailable));
     out.insert("disk".into(), Value::Object(disk));
+    let mut net = serde_json::Map::new();
+    reading_json_u64(&sample.network.received_bytes_total, &mut net, "received_bytes_total");
+    reading_json_u64(&sample.network.sent_bytes_total, &mut net, "sent_bytes_total");
+    sample.network.received_bytes_per_s.to_json_f64(&mut net, "received_bytes_per_s");
+    sample.network.sent_bytes_per_s.to_json_f64(&mut net, "sent_bytes_per_s");
+    net.insert("interfaces".into(), json!(sample.network.interfaces));
+    net.insert("unavailable".into(), json!(sample.network.unavailable));
+    out.insert("network".into(), Value::Object(net));
+    out.insert(
+        "hostname".into(),
+        if std::env::var_os("FLLM_HIDE_HOSTNAME").is_some_and(|v| !v.is_empty() && v != "0") {
+            Value::Null
+        } else {
+            sample.hostname.as_ref().map_or(Value::Null, |h| json!(h))
+        },
+    );
     out.insert("engine".into(), Value::Object(engine.clone()));
     Value::Object(out)
 }

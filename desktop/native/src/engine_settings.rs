@@ -221,7 +221,7 @@ pub fn live_texts(l: &Live) -> LiveTexts {
 /// The three routes of the live numbers (`/admin/config`, `/admin/kv-tier`, `/admin/prefix-cache`).
 pub async fn fetch_live(base: String) -> Live {
     async fn ok(base: &str, path: &str) -> Option<Value> {
-        let resp = reqwest::get(format!("{base}{path}")).await.ok()?;
+        let resp = crate::api::server_request(&crate::api::plain_client(), reqwest::Method::GET, base, &format!("{base}{path}")).send().await.ok()?;
         if !resp.status().is_success() {
             return None;
         }
@@ -236,7 +236,7 @@ pub async fn fetch_live(base: String) -> Live {
 
 /// A DELETE of the admin routes; the answer's number under `key` (what the toast says).
 pub async fn admin_delete(base: String, path: &'static str, key: &'static str) -> Result<u64, String> {
-    let resp = reqwest::Client::new().delete(format!("{base}{path}")).send().await.map_err(|e| e.to_string())?;
+    let resp = crate::api::server_request(&crate::api::plain_client(), reqwest::Method::DELETE, &base, &format!("{base}{path}")).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(String::new());
     }
@@ -246,9 +246,9 @@ pub async fn admin_delete(base: String, path: &'static str, key: &'static str) -
 
 /// The drain switch: `POST /admin/drain` to stop taking requests, `DELETE` to take them again.
 pub async fn admin_drain(base: String, on: bool) -> Result<bool, String> {
-    let c = reqwest::Client::new();
+    let c = crate::api::plain_client();
     let url = format!("{base}/admin/drain");
-    let resp = if on { c.post(url).send().await } else { c.delete(url).send().await }.map_err(|e| e.to_string())?;
+    let resp = if on { crate::api::server_request(&c, reqwest::Method::POST, &base, &url).send().await } else { crate::api::server_request(&c, reqwest::Method::DELETE, &base, &url).send().await }.map_err(|e| e.to_string())?;
     if resp.status().is_success() {
         Ok(on)
     } else {
@@ -337,11 +337,11 @@ pub fn field(key: &str) -> Option<&'static Field> {
 // ---- asking the server -----------------------------------------------------------------------------------------------------------
 
 async fn get_json(base: &str, path: &str) -> Result<Value, crate::api::FetchError> {
-    reqwest::get(format!("{base}{path}")).await.map_err(|e| crate::api::FetchError::no_server(base, e.to_string()))?.error_for_status().map_err(|e| crate::api::FetchError::Msg(e.to_string()))?.json().await.map_err(|e| crate::api::FetchError::Msg(e.to_string()))
+    crate::api::server_request(&crate::api::plain_client(), reqwest::Method::GET, base, &format!("{base}{path}")).send().await.map_err(|e| crate::api::FetchError::no_server(base, e.to_string()))?.error_for_status().map_err(|e| crate::api::FetchError::Msg(e.to_string()))?.json().await.map_err(|e| crate::api::FetchError::Msg(e.to_string()))
 }
 
 async fn post(base: &str, path: &str, body: Value) -> Result<(), crate::api::FetchError> {
-    let resp = reqwest::Client::new().post(format!("{base}{path}")).json(&body).send().await.map_err(|e| crate::api::FetchError::no_server(base, e.to_string()))?;
+    let resp = crate::api::server_request(&crate::api::plain_client(), reqwest::Method::POST, base, &format!("{base}{path}")).json(&body).send().await.map_err(|e| crate::api::FetchError::no_server(base, e.to_string()))?;
     let status = resp.status();
     if status.is_success() {
         return Ok(());

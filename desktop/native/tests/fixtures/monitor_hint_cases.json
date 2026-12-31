@@ -1,0 +1,169 @@
+{
+  "comment": "Shared hint cases for desktop/native/src/monitor.rs (hints) and webui/monitor.js (monitorHints). Each case mutates the recorded snapshot (tests/fixtures/monitor_snapshot.json) and lists the hint ids that must (fire) or must not (quiet) appear. Rust titles use the same ids via Hint.title substrings mapped below.",
+  "cases": [
+    {
+      "name": "idle card clocks down quietly",
+      "set": {
+        "gpus.0.utilisation_percent": 3,
+        "gpus.0.clock_mhz": 300,
+        "gpus.0.clock_mhz_max": 1590,
+        "gpus.0.throttle_reasons": []
+      },
+      "fire": [],
+      "quiet": [
+        "throttling"
+      ]
+    },
+    {
+      "name": "busy card at power cap is no fault",
+      "set": {
+        "gpus.0.utilisation_percent": 98,
+        "gpus.0.clock_mhz": 1200,
+        "gpus.0.clock_mhz_max": 2800,
+        "gpus.0.throttle_reasons": [
+          "power_cap"
+        ]
+      },
+      "fire": [],
+      "quiet": [
+        "throttling"
+      ]
+    },
+    {
+      "name": "thermal slowdown fires at any load",
+      "set": {
+        "gpus.0.utilisation_percent": 40,
+        "gpus.0.clock_mhz": 900,
+        "gpus.0.clock_mhz_max": 2800,
+        "gpus.0.throttle_reasons": [
+          "thermal_slowdown"
+        ]
+      },
+      "fire": [
+        "throttling"
+      ],
+      "quiet": []
+    },
+    {
+      "name": "busy card below three quarters without a reason fires",
+      "set": {
+        "gpus.0.utilisation_percent": 95,
+        "gpus.0.clock_mhz": 2000,
+        "gpus.0.clock_mhz_max": 2800,
+        "gpus.0.throttle_reasons": []
+      },
+      "fire": [
+        "throttling"
+      ],
+      "quiet": []
+    },
+    {
+      "name": "busy card at three quarters is quiet",
+      "set": {
+        "gpus.0.utilisation_percent": 95,
+        "gpus.0.clock_mhz": 2100,
+        "gpus.0.clock_mhz_max": 2800,
+        "gpus.0.throttle_reasons": []
+      },
+      "fire": [],
+      "quiet": [
+        "throttling"
+      ]
+    },
+    {
+      "name": "card memory 89 percent quiet",
+      "set": {
+        "gpus.0.memory_used_bytes": 22935125360
+      },
+      "fire": [],
+      "quiet": [
+        "card-memory"
+      ]
+    },
+    {
+      "name": "card memory 91 percent fires",
+      "set": {
+        "gpus.0.memory_used_bytes": 23450521436
+      },
+      "fire": [
+        "card-memory"
+      ],
+      "quiet": []
+    },
+    {
+      "name": "three waiting quiet",
+      "set": {
+        "engine.requests_waiting": 3,
+        "engine.models.0.requests_waiting": 3
+      },
+      "fire": [],
+      "quiet": [
+        "queue"
+      ]
+    },
+    {
+      "name": "four waiting fires",
+      "set": {
+        "engine.requests_waiting": 4,
+        "engine.models.0.requests_waiting": 4
+      },
+      "fire": [
+        "queue"
+      ],
+      "quiet": []
+    },
+    {
+      "name": "seven of 32 layers on cpu quiet",
+      "set": {
+        "engine.placement.layers_on_cpu": 7
+      },
+      "fire": [],
+      "quiet": [
+        "cpu-part"
+      ]
+    },
+    {
+      "name": "eight of 32 layers on cpu fires",
+      "set": {
+        "engine.placement.layers_on_cpu": 8
+      },
+      "fire": [
+        "cpu-part"
+      ],
+      "quiet": []
+    },
+    {
+      "name": "whole model on cpu fires",
+      "set": {
+        "engine.placement.whole_model_on_cpu": true,
+        "engine.placement.layers_on_cpu": 32
+      },
+      "fire": [
+        "cpu-part"
+      ],
+      "quiet": []
+    },
+    {
+      "name": "missing readings fire nothing",
+      "set": {
+        "gpus.0.memory_used_bytes": null,
+        "gpus.0.memory_total_bytes": null,
+        "engine.requests_waiting": null,
+        "engine.placement.layers_on_cpu": null
+      },
+      "fire": [],
+      "quiet": [
+        "card-memory",
+        "queue",
+        "cpu-part",
+        "throttling"
+      ]
+    }
+  ],
+  "id_titles": {
+    "card-memory": "nearly full",
+    "queue": "queueing",
+    "throttling": "throttling",
+    "cpu-part": "runs on the processor"
+  }
+}

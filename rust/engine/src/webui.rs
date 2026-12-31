@@ -16,7 +16,7 @@ const STYLE: [&str; 4] = [
 ];
 /// The script parts, joined in this order inside one function scope. `i18n.js` comes first (the lookup the
 /// rest call); the catalogue JSON of `webui/i18n/*.json` is embedded by `catalogue_script` right after it.
-const SCRIPT: [&str; 36] = [
+const SCRIPT: [&str; 37] = [
     include_str!("webui/i18n.js"),
     include_str!("webui/core.js"),
     include_str!("webui/prompts.js"),
@@ -44,6 +44,7 @@ const SCRIPT: [&str; 36] = [
     include_str!("webui/models.js"),
     include_str!("webui/modelpicker.js"),
     include_str!("webui/engine.js"),
+    include_str!("webui/monitor.js"),
     include_str!("webui/create.js"),
     include_str!("webui/listeners-panels.js"),
     include_str!("webui/settingssearch.js"),
@@ -92,7 +93,9 @@ fn catalogue_script(lang: &str) -> String {
 
 fn built(lang: &str) -> String {
     // `i18n.js` first, then the catalogue tables it declares, then the rest of the script.
-    let script = format!("(() => {{\n'use strict';\n{}\n{}\n{}}}\n}})();", SCRIPT[0], catalogue_script(lang), SCRIPT[1..].concat());
+    // The parts after the first carry no wrapper of their own: each opens its builders and
+    // calls them inside the one IIFE, so the script is the IIFE open, the parts, and its close.
+    let script = format!("(() => {{\n'use strict';\n{}\n{}\n{}\n}})();", SCRIPT[0], catalogue_script(lang), SCRIPT[1..].concat());
     SHELL.replace("/*__STYLE__*/", &STYLE.concat()).replace("/*__SCRIPT__*/", &script)
 }
 
@@ -128,7 +131,7 @@ fn dev_page(dir: &std::path::Path, lang: &str) -> Option<String> {
     for name in [
         "core.js", "prompts.js", "markdown.js", "sampler.js", "chat.js", "artifacts.js", "rag.js",
         "projects.js", "research.js", "tools.js", "panels.js", "mcp.js",
-        "usage.js", "runtime.js", "searchengines.js", "skilllibrary.js", "providers.js", "skills.js", "sessions.js", "npu.js", "amdnpu.js", "gpucheck.js", "connect.js", "models.js", "modelpicker.js", "engine.js", "create.js", "listeners-panels.js",
+        "usage.js", "runtime.js", "searchengines.js", "skilllibrary.js", "providers.js", "skills.js", "sessions.js", "npu.js", "amdnpu.js", "gpucheck.js", "connect.js", "models.js", "modelpicker.js", "engine.js", "monitor.js", "create.js", "listeners-panels.js",
         "settingssearch.js", "desktop.js", "voice.js", "widgets.js", "palette.js", "dialogs.js", "boot.js",
     ] {
         script.push_str(&dev_file(dir, name)?);
@@ -186,3 +189,28 @@ pub fn runner() -> Response {
         (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'unsafe-eval'"),
     ], include_str!("webui/runner.js")).into_response()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The assembled page must parse as one script in the browser: the wrapper is a single
+    /// IIFE whose close is the last two characters of the script element. A brace too many
+    /// here stops the whole page (chat included) while every server test stays green, which
+    /// is how it shipped once; this test reads the built page and balances it instead.
+    #[test]
+    fn the_built_page_ends_with_one_balanced_iife() {
+        for lang in ["en", "de", "zh"] {
+            let page = built(lang);
+            let start = page.rfind("<script>").expect("the script element");
+            let script = page[start + "<script>".len()..].split("</script>").next().expect("the script end");
+            let script = script.trim_end();
+            assert!(script.ends_with("})();"), "{lang}: the assembled script must end with the IIFE close: ...{}", &script[script.len().saturating_sub(40)..]);
+            // The brace the IIFE opened with is closed exactly once at the end: no line may
+            // consist only of the IIFE close followed by another close.
+            assert!(!script.ends_with("}\n})();"), "{lang}: one closing brace too many before the IIFE close");
+            assert!(script.starts_with("(() => {"), "{lang}: the one IIFE opens the page");
+        }
+    }
+}
+

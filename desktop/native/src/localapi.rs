@@ -73,8 +73,8 @@ pub async fn build_diagnostics(base: String) -> Result<String, String> {
 
 /// `GET <base><path>` as text (the diagnostics route answers text/plain).
 async fn fetch_text(base: &str, path: &str) -> Result<String, String> {
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
-    let resp = client.get(format!("{base}{path}")).send().await.map_err(|e| e.to_string())?;
+    let client = crate::api::plain_client_with_timeout(std::time::Duration::from_secs(15));
+    let resp = crate::api::server_request(&client, reqwest::Method::GET, base, &format!("{base}{path}")).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(crate::i18n::tr("{0} answered {1}", &[path.to_string(), resp.status().to_string()]));
     }
@@ -290,13 +290,12 @@ pub fn pretty_answer(text: &str) -> String {
 /// whatever status it came with, the way the window shows it.
 pub async fn run_route(base: String, route: String, body: Option<serde_json::Value>) -> Result<String, String> {
     let (method, path) = route.split_once(':').unwrap_or(("GET", route.as_str()));
-    let client = reqwest::Client::new();
+    let client = crate::api::plain_client();
+    let url = format!("{base}{path}");
     let request = if method == "POST" {
-        client
-            .post(format!("{base}{path}"))
-            .json(&body.unwrap_or_else(|| serde_json::json!({})))
+        crate::api::server_request(&client, reqwest::Method::POST, &base, &url).json(&body.unwrap_or_else(|| serde_json::json!({})))
     } else {
-        client.get(format!("{base}{path}"))
+        crate::api::server_request(&client, reqwest::Method::GET, &base, &url)
     };
     let text = request.send().await.map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())?;
     Ok(pretty_answer(&text))
@@ -483,6 +482,10 @@ pub struct ServerView<'a> {
     /// The statistics behind their own line, and what `/metrics` answered (`prePrometheusMetrics`).
     pub metrics_open: bool,
     pub metrics: &'a str,
+    /// The key this window sends to the server (empty field: nothing is typed in it, the
+    /// saved key or `FLLM_API_KEY` applies). Shown as dots while typing; never read back.
+    pub server_key: &'a str,
+    pub server_key_saved: bool,
 }
 
 /// The first card of `spane-local-api-server`: where the server listens and what it accepts.
@@ -562,6 +565,58 @@ pub fn server_card<'a>(t: Tokens, v: ServerView<'a>) -> Element<'a, Message> {
         .spacing(20)
         .align_y(Alignment::Center),
     );
+    // The key this window sends: a locked server refuses every request without it.
+    let key_row = row![
+        column![
+            text(crate::i18n::tr("API key for this window", &[])).size(14),
+            text(crate::i18n::tr(SERVER_KEY_HELP, &[])).size(12).color(t.muted)
+        ]
+        .spacing(3)
+        .width(Length::Fill),
+        text_input(
+            &crate::i18n::tr("Paste a key the server accepts", &[]),
+            v.server_key
+        )
+        .secure(true)
+        .on_input(Message::ServerKeyInput)
+        .on_submit(Message::ServerKeySave)
+        .size(13)
+        .padding([6, 8])
+        .width(260)
+        .font(Font::MONOSPACE)
+        .style(move |_, status| text_input::Style {
+            background: iced::Background::Color(t.surface_2),
+            border: iced::Border {
+                radius: 8.0.into(),
+                width: 1.0,
+                color: if matches!(status, text_input::Status::Focused { .. }) { t.fg_soft } else { t.separator },
+            },
+            icon: t.muted,
+            placeholder: t.muted,
+            value: t.fg,
+            selection: t.primary_soft,
+        }),
+        button(text(crate::i18n::tr("Save", &[])).size(12))
+            .on_press(Message::ServerKeySave)
+            .padding([5, 10])
+            .style(crate::app::starter_style(t)),
+    ]
+    .spacing(20)
+    .align_y(Alignment::Center);
+    body = body.push(key_row);
+    if v.server_key_saved {
+        body = body.push(
+            row![
+                text(crate::i18n::tr("Saved. It is sent with every request and kept in a file only you can read.", &[])).size(12).color(t.muted),
+                button(text(crate::i18n::tr("Remove the saved key", &[])).size(12))
+                    .on_press(Message::ServerKeyRemove)
+                    .padding([3, 8])
+                    .style(theme::ghost_button(t)),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        );
+    }
     card(t, "Server and API", body.into())
 }
 
@@ -594,6 +649,9 @@ pub const SERVER_HELP: &str = "Other apps can use your model through this addres
 
 /// The help of the limits row (`shell.html`).
 pub const RATE_HELP: &str = "The most requests and tokens per minute the server accepts. Empty means no limit.";
+
+/// The help of the key row of the first card.
+pub const SERVER_KEY_HELP: &str = "If the server wants a key, paste yours here. It is kept on this computer in a file only you can read and sent with every request. An empty field keeps the saved key; FLLM_API_KEY in the environment wins over it.";
 
 /// The description of the keys card (`shell.html`).
 pub const KEYS_HELP: &str = "fLLM makes the key for you; you never type one. Make one key per app, copy it into that app, and revoke it when you stop using it. As soon as one key exists, every app must send a key.";

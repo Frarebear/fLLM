@@ -600,12 +600,27 @@ impl ReasoningRx {
     }
 
     /// A reply that is not generated: the events of an answer from the output cache, delivered through the same code as a live generation.
-    fn replayed(events: Vec<crate::runtime::TokenEvent>) -> Self {
-        Self { rx: None, control: None, queue: events.into(), resume: false, resumed: false, prompt_tokens: 0 }
+    /// It carries its own observation so the recent ring records the replay (prompt length
+    /// set at birth) even though no worker generation ran.
+    fn replayed(events: Vec<crate::runtime::TokenEvent>, state: &AppState, prompt_tokens: usize) -> Self {
+        // A replay from the output cache is not a generation: the ring records it as
+        // "from the cache" and no histogram or counter sees it (Review 2 point 6).
+        let mut observation = state.metrics.observability.generation_with_prompt(prompt_tokens);
+        for event in &events {
+            observation.replayed_token();
+            if event.request_finished {
+                observation.finish_replay(event.finish_reason.unwrap_or("stop"));
+                break;
+            }
+        }
+        Self { rx: None, control: None, queue: events.into(), resume: false, resumed: false, prompt_tokens }
     }
 
-    fn timings(&self, prompt_tokens: usize) -> Value {
-        self.rx.as_ref().map_or(Value::Null, |rx| rx.observation.timings(prompt_tokens))
+    fn timings(&mut self, prompt_tokens: usize) -> Value {
+        match self.rx.as_mut() {
+            Some(rx) => rx.observation.timings(prompt_tokens),
+            None => Value::Null,
+        }
     }
 
     async fn recv(&mut self) -> Option<Result<crate::runtime::TokenEvent, String>> {
@@ -2887,6 +2902,55 @@ fn telemetry_engine_json(state: &AppState) -> serde_json::Map<String, Value> {
     out.insert("generated_tokens_total".into(), json!(m.generated_tokens.load(Ordering::Relaxed)));
     out.insert("generated_tokens_per_s".into(), json!(obs.tokens_per_second()));
     out.insert("prompt_tokens_per_s".into(), json!(obs.prompt_tokens_per_second()));
+    // Time to first token over every request that produced a token (from the Prometheus
+    // histogram): count, mean, p50, p95. Before the first token all four are null with the
+    // reason, so a monitor says "not available" instead of a made-up 0.
+    match obs.ttft_summary() {
+        Some((count, mean, p50, p95)) => {
+            out.insert("ttft_requests".into(), json!(count));
+            out.insert("ttft_mean_s".into(), json!(mean));
+            // A percentile above the greatest bucket reads null with the words over 120 s:
+            // JSON has no infinity, and a made-up big number would lie just as much.
+            if p50.is_finite() {
+                out.insert("ttft_p50_s".into(), json!(p50));
+            } else {
+                out.insert("ttft_p50_s".into(), Value::Null);
+                out.insert("ttft_p50_s_unavailable".into(), json!("over 120 s"));
+            }
+            if p95.is_finite() {
+                out.insert("ttft_p95_s".into(), json!(p95));
+            } else {
+                out.insert("ttft_p95_s".into(), Value::Null);
+                out.insert("ttft_p95_s_unavailable".into(), json!("over 120 s"));
+            }
+        }
+        None => {
+            out.insert("ttft_requests".into(), Value::Null);
+            out.insert("ttft_mean_s".into(), Value::Null);
+            out.insert("ttft_mean_s_unavailable".into(), json!("no request has produced its first token yet"));
+            out.insert("ttft_p50_s".into(), Value::Null);
+            out.insert("ttft_p50_s_unavailable".into(), json!("no request has produced its first token yet"));
+            out.insert("ttft_p95_s".into(), Value::Null);
+            out.insert("ttft_p95_s_unavailable".into(), json!("no request has produced its first token yet"));
+        }
+    }
+    // The newest finished requests (text-free counters, newest last): what the monitor's
+    // Recent requests card lists. Bounded to the last 32 in `Metrics`.
+    let recent: Vec<Value> = obs
+        .recent_requests()
+        .iter()
+        .map(|r| {
+            json!({
+                "prompt_tokens": r.prompt_tokens,
+                "generated_tokens": r.generated_tokens,
+                "ttft_s": r.ttft_s,
+                "duration_s": r.duration_s,
+                "finish_reason": r.finish_reason,
+                "from_cache": r.from_cache,
+            })
+        })
+        .collect();
+    out.insert("recent_requests".into(), json!(recent));
     out.insert("cache_hits".into(), cache.get("hits").cloned().unwrap_or(json!(0)));
     out.insert("cache_misses".into(), cache.get("misses").cloned().unwrap_or(json!(0)));
     out.insert("prefix_cache_hits".into(), json!(obs.prefix_cache_hits()));
@@ -2905,6 +2969,56 @@ fn telemetry_engine_json(state: &AppState) -> serde_json::Map<String, Value> {
     );
     out.insert("expert_cache".into(), crate::expert_cache::status_json());
     out.insert("loaded_model".into(), json!(state.model_name));
+    // The models list the multi-model server will carry: today the one loaded model, in the
+    // same shape, so a monitor already groups by it. Its per-model file size is the facts size
+    // (0 where the file carries none, which a monitor reads as not available).
+    let model_size = if state.facts.size_bytes > 0 { json!(state.facts.size_bytes) } else { Value::Null };
+    out.insert(
+        "models".into(),
+        json!([{
+            "id": state.model_name,
+            "arch": state.model_arch,
+            "size_bytes": model_size,
+            "context": state.max_context,
+            "max_sequences": state.max_sequences,
+            "requests_running": m.slots_running.load(Ordering::Relaxed),
+            "requests_waiting": m.slots_waiting.load(Ordering::Relaxed),
+        }]),
+    );
+    // The parallel group this process belongs to (null on a single device): the ranks of this
+    // node, their devices and the layer ranges, from the one layout the start already built.
+    match crate::parallel::config::global() {
+        Some(cfg) => {
+            let local = cfg.local_world_size();
+            let ranks: Vec<Value> = (0..local)
+                .map(|r| {
+                    let world = cfg.world_rank(r);
+                    let stage = cfg.stage_of(world);
+                    let dev = cfg.rank_device(r).map(|(backend, index)| format!("{backend}:{index}")).unwrap_or_else(|| format!("device {}", cfg.device_of(r)));
+                    let range = match cfg.stage_ranges.get(stage) {
+                        Some(r) => json!([r.start, r.end]),
+                        None => Value::Null,
+                    };
+                    json!({ "rank": r, "world_rank": world, "device": dev, "stage": stage, "layers": range })
+                })
+                .collect();
+            out.insert(
+                "parallel".into(),
+                json!({
+                    "tensor_parallel": cfg.tp,
+                    "pipeline_parallel": cfg.pp,
+                    "expert_parallel": cfg.expert_parallel,
+                    "world_size": cfg.world_size(),
+                    "nnodes": cfg.rendezvous.nnodes,
+                    "node_rank": cfg.rendezvous.node_rank,
+                    "local_ranks": ranks,
+                }),
+            );
+        }
+        None => {
+            out.insert("parallel".into(), Value::Null);
+        }
+    }
     out.insert("tracer".into(), state.tracer.stats());
     // Text-free per-sequence rows (the monitor's Requests view): number, state, token counts,
     // age and rate. No prompt or answer text ever leaves the worker through here.
@@ -4448,7 +4562,7 @@ fn submit_diffusion_request(
         .try_acquire_owned()
         .map_err(|_| queue_full(state))?;
     let (tx, rx) = tokio_mpsc::channel(256);
-    let observation = state.metrics.observability.generation();
+    let observation = state.metrics.observability.generation_with_prompt(prompt.len());
     let error = Arc::new(std::sync::Mutex::new(None));
     state.metrics.observability.queue();
     state
@@ -4934,7 +5048,7 @@ async fn openai_generate_pp(
     };
     let replayed = replay.is_some();
     let mut rx = match replay {
-        Some(events) => ReasoningRx::replayed(events),
+        Some(events) => ReasoningRx::replayed(events, &state, prompt.len()),
         None => {
             let rx = match submit_request_admitted(
                 &state,
@@ -6502,7 +6616,7 @@ fn submit_request_admitted(
         tracing::debug!(request_id = %caller.request_id, engine_request = request_id, prompt_tokens = prompt.len(), max_tokens, "request admitted");
     }
     let (tx, rx) = tokio_mpsc::channel(256);
-    let observation = state.metrics.observability.generation();
+    let observation = state.metrics.observability.generation_with_prompt(prompt.len());
     let error = Arc::new(std::sync::Mutex::new(None));
     state.metrics.observability.queue();
     state

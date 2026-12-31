@@ -27,6 +27,27 @@ behaviour between versions).
   untouched.
 
 ### Added
+- **A Monitor page in the app and the Studio, and the numbers behind it.** Both clients show the live
+  telemetry of the server they talk to: generation and prompt speed, time to first token (mean, median,
+  p95), running and waiting requests with their token counts, KV cache use, speculation, the expert
+  cache where one streams, the processor, memory, every graphics card (load, memory, temperature,
+  power, clock, PCIe) of the machine the server runs on, this process's disk reads, network in and
+  out, session totals and the recently finished requests. Curves with a chosen range (1 min to 24 h)
+  and refresh interval (1 to 30 s) and a pause; polling stops while the page is hidden or paused, so
+  the server sampler (which starts at the first poll and stops 10 s after the last)
+  runs no sample passes with no monitor open. A value the server could not read says "not available" with its reason, never
+  0; a refused key is explained (a full key or a telemetry-only key works). Hints name a nearly full
+  card, a growing queue, a throttling card and a model partly on the processor. The page groups cards
+  by machine and shows the ranks of a parallel group, and reads a `models` list when the server
+  carries one. `GET /v1/telemetry` gains the TTFT summary, `engine.recent_requests`, `engine.models`,
+  `engine.parallel`, the top-level `network` and `hostname` (reading shape v1, additions only);
+  `fllm-rs monitor` also gains the network interface names; network now sums the physical
+  interfaces (no double-counting through bridges or a VPN) and exists on macOS and Windows too.
+  Measured with a paired, randomised design (Qwen3-0.6B on the CPU, a busy build machine,
+  24 blocks in random order): polling once per second changed the chunk rate by +1.0 %
+  (95 % interval ±7.3), twenty polls per second by +2.9 % (±5.6) — no slowdown was
+  measurable even at 20 polls per second, at a resolution of about 6 percent.
+  See [docs/monitor.md](docs/monitor.md).
 - **Data recipes keep every row accounted for.** A row whose prompt cannot be rendered no
   longer takes the answers behind it with it (the order buffer used to wait forever and the run
   ended short with exit code 0); a `where` expression no longer switches a duplicate rule off;
