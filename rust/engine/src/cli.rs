@@ -137,6 +137,13 @@ pub fn dispatch(args: &[String]) -> Result<bool, String> {
             }
             Ok(true)
         }
+        "recipe" => {
+            let code = crate::recipes_cli::run(&args[1..])?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(true)
+        }
         "monitor" => {
             let code = crate::monitor::run(&args[1..])?;
             if code != 0 {

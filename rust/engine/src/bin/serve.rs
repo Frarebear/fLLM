@@ -158,6 +158,7 @@ fn print_devices_help() {
     println!("  --measure   measure the host memory bandwidth (about a second); GPU bandwidth is shown only where the backend reports it");
     println!("Device numbers: the [n] in front of a device is its position in this list. `--device <backend>:<N>` counts the devices of that");
     println!("backend from 0 (vulkan:1 is the second Vulkan device); see the `Select` line of each device.");
+    println!("FLLM_RECIPES_FILES_ANYWHERE=1 recipe file blocks over HTTP may read local files outside the datasets folder (default off)");
     println!("--split MODEL --device a,b,c  dry run of the layer split: which layers each listed device would get (proportional to its free memory and");
     println!("                              speed), the weights and KV cache per device and the size of the shared KV pool; loads nothing onto a device");
     println!("`--device auto` takes the first of CUDA > ROCm > Metal > Vulkan > DX12 > CPU that has a GPU (FLLM_AUTO_ORDER changes the order,");

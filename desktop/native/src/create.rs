@@ -88,6 +88,33 @@ pub enum CreateMsg {
     LoadDataset(String),
     DatasetTextLoaded(Result<String, String>),
     DeleteDataset(String),
+    RecipeJson(String),
+    RecipeCheck,
+    RecipeChecked(Result<Value, String>),
+    RecipeTestRun,
+    RecipeTested(Result<Value, String>),
+    RecipeRunJob,
+    RecipeJobStarted(Result<String, String>),
+    RecipeJobPoll,
+    RecipeJobLoaded(Result<Value, String>),
+    RecipeCancelJob,
+    RecipeResumeJob,
+    RecipeDatasetName(String),
+    RecipeSearch(String),
+    RecipePrevPage,
+    RecipeNextPage,
+    RecipeStats,
+    RecipeStatsLoaded(Result<Value, String>),
+    RecipeRowsLoaded(Result<Value, String>),
+    RecipeEditRow(String),
+    RecipeLine(String),
+    RecipeEditText(String),
+    RecipeRowEdited(Result<String, String>),
+    RecipeDeleteRow(String),
+    RecipeRowDeleted(Result<Value, String>),
+    RecipeHubDataset(String),
+    RecipeUpload,
+    RecipeUploaded(Result<Value, String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,6 +239,21 @@ pub struct CreateState {
     pub recipe_busy: bool,
     pub recipe_out: Option<RecipeOutput>,
     pub datasets: Vec<DatasetItem>,
+    pub recipe_json: String,
+    pub recipe_check_text: Option<String>,
+    pub recipe_chain: Vec<Value>,
+    pub recipe_samples: Vec<(String, String)>,
+    pub recipe_job_id: Option<String>,
+    pub recipe_job_text: Option<String>,
+    pub recipe_job_running: bool,
+    pub dataset_name: String,
+    pub dataset_search: String,
+    pub dataset_page: u64,
+    pub dataset_rows_text: Option<String>,
+    pub dataset_meta: Option<String>,
+    pub recipe_hub_dataset: String,
+    pub recipe_edit_text: String,
+    pub recipe_line_text: String,
 }
 
 impl Default for CreateState {
@@ -276,6 +318,21 @@ impl Default for CreateState {
             recipe_busy: false,
             recipe_out: None,
             datasets: Vec::new(),
+            recipe_json: "{\"version\": 1, \"name\": \"questions-from-document\", \"blocks\": [{\"id\": \"doc\", \"kind\": \"file\", \"path\": \"document.md\", \"format\": \"document\"}, {\"id\": \"qa\", \"kind\": \"generate\", \"from\": \"doc\", \"provider\": null, \"prompt\": \"Write one question and a short answer.\\n\\n{text}\"}, {\"id\": \"out\", \"kind\": \"output\", \"from\": \"qa\", \"format\": \"messages\"}]}".into(),
+            recipe_check_text: None,
+            recipe_chain: Vec::new(),
+            recipe_samples: Vec::new(),
+            recipe_job_id: None,
+            recipe_job_text: None,
+            recipe_job_running: false,
+            dataset_name: String::new(),
+            dataset_search: String::new(),
+            dataset_page: 1,
+            dataset_rows_text: None,
+            dataset_meta: None,
+            recipe_hub_dataset: String::new(),
+            recipe_edit_text: String::new(),
+            recipe_line_text: String::new(),
         }
     }
 }
@@ -686,7 +743,255 @@ pub fn update(state: &mut CreateState, base: &str, msg: CreateMsg) -> Task<Messa
         CreateMsg::DeleteDataset(name) => {
             Task::perform(delete_dataset_item(base.to_owned(), name), |r| Message::Create(CreateMsg::DatasetsLoaded(r)))
         }
+        CreateMsg::RecipeJson(v) => { state.recipe_json = v; Task::none() }
+        CreateMsg::RecipeCheck => {
+            match parse_recipe_json(&state.recipe_json) {
+                Ok(recipe) => Task::perform(recipe_post(base.to_owned(), "/api/studio/recipes/check".into(), recipe), |r| Message::Create(CreateMsg::RecipeChecked(r))),
+                Err(e) => { state.recipe_check_text = Some(e); Task::none() }
+            }
+        }
+        CreateMsg::RecipeChecked(Ok(v)) => {
+            state.recipe_chain = v.get("blocks").and_then(Value::as_array).cloned().unwrap_or_default();
+            let issues = v.get("issues").and_then(Value::as_array).cloned().unwrap_or_default();
+            state.recipe_check_text = Some(if issues.is_empty() {
+                let external = v.get("external").and_then(Value::as_array).cloned().unwrap_or_default();
+                let list: Vec<String> = external.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect();
+                crate::i18n::tr("Recipe checks out. It will use: {0}", &[if list.is_empty() { crate::i18n::tr("no web addresses, providers or extra files", &[]) } else { list.join(", ") }])
+            } else {
+                issues.iter().map(|i| format!("{}: {}", i["block"].as_str().unwrap_or(""), i["message"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")
+            });
+            Task::none()
+        }
+        CreateMsg::RecipeChecked(Err(e)) => { state.recipe_check_text = Some(e); Task::none() }
+        CreateMsg::RecipeTestRun => {
+            match parse_recipe_json(&state.recipe_json) {
+                Ok(recipe) => Task::perform(recipe_post(base.to_owned(), "/api/studio/recipes/test".into(), recipe), |r| Message::Create(CreateMsg::RecipeTested(r))),
+                Err(e) => { state.recipe_check_text = Some(e); Task::none() }
+            }
+        }
+        CreateMsg::RecipeTested(Ok(v)) => {
+            if v.get("ok").and_then(Value::as_bool) == Some(false) {
+                state.recipe_chain = v.get("blocks").and_then(Value::as_array).cloned().unwrap_or_default();
+                let issues = v.get("issues").and_then(Value::as_array).cloned().unwrap_or_default();
+                state.recipe_check_text = Some(issues.iter().map(|i| format!("{}: {}", i["block"].as_str().unwrap_or(""), i["message"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n"));
+                return Task::none();
+            }
+            state.recipe_check_text = Some(crate::i18n::tr("Test run: {0} rows, {1} problems", &[v["rows"].as_u64().unwrap_or(0).to_string(), v["problems"].as_u64().unwrap_or(0).to_string()]));
+            state.recipe_samples = v.get("samples").and_then(Value::as_array).cloned().unwrap_or_default().iter().map(|s| {
+                let first = s["rows"].as_array().and_then(|a| a.first()).map(|x| x.to_string()).unwrap_or_default();
+                (s["block"].as_str().unwrap_or_default().to_owned(), first)
+            }).collect();
+            if let Some(preview) = v.get("preview").and_then(Value::as_array) {
+                state.recipe_out = Some(RecipeOutput { examples: v["rows"].as_u64().unwrap_or(0), format: "messages".into(), saved_path: None, preview: preview.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("\n") });
+            }
+            Task::none()
+        }
+        CreateMsg::RecipeTested(Err(e)) => { state.recipe_check_text = Some(e); Task::none() }
+        CreateMsg::RecipeRunJob => {
+            match parse_recipe_json(&state.recipe_json) {
+                Ok(recipe) => {
+                    let output = if state.recipe_save_as.trim().is_empty() { "recipe-output.jsonl".to_owned() } else { state.recipe_save_as.trim().to_owned() };
+                    Task::perform(recipe_start_job(base.to_owned(), recipe, output), |r| Message::Create(CreateMsg::RecipeJobStarted(r)))
+                }
+                Err(e) => { state.recipe_check_text = Some(e); Task::none() }
+            }
+        }
+        CreateMsg::RecipeJobStarted(Ok(id)) => {
+            state.recipe_job_id = Some(id);
+            state.recipe_job_running = true;
+            poll_recipe_job_later(base)
+        }
+        CreateMsg::RecipeJobStarted(Err(e)) => { state.error = Some(e); Task::none() }
+        CreateMsg::RecipeJobPoll => {
+            if !state.recipe_job_running { return Task::none(); }
+            match &state.recipe_job_id {
+                Some(id) => Task::perform(recipe_get(base.to_owned(), format!("/api/studio/recipes/jobs/{id}")), |r| Message::Create(CreateMsg::RecipeJobLoaded(r))),
+                None => Task::none(),
+            }
+        }
+        CreateMsg::RecipeJobLoaded(Ok(v)) => {
+            let status = v["status"].as_str().unwrap_or_default().to_owned();
+            let p = &v["progress"];
+            state.recipe_job_text = Some(if status == "running" {
+                crate::i18n::tr("Running: {0} ({1}) — {2} kept, {3} problems", &[p["block"].as_str().unwrap_or_default().to_owned(), p["kind"].as_str().unwrap_or_default().to_owned(), p["kept"].as_u64().unwrap_or(0).to_string(), p["problems"].as_u64().unwrap_or(0).to_string()])
+            } else {
+                format!("{status}{}", v["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default())
+            });
+            if status == "running" || status == "queued" {
+                return poll_recipe_job_later(base);
+            }
+            state.recipe_job_running = false;
+            if status == "done" {
+                if let Some(out) = v["output"].as_str() { state.dataset_name = out.trim_end_matches(".jsonl").to_owned(); }
+                let b = base.to_owned();
+                return Task::batch([
+                    Task::perform(fetch_datasets(b.clone()), |r| Message::Create(CreateMsg::DatasetsLoaded(r))),
+                    Task::perform(recipe_load_rows(b, state.dataset_name.clone(), state.dataset_page, state.dataset_search.clone()), |r| Message::Create(CreateMsg::RecipeRowsLoaded(r))),
+                ]);
+            }
+            Task::none()
+        }
+        CreateMsg::RecipeJobLoaded(Err(_)) => if state.recipe_job_running { poll_recipe_job_later(base) } else { Task::none() },
+        CreateMsg::RecipeCancelJob => {
+            match &state.recipe_job_id {
+                Some(id) => Task::perform(recipe_post(base.to_owned(), format!("/api/studio/recipes/jobs/{id}/cancel"), json!({})), |r| Message::Create(CreateMsg::RecipeJobLoaded(r))),
+                None => Task::none(),
+            }
+        }
+        CreateMsg::RecipeResumeJob => {
+            let b = base.to_owned();
+            let fallback = state.recipe_job_id.clone();
+            Task::perform(recipe_resume(b, fallback), |r| Message::Create(CreateMsg::RecipeJobStarted(r)))
+        }
+        CreateMsg::RecipeDatasetName(v) => { state.dataset_name = v; state.dataset_page = 1; Task::none() }
+        CreateMsg::RecipeSearch(v) => {
+            state.dataset_search = v;
+            state.dataset_page = 1;
+            if state.dataset_name.trim().is_empty() { return Task::none(); }
+            Task::perform(recipe_load_rows(base.to_owned(), state.dataset_name.clone(), 1, state.dataset_search.clone()), |r| Message::Create(CreateMsg::RecipeRowsLoaded(r)))
+        }
+        CreateMsg::RecipePrevPage => {
+            state.dataset_page = state.dataset_page.saturating_sub(1).max(1);
+            Task::perform(recipe_load_rows(base.to_owned(), state.dataset_name.clone(), state.dataset_page, state.dataset_search.clone()), |r| Message::Create(CreateMsg::RecipeRowsLoaded(r)))
+        }
+        CreateMsg::RecipeNextPage => {
+            state.dataset_page += 1;
+            Task::perform(recipe_load_rows(base.to_owned(), state.dataset_name.clone(), state.dataset_page, state.dataset_search.clone()), |r| Message::Create(CreateMsg::RecipeRowsLoaded(r)))
+        }
+        CreateMsg::RecipeStats => {
+            let name = if state.dataset_name.trim().is_empty() { state.recipe_save_as.trim().trim_end_matches(".jsonl").to_owned() } else { state.dataset_name.clone() };
+            Task::perform(recipe_get(base.to_owned(), format!("/api/studio/recipes/datasets/{}/stats?max_tokens=2048", crate::modelpicker::urlencode(&name))), |r| Message::Create(CreateMsg::RecipeStatsLoaded(r)))
+        }
+        CreateMsg::RecipeStatsLoaded(Ok(v)) => {
+            state.dataset_meta = Some(if v["tokens_known_rows"].as_u64().unwrap_or(0) > 0 {
+                crate::i18n::tr("{0} rows · {1} tokens in total, {2} per row on average; {3} rows ({4}%) are over {5} tokens", &[v["rows"].as_u64().unwrap_or(0).to_string(), v["total_tokens"].as_u64().unwrap_or(0).to_string(), format!("{:.0}", v["mean_tokens"].as_f64().unwrap_or(0.0)), v["rows_over_max_tokens"].as_u64().unwrap_or(0).to_string(), format!("{:.0}", v["share_over_max_tokens"].as_f64().unwrap_or(0.0) * 100.0), v["max_tokens"].as_u64().unwrap_or(0).to_string()])
+            } else {
+                crate::i18n::tr("{0} rows · no model is loaded, so token counts use characters: {1} characters", &[v["rows"].as_u64().unwrap_or(0).to_string(), v["characters"].as_u64().unwrap_or(0).to_string()])
+            });
+            if state.dataset_name.trim().is_empty() {
+                if let Some(n) = v["name"].as_str() { state.dataset_name = n.trim_end_matches(".jsonl").to_owned(); }
+            }
+            Task::perform(recipe_load_rows(base.to_owned(), state.dataset_name.clone(), state.dataset_page, state.dataset_search.clone()), |r| Message::Create(CreateMsg::RecipeRowsLoaded(r)))
+        }
+        CreateMsg::RecipeStatsLoaded(Err(e)) => { state.dataset_meta = Some(e); Task::none() }
+        CreateMsg::RecipeRowsLoaded(Ok(v)) => {
+            state.dataset_rows_text = Some(v.get("rows").and_then(Value::as_array).cloned().unwrap_or_default().iter().map(|r| format!("{}: {}", r["line"].as_u64().unwrap_or(0), r["row"])).collect::<Vec<_>>().join("\n"));
+            state.dataset_meta = Some(crate::i18n::tr("Page {0} of {1} · {2} rows match", &[v["page"].as_u64().unwrap_or(1).to_string(), v["pages"].as_u64().unwrap_or(1).to_string(), v["matched"].as_u64().unwrap_or(0).to_string()]));
+            Task::none()
+        }
+        CreateMsg::RecipeRowsLoaded(Err(e)) => { state.dataset_meta = Some(e); Task::none() }
+        CreateMsg::RecipeEditText(v) => { state.recipe_edit_text = v; Task::none() }
+        CreateMsg::RecipeLine(v) => { state.recipe_line_text = v; Task::none() }
+        CreateMsg::RecipeEditRow(line) => {
+            // The edit box holds the row JSON (prefilled from the loaded page when the user
+            // pressed Edit on it); on the second press the edited JSON is sent as the new row.
+            let edited = state.recipe_edit_text.trim().to_owned();
+            if edited.is_empty() {
+                // Prefill with the current line's JSON from the loaded page text.
+                let needle = format!("{line}: ");
+                let current = state.dataset_rows_text.as_deref().unwrap_or_default().lines().find(|l| l.starts_with(&needle)).map(|l| l[needle.len()..].to_owned()).unwrap_or_default();
+                state.recipe_edit_text = current;
+                state.dataset_meta = Some(crate::i18n::tr("Row {0} loaded into the edit box; change it and press Edit row again.", &[line]));
+                return Task::none();
+            }
+            match serde_json::from_str::<Value>(&edited) {
+                Ok(row) if row.is_object() => {
+                    let name = state.dataset_name.trim_end_matches(".jsonl").to_owned();
+                    Task::perform(recipe_put_row(base.to_owned(), name, line, row), |r| Message::Create(CreateMsg::RecipeRowEdited(r)))
+                }
+                _ => {
+                    state.dataset_meta = Some(crate::i18n::tr("The row edit is not a JSON object.", &[]));
+                    state.recipe_edit_text = String::new();
+                    Task::none()
+                }
+            }
+        }
+        CreateMsg::RecipeRowEdited(Ok(msg)) => { state.recipe_edit_text = String::new(); state.dataset_meta = Some(msg); Task::perform(recipe_load_rows(base.to_owned(), state.dataset_name.clone(), state.dataset_page, state.dataset_search.clone()), |r| Message::Create(CreateMsg::RecipeRowsLoaded(r))) }
+        CreateMsg::RecipeRowEdited(Err(e)) => { state.dataset_meta = Some(e); Task::none() }
+        CreateMsg::RecipeDeleteRow(line) => {
+            let name = state.dataset_name.trim_end_matches(".jsonl").to_owned();
+            Task::perform(recipe_delete_row(base.to_owned(), name, line), |r| Message::Create(CreateMsg::RecipeRowDeleted(r)))
+        }
+        CreateMsg::RecipeRowDeleted(Ok(v)) => {
+            state.dataset_meta = Some(crate::i18n::tr("Page {0} of {1} · {2} rows match", &[v["page"].as_u64().unwrap_or(1).to_string(), v["pages"].as_u64().unwrap_or(1).to_string(), v["matched"].as_u64().unwrap_or(0).to_string()]));
+            state.dataset_rows_text = Some(v.get("rows").and_then(Value::as_array).cloned().unwrap_or_default().iter().map(|r| format!("{}: {}", r["line"].as_u64().unwrap_or(0), r["row"])).collect::<Vec<_>>().join("\n"));
+            Task::none()
+        }
+        CreateMsg::RecipeRowDeleted(Err(e)) => { state.dataset_meta = Some(e); Task::none() }
+        CreateMsg::RecipeHubDataset(v) => { state.recipe_hub_dataset = v; Task::none() }
+        CreateMsg::RecipeUpload => {
+            let name = if state.dataset_name.trim().is_empty() { state.recipe_save_as.trim().trim_end_matches(".jsonl").to_owned() } else { state.dataset_name.trim_end_matches(".jsonl").to_owned() };
+            Task::perform(recipe_post(base.to_owned(), format!("/api/studio/recipes/datasets/{}/upload", crate::modelpicker::urlencode(&name)), json!({"dataset": state.recipe_hub_dataset.trim()})), |r| Message::Create(CreateMsg::RecipeUploaded(r)))
+        }
+        CreateMsg::RecipeUploaded(Ok(_v)) => { state.dataset_meta = Some(crate::i18n::tr("Uploaded to {0}", std::slice::from_ref(&state.recipe_hub_dataset))); Task::none() }
+        CreateMsg::RecipeUploaded(Err(e)) => { state.dataset_meta = Some(e); Task::none() }
     }
+}
+
+fn parse_recipe_json(text: &str) -> Result<Value, String> {
+    serde_json::from_str(text).map_err(|e| crate::i18n::tr("The recipe is not valid JSON: {0}", &[e.to_string()]))
+}
+
+async fn recipe_post(base: String, path: String, body: Value) -> Result<Value, String> {
+    crate::models::post(&base, &path, body).await.map_err(|e| e.to_string())
+}
+
+async fn recipe_get(base: String, path: String) -> Result<Value, String> {
+    crate::models::get_json(&base, &path).await.map_err(|e| e.to_string())
+}
+
+async fn recipe_start_job(base: String, recipe: Value, output: String) -> Result<String, String> {
+    let v = crate::models::post(&base, "/api/studio/recipes/run", json!({"recipe": recipe, "output": output})).await.map_err(|e| e.to_string())?;
+    v["id"].as_str().map(str::to_owned).ok_or_else(|| crate::i18n::tr("the server did not answer with a job id", &[]))
+}
+
+async fn recipe_resume(base: String, known: Option<String>) -> Result<String, String> {
+    if let Some(id) = known {
+        let v = crate::models::post(&base, &format!("/api/studio/recipes/jobs/{id}/resume"), json!({})).await.map_err(|e| e.to_string())?;
+        return v["id"].as_str().map(str::to_owned).ok_or_else(|| crate::i18n::tr("the server did not answer with a job id", &[]));
+    }
+    let jobs = crate::models::get_json(&base, "/api/studio/recipes/jobs").await.map_err(|e| e.to_string())?;
+    let id = jobs["jobs"].as_array().and_then(|list| list.iter().find(|j| matches!(j["status"].as_str(), Some("cancelled" | "failed")))).and_then(|j| j["id"].as_str()).ok_or_else(|| crate::i18n::tr("No cancelled run to resume.", &[]))?.to_owned();
+    let v = crate::models::post(&base, &format!("/api/studio/recipes/jobs/{id}/resume"), json!({})).await.map_err(|e| e.to_string())?;
+    v["id"].as_str().map(str::to_owned).ok_or_else(|| crate::i18n::tr("the server did not answer with a job id", &[]))
+}
+
+async fn recipe_load_rows(base: String, name: String, page: u64, query: String) -> Result<Value, String> {
+    let clean = name.trim().trim_end_matches(".jsonl");
+    if clean.is_empty() {
+        return Err(crate::i18n::tr("Build or pick a dataset first.", &[]));
+    }
+    let path = format!("/api/studio/recipes/datasets/{}/rows?page={page}&per_page=25&q={}", crate::modelpicker::urlencode(clean), crate::modelpicker::urlencode(&query));
+    crate::models::get_json(&base, &path).await.map_err(|e| e.to_string())
+}
+
+async fn recipe_put_row(base: String, name: String, line: String, row: Value) -> Result<String, String> {
+    let url = format!("{base}/api/studio/recipes/datasets/{}/rows/{line}", crate::modelpicker::urlencode(&name));
+    let resp = reqwest::Client::new().put(&url).json(&json!({"row": row})).send().await.map_err(|e| crate::i18n::tr("no server at {0}: {1}", &[base.clone(), e.to_string()]))?;
+    if !resp.status().is_success() {
+        return Err(crate::i18n::tr("the server answered {0}", &[resp.status().to_string()]));
+    }
+    Ok(crate::i18n::tr("Row {0} saved.", &[line]))
+}
+
+async fn recipe_delete_row(base: String, name: String, line: String) -> Result<Value, String> {
+    let url = format!("{base}/api/studio/recipes/datasets/{}/rows/{line}", crate::modelpicker::urlencode(&name));
+    let resp = reqwest::Client::new().delete(&url).send().await.map_err(|e| crate::i18n::tr("no server at {0}: {1}", &[base.clone(), e.to_string()]))?;
+    if !resp.status().is_success() {
+        return Err(crate::i18n::tr("the server answered {0}", &[resp.status().to_string()]));
+    }
+    recipe_load_rows(base, name, 1, String::new()).await
+}
+
+fn poll_recipe_job_later(base: &str) -> Task<Message> {
+    let base = base.to_owned();
+    Task::perform(
+        async move {
+            tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+            base
+        },
+        |_| Message::Create(CreateMsg::RecipeJobPoll),
+    )
 }
 
 pub fn build_media_body(state: &CreateState) -> Value {
@@ -1170,6 +1475,66 @@ async fn delete_dataset_item(base: String, name: String) -> Result<Vec<DatasetIt
         return Err(crate::i18n::tr("the server answered {0}", std::slice::from_ref(&resp.status().to_string())));
     }
     fetch_datasets(base).await
+}
+
+
+fn recipe_blocks_card<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
+    let mut col = column![
+        text(crate::i18n::tr("Recipe blocks (check, test run, full run)", &[])).size(13).color(t.fg_soft),
+        input_field(t, crate::i18n::tr("Recipe JSON", &[]), &state.recipe_json, CreateMsg::RecipeJson),
+    ]
+    .spacing(8);
+    if let Some(check_text) = &state.recipe_check_text {
+        col = col.push(text(check_text.as_str()).size(12).color(t.muted));
+    }
+    let chain: Element<'_, Message> = if state.recipe_chain.is_empty() {
+        text(crate::i18n::tr("Check the recipe to see its blocks in order.", &[])).size(12).color(t.muted).into()
+    } else {
+        state.recipe_chain.iter().fold(column![].spacing(4), |col, b| {
+            let id = b["id"].as_str().unwrap_or_default().to_owned();
+            let label = b["label"].as_str().filter(|s| !s.is_empty()).unwrap_or(&id).to_owned();
+            let kind = b["kind"].as_str().unwrap_or_default().to_owned();
+            let sample = state.recipe_samples.iter().find(|(bid, _)| *bid == id).map(|(_, s)| s.clone()).unwrap_or_default();
+            col.push(row![
+                text(crate::i18n::tr("{0} ({1})", &[label, kind])).size(12).color(t.fg_soft).width(Length::Fill),
+                text(sample).size(11).color(t.muted),
+            ].spacing(8))
+        }).into()
+    };
+    col = col.push(chain);
+    col = col.push(row![
+        button(text(crate::i18n::tr("Check recipe", &[])).size(12).color(t.fg_soft)).on_press(Message::Create(CreateMsg::RecipeCheck)).padding([6, 12]).style(theme::secondary_button(t)),
+        button(text(crate::i18n::tr("Test run (few rows)", &[])).size(12).color(t.fg_soft)).on_press(Message::Create(CreateMsg::RecipeTestRun)).padding([6, 12]).style(theme::secondary_button(t)),
+        button(text(crate::i18n::tr("Run recipe", &[])).size(12).color(t.on_primary)).on_press(Message::Create(CreateMsg::RecipeRunJob)).padding([6, 12]).style(theme::primary_button(t)),
+        button(text(crate::i18n::tr("Cancel run", &[])).size(12).color(t.fg_soft)).on_press_maybe(state.recipe_job_running.then_some(Message::Create(CreateMsg::RecipeCancelJob))).padding([6, 12]).style(theme::secondary_button(t)),
+        button(text(crate::i18n::tr("Resume run", &[])).size(12).color(t.fg_soft)).on_press(Message::Create(CreateMsg::RecipeResumeJob)).padding([6, 12]).style(theme::secondary_button(t)),
+    ].spacing(8));
+    if let Some(job_text) = &state.recipe_job_text {
+        col = col.push(text(job_text.as_str()).size(12).color(t.muted));
+    }
+    col = col.push(text(crate::i18n::tr("Dataset view", &[])).size(13).color(t.fg_soft));
+    col = col.push(row![
+        input_field(t, crate::i18n::tr("Dataset name", &[]), &state.dataset_name, CreateMsg::RecipeDatasetName),
+        input_field(t, crate::i18n::tr("Search rows", &[]), &state.dataset_search, CreateMsg::RecipeSearch),
+        button(text(crate::i18n::tr("Previous page", &[])).size(12).color(t.fg_soft)).on_press(Message::Create(CreateMsg::RecipePrevPage)).padding([6, 10]).style(theme::secondary_button(t)),
+        button(text(crate::i18n::tr("Next page", &[])).size(12).color(t.fg_soft)).on_press(Message::Create(CreateMsg::RecipeNextPage)).padding([6, 10]).style(theme::secondary_button(t)),
+        button(text(crate::i18n::tr("Statistics", &[])).size(12).color(t.fg_soft)).on_press(Message::Create(CreateMsg::RecipeStats)).padding([6, 10]).style(theme::secondary_button(t)),
+    ].spacing(8));
+    if let Some(meta) = &state.dataset_meta {
+        col = col.push(text(meta.as_str()).size(12).color(t.muted));
+    }
+    if let Some(rows) = &state.dataset_rows_text {
+        col = col.push(text(rows.as_str()).size(11).color(t.fg_soft));
+    }
+    col = col.push(row![
+        input_field(t, crate::i18n::tr("Row line", &[]), &state.recipe_line_text, CreateMsg::RecipeLine),
+        input_field(t, crate::i18n::tr("Edit row (JSON)", &[]), &state.recipe_edit_text, CreateMsg::RecipeEditText),
+        button(text(crate::i18n::tr("Edit row", &[])).size(12).color(t.fg_soft)).on_press(Message::Create(CreateMsg::RecipeEditRow(state.recipe_line_text.clone()))).padding([6, 10]).style(theme::secondary_button(t)),
+        button(text(crate::i18n::tr("Delete row", &[])).size(12).color(t.danger)).on_press(Message::Create(CreateMsg::RecipeDeleteRow(state.recipe_line_text.clone()))).padding([6, 10]).style(theme::secondary_button(t)),
+        input_field(t, crate::i18n::tr("Hub dataset (owner/name)", &[]), &state.recipe_hub_dataset, CreateMsg::RecipeHubDataset),
+        button(text(crate::i18n::tr("Upload to Hub", &[])).size(12).color(t.fg_soft)).on_press(Message::Create(CreateMsg::RecipeUpload)).padding([6, 12]).style(theme::secondary_button(t)),
+    ].spacing(8));
+    card(t, "Recipe blocks", col.into())
 }
 
 pub fn page<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
@@ -1759,7 +2124,8 @@ fn recipe_view<'a>(state: &'a CreateState, t: Tokens) -> Element<'a, Message> {
         .into()
     };
 
-    column![form, out_card, card(t, "Saved Datasets", datasets_list)].spacing(14).into()
+    let blocks_card = recipe_blocks_card(state, t);
+    column![form, blocks_card, out_card, card(t, "Saved Datasets", datasets_list)].spacing(14).into()
 }
 
 #[cfg(test)]

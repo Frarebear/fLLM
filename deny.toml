@@ -35,6 +35,9 @@ allow = [
     "MPL-2.0",
 ]
 confidence-threshold = 0.9
+# One crate, not the licence in general: CC0-1.0 is a public domain dedication without conditions (it grants no patents).
+# `tiny-keccak` seeds the hash of `const-random-macro`, a compile-time macro of ahash (Parquet reader); no run-time code.
+exceptions = [{ allow = ["CC0-1.0"], crate = "tiny-keccak" }]
 
 [bans]
 multiple-versions = "warn"

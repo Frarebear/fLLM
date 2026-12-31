@@ -6843,3 +6843,84 @@ async fn recurrent_controls_keep_per_sequence_state_through_the_server() {
         assert_eq!(greedy_text(&h, prompts[0]).await, solo[0], "{kind}: repeated prompt differs");
     }
 }
+
+/// Data recipes through the real router: check lists the external touches, a test run with the
+/// tiny model writes sample rows, a full run becomes a job that publishes a dataset loadable by
+/// the old tune routes, and the dataset view pages/stats/edits it. The Studio recipe blocks use
+/// exactly these routes; the CLI run over HTTP is proven by the live script (byte-identical).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn data_recipe_routes_check_test_run_and_dataset_view() {
+    let h = shared();
+    // The recipe host needs the running server (local generation); register this harness state.
+    api::recipes_jobs::start(Arc::downgrade(&h.state), tokio::runtime::Handle::current());
+    // This test process reads its own fixture file through the HTTP route; the path rule
+    // otherwise only allows the datasets folder (review point 2).
+    api::recipes_jobs::mark_recipes_files_anywhere(true);
+    let dir = std::env::temp_dir().join(format!("fllm-recipe-routes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("in.jsonl");
+    std::fs::write(&src, "{\"instruction\": \"Say hi\", \"output\": \"Hi there friend\"}\n{\"instruction\": \"Say bye\", \"output\": \"Bye now friend\"}\n").unwrap();
+    let recipe = json!({"version": 1, "seed": 5, "blocks": [
+        {"id": "s", "kind": "file", "path": src.to_string_lossy(), "format": "jsonl"},
+        {"id": "g", "kind": "generate", "from": "s", "prompt": "{instruction}", "into": "assistant", "provider": null, "max_tokens": 8},
+        {"id": "o", "kind": "output", "from": "g", "format": "messages"},
+    ]});
+    let reply = h.post("/api/studio/recipes/check", json!({"recipe": recipe})).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let checked = reply.json();
+    assert_eq!(checked["ok"], true, "{}", checked);
+    assert!(checked["blocks"].as_array().is_some_and(|b| b.len() == 3));
+
+    let reply = h.post("/api/studio/recipes/test", json!({"recipe": recipe})).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let tested = reply.json();
+    assert_eq!(tested["ok"], true, "{}", tested);
+    assert!(tested["rows"].as_u64().unwrap_or(0) >= 1, "{}", tested);
+    assert!(tested["samples"].as_array().is_some_and(|s| s.iter().any(|x| x["block"] == "g")), "{}", tested);
+
+    // The old converter route still formats pasted text.
+    let reply = h.post("/api/studio/tune/recipe", json!({"text": "Q: Hi?\nA: Hello."})).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert_eq!(reply.json()["examples"], 1);
+
+    let ds_name = format!("route-dataset-{}.jsonl", std::process::id());
+    let ds_base = ds_name.trim_end_matches(".jsonl").to_owned();
+    let reply = h.post("/api/studio/recipes/run", json!({"recipe": recipe, "output": ds_name})).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let job_id = reply.json()["id"].as_str().unwrap().to_owned();
+    let mut done = false;
+    for _ in 0..60 {
+        let reply = h.get(&format!("/api/studio/recipes/jobs/{job_id}")).await;
+        let body = reply.json();
+        if body["status"] == "done" {
+            done = true;
+            break;
+        }
+        assert_ne!(body["status"], "failed", "{}", body);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(done, "the job finished");
+
+    let reply = h.get("/api/studio/tune/datasets").await;
+    assert!(reply.text().contains(ds_name.as_str()), "{}", reply.text());
+
+    let reply = h.get(&format!("/api/studio/recipes/datasets/{ds_base}/rows?page=1&per_page=10")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let page = reply.json();
+    assert!(page["matched"].as_u64().unwrap_or(0) >= 1, "{}", page);
+    let line = page["rows"][0]["line"].as_u64().unwrap();
+
+    let reply = h.get(&format!("/api/studio/recipes/datasets/{ds_base}/stats?max_tokens=2048")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert!(reply.json()["rows"].as_u64().unwrap_or(0) >= 1);
+
+    let reply = h.call(Method::PUT, &format!("/api/studio/recipes/datasets/{ds_base}/rows/{line}"), Some(json!({"row": {"messages": [{"role": "user", "content": "edited"}, {"role": "assistant", "content": "edited answer"}]}})), &[]).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let reply = h.get(&format!("/api/studio/recipes/datasets/{ds_base}/rows?page=1&per_page=10&q=edited")).await;
+    assert!(reply.text().contains("edited answer"), "{}", reply.text());
+
+    let reply = h.call(Method::DELETE, &format!("/api/studio/recipes/datasets/{ds_base}/rows/{line}"), None, &[]).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let _ = std::fs::remove_dir_all(&dir);
+}

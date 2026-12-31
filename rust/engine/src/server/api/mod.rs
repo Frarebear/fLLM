@@ -19,6 +19,7 @@ pub(super) mod mcp;
 pub(super) mod mcp_registry;
 pub(super) mod ollama_extra;
 pub(super) mod providers;
+pub(super) mod recipes_jobs;
 pub(super) mod connect;
 pub(super) mod prices;
 pub(super) mod studio_embed;

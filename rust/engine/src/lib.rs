@@ -99,6 +99,9 @@ pub mod tts;
 pub mod runtime;
 pub mod scheduler;
 pub mod server;
+pub mod recipes;
+pub mod parquet_rows;
+pub mod recipes_cli;
 pub mod tiny_model;
 pub use runtime::{BatchStats, InferenceRuntime, MtpSource, SlotRow, TokenEvent};
 

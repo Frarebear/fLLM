@@ -9,7 +9,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
     },
-    routing::{delete, get, head, post},
+    routing::{delete, get, head, post, put},
     Json, Router,
 };
 mod api;
@@ -1114,6 +1114,18 @@ fn build(runtime: &InferenceRuntime, tokenizer: TokenizerBundle, config: ServerC
             get(api::media::get_media_file).delete(api::media::delete_media_file),
         )
         .route("/api/studio/tune/recipe", post(api::media::tune_data_recipe))
+        .route("/api/studio/recipes/check", post(api::recipes_jobs::check_recipe))
+        .route("/api/studio/recipes/presets", get(api::recipes_jobs::preset_recipes))
+        .route("/api/studio/recipes/test", post(api::recipes_jobs::test_recipe))
+        .route("/api/studio/recipes/run", post(api::recipes_jobs::run_recipe))
+        .route("/api/studio/recipes/jobs", get(api::recipes_jobs::list_jobs))
+        .route("/api/studio/recipes/jobs/{id}", get(api::recipes_jobs::get_job).delete(api::recipes_jobs::delete_job))
+        .route("/api/studio/recipes/jobs/{id}/cancel", post(api::recipes_jobs::cancel_job))
+        .route("/api/studio/recipes/jobs/{id}/resume", post(api::recipes_jobs::resume_job))
+        .route("/api/studio/recipes/datasets/{name}/rows", get(api::recipes_jobs::dataset_rows))
+        .route("/api/studio/recipes/datasets/{name}/stats", get(api::recipes_jobs::dataset_statistics))
+        .route("/api/studio/recipes/datasets/{name}/rows/{line}", put(api::recipes_jobs::dataset_put_row).delete(api::recipes_jobs::dataset_delete_row))
+        .route("/api/studio/recipes/datasets/{name}/upload", post(api::recipes_jobs::dataset_upload))
         .route("/api/studio/tune/datasets", get(api::media::list_datasets))
         .route(
             "/api/studio/tune/datasets/{name}",
@@ -1317,6 +1329,7 @@ pub fn serve(
     api::studio_ops::spawn_idle_unload(state.metrics.clone());
     spawn_vision_idle_unload(Arc::clone(&state));
     let scheduler_state = Arc::downgrade(&state);
+    let recipes_state = Arc::downgrade(&state);
     // the router owns the last sender of the worker channel; the worker must see it disconnect to stop
     drop(state);
     if !context.security.auth_required() && !address.ip().is_loopback() {
@@ -1361,6 +1374,8 @@ pub fn serve(
                 }
                 ready.store(true, Ordering::Relaxed);
                 api::schedule::start(scheduler_state, tokio::runtime::Handle::current());
+                api::recipes_jobs::start(recipes_state, tokio::runtime::Handle::current());
+                api::recipes_jobs::mark_recipes_files_anywhere(std::env::var("FLLM_RECIPES_FILES_ANYWHERE").map(|v| v.trim() == "1").unwrap_or(false));
                 // the router (and with it the sender of the worker channel) lives until the last connection is gone
                 let served = http::serve(listener, router, context, ready.clone(), shutdown_signal(shutdown_rx, exit_signal, rt_state.clone())).await;
                 // an upgraded connection is no longer one of the server's: without this wait the runtime would end

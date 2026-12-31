@@ -245,11 +245,14 @@ fn the_toast_stands_inside_the_window_on_every_page() {
         for (page_name, page) in pages {
             let (mut app, _t) = App::with("http://127.0.0.1:9".into(), path.clone());
             let _ = app.update(Message::Connected(Ok(ModelInfo::new("qwen", 8192))));
+            // a fresh store opens the first-start language layer over
+            // every page; dismiss it the way a click beside it does. That
+            // saves the language of the moment, and the next App::with on
+            // this file sets it for the whole process: so it is English
+            fllm_app::i18n::set_language_here("en");
+            let _ = app.update(Message::LangFirstStartDone);
             // App::with set the language from the store; this test thread wins
             fllm_app::i18n::set_language_here("de");
-            // a fresh store opens the first-start language layer over
-            // every page; dismiss it the way a click beside it does
-            let _ = app.update(Message::LangFirstStartDone);
             if page == View::Project {
                 let _ = app.update(Message::PrjNew);
                 let _ = app.update(Message::PrjNewInput("Work notes".into()));

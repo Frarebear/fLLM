@@ -136,6 +136,8 @@ mod window_research;
 #[path = "window_state.rs"]
 mod window_state;
 
+#[path = "recipes_window.rs"]
+mod recipes_window;
 #[path = "dialog_dim.rs"]
 mod dialog_dim;
 
@@ -173,8 +175,19 @@ fn no_test_of_this_program_changes_the_language_of_the_process() {
             continue;
         }
         let text = std::fs::read_to_string(entry.path()).unwrap();
+        let mut here = "en";
         for (n, line) in text.lines().enumerate() {
             let code = line.split("//").next().unwrap_or("");
+            if line.starts_with("fn ") {
+                here = "en";
+            } else if let Some((_, arg)) = code.split_once("set_language_here(") {
+                here = if arg.starts_with("\"en\"") { "en" } else { "another" };
+            }
+            // closing the first-start language layer saves the language of the thread, and the
+            // next app on that file sets it for the process
+            if code.contains("LangFirstStartDone") && here != "en" {
+                wrong.push(format!("{file}:{}: {} (saves the language {here})", n + 1, code.trim()));
+            }
             if code.contains("set_language(") || code.contains("Message::LookLang(") || code.contains("ui_lang =") || code.contains("ui_lang:") {
                 wrong.push(format!("{file}:{}: {}", n + 1, code.trim()));
             }

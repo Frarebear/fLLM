@@ -662,6 +662,43 @@
                   <div class="mono" id="recipeMetaText" style="font-size:12px;color:var(--muted-foreground);"></div>
                   <pre id="recipeOutputPre" class="mono" style="white-space:pre-wrap;font-size:12px;max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:var(--r-sm);padding:8px;margin:0;"></pre>
                   <div id="recipeDatasetsBox" style="margin-top:4px;"></div>
+                  <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;border-top:1px solid var(--border);padding-top:10px;">
+                    <div style="font-weight:600;" data-i18n="Recipe blocks">Recipe blocks</div>
+                    <label for="recipePresetSel" data-i18n="Ready-made recipe">Ready-made recipe</label>
+                    <select id="recipePresetSel" class="ui-input" aria-label="Ready-made recipe" data-i18n-aria-label="Ready-made recipe">
+                      <option value="" data-i18n="Choose a ready-made recipe…">Choose a ready-made recipe…</option>
+                      <option value="questions-from-document" data-i18n="Questions from a document">Questions from a document</option>
+                      <option value="clean-dataset" data-i18n="Clean a dataset">Clean a dataset</option>
+                      <option value="preference-pairs" data-i18n="Preference pairs">Preference pairs</option>
+                      <option value="extract-fields" data-i18n="Extract fields">Extract fields</option>
+                    </select>
+                    <textarea id="recipeJsonInput" class="ui-input mono" rows="9" placeholder="{&quot;version&quot;: 1, &quot;blocks&quot;: [...]}" aria-label="Recipe JSON" data-i18n-aria-label="Recipe JSON"></textarea>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                      <button type="button" class="btn btn-outline" id="recipeCheckBtn" data-i18n="Check recipe">Check recipe</button>
+                      <button type="button" class="btn btn-outline" id="recipeTestBtn" data-i18n="Test run (few rows)">Test run (few rows)</button>
+                      <button type="button" class="btn btn-primary" id="recipeRunBtn" data-i18n="Run recipe">Run recipe</button>
+                      <button type="button" class="btn btn-secondary" id="recipeCancelBtn" data-i18n="Cancel run">Cancel run</button>
+                      <button type="button" class="btn btn-secondary" id="recipeResumeBtn" data-i18n="Resume run">Resume run</button>
+                    </div>
+                    <div class="mono" id="recipeCheckMeta" style="font-size:12px;color:var(--muted-foreground);white-space:pre-wrap;"></div>
+                    <div class="mono" id="recipeJobMeta" style="font-size:12px;color:var(--muted-foreground);"></div>
+                    <div id="recipeChainBox" aria-label="Recipe blocks" data-i18n-aria-label="Recipe blocks"></div>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                      <label for="recipeDatasetName" data-i18n="Dataset">Dataset</label>
+                      <input type="text" id="recipeDatasetName" class="ui-input mono" placeholder="train.jsonl">
+                      <input type="search" id="recipeSearchInput" class="ui-input" placeholder="Search rows" aria-label="Search rows" data-i18n-aria-label="Search rows" data-i18n-placeholder="Search rows">
+                      <button type="button" class="btn btn-outline" id="recipePrevBtn" data-i18n="Previous page">Previous page</button>
+                      <button type="button" class="btn btn-outline" id="recipeNextBtn" data-i18n="Next page">Next page</button>
+                      <button type="button" class="btn btn-outline" id="recipeStatsBtn" data-i18n="Statistics">Statistics</button>
+                    </div>
+                    <div class="mono" id="recipeRowsMeta" style="font-size:12px;color:var(--muted-foreground);"></div>
+                    <div id="recipeRowsBox"></div>
+                    <div style="display:flex;gap:6px;align-items:center;">
+                      <label for="recipeHubDataset" data-i18n="Hub dataset (owner/name)">Hub dataset (owner/name)</label>
+                      <input type="text" id="recipeHubDataset" class="ui-input mono" placeholder="owner/my-dataset">
+                      <button type="button" class="btn btn-secondary" id="recipeUploadBtn" data-i18n="Upload to Hub">Upload to Hub</button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>

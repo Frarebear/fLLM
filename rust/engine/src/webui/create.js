@@ -530,3 +530,241 @@
       });
     }
     initCreateListeners();
+
+    // ==========================================================================
+    // Data Recipes (blocks): check, test run (samples per block), full run as a job
+    // (progress, cancel, resume), dataset view (paging, search, stats, edit/delete rows),
+    // and upload to the Hub only on the explicit button. The old converter above stays.
+    // ==========================================================================
+    const recipeState = {
+      dataset: null,
+      page: 1,
+      perPage: 25,
+      query: '',
+      jobId: null,
+      jobTimer: null,
+      maxTokens: 2048,
+    };
+
+    function recipeJson() {
+      const el = $('recipeJsonInput');
+      if (!el) return null;
+      try {
+        return JSON.parse(el.value);
+      } catch {
+        return null;
+      }
+    }
+
+    async function recipeCheck() {
+      const box = $('recipeChainBox');
+      const meta = $('recipeCheckMeta');
+      const recipe = recipeJson();
+      if (!recipe) {
+        if (meta) meta.textContent = tr("The recipe is not valid JSON.");
+        return;
+      }
+      let data = {};
+      try {
+        const res = await apiFetch('/api/studio/recipes/check', { method: 'POST', body: { recipe } });
+        data = await res.json().catch(() => ({}));
+      } catch (e) {
+        data = { ok: false, issues: [{ message: String(e && e.message || e) }] };
+      }
+      if (meta) {
+        const issues = data.issues || [];
+        meta.textContent = issues.length
+          ? issues.map((i) => (i.block ? `${i.block}: ` : '') + i.message).join('\n')
+          : tr("Recipe checks out. It will use: {0}", (data.external || []).join(', ') || tr("no web addresses, providers or extra files"));
+      }
+      if (box) {
+        // Render the chain from the recipe itself as well as from the answer, so it shows even
+        // when the server is unreachable (the meta line above already reports that case).
+        const chainBlocks = (data.blocks && data.blocks.length ? data.blocks : (recipe.blocks || []).map((b, i) => ({ id: b.id || `block${i + 1}`, kind: b.kind || '', label: b.label || b.id || `block${i + 1}` })));
+        box.innerHTML = chainBlocks.map((b, i) => `
+          <div style="display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--border);border-radius:var(--r-sm);margin-bottom:4px;">
+            <span aria-hidden="true">${i + 1}</span>
+            <strong>${escapeHtml(b.label || b.id)}</strong>
+            <span class="mono" style="font-size:12px;color:var(--muted-foreground);">${escapeHtml(b.kind)}</span>
+            <span class="recipe-sample mono" data-recipe-block="${escapeHtml(b.id)}" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+          </div>`).join('');
+      }
+      return data;
+    }
+
+    async function recipeTestRun() {
+      const recipe = recipeJson();
+      if (!recipe) { toast(tr("The recipe is not valid JSON.")); return; }
+      const meta = $('recipeCheckMeta');
+      if (meta) meta.textContent = tr("Running a test with a few rows…");
+      const res = await apiFetch('/api/studio/recipes/test', { method: 'POST', body: { recipe } });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        if (meta) meta.textContent = (data.issues || []).map((i) => (i.block ? `${i.block}: ` : '') + i.message).join('\n') || data.error?.message || `HTTP ${res.status}`;
+        return;
+      }
+      if (meta) meta.textContent = tr("Test run: {0} rows, {1} problems", data.rows ?? 0, data.problems ?? 0);
+      const out = $('recipeOutputPre');
+      if (out) out.textContent = (data.preview || []).map((r) => JSON.stringify(r)).join('\n');
+      (data.samples || []).forEach((s) => {
+        const el = document.querySelector(`[data-recipe-block="${CSS.escape(s.block)}"]`);
+        if (el && s.rows && s.rows.length) el.textContent = JSON.stringify(s.rows[0]).slice(0, 160);
+      });
+      const problems = (data.problem_rows || []).map((r) => r._error || '').filter(Boolean);
+      if (problems.length && meta) meta.textContent += '\n' + problems.slice(0, 3).join('\n');
+    }
+
+    async function recipePollJob() {
+      if (!recipeState.jobId) return;
+      const res = await apiFetch(`/api/studio/recipes/jobs/${encodeURIComponent(recipeState.jobId)}`);
+      const data = await res.json().catch(() => ({}));
+      const meta = $('recipeJobMeta');
+      if (meta) {
+        const p = data.progress || {};
+        meta.textContent = data.status === 'running'
+          ? tr("Running: {0} ({1}) — {2} kept, {3} problems", p.block || '', p.kind || '', p.kept ?? 0, p.problems ?? 0)
+          : `${data.status}${data.error ? ': ' + data.error : ''}`;
+      }
+      if (data.status === 'running' || data.status === 'queued') {
+        recipeState.jobTimer = setTimeout(recipePollJob, 1200);
+      } else {
+        recipeState.jobTimer = null;
+        if (data.status === 'done') {
+          recipeState.dataset = data.output;
+          recipeLoadRows();
+          refreshDatasets();
+        }
+      }
+    }
+
+    async function recipeStartRun() {
+      const recipe = recipeJson();
+      if (!recipe) { toast(tr("The recipe is not valid JSON.")); return; }
+      const checked = await recipeCheck();
+      if (checked && checked.ok === false) return;
+      const output = ($('recipeSavePath')?.value || '').trim() || 'recipe-output.jsonl';
+      const res = await apiFetch('/api/studio/recipes/run', { method: 'POST', body: { recipe, output } });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { toast(data.error?.message || `HTTP ${res.status}`); return; }
+      recipeState.jobId = data.id;
+      recipePollJob();
+    }
+
+    async function recipeCancelJob() {
+      if (!recipeState.jobId) return;
+      await apiFetch(`/api/studio/recipes/jobs/${encodeURIComponent(recipeState.jobId)}/cancel`, { method: 'POST', body: {} }).catch(() => {});
+      if (recipeState.jobTimer) clearTimeout(recipeState.jobTimer);
+      recipePollJob();
+    }
+
+    async function recipeResumeJob() {
+      if (!recipeState.jobId) {
+        const res = await apiFetch('/api/studio/recipes/jobs');
+        const data = await res.json().catch(() => ({}));
+        const last = (data.jobs || []).find((j) => j.status === 'cancelled' || j.status === 'failed' || j.status === 'running');
+        if (!last) { toast(tr("No cancelled run to resume.")); return; }
+        recipeState.jobId = last.id;
+      }
+      const res = await apiFetch(`/api/studio/recipes/jobs/${encodeURIComponent(recipeState.jobId)}/resume`, { method: 'POST', body: {} });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { toast(data.error?.message || `HTTP ${res.status}`); return; }
+      recipePollJob();
+    }
+
+    async function recipeLoadRows() {
+      const name = recipeState.dataset;
+      const box = $('recipeRowsBox');
+      if (!name || !box) return;
+      const qs = new URLSearchParams({ page: String(recipeState.page), per_page: String(recipeState.perPage), q: recipeState.query });
+      const res = await apiFetch(`/api/studio/recipes/datasets/${encodeURIComponent(name)}/rows?${qs}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { box.textContent = data.error?.message || `HTTP ${res.status}`; return; }
+      const meta = $('recipeRowsMeta');
+      if (meta) meta.textContent = tr("Page {0} of {1} · {2} rows match", data.page, data.pages || 1, data.matched ?? 0);
+      box.innerHTML = (data.rows || []).map((r) => `
+        <div style="display:flex;gap:8px;align-items:flex-start;padding:6px 8px;border:1px solid var(--border);border-radius:var(--r-sm);margin-bottom:4px;">
+          <span class="mono" style="font-size:12px;color:var(--muted-foreground);">${r.line}</span>
+          <pre class="mono" style="flex:1;white-space:pre-wrap;font-size:12px;margin:0;">${escapeHtml(JSON.stringify(r.row))}</pre>
+          <button type="button" class="btn btn-xs btn-outline" data-recipe-edit="${r.line}" aria-label="${escapeHtml(tr("Edit row {0}", r.line))}">${escapeHtml(tr("Edit"))}</button>
+          <button type="button" class="btn btn-xs btn-ghost" data-recipe-delrow="${r.line}" style="color:var(--destructive);" aria-label="${escapeHtml(tr("Delete row {0}", r.line))}">${escapeHtml(tr("Delete"))}</button>
+        </div>`).join('') || `<div class="app-item-desc">${escapeHtml(tr("No rows on this page."))}</div>`;
+    }
+
+    async function recipeStats() {
+      const name = recipeState.dataset || ($('recipeSavePath')?.value || '').trim();
+      const meta = $('recipeRowsMeta');
+      if (!name) { toast(tr("Build or pick a dataset first.")); return; }
+      recipeState.dataset = name.replace(/\.jsonl$/i, '');
+      const res = await apiFetch(`/api/studio/recipes/datasets/${encodeURIComponent(recipeState.dataset)}/stats?max_tokens=${encodeURIComponent(recipeState.maxTokens)}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { toast(data.error?.message || `HTTP ${res.status}`); return; }
+      const tokens = data.tokens_known_rows > 0
+        ? tr("{0} tokens in total, {1} per row on average; {2} rows ({3}) are over {4} tokens", data.total_tokens, Math.round(data.mean_tokens || 0), data.rows_over_max_tokens, `${Math.round((data.share_over_max_tokens || 0) * 100)}%`, data.max_tokens)
+        : tr("No model is loaded, so token counts use characters: {0} characters in {1} rows", data.characters, data.rows);
+      if (meta) meta.textContent = `${data.rows} rows` + (data.bad_lines ? `, ${data.bad_lines} bad` : '') + ` · ${tokens}`;
+      recipeLoadRows();
+    }
+
+    async function recipeUpload() {
+      const name = recipeState.dataset || ($('recipeSavePath')?.value || '').trim();
+      const dataset = ($('recipeHubDataset')?.value || '').trim();
+      if (!name) { toast(tr("Build or pick a dataset first.")); return; }
+      if (!dataset) { toast(tr("Name the Hub dataset (owner/name) first.")); return; }
+      const clean = name.replace(/\.jsonl$/i, '');
+      const res = await apiFetch(`/api/studio/recipes/datasets/${encodeURIComponent(clean)}/upload`, { method: 'POST', body: { dataset } });
+      const data = await res.json().catch(() => ({}));
+      toast(res.ok ? tr("Uploaded to {0}", dataset) : (data.error?.message || `HTTP ${res.status}`));
+    }
+
+    function initRecipeBlockListeners() {
+      $('recipeCheckBtn')?.addEventListener('click', recipeCheck);
+      $('recipeTestBtn')?.addEventListener('click', recipeTestRun);
+      $('recipeRunBtn')?.addEventListener('click', recipeStartRun);
+      $('recipeCancelBtn')?.addEventListener('click', recipeCancelJob);
+      $('recipeResumeBtn')?.addEventListener('click', recipeResumeJob);
+      $('recipeStatsBtn')?.addEventListener('click', recipeStats);
+      $('recipeUploadBtn')?.addEventListener('click', recipeUpload);
+      $('recipePresetSel')?.addEventListener('change', async (e) => {
+        const res = await apiFetch('/api/studio/recipes/presets');
+        const data = await res.json().catch(() => ({}));
+        const preset = (data.recipes || []).find((r) => r.name === e.target.value);
+        if (preset && $('recipeJsonInput')) $('recipeJsonInput').value = JSON.stringify(preset, null, 2);
+      });
+      $('recipeDatasetName')?.addEventListener('change', (e) => {
+        recipeState.dataset = e.target.value.replace(/\.jsonl$/i, '');
+        recipeState.page = 1;
+        recipeLoadRows();
+      });
+      $('recipeSearchInput')?.addEventListener('input', (e) => {
+        recipeState.query = e.target.value;
+        recipeState.page = 1;
+        recipeLoadRows();
+      });
+      $('recipePrevBtn')?.addEventListener('click', () => { recipeState.page = Math.max(1, recipeState.page - 1); recipeLoadRows(); });
+      $('recipeNextBtn')?.addEventListener('click', () => { recipeState.page += 1; recipeLoadRows(); });
+      $('recipeRowsBox')?.addEventListener('click', async (e) => {
+        const name = recipeState.dataset;
+        if (!name) return;
+        const delBtn = e.target.closest('[data-recipe-delrow]');
+        if (delBtn) {
+          await apiFetch(`/api/studio/recipes/datasets/${encodeURIComponent(name)}/rows/${delBtn.dataset.recipeDelrow}`, { method: 'DELETE' });
+          recipeLoadRows();
+          return;
+        }
+        const editBtn = e.target.closest('[data-recipe-edit]');
+        if (editBtn) {
+          const line = editBtn.dataset.recipeEdit;
+          const pre = editBtn.parentElement?.querySelector('pre');
+          const current = pre?.textContent || '';
+          let parsed = null;
+          try { parsed = JSON.parse(current); } catch { parsed = { text: current }; }
+          const next = prompt(tr("Edit row {0} as JSON", line), JSON.stringify(parsed));
+          if (next == null) return;
+          let row = null;
+          try { row = JSON.parse(next); } catch { toast(tr("The row is not valid JSON.")); return; }
+          await apiFetch(`/api/studio/recipes/datasets/${encodeURIComponent(name)}/rows/${line}`, { method: 'PUT', body: { row } });
+          recipeLoadRows();
+        }
+      });
+    }
+    initRecipeBlockListeners();

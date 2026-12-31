@@ -27,6 +27,27 @@ behaviour between versions).
   untouched.
 
 ### Added
+- **Data recipes keep every row accounted for.** A row whose prompt cannot be rendered no
+  longer takes the answers behind it with it (the order buffer used to wait forever and the run
+  ended short with exit code 0); a `where` expression no longer switches a duplicate rule off;
+  a rule on the same field before a near-duplicate rule no longer removes good rows; a failed
+  check (an unreadable candidate, a full disk) ends the run with an error instead of reading as
+  a rejection; the problems file is published beside the output as `NAME.problems.jsonl`
+  instead of being deleted with the work folder; generation reports progress by time and bounds
+  the rows waiting behind a slow one. It is the same Data recipes entry as before, with these
+  run guarantees.
+- **Data recipes: build a training dataset in blocks inside fLLM.** A versioned JSON recipe chains sources
+  (JSONL/CSV/TSV/Parquet files, Hub datasets, PDF/DOCX/TXT/MD documents cut into pieces, web pages),
+  generation and scoring blocks (local model at low priority or a configured provider, text or
+  schema-structured answers), template fields, filter/check rules (JSON schema, regex, length, language,
+  exact and near duplicates, score thresholds, fixed-function expressions; a recipe never runs code),
+  seeded sample/shuffle/split, and outputs (messages/ChatML, Alpaca, ShareGPT, preference pairs, plain
+  text, eval). Check lists every file, address and provider before a run; test runs show sample rows per
+  block; full runs are server jobs with progress, cancel and resume without recomputing rows, and a
+  cancelled run publishes nothing. The Studio and native app Data Recipes pages show the block chain,
+  the dataset view (paging, search, token statistics, row edit/delete) and upload to the Hub only on an
+  explicit click. CLI: `fllm-rs recipe check|test|run|presets`. The old `POST /api/studio/tune/recipe`
+  converter and its dataset routes keep working. See [docs/data-recipes.md](docs/data-recipes.md).
 - **One desktop installer per system:** Windows `setup.exe`, Linux AppImage and `.deb`, macOS `.dmg`, each with the app and the standard engine and a `.sha256` beside it; the old archive names stay.
 - **The engine for your card on the first start:** the app finds the fitting engine (CUDA, HIP or the standard Vulkan one), shows its size and reason, and downloads it with progress and pause,
   or you choose a file you already have; the new engine takes over only after it answered on a side port,

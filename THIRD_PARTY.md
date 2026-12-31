@@ -58,6 +58,7 @@ Rust crate licences are checked by `cargo deny` (`deny.toml`, workflow `supply-c
 | RubyBit `aec3` crate / WebRTC AEC3 | MIT OR BSD-3-Clause (crate) over WebRTC-derived code (BSD-style) | - | evaluated only (not depended on): example build needs system ALSA here; the in-tree FDAF is the default (see `docs/audio.md`) |
 | Symphonia audio decoders (`symphonia` 0.5, features `flac`, `mp3`, `vorbis`, `ogg`, `isomp4`, `pcm`, `aac`, `alac`, `mkv`) | MPL-2.0 | - | dependency (not copied): compressed audio containers for the transcription routes (`rust/engine/src/asr/decode.rs`); MPL-2.0 is file-level copyleft, allowed in `deny.toml` for this reason |
 | `opus-decoder` 0.1 (pure Rust Opus decoder) | MIT OR Apache-2.0 | - | dependency (not copied): Opus in OGG and WebM/Matroska for the transcription routes (symphonia 0.5 has no Opus decoder); verified against the RFC 8251 test vectors by its authors and against ffmpeg/libopus here |
+| Apache Arrow Rust (`parquet` 60 and its `arrow-*` crates) | Apache-2.0 | - | dependency (not copied): Parquet datasets for the data recipes. Its codecs: `brotli` (BSD-3-Clause AND MIT), `snap` (BSD-3-Clause), `zstd` (BSD-3-Clause, BSD-2-Clause), `lz4_flex` (MIT). `tiny-keccak` (CC0-1.0) is a compile-time dependency only |
 
 ### ggml / llama.cpp: GGUF layouts, dequantization and codebooks
 
