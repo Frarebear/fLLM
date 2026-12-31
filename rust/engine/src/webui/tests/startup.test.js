@@ -260,11 +260,34 @@ test('the Monitor rebuilds twice on a language switch with one shared state', ()
 
 process.on('unhandledRejection', (e) => errors.push(`async: ${e && e.message ? e.message : e}`));
 
+// Two panes named something the page does not define, and only showed it with data: the Monitor stood still while a
+// request ran, the skills pane printed "ws is not defined". Draw both with rows from the server.
+async function drawWithData() {
+  const snap = JSON.parse(fs.readFileSync(path.join(dir, '..', '..', '..', '..', 'desktop', 'native', 'tests', 'fixtures', 'monitor_snapshot.json'), 'utf8'));
+  snap.engine.running_slots = [{ slot: 3, state: 'running', prompt_tokens: 11, generated_tokens: 78 }, { slot: 4, state: 'parked', prompt_tokens: 1, generated_tokens: 0 }];
+  const skills = { user_folder: '/skills', skills: [{ name: 'deploy-app', scope: 'user', description: 'Ship it', when: 'after a release' }] };
+  const answer = (body) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body), headers: { get: () => null } });
+  sandbox.fetch = async (url) => answer(String(url).includes('/api/studio/skills') ? skills : snap);
+  elById('surface-monitor').classList.add('active'); // a hidden page asks for nothing
+  await sandbox.window.fllmMonitor.poll();
+  sandbox.window.fllmMonitor.render();
+  await vm.runInContext('skRefreshPane()', sandbox);
+  test('the Monitor draws the running requests', () => {
+    const html = elById('monitorBody').innerHTML;
+    assert.ok(/#3 · running · 11/.test(html), 'the running slot is drawn');
+    assert.ok(/#4 · parked · 1/.test(html), 'an unknown state keeps the word of the server');
+  });
+  test('the skills pane lists the skills', () => {
+    const box = elById('skList');
+    assert.ok(box.innerHTML.includes('deploy-app'), `drawn: ${box.innerHTML || box.textContent}`);
+  });
+}
+
 // let the start-up promises (refreshStudioStatus().then(...)) settle, then judge
 setTimeout(() => {
   test('the whole page starts without an error', () => {
     assert.deepStrictEqual(errors, [], `start-up errors:\n${errors.join('\n')}`);
   });
-  console.log(`${n} tests passed`);
+  drawWithData().then(() => console.log(`${n} tests passed`), (e) => { console.error(e); process.exit(1); });
 }, 50);
 

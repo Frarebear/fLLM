@@ -44,6 +44,11 @@
       try { localStorage.setItem('fllm.studio.monitor.v1', JSON.stringify({ intervalS: monitorState.intervalS, rangeS: monitorState.rangeS, paused: monitorState.paused, cardSort: monitorState.cardSort, hideMachineName: monitorState.hideMachineName })); } catch { /* storage full */ }
     }
 
+    /** The words for a slot state the server reports; an unknown state is shown as the server's own word. */
+    function monitorSlotStateWord(state) {
+      return state === 'running' ? tr('running') : state === 'waiting' ? tr('waiting') : state;
+    }
+
     function build_monitorModule() {
       // @pure-begin
       const MONITOR_HINTS = [

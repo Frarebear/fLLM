@@ -335,8 +335,8 @@
       const box = $('skList');
       if (!box) return;
       try {
-        const data = await skRequest('GET', `/api/studio/skills?${skQuery({ workspace: ws })}`);
-        skCache.set(ws, { at: Date.now(), list: data.skills || [] });
+        const data = await skRequest('GET', '/api/studio/skills');
+        skCache = { at: Date.now(), list: data.skills || [] };
         $('skFolderInfo').textContent = tr("Your skills are saved in {0}. Workspace skills are saved in <folder>/.fllm/skills/<name>/SKILL.md.", data.user_folder);
         box.innerHTML = (data.skills || []).length ? data.skills.map((s) => `
           <div class="app-card-item column" style="border-bottom:1px solid var(--border);padding-bottom:8px;">
