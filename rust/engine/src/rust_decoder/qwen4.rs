@@ -938,6 +938,8 @@ impl RustDecoder {
             output_res: None,
             minimax3: None,
             qwen4: None,
+            dory2: None,
+            host_weight_maps: Vec::new(),
             hc: None,
             row_ids: std::sync::Mutex::new(Vec::new()),
             dsa: DsaStore::default(),

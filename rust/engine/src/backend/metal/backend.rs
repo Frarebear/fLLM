@@ -102,6 +102,17 @@ impl Backend for MetalBackend {
         &self.name
     }
 
+    unsafe fn bind_mapped_weights(
+        &self,
+        owner: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+        ptr: *const u8,
+        len: usize,
+        max_item_len: usize,
+    ) -> Result<(), BackendError> {
+        // SAFETY: the decoder keeps the GGUF mapping alive for the life of the backend attachment.
+        unsafe { self.register_host_mapping(owner, ptr, len, max_item_len) }
+    }
+
     fn device_id(&self) -> usize {
         self.shared.device_id
     }

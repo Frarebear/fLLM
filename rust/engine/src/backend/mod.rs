@@ -4209,6 +4209,21 @@ pub trait Backend: Send + Sync {
     /// Friendly name of this backend.
     fn name(&self) -> &str;
 
+    /// Wrap an existing host mapping (the memory-mapped GGUF) so later weight uploads can bind those
+    /// bytes without a copy. Backends that always copy ignore this.
+    ///
+    /// # Safety
+    /// `ptr..ptr+len` must stay mapped and unchanged while `owner` lives.
+    unsafe fn bind_mapped_weights(
+        &self,
+        _owner: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+        _ptr: *const u8,
+        _len: usize,
+        _max_item_len: usize,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
+
     /// Whether the attention kernels start at the visible range of a sliding window or chunk and never read the
     /// blocks before it. The window of `--kv-resident` needs that; it is stated only where it was checked.
     fn reads_visible_blocks_only(&self) -> bool {

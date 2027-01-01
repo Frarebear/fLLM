@@ -201,6 +201,7 @@ pub static ARCH_LAYOUTS: &[ArchLayout] = &[
     ArchLayout { name: "xverse", pairs: Adjacent, proof: "llama.cpp llama_model_rope_type: NORM (llama-model.cpp:3486) under the name xverse BEFORE the alias to llama (model.rs); llama.cpp converter permutes (conversion/xverse.py:72) - kept, proof added" },
     ArchLayout { name: "bailingmoe3", pairs: Split, proof: "llama.cpp llama_model_rope_type: MROPE with dimension sections, NORM without (llama-model.cpp:3532); split_rotary_pairs follows the sections in the file (wave4 rule)" },
     ArchLayout { name: "nemochonk", pairs: NoRotary, proof: "llama.cpp llama_model_rope_type: NONE (llama-model.cpp:3463); src/models/nemochonk.cpp applies no rotary embedding" },
+    ArchLayout { name: "dory2", pairs: NoRotary, proof: "llama.cpp llama_model_rope_type: NONE (llama-model.cpp:3457); src/models/dory2.cpp applies no rotary embedding" },
 ];
 
 /// Whether the two writers use different rotary pairs for `arch`.
