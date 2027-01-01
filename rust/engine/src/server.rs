@@ -52,6 +52,22 @@ use std::{
 };
 use tokio::sync::mpsc as tokio_mpsc;
 
+/// OpenAI-style request ids. llama-swap restarts the server for every model, so a counter that
+/// starts at 1 would repeat `req_0000000000000001` on every load. The process nonce makes the id
+/// unique across restarts; the counter keeps ids unique inside one process.
+fn unique_openai_request_id(seq: u64) -> String {
+    static NONCE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let nonce = *NONCE.get_or_init(|| {
+        let mut bytes = [0u8; 8];
+        if getrandom::fill(&mut bytes).is_err() {
+            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+            return nanos ^ (std::process::id() as u64).rotate_left(17);
+        }
+        u64::from_le_bytes(bytes)
+    });
+    format!("req_{nonce:016x}{seq:08x}")
+}
+
 /// Test-only gate holding a vision hand-out (see `Metrics::vision_hold`).
 #[cfg(test)]
 type VisionHoldGate = std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
@@ -4911,7 +4927,7 @@ async fn openai_generate_pp(
         .map_or("default", |tier| if tier == "auto" { "default" } else { tier })
         .to_owned();
     let id = state.next_request.fetch_add(1, Ordering::Relaxed);
-    let request_id = format!("req_{id:016x}");
+    let request_id = unique_openai_request_id(id);
     let created = unix_now();
     let span = crate::telemetry::SpanBuilder::new(if is_chat { "chat.completions" } else { "completions" })
         .text("model", &model)
@@ -5720,7 +5736,7 @@ async fn sglang_generate(
         Err(error) => return api_error(StatusCode::BAD_REQUEST, &error),
     };
     let id = state.next_request.fetch_add(1, Ordering::Relaxed);
-    let request_id = format!("req_{id:016x}");
+    let request_id = unique_openai_request_id(id);
     let constraint = match request_constraint(&state, &body) {
         Ok(c) => c,
         Err(e) => return api_error(StatusCode::BAD_REQUEST, &e),
@@ -6097,7 +6113,7 @@ async fn ollama_generate_inner(
         Err(response) => return response,
     };
     let id = state.next_request.fetch_add(1, Ordering::Relaxed);
-    let request_id = format!("ollama_{id:016x}");
+    let request_id = unique_openai_request_id(id).replacen("req_", "ollama_", 1);
     if max_tokens == 0 {
         let mut out = Map::new();
         out.insert("model".into(), json!(model));

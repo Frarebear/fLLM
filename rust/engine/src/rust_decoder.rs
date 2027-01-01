@@ -1078,6 +1078,24 @@ pub fn set_ffn_host_from(layers: usize, first: usize) {
     }
 }
 
+/// How many leading layers keep their routed expert tensors on the CPU (`--cpu-moe` / `--n-cpu-moe` /
+/// `-ot exps=CPU`). `0` leaves the memory planner in charge. Attention, norms and the KV cache stay on the device.
+static CPU_MOE_LAYERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Keep the routed experts of the first `layers` layers on the CPU. `usize::MAX` means every layer.
+pub fn set_cpu_moe_layers(layers: usize) {
+    CPU_MOE_LAYERS.store(layers, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn cpu_moe_layers() -> usize {
+    CPU_MOE_LAYERS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn cpu_moe_keeps_experts(layer_idx: usize) -> bool {
+    let n = cpu_moe_layers();
+    n == usize::MAX || layer_idx < n
+}
+
 /// The slot count the planner computed for this decoder (`--gpu-expert-cache` resolved against the
 /// model), or `None` when no slot plan is in force. Set by the server from its memory plan
 /// (`set_ffn_host_from` carries the cut of the same plan); a percent or a byte size is resolved here,
@@ -6863,7 +6881,9 @@ impl RustDecoder {
                 Some("all-to-all expert dispatch of a tensor-parallel group")
             }
             Ffn::Moe(moe) => {
-                if moe.post_expert_norm.is_some() || moe.shared_norm.is_some() {
+                if cpu_moe_keeps_experts(layer_idx) {
+                    Some("routed experts kept on the CPU (--cpu-moe / -ot exps=CPU)")
+                } else if moe.post_expert_norm.is_some() || moe.shared_norm.is_some() {
                     Some("per-expert or shared-expert output RMS norm (Ergo)")
                 } else if (moe.latent.is_some() || cfg.moe.as_ref().is_some_and(|m| m.latent.is_some())) && !self.latent_device {
                     Some("latent-space expert projections")
@@ -8000,6 +8020,7 @@ impl RustDecoder {
                 .map(|n| upload_norm(&format!("blk.{i}.ffn_norm"), n))
                 .transpose()?;
             let host_ffn = ffn_host_exact
+                || (matches!(layer.ffn, Ffn::Moe(_)) && cpu_moe_keeps_experts(i))
                 || FFN_HOST_FROM
                     .lock()
                     .ok()
@@ -19457,5 +19478,25 @@ mod zaya_folded_tests {
         zaya_residual(&mut x, &branch, &p);
         assert!(x.iter().all(|v| v.is_finite()), "zero hidden scale must not produce inf/NaN: {x:?}");
         assert_eq!(x, vec![5.0 + (1.0 + 0.5) * 2.0, 6.0 + (2.0 - 1.0) * 3.0]);
+    }
+}
+
+#[cfg(test)]
+mod cpu_moe_tests {
+    use super::{cpu_moe_keeps_experts, cpu_moe_layers, set_cpu_moe_layers};
+
+    #[test]
+    fn cpu_moe_keeps_leading_layers_or_every_layer() {
+        let previous = cpu_moe_layers();
+        set_cpu_moe_layers(0);
+        assert!(!cpu_moe_keeps_experts(0));
+        set_cpu_moe_layers(2);
+        assert!(cpu_moe_keeps_experts(0));
+        assert!(cpu_moe_keeps_experts(1));
+        assert!(!cpu_moe_keeps_experts(2));
+        set_cpu_moe_layers(usize::MAX);
+        assert!(cpu_moe_keeps_experts(0));
+        assert!(cpu_moe_keeps_experts(40));
+        set_cpu_moe_layers(previous);
     }
 }

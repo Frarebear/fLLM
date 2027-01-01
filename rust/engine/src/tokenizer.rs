@@ -117,7 +117,7 @@ struct SentencePieceOptions {
 }
 
 /// Control tokens that end an assistant turn in common chat formats.
-const END_OF_GENERATION_TOKENS: [&str; 9] = [
+const END_OF_GENERATION_TOKENS: [&str; 10] = [
     "<|im_end|>",
     "<|eot_id|>",
     "<|eom_id|>",
@@ -126,6 +126,9 @@ const END_OF_GENERATION_TOKENS: [&str; 9] = [
     "<|endoftext|>",
     "<|end_of_text|>",
     "<end_of_turn>",
+    // Gemma 4 ends a turn with `<turn|>` (token 106 on the E4B vocabulary). GGUF files
+    // often leave it out of `eos_token_id` and `eot_token_id`; llama.cpp still stops there.
+    "<turn|>",
     "<｜end▁of▁sentence｜>",
 ];
 
@@ -1641,7 +1644,10 @@ fn resolve_eos_bos(
     for (id, token) in tokens.iter().enumerate() {
         if END_OF_GENERATION_TOKENS.contains(&token.as_str()) {
             let template_uses = chat_template.is_some_and(|tpl| tpl.contains(token.as_str()));
-            if !had_explicit_eos || template_uses {
+            // Gemma 4's `<turn|>` is an end-of-generation token even when the file names a
+            // different EOS and the stored template does not spell the token (llama.cpp does the same).
+            let gemma4_turn = token.as_str() == "<turn|>";
+            if !had_explicit_eos || template_uses || gemma4_turn {
                 if let Ok(id) = u32::try_from(id) {
                     // An explicit eot_token_id from the metadata wins over this scan.
                     if eot_ids.contains(&id) {
@@ -1652,7 +1658,7 @@ fn resolve_eos_bos(
                     // tokens beside an explicit EOS are end-of-turn only (chat), so raw completions
                     // do not stop on them. Without an explicit EOS they are the only stop tokens
                     // the file names.
-                    if template_uses || !had_explicit_eos || special_ids.contains(&id) {
+                    if template_uses || !had_explicit_eos || special_ids.contains(&id) || gemma4_turn {
                         if !eos_ids.contains(&id) {
                             eos_ids.push(id);
                         }
@@ -2177,6 +2183,27 @@ mod tests {
             assert!(eos.contains(&eot), "{name}: special end-of-turn token {eot} must stop completions too, eos={eos:?}");
             assert!(!eot_ids.contains(&eot), "{name}: special end-of-turn token must not be chat-only");
         }
+    }
+
+    #[test]
+    fn gemma4_turn_token_is_eog_when_metadata_omits_it() {
+        // Gemma 4 E4B ends the assistant turn with `<turn|>` (id 106). Files that only
+        // set eos_token_id to `<eos>` used to run past the turn into junk.
+        let mut tokens: Vec<String> = (0..120).map(|i| format!("t{i}")).collect();
+        tokens[1] = "<eos>".into();
+        tokens[106] = "<turn|>".into();
+        let types: Vec<i32> = (0..120).map(|i| if i == 1 || i == 106 { 3 } else { 1 }).collect();
+        let metadata = serde_json::from_value(json!({
+            "tokenizer.ggml.model": "gemma4",
+            "tokenizer.ggml.tokens": tokens,
+            "tokenizer.ggml.token_type": types,
+            "tokenizer.ggml.eos_token_id": 1,
+            "general.architecture": "gemma4",
+        })).unwrap();
+        let (eos, eot_ids, _, _) = resolve_eos_bos(&metadata, &tokens, &[1, 106]).unwrap();
+        assert!(eos.contains(&1), "configured EOS stays a stop token, eos={eos:?}");
+        assert!(eos.contains(&106), "Gemma 4 <turn|> must stop generation when metadata omits it, eos={eos:?}");
+        assert!(!eot_ids.contains(&106), "Gemma 4 <turn|> is a generation stop, not chat-only");
     }
 
     #[test]

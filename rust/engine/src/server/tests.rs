@@ -7198,3 +7198,13 @@ async fn data_recipe_routes_check_test_run_and_dataset_view() {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn openai_request_ids_do_not_restart_at_one() {
+    let a = unique_openai_request_id(1);
+    let b = unique_openai_request_id(2);
+    assert_ne!(a, "req_0000000000000001");
+    assert_ne!(a, b);
+    assert!(a.starts_with("req_"), "{a}");
+    assert_eq!(a.len(), 4 + 16 + 8, "{a}");
+}
