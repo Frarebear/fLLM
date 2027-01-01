@@ -191,10 +191,10 @@ pub fn run(ctx: &MetalContext) -> GpuCheckReport {
         if format_info(quant).is_none() {
             continue;
         }
-        // Q6_K decode reads paired nibbles across a 210-byte block. Cover
+        // Q4_K and Q6_K decode reuse packed bytes across groups. Cover
         // alternating alignment and a partial group of output rows.
         let rows = 70usize;
-        let cols = if quant == QuantType::Q6_K { 1536 } else { 256 };
+        let cols = if matches!(quant, QuantType::Q6_K | QuantType::Q4_K) { 1536 } else { 256 };
         let raw = sample_weights(quant, rows, cols, 0xfeed ^ quant.to_gguf_type_id() as u64);
         let reference = match reference_weights(quant, &raw, rows, cols) {
             Ok(v) => v,

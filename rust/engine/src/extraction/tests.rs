@@ -341,6 +341,7 @@ fn test_config(port: u16) -> crate::server::ServerConfig {
         default_top_k: None,
         sampling_defaults: Default::default(),
         tool_parser: None,
+        reasoning_off: false,
         reasoning_parser: None,
         jump_forward: false,
         mapping: None,

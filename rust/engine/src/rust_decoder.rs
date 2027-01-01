@@ -6496,8 +6496,8 @@ impl RustDecoder {
         if is_cuda_native {
             if let Some(dory) = self.dory.as_mut() {
                 self.backend_stream = Some(std::sync::Mutex::new(backend.create_stream().map_err(|e| e.to_string())?));
-                dory.attach(backend, &self.head)?;
-                eprintln!("[fllm-rs] Dory2 CUDA projections and recurrence, host attention");
+                dory.attach(backend, &self.head, &self.cfg, self.pool_blocks, self.block_size, self.kv_kind)?;
+                eprintln!("[fllm-rs] Dory2 CUDA projections, recurrence and paged attention");
                 return Ok(());
             }
         }

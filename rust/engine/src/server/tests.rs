@@ -196,6 +196,7 @@ fn start_with(gguf: PathBuf, settings: Settings) -> Harness {
             default_top_k: None,
             sampling_defaults: Default::default(),
             tool_parser: settings.tool_parser,
+            reasoning_off: false,
             reasoning_parser: None,
             jump_forward: settings.jump_forward,
             mapping: Some(std::sync::Arc::new(mapping)),
@@ -300,6 +301,7 @@ fn start_with_asr_sidecar() -> Harness {
             default_top_k: None,
             sampling_defaults: Default::default(),
             tool_parser: None,
+            reasoning_off: false,
             reasoning_parser: None,
             jump_forward: false,
             diffusion_mode: None,
@@ -346,6 +348,7 @@ fn start_with_asr_sidecar() -> Harness {
             default_top_k: None,
             sampling_defaults: Default::default(),
             tool_parser: Some("hermes".into()),
+            reasoning_off: false,
             reasoning_parser: None,
             jump_forward: true,
             diffusion_mode: None,
@@ -7207,4 +7210,15 @@ fn openai_request_ids_do_not_restart_at_one() {
     assert_ne!(a, b);
     assert!(a.starts_with("req_"), "{a}");
     assert_eq!(a.len(), 4 + 16 + 8, "{a}");
+}
+
+#[test]
+fn reasoning_off_closes_qwen4_generation_prompt_even_with_request_effort() {
+    let template = "<think>{% if enable_thinking is false and reasoning_effort == 'off' %}</think>{% endif %}";
+    let caps = crate::thinking::ThinkingCaps::detect(template, Family::Think, "qwen4");
+    let mut kwargs = Map::new();
+    kwargs.insert("enable_thinking".into(), json!(true));
+    kwargs.insert("reasoning_effort".into(), json!("high"));
+    disable_template_thinking(&mut kwargs, &caps);
+    assert_eq!(chat_environment().render_str(template, Value::Object(kwargs)).unwrap(), "<think></think>");
 }

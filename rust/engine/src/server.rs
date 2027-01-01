@@ -130,6 +130,7 @@ struct AppState {
     /// Reasoning format of the model (--reasoning-parser, else chosen from the chat template).
     reasoning_family: Family,
     /// What the loaded model can do about thinking (`capabilities.thinking` of the status route).
+    reasoning_off: bool,
     thinking: crate::thinking::ThinkingCaps,
     tokenizer: Arc<TokenizerBundle>,
     grammar_factory: Arc<llguidance::ParserFactory>,
@@ -710,6 +711,8 @@ pub struct ServerConfig {
     pub tool_parser: Option<String>,
     /// --reasoning-parser: a reasoning format id, or auto/absent to choose from the chat template.
     pub reasoning_parser: Option<String>,
+    /// --reasoning off disables thinking in rendered chat prompts, including request overrides.
+    pub reasoning_off: bool,
     /// Jump-forward decoding of grammar-constrained requests (`--no-jump-forward`, `FLLM_JUMP_FORWARD=off`).
     pub jump_forward: bool,
     /// The opened GGUF mapping, kept for decision heads that Lexical rows need (CLEF).
@@ -903,6 +906,7 @@ fn build_state(
         tool_chat_template,
         tool_parser,
         reasoning_family,
+        reasoning_off: config.reasoning_off,
         thinking,
         tokenizer,
         grammar_factory,
@@ -1310,6 +1314,7 @@ pub fn serve(
                 default_top_k: None,
                 sampling_defaults: Default::default(),
                 tool_parser: None,
+                reasoning_off: false,
                 reasoning_parser: None,
                 jump_forward: false,
                 diffusion_mode: None,
@@ -3617,7 +3622,7 @@ async fn chat_completions(
     // A constrained reply (forced tool call, response_format) starts with the first generated token. A template that opens
     // the reasoning block itself (Qwen3-Thinking-2507, DeepSeek-R1) cannot be switched off with `enable_thinking`, so the
     // constrained text would land inside the block and be taken for reasoning: the block is closed empty instead.
-    if (tool_spec.forced_schema.is_some() || body.get("response_format").is_some_and(|f| f["type"] != "text"))
+    if (state.reasoning_off || tool_spec.forced_schema.is_some() || body.get("response_format").is_some_and(|f| f["type"] != "text"))
         && close_open_reasoning(&mut prompt, &reasoning)
     {
         reasoning = ReasoningSpec::for_request(&state, &prompt, &tool_spec);
@@ -3626,7 +3631,7 @@ async fn chat_completions(
         Ok(ids) => ids.into_iter().map(i64::from).collect::<Vec<_>>(),
         Err(error) => return api_error(StatusCode::BAD_REQUEST, &error),
     };
-    reasoning.budget = thinking_budget;
+    if !state.reasoning_off { reasoning.budget = thinking_budget; }
     let (share_prefix, boundary_prefix) = if state.stateful {
         (
             shared_head_tokens(&state, messages, head_tools.clone(), head_kwargs.clone(), &prompt_ids),
@@ -6319,6 +6324,16 @@ fn select_chat_template<'a>(default: &'a str, tool_use: &'a str, has_tools: bool
     }
 }
 
+// Apply after request kwargs so shared prefixes and generation use the same
+// switch. Qwen4 rejects an enabled effort paired with a disabled toggle.
+fn disable_template_thinking(context: &mut Map<String, Value>, caps: &crate::thinking::ThinkingCaps) {
+    context.insert("enable_thinking".into(), json!(false));
+    context.insert("reasoning_effort".into(), json!("off"));
+    if caps.control == crate::thinking::Control::Toggle && !caps.variable.is_empty() {
+        context.insert(caps.variable.into(), json!(false));
+    }
+}
+
 fn render_messages(
     state: &AppState,
     mut messages: Value,
@@ -6360,6 +6375,9 @@ fn render_messages(
         for (key, value) in kwargs {
             context.insert(key, value);
         }
+    }
+    if state.reasoning_off {
+        disable_template_thinking(&mut context, &state.thinking);
     }
     let has_tools = context.get("tools").is_some_and(|t| t.as_array().is_some_and(|a| !a.is_empty()));
     let template = select_chat_template(&state.chat_template, &state.tool_chat_template, has_tools);

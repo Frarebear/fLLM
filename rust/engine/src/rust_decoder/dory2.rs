@@ -133,6 +133,8 @@ struct Workspace {
     buffers: Option<(crate::backend::DeviceBuffer, crate::backend::DeviceBuffer)>,
 }
 struct Projections {
+    kv: Option<crate::backend::DeviceKvCache>,
+    kv_layers: HashMap<usize, usize>,
     adapter_gates: HashMap<usize, crate::backend::DeviceBuffer>,
     conv: HashMap<usize, crate::backend::DeviceBuffer>,
     weights: HashMap<String, crate::backend::DeviceWeight>,
@@ -162,6 +164,8 @@ impl Projections {
         }
         let stream = backend.create_stream().map_err(|e| e.to_string())?;
         Ok(Self {
+            kv: None,
+            kv_layers: HashMap::new(),
             conv: HashMap::new(),
             adapter_gates: HashMap::new(),
             weights,
@@ -370,6 +374,10 @@ impl Model {
         &mut self,
         backend: Arc<dyn crate::backend::Backend>,
         head: &Linear,
+        cfg: &ModelConfig,
+        blocks: usize,
+        block_size: usize,
+        kv_kind: i32,
     ) -> Result<(), String> {
         let mut device = Projections::new(backend, &self.matrices)?;
         let mut stream = device.backend.create_stream().map_err(|e| e.to_string())?;
@@ -396,9 +404,33 @@ impl Model {
                     .map_err(|e| e.to_string())?;
                 device.conv.insert(p, buf);
             }
+            // Compact virtual attention layers only. Repeated body passes may
+            // share one cache, but the tail must always get separate slots.
+            for (i, &p) in self.l.order.iter().enumerate() {
+                if self.l.pattern[p] == b'*' {
+                    let next = device.kv_layers.len();
+                    device.kv_layers.entry(self.l.cache(i)).or_insert(next);
+                }
+            }
+            if !device.kv_layers.is_empty() && matches!(kv_kind, 1 | 2) {
+                device.kv = Some(
+                    device
+                        .backend
+                        .allocate_kv_cache(
+                            device.kv_layers.len(),
+                            blocks,
+                            block_size,
+                            cfg.kv_heads,
+                            cfg.head_dim,
+                            cfg.value_dim,
+                            kv_kind,
+                        )
+                        .map_err(|e| e.to_string())?,
+                );
+            }
             if self.l.rank > 0 {
                 for (i, &p) in self.l.order.iter().enumerate().skip(self.l.input) {
-                    if self.l.pattern[p] == b'*' {
+                    if self.l.pattern[p] == b'*' && device.kv.is_none() {
                         continue;
                     }
                     let k = ((i - self.l.input) / self.l.body).min(self.l.loops - 1);
@@ -439,11 +471,15 @@ impl Model {
 
     // Execute adapters and the entire mixer or feed-forward block together.
     // Only the normalized input and residual cross the device boundary.
+    #[allow(clippy::too_many_arguments)]
     fn device_block(
         &self,
         dec: &RustDecoder,
         device: &Projections,
         plan: &[DeltaPlanRun],
+        slots: &[usize],
+        tables: &[i64],
+        lengths: &[i64],
         ordinal: usize,
         i: usize,
         y: &[f32],
@@ -470,8 +506,12 @@ impl Model {
             .workspace
             .lock()
             .map_err(|_| "Dory workspace poisoned")?;
+        let cfg = &dec.cfg;
+        let qbytes = rows * cfg.heads * cfg.head_dim * 4;
+        let kbytes = rows * cfg.kv_heads * cfg.head_dim * 4;
         let spare = (cols + width + l.inner)
             .max(2 * dec.cfg.ff)
+            .max(2 * (cfg.heads + cfg.kv_heads) * cfg.head_dim)
             .max(l.rank + dec.cfg.hidden);
         let size = (dec.cfg.hidden + spare) * rows * 4;
         let err = |e: crate::backend::BackendError| e.to_string();
@@ -506,7 +546,44 @@ impl Model {
             linear(&mut **stream, "loop_adapter_up", &mut b, &a)?;
             stream.residual_add(&mut x, &b, 1.).map_err(err)?;
         }
-        if !recurrent {
+        if l.pattern[p] == b'*' {
+            let kv = device.kv.as_ref().ok_or("missing Dory KV")?;
+            let cache = l.cache(i);
+            let layer = device.kv_layers[&cache];
+            let mut q = buf.slice(x.size, qbytes).map_err(err)?;
+            let mut k = buf.slice(x.size + qbytes, kbytes).map_err(err)?;
+            let mut v = buf.slice(x.size + qbytes + kbytes, kbytes).map_err(err)?;
+            let mut out = buf
+                .slice(x.size + qbytes + 2 * kbytes, qbytes)
+                .map_err(err)?;
+            linear(&mut **stream, "attn_q", &mut q, &x)?;
+            linear(&mut **stream, "attn_k", &mut k, &x)?;
+            linear(&mut **stream, "attn_v", &mut v, &x)?;
+            stream
+                .kv_cache_write(kv, layer, slots, &k, &v)
+                .map_err(err)?;
+            let params = crate::backend::AttentionParams {
+                num_heads: cfg.heads,
+                num_kv_heads: cfg.kv_heads,
+                head_dim: cfg.head_dim,
+                value_dim: cfg.value_dim,
+                stride: dec.stride,
+                block_size: dec.block_size,
+                scale: cfg
+                    .layer_attention_scale(cache)
+                    .unwrap_or(1. / (cfg.head_dim as f32).sqrt()),
+                softcap: cfg.attention_softcap,
+                window: dec.layers[cache].window,
+                chunk: dec.layers[cache].chunk,
+                sinks: None,
+                alibi_slopes: None,
+                prefix_unresident: false,
+            };
+            stream
+                .attention_paged(&mut out, &q, kv, tables, lengths, layer, &params)
+                .map_err(err)?;
+            linear(&mut **stream, "attn_output", &mut x, &out)?;
+        } else if !recurrent {
             let mut a = buf.slice(x.size, rows * dec.cfg.ff * 4).map_err(err)?;
             let mut b = buf.slice(x.size + a.size, a.size).map_err(err)?;
             linear(&mut **stream, "ffn_up", &mut a, &x)?;
@@ -595,6 +672,20 @@ impl Model {
         let cfg = &dec.cfg;
         let h = cfg.hidden;
         let gpu = self.device.as_ref().filter(|d| !d.conv.is_empty());
+        let device_attention = gpu.is_some_and(|d| d.kv.is_some());
+        let mut slots = Vec::new();
+        let visible = dec
+            .row_visible_lengths()
+            .map(|v| v.into_iter().map(|n| n as i64).collect::<Vec<_>>());
+        if device_attention {
+            if dec.tree_mask.is_some() {
+                return Err("Dory CUDA attention does not support tree masks".into());
+            }
+            for (r, &pos) in positions.iter().enumerate() {
+                let block = tables[r * dec.stride + pos / dec.block_size] as usize;
+                slots.push(block * dec.block_size + pos % dec.block_size);
+            }
+        }
         let mut ordinal = 0;
         let plan = if gpu.is_some() {
             let count = l.order.iter().filter(|&&p| l.pattern[p] == b'M').count();
@@ -626,7 +717,7 @@ impl Model {
                 for (j, w) in y.iter_mut().enumerate() {
                     *w = *w * (1. + gamma[j % h]) + beta[j % h]
                 }
-                if l.rank > 0 && (gpu.is_none() || l.pattern[p] == b'*') {
+                if l.rank > 0 && (gpu.is_none() || (l.pattern[p] == b'*' && !device_attention)) {
                     let mut a = proj("loop_adapter_down", &y)?;
                     let g = c[&name("loop_adapter_gate")].as_slice();
                     for (w, b) in a.iter_mut().zip(g.iter().cycle()) {
@@ -636,8 +727,18 @@ impl Model {
                 }
             }
             let out = match (l.pattern[p], gpu) {
-                (kind @ (b'M' | b'-'), Some(device)) => {
-                    let result = self.device_block(dec, device, &plan, ordinal, i, &y)?;
+                (kind, Some(device)) if kind != b'*' || device_attention => {
+                    let result = self.device_block(
+                        dec,
+                        device,
+                        &plan,
+                        &slots,
+                        tables,
+                        visible.as_deref().unwrap_or(lengths),
+                        ordinal,
+                        i,
+                        &y,
+                    )?;
                     ordinal += usize::from(kind == b'M');
                     result
                 }
@@ -1379,12 +1480,10 @@ mod parity {
             .conv
             .is_empty());
         let model_weights = dec.dory.as_ref().unwrap();
+        assert!(model_weights.device.as_ref().unwrap().kv.is_some());
         let gates = &model_weights.device.as_ref().unwrap().adapter_gates;
         for (i, &p) in model_weights.l.order.iter().enumerate() {
-            assert_eq!(
-                gates.contains_key(&i),
-                p >= model_weights.l.input && model_weights.l.pattern[p] != b'*'
-            );
+            assert_eq!(gates.contains_key(&i), p >= model_weights.l.input);
         }
         for _ in 0..2 {
             let generated =

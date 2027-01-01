@@ -102,7 +102,7 @@ fn usage(error: &str) -> ! {
     if !error.is_empty() {
         eprintln!("{error}");
     }
-    eprintln!("usage: fllm-rs [serve] --model MODEL [--quant TYPE] [--outtype preserve|f16|f32] [--device auto|cpu|cuda|hip|metal|vulkan|dx12|sycl|npu|tpu|BACKEND:N|DEV,DEV,...] [--gpu-memory-utilization 0.90] [--gpu-layers auto|N] [--strict-device] [--expert-cache-mb auto|SIZE|off] [--gpu-expert-cache auto|SIZE|off] [--moe-cpu-share auto|off|0..1] [--moe-expert-helper auto|off|on|DEVICE|N] [--kv-resident auto|off|N] [--kv-cache-type TYPE | --kv-cache-dtype TYPE] [--cache-type-k TYPE] [--cache-type-v TYPE] [--speculative off|ngram|draft|dspine|dflash|mtp|medusa|eagle|eagle3|suffix|N] [--speculative-lookup N] [--speculative-window W] [--pin-cores N] [--pool-cores LIST] [--aux-cpus LIST] [--table-io auto|cached|direct|ram] [--expert-io auto|faults|direct|sequential] [--warm-start] [--speculative-model PATH_OR_HF] [--tts-model DIR_OR_HF] [--tts-quant f32|bf16|q8_0] [--num-speculative-tokens N] [--host 127.0.0.1] [--port 8000] [--ctx auto|N] [--max-seqs 16] [--max-batched-tokens 512] [--threads auto|N] [--prefill-threads auto|N] [--tensor-parallel N|auto | --tensor-parallel-size N | -tp N] [--tensor-split 3,1] [--pipeline-parallel-size N | -pp N] [--expert-parallel] [--devices 0,1,..] [--distributed-backend nccl|p2p|local] [--nnodes N --node-rank R --master-addr HOST --master-port P] [--api-key KEY] [--model-name NAME[,ALIAS...]] [--tool-parser auto|ID] [--reasoning-parser auto|ID] [--no-repack] [--no-jump-forward] [--diffusion-mode autoregressive|diffusion|self_speculation] [--diffusion-max-passes N] [--diffusion-threshold F] [--temp T] [--top-p P] [--top-k K]");
+    eprintln!("usage: fllm-rs [serve] --model MODEL [--quant TYPE] [--outtype preserve|f16|f32] [--device auto|cpu|cuda|hip|metal|vulkan|dx12|sycl|npu|tpu|BACKEND:N|DEV,DEV,...] [--gpu-memory-utilization 0.90] [--gpu-layers auto|N] [--strict-device] [--expert-cache-mb auto|SIZE|off] [--gpu-expert-cache auto|SIZE|off] [--moe-cpu-share auto|off|0..1] [--moe-expert-helper auto|off|on|DEVICE|N] [--kv-resident auto|off|N] [--kv-cache-type TYPE | --kv-cache-dtype TYPE] [--cache-type-k TYPE] [--cache-type-v TYPE] [--speculative off|ngram|draft|dspine|dflash|mtp|medusa|eagle|eagle3|suffix|N] [--speculative-lookup N] [--speculative-window W] [--pin-cores N] [--pool-cores LIST] [--aux-cpus LIST] [--table-io auto|cached|direct|ram] [--expert-io auto|faults|direct|sequential] [--warm-start] [--speculative-model PATH_OR_HF] [--tts-model DIR_OR_HF] [--tts-quant f32|bf16|q8_0] [--num-speculative-tokens N] [--host 127.0.0.1] [--port 8000] [--ctx auto|N] [--max-seqs 16] [--max-batched-tokens 512] [--threads auto|N] [--prefill-threads auto|N] [--tensor-parallel N|auto | --tensor-parallel-size N | -tp N] [--tensor-split 3,1] [--pipeline-parallel-size N | -pp N] [--expert-parallel] [--devices 0,1,..] [--distributed-backend nccl|p2p|local] [--nnodes N --node-rank R --master-addr HOST --master-port P] [--api-key KEY] [--model-name NAME[,ALIAS...]] [--tool-parser auto|ID] [--reasoning auto|off] [--reasoning-parser auto|ID] [--no-repack] [--no-jump-forward] [--diffusion-mode autoregressive|diffusion|self_speculation] [--diffusion-max-passes N] [--diffusion-threshold F] [--temp T] [--top-p P] [--top-k K]");
     eprintln!("       --multi-step N (alias --num-scheduler-steps): up to N decode rounds per scheduler round while the batch does not change; off by default, CPU backend only until verified elsewhere");
     eprintln!("       --device A,B,C (two or more devices of any backends, the CPU too): the model is split over them by layers in proportion to their free memory and speed (`fllm-rs devices --split MODEL --device A,B,C` shows the plan); --tensor-parallel N|auto groups N same-backend devices per stage, --tensor-split 3,1 sets the shares");
     eprintln!("       --device: BACKEND:N counts the devices of that backend from 0 (vulkan:1 = second Vulkan device; `fllm-rs devices` prints the value to use); auto = best GPU (CUDA > ROCm > Metal > Vulkan > DX12 > SYCL), else CPU");
@@ -736,6 +736,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut default_top_k: Option<usize> = None;
     let mut model_name = None;
     let mut tool_parser: Option<String> = None;
+    let mut reasoning_off = false;
     let mut reasoning_parser: Option<String> = None;
     let mut device = "auto".to_owned();
     let mut gpu_memory_utilization = 0.90f64;
@@ -1161,6 +1162,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 tool_parser = Some(name);
             }
+            "--reasoning" => {
+                reasoning_off = match value(&args, &mut i, "--reasoning").as_str() {
+                    "auto" => false,
+                    "off" => true,
+                    _ => usage("--reasoning expects auto or off"),
+                };
+            }
             "--reasoning-parser" => {
                 let name = value(&args, &mut i, "--reasoning-parser");
                 if !fllm_engine::reasoning::Family::is_known(&name) {
@@ -1529,6 +1537,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     default_top_k,
                     sampling_defaults: Default::default(),
                     tool_parser: None,
+                    reasoning_off: false,
                     reasoning_parser: None,
                     jump_forward: false,
                     mapping: None,
@@ -1787,6 +1796,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 default_top_k,
                 sampling_defaults: Default::default(),
                 tool_parser: None,
+                reasoning_off: false,
                 reasoning_parser: None,
                 jump_forward: false,
                 mapping: None,
@@ -1834,6 +1844,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 default_top_k,
                 sampling_defaults: Default::default(),
                 tool_parser: None,
+                reasoning_off: false,
                 reasoning_parser: None,
                 jump_forward: false,
                 mapping: None,
@@ -3077,6 +3088,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             default_top_k,
             sampling_defaults,
             tool_parser,
+            reasoning_off,
             reasoning_parser,
             jump_forward,
             mapping: Some(std::sync::Arc::new(mapping)),
