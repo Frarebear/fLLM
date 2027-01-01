@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 /// Default number of dispatches after which a command buffer is committed so that the GPU starts while the CPU
 /// still encodes the rest of the step.
-pub const DEFAULT_DISPATCHES_PER_COMMAND_BUFFER: usize = 160;
+pub const DEFAULT_DISPATCHES_PER_COMMAND_BUFFER: usize = 64;
 
 /// Upper bound of the hazard-tracker window (accesses remembered between two barriers) before a barrier is forced.
 pub const DEFAULT_HAZARD_WINDOW: usize = 256;

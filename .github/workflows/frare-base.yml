@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - run: cargo test --locked -p fllm-engine --lib -- dory2 host_placement_excludes startup_metal_pool startup_warmup cpu_moe_tests
+      - run: cargo test --locked -p fllm-engine --lib -- dory2 inkling2 q8_cache_tests host_placement_excludes startup_metal_pool startup_warmup cpu_moe_tests
   package:
     strategy:
       fail-fast: false

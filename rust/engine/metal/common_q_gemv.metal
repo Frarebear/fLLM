@@ -12,6 +12,48 @@ constant uint q_fc_nb [[function_constant(500)]];
 
 #define Q_MV_NSG 2  // simdgroups per threadgroup of the matrix-vector kernels
 
+#ifdef __METAL_VERSION__
+// A lane consumes two high-bit bytes and both pairs of low-bit bytes.
+// Reuse those loads for all four groups in the 128-value half block.
+template <typename F> struct q_pair_decode { Q_CONST bool enabled = false; };
+template <> struct q_pair_decode<q_fmt_q6_k> { Q_CONST bool enabled = true; };
+
+Q_FUNC void q_pairs6(q_bytes w, device const float *x, device float *out, device const float *bias,
+                     constant q_params &p, uint3 tg, uint sg, uint lane) {
+    const uint row = (tg.x * Q_MV_NSG + sg) * 4;
+    const uint n = lane / 16, j = (lane % 16) * 2;
+    float sums[4] = {0,0,0,0};
+    for (uint block = 0; block < p.nb_blocks; ++block) {
+        device const float2 *xp = (device const float2 *)(x + block * 256 + n * 128 + j);
+        float2 xa[4] = {xp[0],xp[16],xp[32],xp[48]};
+        #pragma clang loop unroll(full)
+        for (uint r=0; r<4; ++r) {
+            q_bytes q = w + (ulong(min(row+r,p.rows-1u)) * p.nb_blocks + block) * 210;
+            uint hi = q_u16(q,128+n*32+j);
+            uint lo[2] = {q_u16(q,n*64+j),q_u16(q,n*64+32+j)};
+            float acc = 0;
+            #pragma clang loop unroll(full)
+            for (uint g=0; g<4; ++g) {
+                uint u = ((lo[g%2] >> ((g/2)*4)) & 0x0f0fu) | (((hi >> (2*g)) & 0x0303u) << 4);
+                float2 v = float2(u & 255u,u >> 8) - 32.f;
+                acc += dot(xa[g],v) * q_s8(q[192+n*8+j/16+g*2]);
+            }
+            sums[r] += q_f16(q,208)*acc;
+        }
+    }
+    #pragma clang loop unroll(full)
+    for (uint r=0; r<4; ++r) {
+        float sum = simd_sum(sums[r]);
+        if (lane==0 && row+r<p.rows) {
+            uint i=p.row_base+row+r;
+            float v=q_finish(sum,1.f,p,bias,row+r);
+            if (p.flags & 2u) v+=out[i];
+            out[i]=v;
+        }
+    }
+}
+#endif
+
 // NR weight rows per simdgroup, NB (= nb) tokens at once. Lane l of a simdgroup handles the chunks l, l + width, ... of a row.
 // Grid: x = ceil(rows / (Q_MV_NSG * NR)) threadgroups, y = ceil(batch / nb); threadgroup = Q_MV_NSG * simd width threads.
 template <typename F, int NR>
@@ -87,6 +129,12 @@ Q_FUNC void q_mv_body(q_bytes w, device const float *x, device float *out, devic
 
 template <typename F>
 Q_KERNEL void q_mv_r4_t(Q_MV_KERNEL_ARGS) {
+#ifdef __METAL_VERSION__
+    if (q_pair_decode<F>::enabled && q_fc_nb == 1 && p.batch == 1 && sgw == 32) {
+        q_pairs6(w,x,out,bias,p,tg,sg,lane);
+        return;
+    }
+#endif
     q_mv_body<F, 4>(w, x, out, bias, p, q_fc_nb, tg, sg, lane, sgw);
 }
 

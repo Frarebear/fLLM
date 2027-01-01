@@ -7,7 +7,7 @@
 //! where the driver orders every dispatch itself.
 //!
 //! To let the GPU start early, a command buffer is committed after `FLLM_METAL_CB_DISPATCHES` dispatches (default
-//! 160) while the CPU goes on encoding the next one into a fresh command buffer. Command buffers of one queue run in
+//! 64) while the CPU goes on encoding the next one into a fresh command buffer. Command buffers of one queue run in
 //! order, and hazard-tracked buffers are synchronised by Metal across encoders and command buffers. Waiting
 //! happens only in [`Recorder::synchronize`].
 //!

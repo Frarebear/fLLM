@@ -45,7 +45,7 @@ patterns only), `apple_family: Option<u8>` (highest `MTLGPUFamilyAppleN`), `meta
 | Variable | Effect |
 | --- | --- |
 | `FLLM_METAL_SERIAL=1` | serial encoder (the driver orders every dispatch); **first measure for wrong results**, rules out barrier errors |
-| `FLLM_METAL_CB_DISPATCHES=N` | commit the command buffer after N dispatches (default 160, 0 = only on `flush`) |
+| `FLLM_METAL_CB_DISPATCHES=N` | commit the command buffer after N dispatches (default 64, 0 = only on `flush`) |
 | `FLLM_METAL_MEM_LIMIT_MB=N` | memory budget (default `recommendedMaxWorkingSetSize`) |
 | `FLLM_METAL_LIB=path` | precompiled `.metallib` instead of the embedded sources |
 | `FLLM_METAL_SINGLE_LIB=1` | all sources in *one* library (default: one per file, lazy) |
