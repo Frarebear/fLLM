@@ -856,6 +856,7 @@ extern "C" {
         scale: f32,
         stride: c_int,
         block_size: c_int,
+        scale_offset: usize,
     ) -> c_int;
     fn fllm_cuda_ink2_clip(
         st: *mut RawStream,
@@ -8366,6 +8367,10 @@ impl Stream for CudaStream {
         !cfg!(feature = "hip") && !self.act.is_narrow()
     }
 
+    fn supports_inkling2_q8(&self) -> bool {
+        self.supports_inkling2()
+    }
+
     fn conv_resid2(
         &mut self,
         channels: usize,
@@ -8470,7 +8475,7 @@ impl Stream for CudaStream {
         if rows == 0 {
             return Ok(());
         }
-        if kv.kv_kind != 1 || p.block_size != kv.block_size || block_tables.len() < rows * p.stride {
+        if !matches!(kv.kv_kind, 1 | 2) || kv.head_dim != p.head_dim || kv.value_dim != p.head_dim || kv.kv_heads != p.kv_heads || p.block_size != kv.block_size || block_tables.len() < rows * p.stride {
             return Err(invalid("rel_attention2: cache format or block table shape does not match"));
         }
         if q.size < rows * p.heads * p.head_dim * 4
@@ -8506,6 +8511,7 @@ impl Stream for CudaStream {
                 p.scale,
                 to_c(p.stride, "block table stride")?,
                 to_c(p.block_size, "page size")?,
+                if kv.kv_kind == 2 { (kv.slots() * kv.kv_heads * kv.head_dim).div_ceil(2) } else { 0 },
             )
         })
     }

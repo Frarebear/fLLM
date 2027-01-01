@@ -546,7 +546,7 @@ int fllm_conv_resid2_launch(cudaStream_t s, const void *runs, int nruns, int cha
 int fllm_rel_attention2_launch(cudaStream_t s, const float *q, const float *rel, const float *profile, const float *sinks,
                                const uint16_t *kpool, const uint16_t *vpool, float *out, const int64_t *tables,
                                const int64_t *lengths, int rows, int heads, int kv_heads, int hd, int d_rel, int extent, int window,
-                               int log_floor, float log_alpha, float scale, int stride, int block_size);
+                               int log_floor, float log_alpha, float scale, int stride, int block_size, size_t scale_offset);
 int fllm_ink2_clip_launch(cudaStream_t s, float *out, const float *x, const float *scale, int n_vecs, int dim, int scale_len, float threshold);
 int fllm_ink2_mix_launch(cudaStream_t s, float *out, const float *const *states_host, int n_states, const float *query, int rows,
                          int n_queries, int hidden, float eps);

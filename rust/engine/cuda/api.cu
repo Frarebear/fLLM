@@ -2747,14 +2747,14 @@ int fllm_cuda_conv_resid2(FllmStream *st, const void *runs, int nruns, int chann
 int fllm_cuda_rel_attention2(FllmStream *st, const float *q, const float *rel, const float *profile, const float *sinks,
                              const uint16_t *kpool, const uint16_t *vpool, float *out, const int64_t *tables_host,
                              size_t tables_len, const int64_t *lengths_host, int rows, int heads, int kv_heads, int hd, int d_rel,
-                             int extent, int window, int log_floor, float log_alpha, float scale, int stride, int block_size) {
+                             int extent, int window, int log_floor, float log_alpha, float scale, int stride, int block_size, size_t scale_offset) {
     PREP(st);
     void *dt = nullptr, *dl = nullptr;
     if (int e = stage(st, 2, tables_host, tables_len * sizeof(int64_t), &dt)) return e;
     if (int e = stage(st, 3, lengths_host, (size_t)rows * sizeof(int64_t), &dl)) return e;
     return fllm_rel_attention2_launch(st->s, q, rel, profile, sinks, kpool, vpool, out, static_cast<const int64_t *>(dt),
                                       static_cast<const int64_t *>(dl), rows, heads, kv_heads, hd, d_rel, extent, window,
-                                      log_floor, log_alpha, scale, stride, block_size);
+                                      log_floor, log_alpha, scale, stride, block_size, scale_offset);
 }
 int fllm_cuda_ink2_clip(FllmStream *st, float *out, const float *x, const float *scale, int n_vecs, int dim, int scale_len, float threshold) {
     PREP(st);

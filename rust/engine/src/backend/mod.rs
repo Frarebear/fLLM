@@ -2785,6 +2785,10 @@ pub trait Stream: Send {
         false
     }
 
+    fn supports_inkling2_q8(&self) -> bool {
+        false
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn conv_resid2(
         &mut self,

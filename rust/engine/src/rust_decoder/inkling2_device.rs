@@ -97,13 +97,13 @@ impl RustDecoder {
         };
         if self.par.is_some()
             || std::env::var("FLLM_INKLING").is_ok_and(|v| v.eq_ignore_ascii_case("host"))
-            || self.kv_kind != 1
+            || !matches!(self.kv_kind, 1 | 2)
         {
             return false;
         }
         let stream_ok = backend
             .create_stream()
-            .is_ok_and(|s| s.supports_inkling2() && s.supports_glu_clamped() && s.supports_attention_gate());
+            .is_ok_and(|s| s.supports_inkling2() && (self.kv_kind == 1 || s.supports_inkling2_q8()) && s.supports_glu_clamped() && s.supports_attention_gate());
         if !stream_ok {
             return false;
         }
@@ -786,7 +786,7 @@ impl RustDecoder {
 #[ignore = "requires CUDA and FLLM_INKLING_LOOP_GGUF"]
 fn inkling2_partial_cpu_experts_survive_repeated_visits() {
     let file = std::env::var("FLLM_INKLING_LOOP_GGUF").unwrap();
-    let model = crate::model::GgufModel::load(&file, 64, 1, 3).unwrap();
+    let mut model = crate::model::GgufModel::load(&file, 64, 1, 3).unwrap();
     let config = model.config().inkling2.as_ref().unwrap();
     assert!(config.is_looped());
     let previous = super::cpu_moe_layers();
@@ -795,10 +795,13 @@ fn inkling2_partial_cpu_experts_survive_repeated_visits() {
     let cutoff = config.phys_layers - 1;
     assert!(config.loop_start < cutoff);
     super::set_cpu_moe_layers(cutoff);
-    let result = RustDecoder::load(&model, "cuda:0").and_then(|dec| {
-        assert!(dec.ink2_device);
-        crate::tiny_models::decode(&dec, &model, &[1, 2], 2, None)
-    });
+    for kind in [1, 2] {
+        model.set_kv_kind(kind);
+        let result = RustDecoder::load(&model, "cuda:0").and_then(|dec| {
+            assert!(dec.ink2_device);
+            crate::tiny_models::decode(&dec, &model, &[1, 2], 2, None)
+        });
+        assert_eq!(result.unwrap().tokens.len(), 2);
+    }
     super::set_cpu_moe_layers(previous);
-    assert_eq!(result.unwrap().tokens.len(), 2);
 }

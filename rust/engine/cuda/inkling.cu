@@ -409,7 +409,7 @@ __global__ void rel_attn2_kernel(const float *__restrict__ q, const float *__res
                                  const float *__restrict__ sinks, const uint16_t *__restrict__ kpool, const uint16_t *__restrict__ vpool,
                                  float *__restrict__ out, const int64_t *__restrict__ tables, const int64_t *__restrict__ lengths,
                                  int heads, int kv_heads, int hd, int d_rel, int extent, int window, int log_floor, float log_alpha,
-                                 float scale, int stride, int block_size) {
+                                 float scale, int stride, int block_size, size_t scale_offset) {
     const int h = (int)blockIdx.x;
     const int r = (int)blockIdx.y;
     const int t = (int)threadIdx.x;
@@ -464,10 +464,20 @@ __global__ void rel_attn2_kernel(const float *__restrict__ q, const float *__res
             const int64_t off = s_koff[j];
             float dot = 0.f;
             for (int d = lane; d < hd; d += 32) {
-                const uint16_t kb = kpool[off + d];
-                const uint16_t vb = vpool[off + d];
-                s_v[j * hd + d] = *reinterpret_cast<const __half *>(&vb);
-                dot += s_q[d] * __half2float(*reinterpret_cast<const __half *>(&kb));
+                const size_t idx = off + d;
+                if (scale_offset) {
+                    // Q8 pages store signed bytes followed by half scales per quant group.
+                    const size_t sc = scale_offset + idx / (hd % 32 == 0 ? 32 : hd);
+                    const float k = reinterpret_cast<const int8_t *>(kpool)[idx] *
+                                    __half2float(reinterpret_cast<const __half *>(kpool)[sc]);
+                    const float v = reinterpret_cast<const int8_t *>(vpool)[idx] *
+                                    __half2float(reinterpret_cast<const __half *>(vpool)[sc]);
+                    s_v[j * hd + d] = __float2half(v);
+                    dot += s_q[d] * k;
+                } else {
+                    s_v[j * hd + d] = reinterpret_cast<const __half *>(vpool)[idx];
+                    dot += s_q[d] * __half2float(reinterpret_cast<const __half *>(kpool)[idx]);
+                }
             }
             const int dist = pos_q - kp;
             float rb = 0.f;
@@ -531,11 +541,11 @@ __global__ void rel_attn2_kernel(const float *__restrict__ q, const float *__res
 int fllm_rel_attention2_launch(cudaStream_t s, const float *q, const float *rel, const float *profile, const float *sinks,
                                const uint16_t *kpool, const uint16_t *vpool, float *out, const int64_t *tables,
                                const int64_t *lengths, int rows, int heads, int kv_heads, int hd, int d_rel, int extent, int window,
-                               int log_floor, float log_alpha, float scale, int stride, int block_size) {
+                               int log_floor, float log_alpha, float scale, int stride, int block_size, size_t scale_offset) {
     if (rows <= 0) return 0;
     if (hd <= 0 || hd > 256 || (hd > 128 && hd > 256) || d_rel <= 0 || d_rel > 32 || heads <= 0 || kv_heads <= 0 || (heads % kv_heads) != 0)
         return fllm_set_error("rel_attention2: unsupported head width %d or d_rel %d", hd, d_rel);
-    if (hd == 128 && ((reinterpret_cast<uintptr_t>(kpool) | reinterpret_cast<uintptr_t>(vpool) | reinterpret_cast<uintptr_t>(q)) & 15) == 0) {
+    if (!scale_offset && hd == 128 && ((reinterpret_cast<uintptr_t>(kpool) | reinterpret_cast<uintptr_t>(vpool) | reinterpret_cast<uintptr_t>(q)) & 15) == 0) {
         const int ratio = heads / kv_heads;
         if (rows >= 8 && ratio >= 2 && ratio <= 4) {
             const dim3 grid(kv_heads, rows);
@@ -554,10 +564,10 @@ int fllm_rel_attention2_launch(cudaStream_t s, const float *q, const float *rel,
     const dim3 grid(heads, rows);
     if (hd <= 128) {
         rel_attn2_kernel<128><<<grid, INK_THREADS, 0, s>>>(q, rel, profile, sinks, kpool, vpool, out, tables, lengths, heads, kv_heads, hd,
-                                                          d_rel, extent, window, log_floor, log_alpha, scale, stride, block_size);
+                                                          d_rel, extent, window, log_floor, log_alpha, scale, stride, block_size, scale_offset);
     } else {
         rel_attn2_kernel<256><<<grid, INK_THREADS, 0, s>>>(q, rel, profile, sinks, kpool, vpool, out, tables, lengths, heads, kv_heads, hd,
-                                                          d_rel, extent, window, log_floor, log_alpha, scale, stride, block_size);
+                                                          d_rel, extent, window, log_floor, log_alpha, scale, stride, block_size, scale_offset);
     }
     return fllm_check_launch("rel_attention2");
 }

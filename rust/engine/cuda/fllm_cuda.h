@@ -141,7 +141,7 @@ int fllm_cuda_conv_resid2_ckpt(FllmStream *st, const void *runs, int nruns, int 
 int fllm_cuda_rel_attention2(FllmStream *st, const float *q, const float *rel, const float *profile, const float *sinks,
                              const uint16_t *kpool, const uint16_t *vpool, float *out, const int64_t *tables_host,
                              size_t tables_len, const int64_t *lengths_host, int rows, int heads, int kv_heads, int hd, int d_rel,
-                             int extent, int window, int log_floor, float log_alpha, float scale, int stride, int block_size);
+                             int extent, int window, int log_floor, float log_alpha, float scale, int stride, int block_size, size_t scale_offset);
 int fllm_cuda_ink2_clip(FllmStream *st, float *out, const float *x, const float *scale, int n_vecs, int dim, int scale_len, float threshold);
 int fllm_cuda_ink2_mix(FllmStream *st, float *out, const void *const *states_host, int n_states, const float *query, int rows,
                        int n_queries, int hidden, float eps);
