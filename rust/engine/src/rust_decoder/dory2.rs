@@ -61,30 +61,36 @@ struct CondHead {
     adapter_down: Option<Linear>,
 }
 
+struct GdpMixer {
+    q: Linear,
+    k: Linear,
+    v: Linear,
+    gate: Linear,
+    alpha: Linear,
+    beta: Linear,
+    conv: Vec<f32>,
+    dt: Vec<f32>,
+    a: Vec<f32>,
+    norm: Vec<f32>,
+    out: Linear,
+}
+
+struct AttnMixer {
+    q: Linear,
+    k: Linear,
+    v: Linear,
+    o: Linear,
+}
+
+struct MlpMixer {
+    up: Linear,
+    down: Linear,
+}
+
 enum Mixer {
-    Gdp {
-        q: Linear,
-        k: Linear,
-        v: Linear,
-        gate: Linear,
-        alpha: Linear,
-        beta: Linear,
-        conv: Vec<f32>,
-        dt: Vec<f32>,
-        a: Vec<f32>,
-        norm: Vec<f32>,
-        out: Linear,
-    },
-    Attn {
-        q: Linear,
-        k: Linear,
-        v: Linear,
-        o: Linear,
-    },
-    Mlp {
-        up: Linear,
-        down: Linear,
-    },
+    Gdp(Box<GdpMixer>),
+    Attn(Box<AttnMixer>),
+    Mlp(Box<MlpMixer>),
 }
 
 struct PhysLayer {
@@ -224,7 +230,7 @@ impl Dory2Model {
                 None
             };
             let mixer = match kind {
-                'M' => Mixer::Gdp {
+                'M' => Mixer::Gdp(Box::new(GdpMixer {
                     q: load_linear(mapping, &format!("{prefix}.attn_q"), d.key_dim(), hidden)?,
                     k: load_linear(mapping, &format!("{prefix}.attn_k"), d.householder * d.key_dim(), hidden)?,
                     v: load_linear(mapping, &format!("{prefix}.attn_v"), d.householder * d.value_dim(), hidden)?,
@@ -237,17 +243,17 @@ impl Dory2Model {
                         .or_else(|_| load_vec(mapping, &format!("{prefix}.ssm_a"), d.hv))?,
                     norm: load_vec(mapping, &format!("{prefix}.ssm_norm.weight"), d.value_dim())?,
                     out: load_linear(mapping, &format!("{prefix}.ssm_out"), hidden, d.value_dim())?,
-                },
-                '*' => Mixer::Attn {
+                })),
+                '*' => Mixer::Attn(Box::new(AttnMixer {
                     q: load_linear(mapping, &format!("{prefix}.attn_q"), cfg.heads * cfg.head_dim, hidden)?,
                     k: load_linear(mapping, &format!("{prefix}.attn_k"), cfg.kv_heads * cfg.head_dim, hidden)?,
                     v: load_linear(mapping, &format!("{prefix}.attn_v"), cfg.kv_heads * cfg.head_dim, hidden)?,
                     o: load_linear(mapping, &format!("{prefix}.attn_output"), hidden, cfg.heads * cfg.head_dim)?,
-                },
-                '-' => Mixer::Mlp {
+                })),
+                '-' => Mixer::Mlp(Box::new(MlpMixer {
                     up: load_linear(mapping, &format!("{prefix}.ffn_up"), cfg.ff, hidden)?,
                     down: load_linear(mapping, &format!("{prefix}.ffn_down"), hidden, cfg.ff)?,
-                },
+                })),
                 other => return Err(format!("dory2 layer pattern has unknown kind {other}")),
             };
             layers.push(PhysLayer {
@@ -290,9 +296,9 @@ impl Dory2Model {
         };
         let key = linear as *const Linear as usize;
         let mut weights = gpu.weights.lock().map_err(|_| "dory2 weight lock poisoned")?;
-        if !weights.contains_key(&key) {
+        if let std::collections::hash_map::Entry::Vacant(entry) = weights.entry(key) {
             let uploaded = upload_linear(gpu.backend.as_ref(), linear)?;
-            weights.insert(key, uploaded);
+            entry.insert(uploaded);
         }
         let weight = weights.get(&key).ok_or("dory2 device weight missing")?;
         let mut stream = gpu.stream.lock().map_err(|_| "dory2 stream lock poisoned")?;
@@ -398,6 +404,7 @@ impl SeqState {
 }
 
 impl Dory2Model {
+    #[allow(clippy::too_many_arguments)]
     fn forward_token(
         &self,
         d: &Dory2Config,
@@ -417,8 +424,7 @@ impl Dory2Model {
         }
         let input_h = cur.clone();
         let mut loop_state = cur;
-        for k in 0..d.n_loops {
-            let c = &conditions[k];
+        for (k, c) in conditions.iter().enumerate() {
             let loop_input: Vec<f32> = loop_state.iter().zip(&input_h).map(|(s, h)| s + h).collect();
             cur = loop_input.clone();
             if k > 0 {
@@ -462,6 +468,7 @@ impl Dory2Model {
         Ok(cur)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn layer(
         &self,
         d: &Dory2Config,
@@ -504,16 +511,16 @@ impl Dory2Model {
             }
         }
         let mut mixed = match &layer.mixer {
-            Mixer::Mlp { up, down } => {
-                let mut h = self.proj(up, &cur)?;
+            Mixer::Mlp(m) => {
+                let mut h = self.proj(&m.up, &cur)?;
                 for v in &mut h {
                     let r = v.max(0.0);
                     *v = r * r;
                 }
-                self.proj(down, &h)?
+                self.proj(&m.down, &h)?
             }
-            Mixer::Attn { q, k, v, o } => self.attend(cfg, state, il, d, &cur, q, k, v, o, position)?,
-            Mixer::Gdp { .. } => self.gdp(d, cfg, state, il, &cur, layer)?,
+            Mixer::Attn(a) => self.attend(cfg, state, il, d, &cur, &a.q, &a.k, &a.v, &a.o, position)?,
+            Mixer::Gdp(_) => self.gdp(d, cfg, state, il, &cur, layer)?,
         };
         if let Some(g) = gate {
             for (m, gv) in mixed.iter_mut().zip(g) {
@@ -526,6 +533,7 @@ impl Dory2Model {
         Ok(mixed)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn attend(
         &self,
         cfg: &ModelConfig,
@@ -599,9 +607,10 @@ impl Dory2Model {
         cur: &[f32],
         layer: &PhysLayer,
     ) -> Result<Vec<f32>, String> {
-        let Mixer::Gdp { q, k, v, gate, alpha, beta, conv, dt, a, norm, out } = &layer.mixer else {
+        let Mixer::Gdp(g) = &layer.mixer else {
             return Err("dory2 GDP mixer missing".into());
         };
+        let GdpMixer { q, k, v, gate, alpha, beta, conv, dt, a, norm, out } = g.as_ref();
         let qv = self.proj(q, cur)?;
         let kv = self.proj(k, cur)?;
         let vv = self.proj(v, cur)?;
