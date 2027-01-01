@@ -790,7 +790,11 @@ fn inkling2_partial_cpu_experts_survive_repeated_visits() {
     let config = model.config().inkling2.as_ref().unwrap();
     assert!(config.is_looped());
     let previous = super::cpu_moe_layers();
-    super::set_cpu_moe_layers(config.loop_start + 1);
+    // Leave one physical layer on the GPU. The first virtual revisit then
+    // crosses the CPU cutoff without needing >8 GiB for the other experts.
+    let cutoff = config.phys_layers - 1;
+    assert!(config.loop_start < cutoff);
+    super::set_cpu_moe_layers(cutoff);
     let result = RustDecoder::load(&model, "cuda:0").and_then(|dec| {
         assert!(dec.ink2_device);
         crate::tiny_models::decode(&dec, &model, &[1, 2], 2, None)
