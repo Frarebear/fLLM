@@ -1681,6 +1681,11 @@ impl InferenceRuntime {
                 plan.push((1, tokens, 1, false));
             }
         }
+        // Metal has no CUDA graph buckets. Compile the prompt and decode
+        // pipelines once and leave uncommon shapes lazy.
+        if self.model.config().arch == "dory2" || self.accelerator_backend().is_some_and(|b| b.name() == "metal") {
+            plan = vec![(1, 8, 2, true)];
+        }
         let mut ran = 0usize;
         let mut serial = 0i64;
         for (count, prompt_len, new_tokens, sampled) in plan {

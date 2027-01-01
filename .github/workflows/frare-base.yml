@@ -1,0 +1,76 @@
+name: Frare base packages
+on:
+  push:
+    branches: [frare/base-runtime]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: cargo test --locked -p fllm-engine --lib dory2
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            name: linux-x86_64-cuda
+          - os: windows-2022
+            name: windows-x86_64-cuda
+          - os: macos-15
+            name: macos-aarch64-metal
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Windows'
+        uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: "12.8.0"
+          method: network
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "visual_studio_integration"]'
+      - if: runner.os == 'Windows'
+        env:
+          FLLM_CUDA_ARCHS: "75"
+          FLLM_CUDA_JOBS: "2"
+          FLLM_CUDA_EXTRA_FLAGS: "-allow-unsupported-compiler -diag-suppress 69"
+        run: cargo build --locked --release --features cuda --bin fllm-rs
+      - if: runner.os == 'Linux'
+        env:
+          CUDA_ARCHS: "75;86"
+          RUST_FEATURES: cuda
+        run: ./scripts/release/build-linux-cuda.sh
+      - if: runner.os == 'macOS'
+        run: cargo build --locked --release --features metal --bin fllm-rs
+      - shell: bash
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          mkdir pkg dist
+          cp -R LICENSE NOTICE THIRD_PARTY.md licenses pkg/
+          case "$RUNNER_OS" in
+            Linux) cp dist-cuda/fllm-rs pkg/ ;;
+            Windows) cp target/release/fllm-rs.exe pkg/ ;;
+            macOS) cp target/release/fllm-rs pkg/ ;;
+          esac
+          tar -czf "dist/fllm-$NAME.tar.gz" -C pkg .
+          cd dist
+          if [[ "$RUNNER_OS" = macOS ]]; then
+            shasum -a 256 *.tar.gz > "fllm-$NAME.tar.gz.sha256"
+          else
+            sha256sum *.tar.gz > "fllm-$NAME.tar.gz.sha256"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fllm-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error

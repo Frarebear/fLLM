@@ -1022,6 +1022,14 @@ pub struct TensorBytes {
     inner: TensorBytesInner,
 }
 impl TensorBytes {
+    /// The complete immutable mapping backing this view, including sibling tensors.
+    pub fn backing_map(&self) -> Option<Arc<Mmap>> {
+        match &self.inner {
+            TensorBytesInner::Mmap(map, _) => Some(Arc::clone(map)),
+            TensorBytesInner::Owned(..) => None,
+        }
+    }
+
     /// The bytes are a view of a memory-mapped file (or other mapping), not a heap copy: reading them may fault pages in from storage, and
     /// the operating system can drop them again under memory pressure.
     pub fn is_mapped(&self) -> bool {

@@ -70,7 +70,7 @@ impl MetalBackend {
     /// # Safety
     ///
     /// The memory must stay mapped and unchanged as long as `owner` lives, and `owner` must be what keeps it mapped (see
-    /// `MetalContext::register_host_mapping`). The decoder does not call this yet; without it every weight is copied once.
+    /// `MetalContext::register_host_mapping`).
     pub unsafe fn register_host_mapping(
         &self,
         owner: Arc<dyn Any + Send + Sync>,
@@ -98,6 +98,14 @@ fn pool_bytes(layers: usize, words: usize) -> Result<usize, BackendError> {
 }
 
 impl Backend for MetalBackend {
+    fn register_weight_map(&self, bytes: &fllm_gguf_probe::TensorBytes) -> bool {
+        let Some(map) = bytes.backing_map() else { return false };
+        // SAFETY: each MetalBuffer retains this exact immutable Mmap. Tensors not
+        // covered by one window still take the owned-buffer path.
+        unsafe { self.register_host_mapping(map.clone(), map.as_ptr(), map.len(), bytes.len()) }.is_ok()
+    }
+
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -203,4 +211,22 @@ pub fn create(index: usize) -> Result<Arc<dyn Backend>, String> {
     MetalBackend::new(index)
         .map(|backend| Arc::new(backend) as Arc<dyn Backend>)
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires an Apple GPU"]
+fn mapped_embedding_registers_sibling_weights() {
+    use crate::tiny_models::{build_gguf, scratch, Arch, Encoding};
+    let dir = scratch("metal-zero-copy");
+    let path = build_gguf(&dir, Arch::Llama, Encoding::F16, 42);
+    let model = fllm_gguf_probe::MappedGguf::open(path).unwrap();
+    let backend = MetalBackend::new(0).unwrap();
+    let embedding = model.owned_tensor_bytes("token_embd.weight").unwrap();
+    assert!(backend.register_weight_map(&embedding));
+    let q = model.tensor_bytes("blk.0.attn_q.weight").unwrap();
+    let view = backend.context().mapped.lookup(q).unwrap();
+    assert_eq!(view.buffer.kind(), crate::backend::metal::buffers::BufferKind::Mapped);
+    assert!(!backend.register_weight_map(&fllm_gguf_probe::TensorBytes::from_vec(vec![0; 16])));
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -1776,7 +1776,7 @@ impl ModelConfig {
             gate_per_element: mkey(mapping, a, "attention.gate_per_element")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            num_loops: muint(mapping, a, "num_loops").unwrap_or(1).max(1),
+            num_loops: if a == "dory2" { 1 } else { muint(mapping, a, "num_loops").unwrap_or(1).max(1) },
             skip_loop_final_norm: mkey(mapping, a, "skip_loop_final_norm")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
@@ -1839,6 +1839,15 @@ impl ModelConfig {
             {
                 return Err("looped transformers (num_loops > 1) only support standard transformer layers".into());
             }
+        }
+        let mut cfg = cfg;
+        if a == "dory2" {
+            let layout = crate::rust_decoder::dory2::Layout::read(mapping, &cfg)?;
+            cfg.layers = layout.order.len();
+            cfg.layer_geoms = Some(layout.order.iter().map(|&p| LayerGeom {
+                heads, kv_heads: if layout.pattern[p] == b'*' { kv_heads } else { 0 },
+                head_dim, value_dim, kv_source: None, ff,
+            }).collect());
         }
         Ok(cfg)
     }

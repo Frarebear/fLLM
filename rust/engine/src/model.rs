@@ -114,6 +114,7 @@ const SUPPORTED_ARCHITECTURES: &[&str] = &[
     "hy4",
     "longcat-flash",
     "inkling",
+    "dory2",
     "inkling2",
     "inkling2_loop",
     "minimax3",
@@ -677,7 +678,7 @@ impl GgufModel {
     /// Recurrent layers keep per-sequence state outside the KV cache, so prefix sharing and
     /// speculative rollback are unavailable.
     pub fn is_stateful(&self) -> bool {
-        self.config.delta.is_some()
+        self.config.arch == "dory2" || self.config.delta.is_some()
             || self.config.v4.is_some()
             || self.config.inkling.is_some()
             || self.config.inkling2.is_some()

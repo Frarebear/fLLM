@@ -934,6 +934,7 @@ impl RustDecoder {
             nemo: None,
             inkling: None,
             nanochat: None,
+            dory: None,
             inkling2: None,
             output_res: None,
             minimax3: None,

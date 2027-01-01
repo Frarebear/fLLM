@@ -4206,6 +4206,10 @@ pub type ExpertDevicePart = (QuantType, Vec<u8>, Option<Vec<u8>>);
 
 /// Compute device abstraction representing a physical device or adapter.
 pub trait Backend: Send + Sync {
+    /// Offer the mapped GGUF shard to a unified-memory backend before loading projections.
+    fn register_weight_map(&self, _bytes: &fllm_gguf_probe::TensorBytes) -> bool { false }
+
+
     /// Friendly name of this backend.
     fn name(&self) -> &str;
 

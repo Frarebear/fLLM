@@ -34,6 +34,7 @@ mod rwkv;
 mod deepseek4;
 mod hc;
 mod inkling;
+pub(crate) mod dory2;
 mod inkling2;
 mod inkling2_device;
 mod inkling_device;
@@ -2420,6 +2421,7 @@ pub struct RustDecoder {
     /// nanochat variant weights (value embeddings and the smear gate).
     nanochat: Option<Box<nanochat::NanoModel>>,
     /// Inkling 2 / Inkling2-Loop weights.
+    dory: Option<Box<dory2::Model>>,
     inkling2: Option<Box<inkling2::Ink2Model>>,
     /// Hyper-connection weights of Hy4 and GLM-5-Next.
     hc: Option<Box<hc::HcModel>>,
@@ -3247,7 +3249,7 @@ impl RustDecoder {
         let mut saw_indexer = false;
         let mut doge_qk_norms: Option<(bool, bool)> = None;
         for i in layer_range {
-            if cfg.inkling2.is_some() || par.as_ref().is_some_and(|ctx| !ctx.layer_range(cfg.layers).contains(&i)) {
+            if cfg.arch == "dory2" || cfg.inkling2.is_some() || par.as_ref().is_some_and(|ctx| !ctx.layer_range(cfg.layers).contains(&i)) {
                 // another pipeline stage runs this layer, or Inkling 2 loads its physical and loop layers directly
                 layers.push(par_shard::placeholder_layer());
                 continue;
@@ -4221,6 +4223,7 @@ impl RustDecoder {
         let hc = if cfg.hc.is_some() { Some(Box::new(hc::HcModel::load(mapping, &cfg)?)) } else { None };
         let inkling = if cfg.inkling.is_some() { Some(Box::new(inkling::InklingModel::load(model, &cfg)?)) } else { None };
         let nanochat = if cfg.nanochat.is_some() { Some(Box::new(nanochat::NanoModel::load(model, &cfg)?)) } else { None };
+        let dory = if cfg.arch == "dory2" { Some(Box::new(dory2::Model::load(model, &cfg)?)) } else { None };
         let inkling2 = if cfg.inkling2.is_some() { Some(Box::new(inkling2::Ink2Model::load(model, &cfg)?)) } else { None };
         let minimax3 = if cfg.minimax3.is_some() { Some(Box::new(minimax3::Minimax3Model::load(model, &cfg)?)) } else { None };
         let qwen4 = if cfg.qwen4.is_some() { Some(Box::new(qwen4::Qwen4Model::load(model, &cfg)?)) } else { None };
@@ -4364,6 +4367,7 @@ impl RustDecoder {
             nemo,
             inkling,
             nanochat,
+            dory,
             inkling2,
             output_res,
             minimax3,
@@ -6444,7 +6448,7 @@ impl RustDecoder {
 
     /// Whether an accelerator backend (not the host CPU path) runs the model.
     pub fn uses_accelerator(&self) -> bool {
-        self.backend.is_some()
+        self.backend.is_some() || self.dory.as_ref().is_some_and(|m| m.accelerated())
     }
 
     /// Active accelerator backend handle when running on a GPU / NPU / TPU backend.
@@ -6489,6 +6493,13 @@ impl RustDecoder {
         }
         let (backend, kind_label) = open_accelerator_backend(selected_backend, selected_dev_id)?;
         let is_cuda_native = kind_label == "cuda";
+        if is_cuda_native {
+            if let Some(dory) = self.dory.as_mut() {
+                dory.attach(backend)?;
+                eprintln!("[fllm-rs] Dory2 CUDA projections, host recurrence and attention");
+                return Ok(());
+            }
+        }
         let init_res = self.init_backend(backend);
         if init_res.is_ok() && self.helper_backend.is_some() {
             self.note_helper_staging_backend();
@@ -7181,6 +7192,9 @@ impl RustDecoder {
         &mut self,
         backend: Arc<dyn crate::backend::Backend>,
     ) -> Result<(), String> {
+        if self.dory.is_some() {
+            return Err(format!("Dory2 cannot run on the {} backend", backend.name()));
+        }
         if self.cfg.nemochonk.is_some() {
             // The message carries "cannot run on the" so `set_device` keeps the model on
             // the CPU (unless --strict-device): --device cuda and auto both land here.
@@ -7522,7 +7536,11 @@ impl RustDecoder {
 
         // an integrated GPU keeps its weights in the RAM the model file is mapped in: once a weight is copied, its mapped pages are dropped
         // (FLLM_KEEP_HOST_PAGES=1 keeps them) so that the file and the device copy are not both resident
-        let release_pages = backend.shares_host_memory() && std::env::var_os("FLLM_KEEP_HOST_PAGES").is_none_or(|v| v.is_empty() || v == "0");
+        let mapped = backend.register_weight_map(&self.embedding.data);
+        if mapped {
+            eprintln!("[fllm-rs] registered GGUF mapping for zero-copy weights");
+        }
+        let release_pages = !mapped && backend.shares_host_memory() && std::env::var_os("FLLM_KEEP_HOST_PAGES").is_none_or(|v| v.is_empty() || v == "0");
         crate::load_progress::start(backend.name(), self.layers.len(), backend.shares_host_memory());
         let upload_linear =
             |name: &str, linear: &Linear| -> Result<crate::backend::DeviceWeight, String> {
@@ -16037,6 +16055,8 @@ impl RustDecoder {
                 x = self.v4_layers(&x, ids, &positions, tables, lengths)?;
             } else if cfg.inkling.is_some() {
                 x = self.inkling_layers(&x, &positions, tables, lengths, 0..cfg.layers)?;
+            } else if let Some(dory) = &self.dory {
+                x = dory.forward(self, x, &positions, tables, lengths, key, value)?;
             } else if cfg.inkling2.is_some() {
                 x = self.inkling2_layers(&x, &positions, tables, lengths)?;
             } else if cfg.minimax3.is_some() {
