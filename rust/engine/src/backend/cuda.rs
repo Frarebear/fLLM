@@ -8978,6 +8978,40 @@ impl Stream for CudaStream {
         check(unsafe { fllm_cuda_clamp(self.raw, dev_ptr(x)?.cast(), x.size / 4, limit) })
     }
 
+    fn dory_run(&mut self, shape: [usize; 7], eps: f32, input: &DeviceBuffer,
+        weights: &DeviceBuffer, state: &mut DeviceBuffer, mixed: &mut DeviceBuffer,
+        output: &mut DeviceBuffer, run: std::ops::Range<usize>, reset: bool,
+    ) -> Result<(), BackendError> {
+        unsafe extern "C" {
+            fn fllm_dory_run(stream: *mut c_void, shape: *const i32, eps: f32,
+                input: *const u8, weights: *const u8, state: *mut u8, mixed: *mut u8,
+                output: *mut u8, start: i32, count: i32, reset: i32) -> i32;
+        }
+        let [rows, heads, groups, kd, inner, steps, taps] = shape;
+        if shape.iter().any(|&v| v == 0 || v > 1 << 20) || kd > 256 || steps > 16 || taps < 2
+            || !heads.is_multiple_of(groups) || !inner.is_multiple_of(heads)
+            || run.is_empty() || run.len() > 65535 || run.end > rows || self.act.is_narrow() {
+            return Err(invalid("invalid Dory2 dimensions"));
+        }
+        let width = steps * inner + (steps + 1) * groups * kd;
+        let cols = width + heads * (steps + 1) + inner;
+        if width * taps > 1 << 27 || rows * cols > i32::MAX as usize
+            || input.size < rows * cols * 4 || weights.size < (width * taps + 2 * heads + inner) * 4
+            || state.size < (width * (taps - 1) + kd * inner) * 4
+            || mixed.size < rows * width * 4 || output.size < rows * inner * 4 {
+            return Err(invalid("invalid Dory2 buffer sizes"));
+        }
+        // SAFETY: the shape is copied by the launcher. The buffers above contain
+        // every row accessed on this stream, including the entire history.
+        unsafe {
+            let native = fllm_cuda_stream_native(self.raw);
+            if native.is_null() { return Err(invalid("missing Dory2 stream")); }
+            check(fllm_dory_run(native, shape.map(|x| x as i32).as_ptr(), eps,
+                dev_ptr(input)?, dev_ptr(weights)?, dev_ptr(state)?, dev_ptr(mixed)?,
+                dev_ptr(output)?, run.start as i32, run.len() as i32, reset as i32))
+        }
+    }
+
     fn supports_delta(&self, s: &DeltaShape) -> bool {
         if !ssm_enabled_on_build() {
             return false;

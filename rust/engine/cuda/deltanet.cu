@@ -194,3 +194,99 @@ int fllm_delta_launch(cudaStream_t s, const void *runs, int nruns, int max_n, co
                                                beta_scale, eps, sigmoid_gate);
     return fllm_check_launch("delta_rec");
 }
+
+// Dory stores all Householder values first, then all keys and one query.
+// A run spans consecutive rows of a single sequence. The history survives
+// independently for each virtual layer, even when its weights are shared.
+namespace {
+struct DoryDims {
+    int rows, heads, groups, kd, inner, steps, taps;
+    float eps;
+};
+__device__ float dory_reduce(float x) {
+    for (int d = 16; d; d >>= 1) x += __shfl_xor_sync(0xffffffff, x, d);
+    return x;
+}
+__global__ void dory_conv(DoryDims d, const float *in, const float *w, float *hist,
+                          float *mix, int start, int count, bool reset) {
+    const int ch = blockIdx.x * blockDim.x + threadIdx.x;
+    const int key = d.kd * d.groups, values = d.steps * d.inner;
+    const int width = values + (d.steps + 1) * key;
+    if (ch >= width) return;
+    const int base = ch < values ? 0 : (ch < values + d.steps * key ? values : values + d.steps * key);
+    const int stride = ch < values ? values : (base == values ? key * d.steps : key);
+    hist += ch * (d.taps - 1);
+    w += ch * d.taps;
+    if (reset) for (int j = 0; j < d.taps - 1; ++j) hist[j] = 0;
+    for (int r = start; r < start + count; ++r) {
+        float x = in[size_t(base) * d.rows + size_t(r) * stride + ch - base];
+        float sum = 0;
+        for (int j = 0; j < d.taps - 1; ++j) {
+            sum += hist[j] * w[j];
+            hist[j] = j + 2 < d.taps ? hist[j + 1] : x;
+        }
+        sum += x * w[d.taps - 1];
+        mix[size_t(r) * width + ch] = sum / (1.f + expf(-sum));
+    }
+}
+__global__ void dory_norm(float *x, const float *weight, int width, int stride, float eps, bool l2) {
+    x += size_t(blockIdx.y) * stride + size_t(blockIdx.x) * width;
+    float sum = 0;
+    for (int j = threadIdx.x; j < width; j += 32) sum += x[j] * x[j];
+    sum = dory_reduce(sum);
+    float scale = l2 ? rsqrtf(sum + 1e-6f) : rsqrtf(sum / width + eps);
+    for (int j = threadIdx.x; j < width; j += 32)
+        x[j] *= scale * (l2 ? 1.f : weight[blockIdx.x * width + j]);
+}
+// One warp owns a value column. Decay once, apply every update in order,
+// then read only the last state. State is column-major along the key axis.
+__global__ void dory_update(DoryDims d, const float *mix, const float *alpha, const float *a,
+                            float *state, float *out, int start, int count, bool reset) {
+    const int col = blockIdx.x * 4 + threadIdx.x / 32, lane = threadIdx.x % 32;
+    if (col >= d.inner) return;
+    const int h = col / (d.inner / d.heads), g = h / (d.heads / d.groups);
+    const int key = d.kd * d.groups, width = d.steps * d.inner + (d.steps + 1) * key;
+    const float *beta = alpha + size_t(d.rows) * d.heads;
+    const float *z = beta + size_t(d.rows) * d.steps * d.heads;
+    state += size_t(col) * d.kd;
+    float s[8];
+    for (int j = lane; j < d.kd; j += 32) s[j/32] = reset ? 0.f : state[j];
+    for (int r = start; r < start + count; ++r) {
+        const float *v = mix + size_t(r) * width;
+        const float *keys = v + d.steps * d.inner + g * d.kd;
+        float x = alpha[r * d.heads + h] + a[d.heads + h];
+        float decay = expf(a[h] * (fmaxf(x, 0.f) + log1pf(expf(-fabsf(x)))));
+        for (int j = lane; j < d.kd; j += 32) s[j/32] *= decay;
+        for (int t = 0; t < d.steps; ++t) {
+            const float *k = keys + t * key;
+            float dot = 0;
+            for (int j = lane; j < d.kd; j += 32) dot += s[j/32] * k[j];
+            float delta = (v[t*d.inner + col] - dory_reduce(dot)) /
+                          (1.f + expf(-beta[(r*d.steps + t)*d.heads + h]));
+            for (int j = lane; j < d.kd; j += 32) s[j/32] += delta * k[j];
+        }
+        float y = 0;
+        for (int j = lane; j < d.kd; j += 32) y += s[j/32] * keys[d.steps * key + j];
+        y = dory_reduce(y) * rsqrtf(float(d.kd));
+        if (!lane) {
+            float gate = z[r*d.inner + col];
+            out[r*d.inner + col] = y * gate / (1.f + expf(-gate));
+        }
+    }
+    for (int j = lane; j < d.kd; j += 32) state[j] = s[j/32];
+}
+}
+extern "C" int fllm_dory_run(cudaStream_t stream, const int *shape, float eps, const float *in,
+                             const float *weights, float *state, float *mix, float *out,
+                             int start, int count, int reset) {
+    DoryDims d{shape[0],shape[1],shape[2],shape[3],shape[4],shape[5],shape[6],eps};
+    const int values = d.steps * d.inner, width = values + (d.steps + 1) * d.groups * d.kd;
+    dory_conv<<<(width+127)/128,128,0,stream>>>(d,in,weights,state,mix,start,count,reset);
+    // Normalize only K and Q, excluding V and respecting the row stride.
+    dory_norm<<<dim3((d.steps+1)*d.groups,count),32,0,stream>>>(mix+size_t(start)*width+values,nullptr,d.kd,width,0,true);
+    const float *a = weights + width*d.taps;
+    dory_update<<<(d.inner+3)/4,128,0,stream>>>(d,mix,in+size_t(width)*d.rows,a,
+        state+width*(d.taps-1),out,start,count,reset);
+    dory_norm<<<dim3(d.groups,count),32,0,stream>>>(out+size_t(start)*d.inner,a+2*d.heads,d.inner/d.groups,d.inner,eps,false);
+    return fllm_check_launch("Dory2 recurrence");
+}

@@ -3477,6 +3477,16 @@ pub trait Stream: Send {
         Err(BackendError::UnsupportedOperation("mamba2_layer".into()))
     }
 
+    /// One consecutive run of Dory2 tokens. Shape is rows, heads, groups,
+    /// key width, inner width, Householder steps and convolution taps.
+    #[allow(clippy::too_many_arguments)]
+    fn dory_run(&mut self, _shape: [usize; 7], _eps: f32, _input: &DeviceBuffer,
+        _weights: &DeviceBuffer, _state: &mut DeviceBuffer, _mixed: &mut DeviceBuffer,
+        _output: &mut DeviceBuffer, _run: std::ops::Range<usize>, _reset: bool,
+    ) -> Result<(), BackendError> {
+        Err(BackendError::UnsupportedOperation("Dory2 recurrence".into()))
+    }
+
     /// Does this stream implement [`Stream::delta_layer`] for layers of this shape?
     fn supports_delta(&self, _shape: &DeltaShape) -> bool {
         false

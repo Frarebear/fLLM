@@ -661,6 +661,7 @@ impl RustDecoder {
             && self.v4.is_none()
             && self.inkling.is_none()
             && self.inkling2.is_none()
+            && self.dory.is_none()
             && self.minimax3.is_none()
             && self.qwen4.is_none()
             && self.layers.iter().all(|l| matches!(l.attn, Attn::Std { .. } | Attn::Mla(_) | Attn::None | Attn::Linear(_)) && l.parallel.is_none() && l.zaya.is_none()))
@@ -809,7 +810,7 @@ impl RustDecoder {
             model.restore(first, snapshot.qwen4.as_ref(), self.state_capacity)?;
         }
         if let Some((bytes, lens)) = &snapshot.device {
-            let (Some(backend), Some(stream)) = (&self.backend, &self.backend_stream) else {
+            let (Some(backend), Some(stream)) = (self.state_backend(), &self.backend_stream) else {
                 return Err("snapshot holds device state but the decoder has no accelerator".into());
             };
             let mut store = self.device_states.lock().map_err(|_| "recurrent state lock poisoned")?;
@@ -853,7 +854,7 @@ impl RustDecoder {
         };
         let device = {
             let mut store = self.device_states.lock().map_err(|_| "recurrent state lock poisoned")?;
-            match (store.map.get(&first).map(|s| (s.buf.clone(), s.lens.clone())), &self.backend, &self.backend_stream) {
+            match (store.map.get(&first).map(|s| (s.buf.clone(), s.lens.clone())), self.state_backend(), &self.backend_stream) {
                 (Some((src_buf, lens)), Some(backend), Some(stream)) => {
                     let mut snap_buf = if let Some(idx) = store.free.iter().position(|b| b.size == src_buf.size) {
                         store.free.swap_remove(idx)
@@ -911,7 +912,7 @@ impl RustDecoder {
             model.restore(first, snapshot.qwen4.as_ref(), self.state_capacity)?;
         }
         if let Some((snap_buf, lens)) = &snapshot.device {
-            let (Some(backend), Some(stream)) = (&self.backend, &self.backend_stream) else {
+            let (Some(backend), Some(stream)) = (self.state_backend(), &self.backend_stream) else {
                 return Err("snapshot holds device state but the decoder has no accelerator".into());
             };
             let mut store = self.device_states.lock().map_err(|_| "recurrent state lock poisoned")?;

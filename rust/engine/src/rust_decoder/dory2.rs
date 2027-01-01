@@ -125,14 +125,15 @@ impl Layout {
         }
     }
 }
-// Keep quantized projections on the device. Host-side recurrence uses the
-// same sequence store on both paths. A download completes the stream before
+// Keep quantized projections on the device. A download completes the stream before
 // the corresponding scratch buffers are reused.
 struct Workspace {
+    recurrent: Option<crate::backend::DeviceBuffer>,
     stream: Box<dyn crate::backend::Stream>,
     buffers: Option<(crate::backend::DeviceBuffer, crate::backend::DeviceBuffer)>,
 }
 struct Projections {
+    conv: HashMap<usize, crate::backend::DeviceBuffer>,
     weights: HashMap<String, crate::backend::DeviceWeight>,
     workspace: std::sync::Mutex<Workspace>,
     backend: Arc<dyn crate::backend::Backend>,
@@ -146,7 +147,7 @@ impl Projections {
         for (name, w) in matrices {
             // Conditioning uses tiny matrices with fixed inputs. Avoid a device
             // round trip for those.
-            if w.cols < 1024 {
+            if w.cols < 1024 && !name.starts_with("blk.") {
                 continue;
             }
             let (kind, raw) = w
@@ -160,9 +161,11 @@ impl Projections {
         }
         let stream = backend.create_stream().map_err(|e| e.to_string())?;
         Ok(Self {
+            conv: HashMap::new(),
             weights,
             workspace: std::sync::Mutex::new(Workspace {
                 stream,
+                recurrent: None,
                 buffers: None,
             }),
             backend,
@@ -170,7 +173,9 @@ impl Projections {
     }
     fn run(&self, w: &crate::backend::DeviceWeight, x: &[f32]) -> Result<Vec<f32>, String> {
         let mut workspace = self.workspace.lock().map_err(|_| "Dory stream poisoned")?;
-        let Workspace { stream, buffers } = &mut *workspace;
+        let Workspace {
+            stream, buffers, ..
+        } = &mut *workspace;
         let mut y = vec![0.; x.len() / w.cols * w.rows];
         let (nx, ny) = (std::mem::size_of_val(x), y.len() * 4);
         if buffers
@@ -206,6 +211,7 @@ pub(super) struct Model {
     l: Layout,
     matrices: HashMap<String, Linear>,
     vectors: HashMap<String, Vec<f32>>,
+    conditions: Vec<HashMap<String, Vec<f32>>>,
 }
 // GGML CPU accumulates the rounded F32 squares in double precision.
 // A small difference here can change the next Q8_K activation block.
@@ -312,19 +318,201 @@ impl Model {
                 }
             }
         }
+        // Loop features depend only on GGUF metadata. Project each vector
+        // once per visit, not once per generated token.
+        let mut conditions = Vec::new();
+        for k in 0..l.loops {
+            let features = condition_features(
+                l.cond,
+                (k + 1) as f32 / l.loops as f32,
+                l.loops.min(l.max) as f32 / l.max as f32,
+            );
+            let mut up = matrices["loop_cond_up"].forward(&features)?;
+            up.iter_mut().for_each(|x| *x = silu(*x));
+            let c = matrices["loop_cond_down"].forward(&up)?;
+            let mut values = HashMap::new();
+            for name in [
+                "loop_entry_gamma",
+                "loop_entry_beta",
+                "loop_input_mix",
+                "loop_exit_gate",
+            ] {
+                if let Some(m) = matrices.get(name) {
+                    values.insert(name.to_string(), m.forward(&c)?);
+                }
+            }
+            let end = if k + 1 == l.loops {
+                l.pattern.len()
+            } else {
+                l.input + l.body
+            };
+            for p in l.input..end {
+                for suffix in ["loop_gamma", "loop_beta", "loop_gate", "loop_adapter_gate"] {
+                    let name = format!("blk.{p}.{suffix}");
+                    if let Some(m) = matrices.get(&name) {
+                        values.insert(name, m.forward(&c)?);
+                    }
+                }
+            }
+            conditions.push(values);
+        }
         Ok(Self {
             l,
             device: None,
             matrices,
             vectors,
+            conditions,
         })
     }
     pub(super) fn attach(
         &mut self,
         backend: Arc<dyn crate::backend::Backend>,
+        head: &Linear,
     ) -> Result<(), String> {
-        self.device = Some(Projections::new(backend, &self.matrices)?);
+        let mut device = Projections::new(backend, &self.matrices)?;
+        let mut stream = device.backend.create_stream().map_err(|e| e.to_string())?;
+        if self.l.kd <= 256 {
+            for (p, &kind) in self.l.pattern.iter().enumerate() {
+                if kind != b'M' {
+                    continue;
+                }
+                let mut data = Vec::new();
+                for s in [
+                    "ssm_conv1d.weight",
+                    "ssm_a",
+                    "ssm_dt.bias",
+                    "ssm_norm.weight",
+                ] {
+                    data.extend_from_slice(&self.vectors[&format!("blk.{p}.{s}")]);
+                }
+                let mut buf = device
+                    .backend
+                    .allocate_buffer(data.len() * 4)
+                    .map_err(|e| e.to_string())?;
+                stream
+                    .upload(&mut buf, cast_f32_to_u8(&data))
+                    .map_err(|e| e.to_string())?;
+                device.conv.insert(p, buf);
+            }
+            stream.synchronize().map_err(|e| e.to_string())?;
+        }
+        let (kind, raw) = head
+            .packed_weights()
+            .unwrap_or_else(|| (0, cast_f32_to_u8(&head.weight.data)));
+        let output = device
+            .backend
+            .upload_linear_weight(
+                "output_head",
+                raw,
+                crate::backend::QuantType::from_gguf_type_id(kind),
+                head.rows,
+                head.cols,
+                head.bias.as_deref(),
+            )
+            .map_err(|e| e.to_string())?;
+        device.weights.insert("output_head".into(), output);
+        self.device = Some(device);
         Ok(())
+    }
+    pub(super) fn state_backend(&self) -> Option<&Arc<dyn crate::backend::Backend>> {
+        self.device.as_ref().map(|d| &d.backend)
+    }
+
+    // Keep all six projections, the convolution, all Householder updates and
+    // the output projection on the same stream. Only the residual crosses back.
+    fn recurrent(
+        &self,
+        dec: &RustDecoder,
+        device: &Projections,
+        plan: &[DeltaPlanRun],
+        ordinal: usize,
+        p: usize,
+        y: &[f32],
+    ) -> Result<Vec<f32>, String> {
+        let l = &self.l;
+        let rows = y.len() / dec.cfg.hidden;
+        let width = l.steps * l.inner + (l.steps + 1) * l.groups * l.kd;
+        let cols = width + (l.steps + 1) * l.heads + l.inner;
+        let layer_bytes = (width * (l.taps - 1) + l.inner * l.kd) * 4;
+        let resets = dec.delta_claim(ordinal, plan)?;
+        let mut stream = dec
+            .backend_stream
+            .as_ref()
+            .ok_or("no Dory stream")?
+            .lock()
+            .map_err(|_| "Dory stream poisoned")?;
+        let mut workspace = device
+            .workspace
+            .lock()
+            .map_err(|_| "Dory workspace poisoned")?;
+        let size = (dec.cfg.hidden + cols + width + l.inner) * rows * 4;
+        let err = |e: crate::backend::BackendError| e.to_string();
+        if workspace.recurrent.as_ref().is_none_or(|b| b.size < size) {
+            workspace.recurrent = Some(device.backend.allocate_buffer(size).map_err(err)?);
+        }
+        let buf = workspace.recurrent.as_ref().ok_or("missing Dory scratch")?;
+        let mut x = buf.slice(0, y.len() * 4).map_err(err)?;
+        let input = buf.slice(x.size, rows * cols * 4).map_err(err)?;
+        let mut mixed = buf
+            .slice(x.size + input.size, rows * width * 4)
+            .map_err(err)?;
+        let mut out = buf
+            .slice(x.size + input.size + mixed.size, rows * l.inner * 4)
+            .map_err(err)?;
+        let weight = |s: &str| {
+            device
+                .weights
+                .get(&format!("blk.{p}.{s}"))
+                .ok_or_else(|| format!("missing Dory projection {s}"))
+        };
+        stream.upload(&mut x, cast_f32_to_u8(y)).map_err(err)?;
+        let mut off = 0;
+        for s in [
+            "attn_v",
+            "attn_k",
+            "attn_q",
+            "ssm_alpha",
+            "ssm_beta",
+            "attn_gate",
+        ] {
+            let w = weight(s)?;
+            let mut dst = input.slice(off, rows * w.rows * 4).map_err(err)?;
+            stream
+                .quantized_linear(&mut dst, &x, w, w.bias.as_ref())
+                .map_err(err)?;
+            off += dst.size;
+        }
+        for (run, reset) in plan.iter().zip(resets) {
+            let mut state = run
+                .buf
+                .slice(ordinal * layer_bytes, layer_bytes)
+                .map_err(err)?;
+            stream
+                .dory_run(
+                    [rows, l.heads, l.groups, l.kd, l.inner, l.steps, l.taps],
+                    dec.cfg.eps,
+                    &input,
+                    &device.conv[&p],
+                    &mut state,
+                    &mut mixed,
+                    &mut out,
+                    run.start..run.start + run.n,
+                    reset,
+                )
+                .map_err(err)?;
+        }
+        let w = weight("ssm_out")?;
+        stream
+            .quantized_linear(&mut x, &out, w, w.bias.as_ref())
+            .map_err(err)?;
+        let mut result = vec![0.; y.len()];
+        stream
+            .download(cast_f32_to_u8_mut(&mut result), &x)
+            .map_err(err)?;
+        Ok(result)
+    }
+    pub(super) fn logits(&self, x: &[f32]) -> Result<Vec<f32>, String> {
+        self.project("output_head", x)
     }
     pub(super) fn accelerated(&self) -> bool {
         self.device.is_some()
@@ -351,24 +539,41 @@ impl Model {
         let l = &self.l;
         let cfg = &dec.cfg;
         let h = cfg.hidden;
-        let mut layer = |i: usize, x: &mut Vec<f32>, cond: Option<&[f32]>| -> Result<(), String> {
+        let gpu = self.device.as_ref().filter(|d| !d.conv.is_empty());
+        let mut ordinal = 0;
+        let plan = if gpu.is_some() {
+            let count = l.order.iter().filter(|&&p| l.pattern[p] == b'M').count();
+            let width = l.steps * l.inner + (l.steps + 1) * l.groups * l.kd;
+            dec.state_plan(
+                count,
+                (width * (l.taps - 1) + l.inner * l.kd) * 4,
+                tables,
+                lengths,
+            )?
+        } else {
+            Vec::new()
+        };
+        let mut layer = |i: usize,
+                         x: &mut Vec<f32>,
+                         cond: Option<&HashMap<String, Vec<f32>>>|
+         -> Result<(), String> {
             let p = l.order[i];
             let name = |s: &str| format!("blk.{p}.{s}");
             let proj = |s: &str, x: &[f32]| self.project(&name(s), x);
             let v = |s: &str| self.vectors[&name(s)].as_slice();
             let mut y = x.clone();
             rms(&mut y, v("attn_norm.weight"), cfg.eps);
-            let mut gate = vec![0.; h];
+            let mut gate = None;
             if let Some(c) = cond {
-                let gamma = proj("loop_gamma", c)?;
-                let beta = proj("loop_beta", c)?;
-                gate = proj("loop_gate", c)?;
+                let gamma = c[&name("loop_gamma")].as_slice();
+                let beta = c[&name("loop_beta")].as_slice();
+                gate = Some(c[&name("loop_gate")].as_slice());
                 for (j, w) in y.iter_mut().enumerate() {
                     *w = *w * (1. + gamma[j % h]) + beta[j % h]
                 }
                 if l.rank > 0 {
                     let mut a = proj("loop_adapter_down", &y)?;
-                    let g = proj("loop_adapter_gate", c)?;
+                    let g = c[&name("loop_adapter_gate")].as_slice();
                     for (w, b) in a.iter_mut().zip(g.iter().cycle()) {
                         *w *= b
                     }
@@ -414,6 +619,18 @@ impl Model {
                         "attn_output",
                         &dec.attention_selected(cache, &q, key, value, tables, lengths, None),
                     )?
+                }
+                b'M' if gpu.is_some() => {
+                    let result = self.recurrent(
+                        dec,
+                        gpu.ok_or("missing Dory device")?,
+                        &plan,
+                        ordinal,
+                        p,
+                        &y,
+                    )?;
+                    ordinal += 1;
+                    result
                 }
                 _ => {
                     let mut joined = Vec::new();
@@ -475,7 +692,7 @@ impl Model {
                 }
             };
             for (j, (w, b)) in x.iter_mut().zip(out).enumerate() {
-                *w += b * (1. + gate[j % h])
+                *w += b * (1. + gate.map_or(0., |g| g[j % h]))
             }
             Ok(())
         };
@@ -483,36 +700,27 @@ impl Model {
             layer(i, &mut x, None)?
         }
         let input = x.clone();
-        let mut cond = Vec::new();
-        for k in 0..l.loops {
-            let features = condition_features(
-                l.cond,
-                (k + 1) as f32 / l.loops as f32,
-                l.loops.min(l.max) as f32 / l.max as f32,
-            );
-            let mut up = self.project("loop_cond_up", &features)?;
-            up.iter_mut().for_each(|w| *w = silu(*w));
-            cond = self.project("loop_cond_down", &up)?;
+        for (k, cond) in self.conditions.iter().enumerate() {
             let mut y = x.clone();
             add_scaled(&mut y, &input, 1.);
             let update = self.project("state_update", &y)?;
             if k > 0 {
                 rms(&mut y, &self.vectors["loop_entry_norm.weight"], cfg.eps);
-                let gamma = self.project("loop_entry_gamma", &cond)?;
-                let beta = self.project("loop_entry_beta", &cond)?;
+                let gamma = &cond["loop_entry_gamma"];
+                let beta = &cond["loop_entry_beta"];
                 let mix = if l.mix {
-                    self.project("loop_input_mix", &cond)?
+                    &cond["loop_input_mix"]
                 } else {
-                    vec![0.; h]
+                    &vec![0.; h]
                 };
                 for (j, w) in y.iter_mut().enumerate() {
                     *w = *w * (1. + gamma[j % h]) + beta[j % h] + input[j] * mix[j % h]
                 }
             }
             for i in 0..l.body {
-                layer(l.input + k * l.body + i, &mut y, Some(&cond))?
+                layer(l.input + k * l.body + i, &mut y, Some(cond))?
             }
-            let gate = self.project("loop_exit_gate", &cond)?;
+            let gate = &cond["loop_exit_gate"];
             let alpha = &self.vectors["state_alpha.weight"];
             for (j, w) in x.iter_mut().enumerate() {
                 let beta = sigmoid(update[j]) * crate::cpu_gdp::softplus(alpha[j % h]);
@@ -521,7 +729,7 @@ impl Model {
             }
         }
         for i in l.input + l.body * l.loops..l.order.len() {
-            layer(i, &mut x, Some(&cond))?
+            layer(i, &mut x, self.conditions.last())?
         }
         Ok(x)
     }
@@ -1065,6 +1273,33 @@ mod parity {
         }
         hdr.extend_from_slice(&data);
         std::fs::write(path, hdr).unwrap();
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    #[ignore = "requires CUDA"]
+    fn cuda_dory2_recurrence_matches_llama_and_resets() {
+        let dir = std::env::temp_dir().join(format!("fllm-dory2-gpu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tiny.gguf");
+        write_tiny(&path);
+        let model = GgufModel::load(path.to_str().unwrap(), 64, 2, 1).unwrap();
+        let dec = RustDecoder::load(&model, "cuda:0").unwrap();
+        assert!(!dec
+            .dory
+            .as_ref()
+            .unwrap()
+            .device
+            .as_ref()
+            .unwrap()
+            .conv
+            .is_empty());
+        for _ in 0..2 {
+            let generated =
+                crate::tiny_models::decode(&dec, &model, &[1, 229, 153, 132, 68], 6, None).unwrap();
+            assert_eq!(generated.tokens, vec![252, 155, 150, 18, 237, 22]);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

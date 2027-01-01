@@ -6495,8 +6495,9 @@ impl RustDecoder {
         let is_cuda_native = kind_label == "cuda";
         if is_cuda_native {
             if let Some(dory) = self.dory.as_mut() {
-                dory.attach(backend)?;
-                eprintln!("[fllm-rs] Dory2 CUDA projections, host recurrence and attention");
+                self.backend_stream = Some(std::sync::Mutex::new(backend.create_stream().map_err(|e| e.to_string())?));
+                dory.attach(backend, &self.head)?;
+                eprintln!("[fllm-rs] Dory2 CUDA projections and recurrence, host attention");
                 return Ok(());
             }
         }
@@ -12849,9 +12850,13 @@ impl RustDecoder {
         self.state_plan_sized(layers, layers * layer_bytes, tables, lengths)
     }
 
+    fn state_backend(&self) -> Option<&Arc<dyn crate::backend::Backend>> {
+        self.backend.as_ref().or_else(|| self.dory.as_ref()?.state_backend())
+    }
+
     /// `state_plan` for a state buffer of `bytes` bytes that tracks `layers` token counts.
     fn state_plan_sized(&self, layers: usize, bytes: usize, tables: &[i64], lengths: &[i64]) -> Result<Vec<DeltaPlanRun>, String> {
-        let backend = self.backend.as_ref().ok_or("accelerator backend is not initialised")?;
+        let backend = self.state_backend().ok_or("accelerator backend is not initialised")?;
         let rows = lengths.len();
         let mut store = self
             .device_states
@@ -16114,7 +16119,10 @@ impl RustDecoder {
                 return Ok(Vec::new());
             }
             let head_span = crate::cpu_profile::ops::span(crate::cpu_profile::ops::HEAD);
-            let mut logits = self.head.forward(&selected)?;
+            let mut logits = match self.dory.as_ref().filter(|d| d.accelerated()) {
+                Some(dory) => dory.logits(&selected)?,
+                None => self.head.forward(&selected)?,
+            };
             drop(head_span);
             self.apply_head_scales_host(&mut logits, logit_rows.len());
             logits = self.par_head_gather(logits, logit_rows.len())?;
