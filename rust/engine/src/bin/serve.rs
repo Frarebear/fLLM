@@ -1938,6 +1938,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         GgufModel::load(path.to_str().unwrap(), context, max_sequences, threads)?
     };
+    // Select once in the single-model server before constructing any device
+    // weights. Dory's repeated updates amplify int8 activation rounding.
+    #[cfg(feature = "cuda")]
+    if selected_backend == "cuda" && model.config().arch == "dory2" && multi_devices.is_none() {
+        fllm_engine::backend::cuda::set_exact_math(true);
+        tracing::info!("Dory2 CUDA uses exact projection math for greedy parity");
+    }
     {
         let topology = fllm_engine::cpu_topology::detect();
         // --pool-cores wins over every other choice of the thread count: the list is then exactly the workers,

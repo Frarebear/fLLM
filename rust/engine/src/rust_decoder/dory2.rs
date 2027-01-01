@@ -133,6 +133,7 @@ struct Workspace {
     buffers: Option<(crate::backend::DeviceBuffer, crate::backend::DeviceBuffer)>,
 }
 struct Projections {
+    adapter_gates: HashMap<usize, crate::backend::DeviceBuffer>,
     conv: HashMap<usize, crate::backend::DeviceBuffer>,
     weights: HashMap<String, crate::backend::DeviceWeight>,
     workspace: std::sync::Mutex<Workspace>,
@@ -162,6 +163,7 @@ impl Projections {
         let stream = backend.create_stream().map_err(|e| e.to_string())?;
         Ok(Self {
             conv: HashMap::new(),
+            adapter_gates: HashMap::new(),
             weights,
             workspace: std::sync::Mutex::new(Workspace {
                 stream,
@@ -394,6 +396,23 @@ impl Model {
                     .map_err(|e| e.to_string())?;
                 device.conv.insert(p, buf);
             }
+            if self.l.rank > 0 {
+                for (i, &p) in self.l.order.iter().enumerate().skip(self.l.input) {
+                    if self.l.pattern[p] == b'*' {
+                        continue;
+                    }
+                    let k = ((i - self.l.input) / self.l.body).min(self.l.loops - 1);
+                    let gate = &self.conditions[k][&format!("blk.{p}.loop_adapter_gate")];
+                    let mut buf = device
+                        .backend
+                        .allocate_buffer(gate.len() * 4)
+                        .map_err(|e| e.to_string())?;
+                    stream
+                        .upload(&mut buf, cast_f32_to_u8(gate))
+                        .map_err(|e| e.to_string())?;
+                    device.adapter_gates.insert(i, buf);
+                }
+            }
             stream.synchronize().map_err(|e| e.to_string())?;
         }
         let (kind, raw) = head
@@ -418,23 +437,29 @@ impl Model {
         self.device.as_ref().map(|d| &d.backend)
     }
 
-    // Keep all six projections, the convolution, all Householder updates and
-    // the output projection on the same stream. Only the residual crosses back.
-    fn recurrent(
+    // Execute adapters and the entire mixer or feed-forward block together.
+    // Only the normalized input and residual cross the device boundary.
+    fn device_block(
         &self,
         dec: &RustDecoder,
         device: &Projections,
         plan: &[DeltaPlanRun],
         ordinal: usize,
-        p: usize,
+        i: usize,
         y: &[f32],
     ) -> Result<Vec<f32>, String> {
         let l = &self.l;
+        let p = l.order[i];
         let rows = y.len() / dec.cfg.hidden;
         let width = l.steps * l.inner + (l.steps + 1) * l.groups * l.kd;
         let cols = width + (l.steps + 1) * l.heads + l.inner;
         let layer_bytes = (width * (l.taps - 1) + l.inner * l.kd) * 4;
-        let resets = dec.delta_claim(ordinal, plan)?;
+        let recurrent = l.pattern[p] == b'M';
+        let resets = if recurrent {
+            dec.delta_claim(ordinal, plan)?
+        } else {
+            Vec::new()
+        };
         let mut stream = dec
             .backend_stream
             .as_ref()
@@ -445,20 +470,16 @@ impl Model {
             .workspace
             .lock()
             .map_err(|_| "Dory workspace poisoned")?;
-        let size = (dec.cfg.hidden + cols + width + l.inner) * rows * 4;
+        let spare = (cols + width + l.inner)
+            .max(2 * dec.cfg.ff)
+            .max(l.rank + dec.cfg.hidden);
+        let size = (dec.cfg.hidden + spare) * rows * 4;
         let err = |e: crate::backend::BackendError| e.to_string();
         if workspace.recurrent.as_ref().is_none_or(|b| b.size < size) {
             workspace.recurrent = Some(device.backend.allocate_buffer(size).map_err(err)?);
         }
         let buf = workspace.recurrent.as_ref().ok_or("missing Dory scratch")?;
         let mut x = buf.slice(0, y.len() * 4).map_err(err)?;
-        let input = buf.slice(x.size, rows * cols * 4).map_err(err)?;
-        let mut mixed = buf
-            .slice(x.size + input.size, rows * width * 4)
-            .map_err(err)?;
-        let mut out = buf
-            .slice(x.size + input.size + mixed.size, rows * l.inner * 4)
-            .map_err(err)?;
         let weight = |s: &str| {
             device
                 .weights
@@ -466,45 +487,79 @@ impl Model {
                 .ok_or_else(|| format!("missing Dory projection {s}"))
         };
         stream.upload(&mut x, cast_f32_to_u8(y)).map_err(err)?;
-        let mut off = 0;
-        for s in [
-            "attn_v",
-            "attn_k",
-            "attn_q",
-            "ssm_alpha",
-            "ssm_beta",
-            "attn_gate",
-        ] {
-            let w = weight(s)?;
-            let mut dst = input.slice(off, rows * w.rows * 4).map_err(err)?;
+        let linear = |stream: &mut dyn crate::backend::Stream,
+                      name: &str,
+                      dst: &mut crate::backend::DeviceBuffer,
+                      src: &crate::backend::DeviceBuffer| {
+            let w = weight(name)?;
             stream
-                .quantized_linear(&mut dst, &x, w, w.bias.as_ref())
-                .map_err(err)?;
-            off += dst.size;
-        }
-        for (run, reset) in plan.iter().zip(resets) {
-            let mut state = run
-                .buf
-                .slice(ordinal * layer_bytes, layer_bytes)
-                .map_err(err)?;
+                .quantized_linear(dst, src, w, w.bias.as_ref())
+                .map_err(err)
+        };
+        if let Some(gate) = device.adapter_gates.get(&i) {
+            let mut a = buf.slice(x.size, rows * l.rank * 4).map_err(err)?;
+            let mut b = buf.slice(x.size + a.size, x.size).map_err(err)?;
+            linear(&mut **stream, "loop_adapter_down", &mut a, &x)?;
             stream
-                .dory_run(
-                    [rows, l.heads, l.groups, l.kd, l.inner, l.steps, l.taps],
-                    dec.cfg.eps,
-                    &input,
-                    &device.conv[&p],
-                    &mut state,
-                    &mut mixed,
-                    &mut out,
-                    run.start..run.start + run.n,
-                    reset,
-                )
+                .channel_scale(&mut a, gate, rows, l.rank)
+                .map_err(err)?;
+            linear(&mut **stream, "loop_adapter_up", &mut b, &a)?;
+            stream.residual_add(&mut x, &b, 1.).map_err(err)?;
+        }
+        if !recurrent {
+            let mut a = buf.slice(x.size, rows * dec.cfg.ff * 4).map_err(err)?;
+            let mut b = buf.slice(x.size + a.size, a.size).map_err(err)?;
+            linear(&mut **stream, "ffn_up", &mut a, &x)?;
+            stream.activation(&mut b, &a, 4).map_err(err)?;
+            linear(&mut **stream, "ffn_down", &mut x, &b)?;
+        } else {
+            let input = buf.slice(x.size, rows * cols * 4).map_err(err)?;
+            let mut mixed = buf
+                .slice(x.size + input.size, rows * width * 4)
+                .map_err(err)?;
+            let mut out = buf
+                .slice(x.size + input.size + mixed.size, rows * l.inner * 4)
+                .map_err(err)?;
+            let mut off = 0;
+            for s in [
+                "attn_v",
+                "attn_k",
+                "attn_q",
+                "ssm_alpha",
+                "ssm_beta",
+                "attn_gate",
+            ] {
+                let w = weight(s)?;
+                let mut dst = input.slice(off, rows * w.rows * 4).map_err(err)?;
+                stream
+                    .quantized_linear(&mut dst, &x, w, w.bias.as_ref())
+                    .map_err(err)?;
+                off += dst.size;
+            }
+            for (run, reset) in plan.iter().zip(resets) {
+                let mut state = run
+                    .buf
+                    .slice(ordinal * layer_bytes, layer_bytes)
+                    .map_err(err)?;
+                stream
+                    .dory_run(
+                        [rows, l.heads, l.groups, l.kd, l.inner, l.steps, l.taps],
+                        dec.cfg.eps,
+                        &input,
+                        &device.conv[&p],
+                        &mut state,
+                        &mut mixed,
+                        &mut out,
+                        run.start..run.start + run.n,
+                        reset,
+                    )
+                    .map_err(err)?;
+            }
+            let w = weight("ssm_out")?;
+            stream
+                .quantized_linear(&mut x, &out, w, w.bias.as_ref())
                 .map_err(err)?;
         }
-        let w = weight("ssm_out")?;
-        stream
-            .quantized_linear(&mut x, &out, w, w.bias.as_ref())
-            .map_err(err)?;
         let mut result = vec![0.; y.len()];
         stream
             .download(cast_f32_to_u8_mut(&mut result), &x)
@@ -571,7 +626,7 @@ impl Model {
                 for (j, w) in y.iter_mut().enumerate() {
                     *w = *w * (1. + gamma[j % h]) + beta[j % h]
                 }
-                if l.rank > 0 {
+                if l.rank > 0 && (gpu.is_none() || l.pattern[p] == b'*') {
                     let mut a = proj("loop_adapter_down", &y)?;
                     let g = c[&name("loop_adapter_gate")].as_slice();
                     for (w, b) in a.iter_mut().zip(g.iter().cycle()) {
@@ -580,15 +635,20 @@ impl Model {
                     add_scaled(&mut y, &proj("loop_adapter_up", &a)?, 1.);
                 }
             }
-            let out = match l.pattern[p] {
-                b'-' => {
+            let out = match (l.pattern[p], gpu) {
+                (kind @ (b'M' | b'-'), Some(device)) => {
+                    let result = self.device_block(dec, device, &plan, ordinal, i, &y)?;
+                    ordinal += usize::from(kind == b'M');
+                    result
+                }
+                (b'-', _) => {
                     let mut z = proj("ffn_up", &y)?;
                     for w in &mut z {
                         *w = w.max(0.).powi(2)
                     }
                     proj("ffn_down", &z)?
                 }
-                b'*' => {
+                (b'*', _) => {
                     let (q, k, v) = (
                         proj("attn_q", &y)?,
                         proj("attn_k", &y)?,
@@ -615,22 +675,46 @@ impl Model {
                             fv,
                         );
                     }
-                    proj(
-                        "attn_output",
-                        &dec.attention_selected(cache, &q, key, value, tables, lengths, None),
-                    )?
-                }
-                b'M' if gpu.is_some() => {
-                    let result = self.recurrent(
-                        dec,
-                        gpu.ok_or("missing Dory device")?,
-                        &plan,
-                        ordinal,
-                        p,
-                        &y,
-                    )?;
-                    ordinal += 1;
-                    result
+                    let tiled =
+                        if gpu.is_some() && matches!(dec.kv_kind, 1 | 2) && dec.tree_mask.is_none()
+                        {
+                            let owner = crate::kv_geometry::KvPoolLayout::owner(cfg, cache);
+                            let k0 = dec.key_region(cache).0;
+                            let v0 = dec.value_region(cache).0;
+                            let kc = crate::cpu_attention::Cache {
+                                data: &key[k0..][..dec.kvl.key_words[owner]],
+                                slots: dec.pool_blocks * dec.block_size,
+                                kv_heads: cfg.kv_heads,
+                                dim: cfg.head_dim,
+                                q8: dec.kv_kind == 2,
+                            };
+                            let vc = crate::cpu_attention::Cache {
+                                data: &value[v0..][..dec.kvl.value_words[owner]],
+                                ..kc
+                            };
+                            let visible = dec.row_visible_lengths();
+                            crate::cpu_attention::attention_with(
+                                &q,
+                                kc,
+                                vc,
+                                tables,
+                                lengths,
+                                cfg.heads,
+                                dec.block_size,
+                                dec.stride,
+                                &crate::cpu_attention::Options {
+                                    scale: cfg.layer_attention_scale(cache),
+                                    window: dec.layers[cache].window,
+                                    visible: visible.as_deref(),
+                                },
+                            )
+                        } else {
+                            None
+                        };
+                    let attention = tiled.unwrap_or_else(|| {
+                        dec.attention_selected(cache, &q, key, value, tables, lengths, None)
+                    });
+                    proj("attn_output", &attention)?
                 }
                 _ => {
                     let mut joined = Vec::new();
@@ -1294,6 +1378,14 @@ mod parity {
             .unwrap()
             .conv
             .is_empty());
+        let model_weights = dec.dory.as_ref().unwrap();
+        let gates = &model_weights.device.as_ref().unwrap().adapter_gates;
+        for (i, &p) in model_weights.l.order.iter().enumerate() {
+            assert_eq!(
+                gates.contains_key(&i),
+                p >= model_weights.l.input && model_weights.l.pattern[p] != b'*'
+            );
+        }
         for _ in 0..2 {
             let generated =
                 crate::tiny_models::decode(&dec, &model, &[1, 229, 153, 132, 68], 6, None).unwrap();
