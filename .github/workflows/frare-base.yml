@@ -15,6 +15,7 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test --locked -p fllm-engine --lib dory2
+      - run: cargo test --locked -p fllm-engine --lib host_placement_excludes
   package:
     strategy:
       fail-fast: false

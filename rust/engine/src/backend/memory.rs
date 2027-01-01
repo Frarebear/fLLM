@@ -82,6 +82,34 @@ fn routed_expert_tensor(name: &str) -> bool {
     name.starts_with("blk.") && (name.contains("_exps.weight") || name.contains("_gate_up_exps.weight"))
 }
 
+pub(crate) const QWEN4_TABLE_BUDGET: u64 = 2 << 30;
+
+pub(crate) fn qwen4_tables_on_device(bytes: u64) -> bool {
+    match std::env::var("FLLM_QWEN4_TABLE").ok().as_deref() {
+        Some("host") => false,
+        Some("device") => true,
+        _ => bytes <= QWEN4_TABLE_BUDGET,
+    }
+}
+
+// Host-only tensors must not consume either the device weight budget or
+// the layout overhead. A spill retry can change the cutoff between plans.
+fn host_only(name: &str, cpu_layers: usize, host_tables: bool) -> bool {
+    (host_tables && name.ends_with(".ple_embd.weight")) ||
+        (routed_expert_tensor(name) && name.split('.').nth(1)
+            .and_then(|n| n.parse::<usize>().ok()).is_some_and(|i| i < cpu_layers))
+}
+
+#[test]
+fn host_placement_excludes_only_requested_experts_and_tables() {
+    assert!(host_only("blk.2.ffn_gate_exps.weight", 3, false));
+    assert!(!host_only("blk.3.ffn_gate_exps.weight", 3, false));
+    assert!(!host_only("blk.2.ffn_gate_shexp.weight", usize::MAX, true));
+    assert!(host_only("blk.1.ple_embd.weight", 0, true));
+    assert!(!host_only("blk.1.ple_embd.weight", 0, false));
+    assert!(!host_only("blk.1.ple_key.weight", 0, true));
+}
+
 /// Number of the hot-expert slots the budget leaves, given the dense weights, the KV pool the caller
 /// protects, the scratch and the overhead: attention and the head are placed first, the rest of the
 /// budget is slots. Returns `(slots, bytes)`.
@@ -618,10 +646,17 @@ impl MemoryPlan {
         let (mut layer_attn, mut layer_ffn, mut total_model_bytes, mut head_bytes) = (0u64, 0u64, 0u64, 0u64);
         let (mut tied_head, mut untied_device_embd) = (0u64, 0u64);
         let (mut routed_expert_bytes, mut routed_expert_count) = (0u64, 0u64);
+        let cpu_layers = crate::rust_decoder::cpu_moe_layers();
+        let table_bytes = model.mapping().index().tensors.iter().filter(|t| t.name.ends_with(".ple_embd.weight")).map(|t| t.payload_len).sum::<u64>();
+        let host_tables = model.config().qwen4.is_some() && !qwen4_tables_on_device(table_bytes);
         let experts_per_layer = model.config().moe.as_ref().map_or(0, |m| m.experts);
         for t in &model.mapping().index().tensors {
             let bytes = device_tensor_bytes(t, backend);
             total_model_bytes += bytes;
+            let on_host = host_only(&t.name, cpu_layers, host_tables);
+            if on_host && !routed_expert_tensor(&t.name) {
+                continue;
+            }
             if routed_expert_tensor(&t.name) {
                 routed_expert_bytes += bytes;
                 // One stacked tensor holds every expert of its layer: the expert count is its third
@@ -639,7 +674,7 @@ impl MemoryPlan {
                         experts_per_layer as u64
                     };
                 }
-                if t.name.starts_with("blk.") {
+                if !on_host && t.name.starts_with("blk.") {
                     if t.name.contains(".ffn_") {
                         layer_ffn += bytes;
                     } else {
@@ -742,7 +777,9 @@ impl MemoryPlan {
 
         // Check if Q4_K Marlin dual-weight layout can be enabled without starving the KV cache or forcing layer offload.
         // Marlin layout adds 160 bytes per 256 weights (= 5/8 bytes/element) for 64x256-aligned Q4_K tensors.
-        let marlin_q4k_extra = marlin_q4k_extra_bytes(&model.mapping().index().tensors);
+        let marlin_q4k_extra = model.mapping().index().tensors.iter()
+            .filter(|t| !host_only(&t.name, cpu_layers, host_tables))
+            .map(|t| marlin_q4k_extra_bytes(std::slice::from_ref(t))).sum::<u64>();
         // Dual layout is enabled when:
         // 1. All layers are on device (offload_layers == total_layers).
         // 2. The model has Q4_K weights (marlin_q4k_extra > 0).

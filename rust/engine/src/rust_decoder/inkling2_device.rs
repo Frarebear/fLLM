@@ -109,7 +109,11 @@ impl RustDecoder {
         }
         // Experts on the CPU (`--cpu-moe`, `-ot exps=CPU`, or a card that cannot run this expert quant)
         // still leave the convolutions and attention on the device.
-        if crate::rust_decoder::cpu_moe_layers() == usize::MAX || !backend.moe_device_available() {
+        if !backend.moe_device_available() {
+            crate::rust_decoder::set_cpu_moe_layers(usize::MAX);
+            return true;
+        }
+        if crate::rust_decoder::cpu_moe_layers() == usize::MAX {
             return true;
         }
         let hid = self.cfg.hidden;
@@ -149,8 +153,7 @@ impl RustDecoder {
         let mut layers = Vec::with_capacity(model.layers.len());
         for (i, il) in model.layers.iter().enumerate() {
             let moe = &il.moe;
-            let experts_on_cpu = crate::rust_decoder::cpu_moe_layers() == usize::MAX
-                || i < crate::rust_decoder::cpu_moe_layers();
+            let experts_on_cpu = i < crate::rust_decoder::cpu_moe_layers();
             let (experts, fast) = if experts_on_cpu {
                 (Vec::new(), None)
             } else {
@@ -600,7 +603,9 @@ impl RustDecoder {
         stream.rms_norm(&mut ffn_normed, &ffn_mix, &dl.ffn_norm, cfg.eps).map_err(err)?;
         scratch.recycle(ffn_mix);
 
-        let moe_out = if crate::rust_decoder::cpu_moe_layers() == usize::MAX || slot < crate::rust_decoder::cpu_moe_layers() {
+        // Repeated visits get new state slots, but always use the original physical
+        // layer's placement. A host layer has no uploaded fast expert tables.
+        let moe_out = if dl.moe.fast.is_none() {
             let model = self.inkling2.as_deref().ok_or("Inkling2 weights missing")?;
             let il = model.layers.get(phys).ok_or("Inkling2 layer out of range")?;
             let mut host = vec![0.0f32; rows * hidden];
@@ -774,4 +779,22 @@ impl RustDecoder {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, feature = "cuda"))]
+#[test]
+#[ignore = "requires CUDA and FLLM_INKLING_LOOP_GGUF"]
+fn inkling2_partial_cpu_experts_survive_repeated_visits() {
+    let file = std::env::var("FLLM_INKLING_LOOP_GGUF").unwrap();
+    let model = crate::model::GgufModel::load(&file, 64, 1, 3).unwrap();
+    let config = model.config().inkling2.as_ref().unwrap();
+    assert!(config.is_looped());
+    let previous = super::cpu_moe_layers();
+    super::set_cpu_moe_layers(config.loop_start + 1);
+    let result = RustDecoder::load(&model, "cuda:0").and_then(|dec| {
+        assert!(dec.ink2_device);
+        crate::tiny_models::decode(&dec, &model, &[1, 2], 2, None)
+    });
+    super::set_cpu_moe_layers(previous);
+    assert_eq!(result.unwrap().tokens.len(), 2);
 }

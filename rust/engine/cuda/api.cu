@@ -3650,18 +3650,6 @@ static void *get_im2col_buf(int dev, size_t need_bytes) {
     return entry.first;
 }
 
-extern "C" void fllm_cuda_conv2d_free_scratch(int dev) {
-    std::lock_guard<std::mutex> lock(g_im2col_mu);
-    auto it = g_im2col_bufs.find(dev);
-    if (it == g_im2col_bufs.end()) return;
-    if (it->second.first) {
-        cudaSetDevice(dev);
-        cudaDeviceSynchronize();
-        cudaFree(it->second.first);
-    }
-    g_im2col_bufs.erase(it);
-}
-
 // GroupNorm in three steps. The sums of x and x^2 come from pieces of GN_PIECE values that many blocks work on at once: a thread adds 256 values in FP32,
 // the thread sums are added in FP64. The pieces are added in their order, so the result does not depend on the schedule.
 constexpr int GN_PIECE = 65536;
@@ -3777,6 +3765,19 @@ __global__ void transpose_2d_kernel(
 }
 
 }  // namespace
+
+// CUDA 12.0 mangles even extern "C" definitions inside anonymous namespaces.
+extern "C" void fllm_cuda_conv2d_free_scratch(int dev) {
+    std::lock_guard<std::mutex> lock(g_im2col_mu);
+    auto it = g_im2col_bufs.find(dev);
+    if (it == g_im2col_bufs.end()) return;
+    if (it->second.first) {
+        cudaSetDevice(dev);
+        cudaDeviceSynchronize();
+        cudaFree(it->second.first);
+    }
+    g_im2col_bufs.erase(it);
+}
 
 static void conv_to_f16(cudaStream_t s, __half *dst, const float *src, size_t n, float scale) {
     if (n % 4 == 0 && reinterpret_cast<uintptr_t>(src) % 16 == 0) {

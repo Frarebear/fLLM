@@ -152,7 +152,7 @@ fn upload_table(backend: &dyn Backend, name: &str, table: &Embedding) -> Result<
 }
 
 /// Bytes the n-gram tables may take on the device before the rows of a step are gathered on the host instead.
-const TABLE_BUDGET: usize = 2 << 30;
+const TABLE_BUDGET: usize = crate::backend::memory::QWEN4_TABLE_BUDGET as usize;
 
 impl RustDecoder {
     /// Parameters of the token indexer as the pooled `dsa_select`: pools of `ratio` tokens, `budget / ratio` of them kept, the unfinished last pool too.
@@ -173,11 +173,8 @@ impl RustDecoder {
 
     /// Do the n-gram tables go to the device (`FLLM_QWEN4_TABLE=host|device` forces a side)?
     fn q4_table_on_device(&self, model: &Qwen4Model) -> bool {
-        match std::env::var("FLLM_QWEN4_TABLE").ok().as_deref() {
-            Some("host") => false,
-            Some("device") => true,
-            _ => model.layers.iter().filter_map(|l| l.ple.as_ref()).map(|p| p.embedding.data.len()).sum::<usize>() <= TABLE_BUDGET,
-        }
+        let bytes = model.layers.iter().filter_map(|l| l.ple.as_ref()).map(|p| p.embedding.data.len() as u64).sum();
+        crate::backend::memory::qwen4_tables_on_device(bytes)
     }
 
     /// `(layers with an n-gram embedding, state bytes of one)`: the convolution history of every channel behind the DeltaNet states.

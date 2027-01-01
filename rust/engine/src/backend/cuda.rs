@@ -11520,3 +11520,11 @@ mod cuda_expert_conversion_tests {
         assert_eq!(cuda_expert_device_bytes(&facts(80), QuantType::NvFp4, 16, 256), None);
     }
 }
+
+#[cfg(test)]
+#[test]
+fn conv_scratch_cleanup_exports_c_symbol() {
+    // An unused ordinal has no scratch, so this checks linkage without a GPU.
+    // SAFETY: the function only looks up the ordinal in its allocation map.
+    unsafe { fllm_cuda_conv2d_free_scratch(-1) };
+}

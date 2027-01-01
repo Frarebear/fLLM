@@ -128,9 +128,13 @@ impl Layout {
 // Keep quantized projections on the device. Host-side recurrence uses the
 // same sequence store on both paths. A download completes the stream before
 // the corresponding scratch buffers are reused.
+struct Workspace {
+    stream: Box<dyn crate::backend::Stream>,
+    buffers: Option<(crate::backend::DeviceBuffer, crate::backend::DeviceBuffer)>,
+}
 struct Projections {
     weights: HashMap<String, crate::backend::DeviceWeight>,
-    stream: std::sync::Mutex<Box<dyn crate::backend::Stream>>,
+    workspace: std::sync::Mutex<Workspace>,
     backend: Arc<dyn crate::backend::Backend>,
 }
 impl Projections {
@@ -154,24 +158,36 @@ impl Projections {
                 .map_err(|e| format!("Dory {name}: {e}"))?;
             weights.insert(name.clone(), weight);
         }
-        let stream = std::sync::Mutex::new(backend.create_stream().map_err(|e| e.to_string())?);
+        let stream = backend.create_stream().map_err(|e| e.to_string())?;
         Ok(Self {
             weights,
-            stream,
+            workspace: std::sync::Mutex::new(Workspace {
+                stream,
+                buffers: None,
+            }),
             backend,
         })
     }
     fn run(&self, w: &crate::backend::DeviceWeight, x: &[f32]) -> Result<Vec<f32>, String> {
-        let mut stream = self.stream.lock().map_err(|_| "Dory stream poisoned")?;
+        let mut workspace = self.workspace.lock().map_err(|_| "Dory stream poisoned")?;
+        let Workspace { stream, buffers } = &mut *workspace;
         let mut y = vec![0.; x.len() / w.cols * w.rows];
-        let mut input = self
-            .backend
-            .allocate_buffer(std::mem::size_of_val(x))
-            .map_err(|e| e.to_string())?;
-        let mut output = self
-            .backend
-            .allocate_buffer(y.len() * 4)
-            .map_err(|e| e.to_string())?;
+        let (nx, ny) = (std::mem::size_of_val(x), y.len() * 4);
+        if buffers
+            .as_ref()
+            .is_none_or(|(i, o)| i.size < nx || o.size < ny)
+        {
+            let (ix, oy) = buffers
+                .as_ref()
+                .map_or((nx, ny), |(i, o)| (nx.max(i.size), ny.max(o.size)));
+            let allocate = |n| self.backend.allocate_buffer(n).map_err(|e| e.to_string());
+            *buffers = Some((allocate(ix)?, allocate(oy)?));
+        }
+        let (i, o) = buffers
+            .as_ref()
+            .ok_or("Dory projection workspace missing")?;
+        let mut input = i.slice(0, nx).map_err(|e| e.to_string())?;
+        let mut output = o.slice(0, ny).map_err(|e| e.to_string())?;
         stream
             .upload(&mut input, cast_f32_to_u8(x))
             .map_err(|e| e.to_string())?;
@@ -190,6 +206,20 @@ pub(super) struct Model {
     l: Layout,
     matrices: HashMap<String, Linear>,
     vectors: HashMap<String, Vec<f32>>,
+}
+// GGML CPU accumulates the rounded F32 squares in double precision.
+// A small difference here can change the next Q8_K activation block.
+fn rms_scale(x: &[f32], eps: f32) -> f32 {
+    let ss = x.iter().map(|v| f64::from(v * v)).sum::<f64>();
+    ((ss / x.len() as f64) as f32 + eps).sqrt().recip()
+}
+fn rms(x: &mut [f32], weight: &[f32], eps: f32) {
+    for row in x.chunks_exact_mut(weight.len()) {
+        let scale = rms_scale(row, eps);
+        for (v, w) in row.iter_mut().zip(weight) {
+            *v = *v * scale * w;
+        }
+    }
 }
 fn sigmoid(x: f32) -> f32 {
     1. / (1. + (-x).exp())
@@ -511,7 +541,10 @@ impl Layout {
         let (kd, vd) = (self.kd, self.inner / self.heads);
         let (values, keys) = mixed.split_at_mut(self.steps * self.inner);
         for row in keys.chunks_exact_mut(kd) {
-            crate::cpu_kda::normalise(row, 1.)
+            let scale = rms_scale(row, 1e-6 / kd as f32);
+            for v in row {
+                *v = *v * scale * (kd as f32).sqrt().recip();
+            }
         }
         let (keys, q) = keys.split_at(self.steps * self.groups * kd);
         for (h, (s, o)) in state
@@ -625,11 +658,457 @@ fn cuda_projection_matches_host_with_bias() {
     let matrices = HashMap::from([("state_update".to_owned(), w)]);
     let (backend, _) = open_accelerator_backend("cuda", 0).unwrap();
     let projections = Projections::new(backend, &matrices).unwrap();
-    for rows in [1, 3] {
+    for rows in [1, 3, 1] {
         let x = vec![0.25; rows * 1024];
         let y = projections
             .run(&projections.weights["state_update"], &x)
             .unwrap();
         assert_eq!(y, matrices["state_update"].forward(&x).unwrap());
+    }
+}
+
+// Synthetic GGUF and reference IDs from Frarebear/fLLM PR #2 (4d7f3326).
+#[cfg(test)]
+mod parity {
+    use super::*;
+    use crate::model::GgufModel;
+
+    fn put_str(buf: &mut Vec<u8>, s: &str) {
+        buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    }
+
+    struct Rng(u64);
+    impl Rng {
+        fn f(&mut self) -> f32 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((self.0 >> 40) as i32 - 8_388_608) as f32 / 8_388_608.0 * 0.05
+        }
+        fn vec(&mut self, n: usize) -> Vec<f32> {
+            (0..n).map(|_| self.f()).collect()
+        }
+    }
+
+    fn tensor(name: &str, dims: &[u64], vals: &[f32]) -> (String, Vec<u64>, Vec<u8>) {
+        let mut data = Vec::with_capacity(vals.len() * 4);
+        for v in vals {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        (name.to_owned(), dims.to_vec(), data)
+    }
+
+    pub(crate) fn write_tiny(path: &std::path::Path) {
+        let hidden = 32usize;
+        let heads = 2usize;
+        let kv = 2usize;
+        let hd = 16usize;
+        let ff = 48usize;
+        let vocab = 259usize;
+        let n_input = 1usize;
+        let n_rec = 3usize;
+        let n_out = 1usize;
+        let loops = 2usize;
+        let cond = 16usize;
+        let rank = 8usize;
+        let hk = 2usize;
+        let hv = 4usize;
+        let sk = 8usize;
+        let sv = 8usize;
+        let m = 3usize;
+        let pattern = "MM*--";
+        let mut rng = Rng(7);
+        let mut kvs: Vec<(&str, u32, Vec<u8>)> = Vec::new();
+        let u32v = |v: u32| v.to_le_bytes().to_vec();
+        let f32v = |v: f32| v.to_le_bytes().to_vec();
+        let strv = |s: &str| {
+            let mut b = (s.len() as u64).to_le_bytes().to_vec();
+            b.extend_from_slice(s.as_bytes());
+            b
+        };
+        kvs.push(("general.architecture", 8, strv("dory2")));
+        kvs.push(("dory2.block_count", 4, u32v(5)));
+        kvs.push(("dory2.embedding_length", 4, u32v(hidden as u32)));
+        kvs.push(("dory2.feed_forward_length", 4, u32v(ff as u32)));
+        kvs.push(("dory2.attention.head_count", 4, u32v(heads as u32)));
+        kvs.push(("dory2.attention.head_count_kv", 4, u32v(kv as u32)));
+        kvs.push(("dory2.attention.key_length", 4, u32v(hd as u32)));
+        kvs.push(("dory2.attention.value_length", 4, u32v(hd as u32)));
+        kvs.push(("dory2.attention.layer_norm_rms_epsilon", 6, f32v(1e-5)));
+        kvs.push(("dory2.input_layer_count", 4, u32v(n_input as u32)));
+        kvs.push(("dory2.recurrent_layer_count", 4, u32v(n_rec as u32)));
+        kvs.push(("dory2.output_layer_count", 4, u32v(n_out as u32)));
+        kvs.push(("dory2.num_loops", 4, u32v(loops as u32)));
+        kvs.push(("dory2.layer_pattern", 8, strv(pattern)));
+        kvs.push(("dory2.recurrent_kv_cache_mode", 8, strv("per_loop")));
+        kvs.push(("dory2.loop_conditioning.hidden_size", 4, u32v(cond as u32)));
+        kvs.push(("dory2.loop_conditioning.max_loops", 4, u32v(4)));
+        kvs.push(("dory2.loop_adapter_rank", 4, u32v(rank as u32)));
+        kvs.push(("dory2.loop_input_mixing", 7, vec![1]));
+        kvs.push(("dory2.ssm.conv_kernel", 4, u32v(4)));
+        kvs.push(("dory2.ssm.inner_size", 4, u32v((hv * sv) as u32)));
+        kvs.push(("dory2.ssm.state_size", 4, u32v(sk as u32)));
+        kvs.push(("dory2.ssm.time_step_rank", 4, u32v(hv as u32)));
+        kvs.push(("dory2.ssm.group_count", 4, u32v(hk as u32)));
+        kvs.push(("dory2.ssm.householder_count", 4, u32v(m as u32)));
+        kvs.push(("dory2.context_length", 4, u32v(64)));
+        kvs.push(("tokenizer.ggml.model", 8, strv("llama")));
+        kvs.push(("tokenizer.ggml.bos_token_id", 4, u32v(1)));
+        kvs.push(("tokenizer.ggml.eos_token_id", 4, u32v(2)));
+        let mut tokens = Vec::new();
+        tokens.extend_from_slice(&8u32.to_le_bytes());
+        tokens.extend_from_slice(&(vocab as u64).to_le_bytes());
+        for i in 0..vocab {
+            let name = match i {
+                0 => "<unk>".to_owned(),
+                1 => "<s>".to_owned(),
+                2 => "</s>".to_owned(),
+                _ => format!("<0x{:02X}>", i - 3),
+            };
+            tokens.extend_from_slice(&(name.len() as u64).to_le_bytes());
+            tokens.extend_from_slice(name.as_bytes());
+        }
+        kvs.push(("tokenizer.ggml.tokens", 9, tokens));
+        let mut scores = Vec::new();
+        scores.extend_from_slice(&6u32.to_le_bytes());
+        scores.extend_from_slice(&(vocab as u64).to_le_bytes());
+        for _ in 0..vocab {
+            scores.extend_from_slice(&0f32.to_le_bytes());
+        }
+        kvs.push(("tokenizer.ggml.scores", 9, scores));
+        let mut types = Vec::new();
+        types.extend_from_slice(&5u32.to_le_bytes());
+        types.extend_from_slice(&(vocab as u64).to_le_bytes());
+        for i in 0..vocab {
+            types.extend_from_slice(&(if i < 3 { 3i32 } else { 6i32 }).to_le_bytes());
+        }
+        kvs.push(("tokenizer.ggml.token_type", 9, types));
+
+        let mut tensors = Vec::new();
+        let add = |tensors: &mut Vec<(String, Vec<u64>, Vec<u8>)>,
+                   name: String,
+                   dims: Vec<u64>,
+                   n: usize,
+                   rng: &mut Rng| {
+            tensors.push(tensor(&name, &dims, &rng.vec(n)));
+        };
+        tensors.push(tensor(
+            "token_embd.weight",
+            &[hidden as u64, vocab as u64],
+            &rng.vec(hidden * vocab),
+        ));
+        tensors.push(tensor(
+            "output.weight",
+            &[hidden as u64, vocab as u64],
+            &rng.vec(hidden * vocab),
+        ));
+        tensors.push(tensor(
+            "output_norm.weight",
+            &[hidden as u64],
+            &vec![1.0; hidden],
+        ));
+        add(
+            &mut tensors,
+            "loop_cond_up.weight".into(),
+            vec![(2 * cond) as u64, cond as u64],
+            2 * cond * cond,
+            &mut rng,
+        );
+        tensors.push(tensor("loop_cond_up.bias", &[cond as u64], &rng.vec(cond)));
+        add(
+            &mut tensors,
+            "loop_cond_down.weight".into(),
+            vec![cond as u64, cond as u64],
+            cond * cond,
+            &mut rng,
+        );
+        tensors.push(tensor(
+            "loop_cond_down.bias",
+            &[cond as u64],
+            &rng.vec(cond),
+        ));
+        tensors.push(tensor(
+            "loop_entry_norm.weight",
+            &[hidden as u64],
+            &vec![1.0; hidden],
+        ));
+        for name in [
+            "loop_entry_gamma",
+            "loop_entry_beta",
+            "loop_exit_gate",
+            "loop_input_mix",
+        ] {
+            add(
+                &mut tensors,
+                format!("{name}.weight"),
+                vec![cond as u64, hidden as u64],
+                cond * hidden,
+                &mut rng,
+            );
+            tensors.push(tensor(
+                &format!("{name}.bias"),
+                &[hidden as u64],
+                &rng.vec(hidden),
+            ));
+        }
+        add(
+            &mut tensors,
+            "state_update.weight".into(),
+            vec![hidden as u64, hidden as u64],
+            hidden * hidden,
+            &mut rng,
+        );
+        tensors.push(tensor(
+            "state_update.bias",
+            &[hidden as u64],
+            &rng.vec(hidden),
+        ));
+        tensors.push(tensor(
+            "state_alpha.weight",
+            &[hidden as u64],
+            &rng.vec(hidden),
+        ));
+        let kd = hk * sk;
+        let vd = hv * sv;
+        let cd = m * vd + (m + 1) * kd;
+        for (p, kind) in pattern.chars().enumerate() {
+            let b = format!("blk.{p}");
+            tensors.push(tensor(
+                &format!("{b}.attn_norm.weight"),
+                &[hidden as u64],
+                &vec![1.0; hidden],
+            ));
+            if p >= n_input {
+                for name in ["loop_gamma", "loop_beta", "loop_gate"] {
+                    add(
+                        &mut tensors,
+                        format!("{b}.{name}.weight"),
+                        vec![cond as u64, hidden as u64],
+                        cond * hidden,
+                        &mut rng,
+                    );
+                    tensors.push(tensor(
+                        &format!("{b}.{name}.bias"),
+                        &[hidden as u64],
+                        &rng.vec(hidden),
+                    ));
+                }
+                add(
+                    &mut tensors,
+                    format!("{b}.loop_adapter_gate.weight"),
+                    vec![cond as u64, rank as u64],
+                    cond * rank,
+                    &mut rng,
+                );
+                tensors.push(tensor(
+                    &format!("{b}.loop_adapter_gate.bias"),
+                    &[rank as u64],
+                    &rng.vec(rank),
+                ));
+                add(
+                    &mut tensors,
+                    format!("{b}.loop_adapter_up.weight"),
+                    vec![rank as u64, hidden as u64],
+                    rank * hidden,
+                    &mut rng,
+                );
+                add(
+                    &mut tensors,
+                    format!("{b}.loop_adapter_down.weight"),
+                    vec![hidden as u64, rank as u64],
+                    hidden * rank,
+                    &mut rng,
+                );
+            }
+            match kind {
+                'M' => {
+                    add(
+                        &mut tensors,
+                        format!("{b}.attn_q.weight"),
+                        vec![hidden as u64, kd as u64],
+                        hidden * kd,
+                        &mut rng,
+                    );
+                    add(
+                        &mut tensors,
+                        format!("{b}.attn_k.weight"),
+                        vec![hidden as u64, (m * kd) as u64],
+                        hidden * m * kd,
+                        &mut rng,
+                    );
+                    add(
+                        &mut tensors,
+                        format!("{b}.attn_v.weight"),
+                        vec![hidden as u64, (m * vd) as u64],
+                        hidden * m * vd,
+                        &mut rng,
+                    );
+                    add(
+                        &mut tensors,
+                        format!("{b}.attn_gate.weight"),
+                        vec![hidden as u64, vd as u64],
+                        hidden * vd,
+                        &mut rng,
+                    );
+                    add(
+                        &mut tensors,
+                        format!("{b}.ssm_alpha.weight"),
+                        vec![hidden as u64, hv as u64],
+                        hidden * hv,
+                        &mut rng,
+                    );
+                    add(
+                        &mut tensors,
+                        format!("{b}.ssm_beta.weight"),
+                        vec![hidden as u64, (m * hv) as u64],
+                        hidden * m * hv,
+                        &mut rng,
+                    );
+                    tensors.push(tensor(&format!("{b}.ssm_a"), &[hv as u64], &vec![-0.5; hv]));
+                    tensors.push(tensor(
+                        &format!("{b}.ssm_dt.bias"),
+                        &[hv as u64],
+                        &rng.vec(hv),
+                    ));
+                    tensors.push(tensor(
+                        &format!("{b}.ssm_conv1d.weight"),
+                        &[4, cd as u64],
+                        &rng.vec(4 * cd),
+                    ));
+                    tensors.push(tensor(
+                        &format!("{b}.ssm_norm.weight"),
+                        &[vd as u64],
+                        &vec![1.0; vd],
+                    ));
+                    add(
+                        &mut tensors,
+                        format!("{b}.ssm_out.weight"),
+                        vec![vd as u64, hidden as u64],
+                        vd * hidden,
+                        &mut rng,
+                    );
+                }
+                '*' => {
+                    add(
+                        &mut tensors,
+                        format!("{b}.attn_q.weight"),
+                        vec![hidden as u64, (heads * hd) as u64],
+                        hidden * heads * hd,
+                        &mut rng,
+                    );
+                    add(
+                        &mut tensors,
+                        format!("{b}.attn_k.weight"),
+                        vec![hidden as u64, (kv * hd) as u64],
+                        hidden * kv * hd,
+                        &mut rng,
+                    );
+                    add(
+                        &mut tensors,
+                        format!("{b}.attn_v.weight"),
+                        vec![hidden as u64, (kv * hd) as u64],
+                        hidden * kv * hd,
+                        &mut rng,
+                    );
+                    add(
+                        &mut tensors,
+                        format!("{b}.attn_output.weight"),
+                        vec![(heads * hd) as u64, hidden as u64],
+                        heads * hd * hidden,
+                        &mut rng,
+                    );
+                }
+                '-' => {
+                    add(
+                        &mut tensors,
+                        format!("{b}.ffn_up.weight"),
+                        vec![hidden as u64, ff as u64],
+                        hidden * ff,
+                        &mut rng,
+                    );
+                    add(
+                        &mut tensors,
+                        format!("{b}.ffn_down.weight"),
+                        vec![ff as u64, hidden as u64],
+                        ff * hidden,
+                        &mut rng,
+                    );
+                }
+                _ => {}
+            }
+        }
+        let mut hdr = Vec::new();
+        hdr.extend_from_slice(b"GGUF");
+        hdr.extend_from_slice(&3u32.to_le_bytes());
+        hdr.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+        hdr.extend_from_slice(&(kvs.len() as u64).to_le_bytes());
+        for (k, ty, val) in &kvs {
+            put_str(&mut hdr, k);
+            hdr.extend_from_slice(&ty.to_le_bytes());
+            hdr.extend_from_slice(val);
+        }
+        let mut data = Vec::new();
+        for (name, dims, bytes) in &tensors {
+            put_str(&mut hdr, name);
+            hdr.extend_from_slice(&(dims.len() as u32).to_le_bytes());
+            for d in dims {
+                hdr.extend_from_slice(&d.to_le_bytes());
+            }
+            hdr.extend_from_slice(&0u32.to_le_bytes());
+            while !data.len().is_multiple_of(32) {
+                data.push(0);
+            }
+            hdr.extend_from_slice(&(data.len() as u64).to_le_bytes());
+            data.extend_from_slice(bytes);
+        }
+        while !hdr.len().is_multiple_of(32) {
+            hdr.push(0);
+        }
+        hdr.extend_from_slice(&data);
+        std::fs::write(path, hdr).unwrap();
+    }
+
+    #[test]
+    fn dory2_tiny_forward_is_finite_and_deterministic() {
+        let dir = std::env::temp_dir().join(format!("fllm-dory2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("dory2.gguf");
+        write_tiny(&path);
+        let gguf = GgufModel::load(path.to_str().unwrap(), 64, 2, 1).unwrap();
+        assert_eq!(gguf.config().arch, "dory2");
+        let dec = RustDecoder::load(&gguf, "cpu").unwrap();
+        let ids = [1i64, 2, 3];
+        let lengths = [1i64, 2, 3];
+        let stride = dec.stride;
+        let tables = vec![0i64; 3 * stride];
+        let mut key = vec![0u16; dec.kvl.key_total.max(1)];
+        let mut value = vec![0u16; dec.kvl.value_total.max(1)];
+        let a = dec
+            .forward(&ids, &lengths, &tables, &mut key, &mut value, &[2], false)
+            .unwrap();
+        let b = {
+            let dec = RustDecoder::load(&gguf, "cpu").unwrap();
+            let mut key = vec![0u16; dec.kvl.key_total.max(1)];
+            let mut value = vec![0u16; dec.kvl.value_total.max(1)];
+            dec.forward(&ids, &lengths, &tables, &mut key, &mut value, &[2], false)
+                .unwrap()
+        };
+        assert_eq!(a.len(), gguf.config().vocab);
+        assert!(
+            a.iter().all(|v| v.is_finite()),
+            "dory2 logits must be finite"
+        );
+        assert_eq!(a, b);
+
+        // Greedy ids from llama.cpp on this same file (prompt "A" -> tokens 1,229,153,132,68).
+        let prompt = [1i64, 229, 153, 132, 68];
+        let generated = crate::tiny_models::decode(&dec, &gguf, &prompt, 6, None)
+            .unwrap()
+            .tokens;
+        assert_eq!(
+            generated,
+            vec![252, 155, 150, 18, 237, 22],
+            "dory2 greedy tokens differ from llama.cpp"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
