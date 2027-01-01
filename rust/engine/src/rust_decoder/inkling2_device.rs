@@ -1,7 +1,7 @@
 //! Inkling 2 / Inkling2-Loop all-GPU device pass (`inkling2_device_layers`).
 
 use super::{
-    cast_f32_to_u8, DeltaPlanRun, DeviceExpert, DeviceMoe, DeviceMoeDevice, DeviceMoeFast, RustDecoder,
+    cast_f32_to_u8, cast_f32_to_u8_mut, DeltaPlanRun, DeviceExpert, DeviceMoe, DeviceMoeDevice, DeviceMoeFast, RustDecoder,
 };
 use crate::backend::{Backend, BufferPool, DeviceBuffer, DeviceKvCache, DeviceWeight, QuantType, RelAttnParams, Stream};
 use crate::compute::Linear;
@@ -98,7 +98,6 @@ impl RustDecoder {
         if self.par.is_some()
             || std::env::var("FLLM_INKLING").is_ok_and(|v| v.eq_ignore_ascii_case("host"))
             || self.kv_kind != 1
-            || !backend.moe_device_available()
         {
             return false;
         }
@@ -108,9 +107,14 @@ impl RustDecoder {
         if !stream_ok {
             return false;
         }
+        // Experts on the CPU (`--cpu-moe`, `-ot exps=CPU`, or a card that cannot run this expert quant)
+        // still leave the convolutions and attention on the device.
+        if crate::rust_decoder::cpu_moe_layers() == usize::MAX || !backend.moe_device_available() {
+            return true;
+        }
         let hid = self.cfg.hidden;
         let ff = ic.ff_exp;
-        model.layers.iter().all(|il| {
+        let grouped = model.layers.iter().all(|il| {
             let exps = &il.moe.experts;
             !exps.is_empty() && {
                 let qg = exps[0].gate.as_ref().and_then(|g| g.packed_weights().map(|(k, _)| QuantType::from_gguf_type_id(k)));
@@ -127,7 +131,13 @@ impl RustDecoder {
                     _ => false,
                 }
             }
-        })
+        });
+        if !grouped {
+            // The card cannot run this expert layout. Keep attention on the device and the experts on the CPU.
+            crate::rust_decoder::set_cpu_moe_layers(usize::MAX);
+            return true;
+        }
+        true
     }
 
     pub(super) fn upload_ink2(&self, backend: &dyn Backend) -> Result<DeviceInk2, String> {
@@ -139,6 +149,11 @@ impl RustDecoder {
         let mut layers = Vec::with_capacity(model.layers.len());
         for (i, il) in model.layers.iter().enumerate() {
             let moe = &il.moe;
+            let experts_on_cpu = crate::rust_decoder::cpu_moe_layers() == usize::MAX
+                || i < crate::rust_decoder::cpu_moe_layers();
+            let (experts, fast) = if experts_on_cpu {
+                (Vec::new(), None)
+            } else {
             let pack_proj = |proj: &str, ls: Vec<&Linear>| -> Result<(Vec<DeviceWeight>, bool), String> {
                 let l0 = ls.first().ok_or("empty expert projection")?;
                 if let Some((k0, _)) = l0.packed_weights() {
@@ -230,6 +245,8 @@ impl RustDecoder {
                     latent: None,
                 }),
             };
+            (experts, Some(fast))
+            };
             layers.push(DeviceInk2Layer {
                 is_swa: il.is_swa,
                 extent: il.extent,
@@ -256,7 +273,7 @@ impl RustDecoder {
                 ffn_post_conv: upload_dev_vec(backend, &mut *stream, &il.ffn_post_conv.weights)?,
                 ffn_res_query: upload_dev_vec(backend, &mut *stream, &il.ffn_res_query)?,
                 ffn_norm: upload_dev_vec(backend, &mut *stream, &il.ffn_norm)?,
-                moe: DeviceMoe { helper_tables: None, helper_bias_tables: (None, None, None), helper_scale_tables: (None, None, None), helper_grouped: false, helper_kinds: [crate::backend::QuantType::F32; 3], helper_ff: 0, experts, shared: None, fast: Some(fast), slots: None },
+                moe: DeviceMoe { helper_tables: None, helper_bias_tables: (None, None, None), helper_scale_tables: (None, None, None), helper_grouped: false, helper_kinds: [crate::backend::QuantType::F32; 3], helper_ff: 0, experts, shared: None, fast, slots: None },
                 ones_hd: upload_dev_vec(backend, &mut *stream, &ones_host)?,
             });
         }
@@ -583,12 +600,26 @@ impl RustDecoder {
         stream.rms_norm(&mut ffn_normed, &ffn_mix, &dl.ffn_norm, cfg.eps).map_err(err)?;
         scratch.recycle(ffn_mix);
 
-        let fast = dl.moe.fast.as_ref().ok_or("Inkling2 fast MoE missing")?;
-        let dev = fast.device.as_ref().ok_or("Inkling2 device MoE missing")?;
-        let moe_out = self
-            .moe_device(stream, scratch, slot, &dl.moe, fast, dev, &ffn_normed, rows, None)?
-            .ok_or_else(|| format!("Inkling2 layer {phys}: MoE fell back from device"))?;
-        scratch.recycle(ffn_normed);
+        let moe_out = if crate::rust_decoder::cpu_moe_layers() == usize::MAX || slot < crate::rust_decoder::cpu_moe_layers() {
+            let model = self.inkling2.as_deref().ok_or("Inkling2 weights missing")?;
+            let il = model.layers.get(phys).ok_or("Inkling2 layer out of range")?;
+            let mut host = vec![0.0f32; rows * hidden];
+            stream.download(cast_f32_to_u8_mut(&mut host), &ffn_normed).map_err(err)?;
+            scratch.recycle(ffn_normed);
+            let mut ws = crate::compute::ProjectionGroupWorkspace::default();
+            let host_out = self.moe_forward(slot, &il.moe, &host, &mut ws)?;
+            let mut buf = scratch.acquire(rows * hidden * 4).map_err(err)?;
+            stream.upload(&mut buf, cast_f32_to_u8(&host_out)).map_err(err)?;
+            buf
+        } else {
+            let fast = dl.moe.fast.as_ref().ok_or("Inkling2 fast MoE missing")?;
+            let dev = fast.device.as_ref().ok_or("Inkling2 device MoE missing")?;
+            let out = self
+                .moe_device(stream, scratch, slot, &dl.moe, fast, dev, &ffn_normed, rows, None)?
+                .ok_or_else(|| format!("Inkling2 layer {phys}: MoE fell back from device"))?;
+            scratch.recycle(ffn_normed);
+            out
+        };
 
         let mut ffn_delta = scratch.acquire(rows * hidden * 4).map_err(err)?;
         stream

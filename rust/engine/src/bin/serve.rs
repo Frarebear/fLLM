@@ -1066,6 +1066,36 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 options.budget = budget;
                 fllm_engine::expert_cache::configure(options);
             }
+            "--cpu-moe" => {
+                // llama.cpp `--cpu-moe` / `-ot exps=CPU`: every routed expert stays in host memory.
+                // Attention, norms and the KV cache stay on the device.
+                fllm_engine::rust_decoder::set_cpu_moe_layers(usize::MAX);
+                fllm_engine::gpu_expert_cache::configure(fllm_engine::gpu_expert_cache::Switch::Off);
+                gpu_cache_explicit = true;
+            }
+            "--n-cpu-moe" => {
+                let n: usize = value(&args, &mut i, "--n-cpu-moe")
+                    .parse()
+                    .unwrap_or_else(|_| usage("invalid --n-cpu-moe"));
+                fllm_engine::rust_decoder::set_cpu_moe_layers(n);
+                if n > 0 {
+                    fllm_engine::gpu_expert_cache::configure(fllm_engine::gpu_expert_cache::Switch::Off);
+                    gpu_cache_explicit = true;
+                }
+            }
+            "-ot" | "--override-tensor" => {
+                // llama.cpp `-ot exps=CPU` (also `exps=cpu`). Other override patterns are refused
+                // rather than silently ignored.
+                let spec = value(&args, &mut i, "-ot");
+                let compact = spec.trim().to_ascii_lowercase().replace(' ', "");
+                if compact == "exps=cpu" || compact == ".ffn_.*_exps.=cpu" {
+                    fllm_engine::rust_decoder::set_cpu_moe_layers(usize::MAX);
+                    fllm_engine::gpu_expert_cache::configure(fllm_engine::gpu_expert_cache::Switch::Off);
+                    gpu_cache_explicit = true;
+                } else {
+                    usage("only -ot exps=CPU is supported (keep routed expert tensors on the CPU)");
+                }
+            }
             "--gpu-expert-cache" => {
                 // the hot-expert slot pool on the device (docs/moe-streaming.md): auto (the planner's
                 // leftover VRAM becomes slots), off (the whole-layer split as before), or an explicit
@@ -2208,7 +2238,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         )
                         .into());
                     }
-                    tracing::warn!("memory plan for the device failed: {e}");
+                    tracing::warn!("memory plan for the device failed: {e}; spilling routed experts and feed-forward layers to the CPU");
+                    // A failed plan used to continue into the upload and die with CUDA OOM.
+                    // Spill experts first (llama.cpp `-ot exps=CPU`), then keep only attention on the device.
+                    fllm_engine::rust_decoder::set_cpu_moe_layers(usize::MAX);
+                    fllm_engine::gpu_expert_cache::configure(fllm_engine::gpu_expert_cache::Switch::Off);
+                    planned = plan_for(&model, max_batched_tokens);
+                    if let Err(again) = &planned {
+                        return Err(format!(
+                            "{again}; the model does not fit on {} even with routed experts and extra layers on the CPU. Use a shorter --ctx, --kv-cache-type q8_0 or q4_0, or --device cpu",
+                            d.name
+                        )
+                        .into());
+                    }
                 }
                 if unified && host_clamp {
                     let weights: u64 = model.mapping().index().tensors.iter().map(|t| fllm_engine::backend::memory::device_tensor_bytes(t, &selected_backend)).sum();
@@ -2446,6 +2488,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             );
                         }
                         fllm_engine::rust_decoder::set_ffn_host_from(plan.total_layers, plan.offload_layers);
+                    }
+                    // MoE models that do not fit keep every routed expert on the CPU (llama.cpp `-ot exps=CPU`)
+                    // so attention and the KV cache can stay on the card instead of falling back to a full CPU run.
+                    if plan.expert_total > 0
+                        && fllm_engine::rust_decoder::cpu_moe_layers() == 0
+                        && (plan.host_expert_bytes > 0 || plan.offload_layers < plan.total_layers || plan.uses_slots)
+                    {
+                        tracing::info!(
+                            "routed experts stay on the CPU ({} experts, {:.2} GB on the host); attention stays on {}",
+                            plan.expert_total,
+                            plan.host_expert_bytes as f64 / 1e9,
+                            d.name
+                        );
+                        fllm_engine::rust_decoder::set_cpu_moe_layers(usize::MAX);
+                        fllm_engine::gpu_expert_cache::configure(fllm_engine::gpu_expert_cache::Switch::Off);
                     }
                     single_device_plan = Some(plan);
                 }
