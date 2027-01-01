@@ -606,6 +606,42 @@ pub struct LayerGeom {
     pub ff: usize,
 }
 
+/// Dory 2.0 looped hybrid (`dory2`). See `rust_decoder/dory2.rs`.
+#[derive(Clone, Debug)]
+pub struct Dory2Config {
+    pub n_input: usize,
+    pub n_recurrent: usize,
+    pub n_output: usize,
+    pub n_loops: usize,
+    pub pattern: String,
+    pub n_cond: usize,
+    pub max_loops: usize,
+    pub adapter_rank: usize,
+    pub input_mixing: bool,
+    pub last_loop_kv: bool,
+    pub conv_kernel: usize,
+    pub hk: usize,
+    pub hv: usize,
+    pub sk: usize,
+    pub sv: usize,
+    pub householder: usize,
+}
+
+impl Dory2Config {
+    pub fn physical(&self) -> usize {
+        self.n_input + self.n_recurrent + self.n_output
+    }
+    pub fn key_dim(&self) -> usize {
+        self.hk * self.sk
+    }
+    pub fn value_dim(&self) -> usize {
+        self.hv * self.sv
+    }
+    pub fn conv_dim(&self) -> usize {
+        self.householder * self.value_dim() + (self.householder + 1) * self.key_dim()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ModelConfig {
     pub arch: String,
@@ -677,6 +713,7 @@ pub struct ModelConfig {
     pub inkling2: Option<Inkling2Config>,
     pub minimax3: Option<Minimax3Config>,
     pub qwen4: Option<Qwen4Config>,
+    pub dory2: Option<Dory2Config>,
     /// SiTU gated activation (Kimi K3): `beta * tanh(gate / beta) * sigmoid(gate) * (linear_beta * tanh(up / linear_beta))`;
     /// the second value is 0 when the up projection is left alone.
     pub situ: Option<(f32, f32)>,
@@ -1663,6 +1700,48 @@ impl ModelConfig {
             inkling2,
             minimax3,
             qwen4,
+            dory2: if a == "dory2" {
+                let need = |name: &str| muint(mapping, a, name).ok_or_else(|| format!("dory2 needs {a}.{name}"));
+                let pattern = mkey(mapping, a, "layer_pattern")
+                    .and_then(Value::as_str)
+                    .ok_or("dory2 needs layer_pattern")?
+                    .to_owned();
+                let cache = mkey(mapping, a, "recurrent_kv_cache_mode").and_then(Value::as_str).unwrap_or("per_loop");
+                if cache != "per_loop" && cache != "last_loop" {
+                    return Err("dory2 recurrent_kv_cache_mode must be per_loop or last_loop".into());
+                }
+                let n_input = need("input_layer_count")?;
+                let n_recurrent = need("recurrent_layer_count")?;
+                let n_output = need("output_layer_count")?;
+                if n_input + n_recurrent + n_output != layers || pattern.len() != layers {
+                    return Err("dory2 layer counts do not match block_count".into());
+                }
+                let hv = need("ssm.time_step_rank")?;
+                let inner = need("ssm.inner_size")?;
+                if hv == 0 || inner % hv != 0 {
+                    return Err("dory2 ssm.inner_size must be a multiple of ssm.time_step_rank".into());
+                }
+                Some(Dory2Config {
+                    n_input,
+                    n_recurrent,
+                    n_output,
+                    n_loops: need("num_loops")?,
+                    pattern,
+                    n_cond: need("loop_conditioning.hidden_size")?,
+                    max_loops: need("loop_conditioning.max_loops")?,
+                    adapter_rank: muint(mapping, a, "loop_adapter_rank").unwrap_or(0),
+                    input_mixing: mkey(mapping, a, "loop_input_mixing").and_then(Value::as_bool).unwrap_or(false),
+                    last_loop_kv: cache == "last_loop",
+                    conv_kernel: need("ssm.conv_kernel")?,
+                    hk: need("ssm.group_count")?,
+                    hv,
+                    sk: need("ssm.state_size")?,
+                    sv: inner / hv,
+                    householder: need("ssm.householder_count")?,
+                })
+            } else {
+                None
+            },
             situ: mfloat(mapping, a, "situ_beta")
                 .or_else(|| mfloat(mapping, a, "activation.situ_beta"))
                 .map(|b| (b, mfloat(mapping, a, "situ_linear_beta").or_else(|| mfloat(mapping, a, "activation.situ_linear_beta")).unwrap_or(0.0))),
@@ -2618,6 +2697,7 @@ pub(crate) mod tests_support {
             inkling2: None,
             minimax3: None,
             qwen4: None,
+            dory2: None,
             situ: None,
             clamp_after_silu: false,
             attn_res: None,

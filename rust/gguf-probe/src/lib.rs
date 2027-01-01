@@ -927,6 +927,11 @@ impl MappedGguf {
         &self.mapping
     }
 
+    /// The mapping that owns the primary file bytes, for a backend that wraps those bytes in place.
+    pub fn mapping_owner(&self) -> Arc<dyn std::any::Any + Send + Sync> {
+        self.mapping.clone()
+    }
+
     /// The files behind the mappings, in shard order (empty when the model is not file-backed).
     pub fn paths(&self) -> &[std::path::PathBuf] {
         &self.paths

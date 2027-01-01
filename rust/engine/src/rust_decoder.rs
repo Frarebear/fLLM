@@ -38,6 +38,7 @@ mod inkling2;
 mod inkling2_device;
 mod inkling_device;
 mod minimax3;
+mod dory2;
 mod nemochonk;
 mod nanochat;
 mod qwen4;
@@ -2410,6 +2411,9 @@ pub struct RustDecoder {
     /// MiniMax-M3 weights.
     minimax3: Option<Box<minimax3::Minimax3Model>>,
     qwen4: Option<Box<qwen4::Qwen4Model>>,
+    dory2: Option<Box<dory2::Dory2Model>>,
+    /// GGUF mappings kept alive so a Metal backend can bind weights without copying them.
+    host_weight_maps: Vec<(std::sync::Arc<dyn std::any::Any + Send + Sync>, usize, usize, usize)>,
     /// Score weights of the attention residual over the blocks at the end of the model.
     output_res: Option<Vec<f32>>,
     /// LongCat-Flash-Lite n-gram embeddings and the token history they read.
@@ -3247,7 +3251,7 @@ impl RustDecoder {
         let mut saw_indexer = false;
         let mut doge_qk_norms: Option<(bool, bool)> = None;
         for i in layer_range {
-            if cfg.inkling2.is_some() || par.as_ref().is_some_and(|ctx| !ctx.layer_range(cfg.layers).contains(&i)) {
+            if cfg.inkling2.is_some() || cfg.dory2.is_some() || par.as_ref().is_some_and(|ctx| !ctx.layer_range(cfg.layers).contains(&i)) {
                 // another pipeline stage runs this layer, or Inkling 2 loads its physical and loop layers directly
                 layers.push(par_shard::placeholder_layer());
                 continue;
@@ -4224,6 +4228,7 @@ impl RustDecoder {
         let inkling2 = if cfg.inkling2.is_some() { Some(Box::new(inkling2::Ink2Model::load(model, &cfg)?)) } else { None };
         let minimax3 = if cfg.minimax3.is_some() { Some(Box::new(minimax3::Minimax3Model::load(model, &cfg)?)) } else { None };
         let qwen4 = if cfg.qwen4.is_some() { Some(Box::new(qwen4::Qwen4Model::load(model, &cfg)?)) } else { None };
+        let dory2 = if cfg.dory2.is_some() { Some(Box::new(dory2::Dory2Model::load(model, &cfg)?)) } else { None };
         let output_res = if cfg.attn_res.is_some() && has_tensor(mapping, "output_res_norm.weight") {
             let norm = vector(mapping, "output_res_norm.weight", hidden)?;
             let proj = vector(mapping, "output_res_proj.weight", hidden)?;
@@ -4368,6 +4373,13 @@ impl RustDecoder {
             output_res,
             minimax3,
             qwen4,
+            dory2,
+            host_weight_maps: {
+                let map = model.mapping();
+                let max_item = map.index().tensors.iter().map(|t| t.payload_len as usize).max().unwrap_or(0);
+                let bytes = map.mapping();
+                vec![(map.mapping_owner(), bytes.as_ptr() as usize, bytes.len(), max_item)]
+            },
             hc,
             row_ids: std::sync::Mutex::new(Vec::new()),
             dsa: DsaStore::default(),
@@ -7181,6 +7193,25 @@ impl RustDecoder {
         &mut self,
         backend: Arc<dyn crate::backend::Backend>,
     ) -> Result<(), String> {
+        for (owner, ptr, len, max_item) in &self.host_weight_maps {
+            // SAFETY: `owner` keeps the GGUF mapping alive and the bytes are read-only after load.
+            unsafe {
+                backend
+                    .bind_mapped_weights(owner.clone(), *ptr as *const u8, *len, *max_item)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        if self.cfg.dory2.is_some() {
+            // Projections run on the device. GDP recurrence, attention scores and the loop state stay
+            // on the host, which is the same math as the CPU path.
+            if matches!(backend.name(), "cuda" | "hip" | "metal" | "vulkan") {
+                if let Some(model) = self.dory2.as_deref() {
+                    model.attach_device(backend.clone())?;
+                }
+            }
+            self.backend = Some(backend);
+            return Ok(());
+        }
         if self.cfg.nemochonk.is_some() {
             // The message carries "cannot run on the" so `set_device` keeps the model on
             // the CPU (unless --strict-device): --device cuda and auto both land here.
@@ -15911,7 +15942,7 @@ impl RustDecoder {
         overrides: &[(usize, Vec<f32>)],
         mut capture: Option<&mut Vec<f32>>,
     ) -> Result<Vec<f32>, String> {
-        if self.backend.is_some() {
+        if self.backend.is_some() && self.cfg.dory2.is_none() {
             return self.forward_backend(
                 ids, lengths, tables, key, value, logit_rows, embeddings, overrides, capture,
             );
@@ -16043,6 +16074,8 @@ impl RustDecoder {
                 x = self.minimax3_layers(&x, &positions, tables, lengths, 0..cfg.layers)?;
             } else if cfg.qwen4.is_some() {
                 x = self.qwen4_layers(&x, ids, &positions, tables, lengths, key, value)?;
+            } else if cfg.dory2.is_some() {
+                x = self.dory2_layers(&x, &positions, tables, lengths)?;
             } else if cfg.nemochonk.is_some() {
                 x = self.nemo_layers(&x, &positions, tables, lengths, key, value)?;
             } else if cfg.nanochat.is_some() {
@@ -16071,7 +16104,7 @@ impl RustDecoder {
             }
             // Qwen3.8-Flash-Next, Inkling 2 and NemoChonk already apply their output norm (with final mix for Inkling 2);
             // post-norm OPT has none (`final_norm` is None).
-            if cfg.qwen4.is_none() && cfg.inkling2.is_none() && cfg.nemochonk.is_none() {
+            if cfg.qwen4.is_none() && cfg.inkling2.is_none() && cfg.nemochonk.is_none() && cfg.dory2.is_none() {
                 if let Some(norm) = &self.final_norm {
                     self.norm_final(&mut x, norm);
                 }

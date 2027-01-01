@@ -144,6 +144,7 @@ const SUPPORTED_ARCHITECTURES: &[&str] = &[
     "zaya",
     "xlstm",
     "nemochonk",
+    "dory2",
     "dspine",
     "dflash",
     "nemotron_labs_diffusion",
