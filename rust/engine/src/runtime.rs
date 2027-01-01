@@ -1660,32 +1660,8 @@ impl InferenceRuntime {
         // ordinary token ids: the special ones sit at the end of the vocabulary, the first few hundred are control bytes in most of them
         let vocab = self.model.config().vocab as i64;
         let (base, span) = if vocab > 1000 { (100, (vocab / 2).min(20_000)) } else { (1, (vocab / 2).max(4)) };
-        // (requests at once, prompt tokens each, new tokens each, sampled)
-        let mut plan: Vec<(usize, usize, usize, bool)> = Vec::new();
-        for rows in crate::rust_decoder::graph_warm_sizes(max_seqs) {
-            plan.push((rows, 8, 4, false));
-        }
-        plan.push((1, 8, 4, true));
-        plan.push((max_seqs.min(16), 8, 4, true));
-        let budget = self.scheduler.cfg.max_num_batched_tokens.max(1);
-        // many prompts at once: a prompt chunk made of several sequences (block tables, attention work space and scratch grow with them), then
-        // decoding all of them together
-        for prompt_len in [150usize, 1000] {
-            let count = (budget / prompt_len).clamp(1, max_seqs);
-            if count > 1 && prompt_len + 4 <= room {
-                plan.push((count, prompt_len, 4, false));
-            }
-        }
-        for tokens in crate::rust_decoder::PREFILL_GRAPH_BUCKETS {
-            if tokens + 8 <= room && tokens <= budget {
-                plan.push((1, tokens, 1, false));
-            }
-        }
-        // Metal has no CUDA graph buckets. Compile the prompt and decode
-        // pipelines once and leave uncommon shapes lazy.
-        if self.model.config().arch == "dory2" || self.accelerator_backend().is_some_and(|b| b.name() == "metal") {
-            plan = vec![(1, 8, 2, true)];
-        }
+        let backend = self.accelerator_backend();
+        let plan = startup_warmup_plan(&self.model.config().arch, backend.as_ref().map(|b| b.name()), max_seqs, room, self.scheduler.cfg.max_num_batched_tokens.max(1));
         let mut ran = 0usize;
         let mut serial = 0i64;
         for (count, prompt_len, new_tokens, sampled) in plan {
@@ -5921,3 +5897,39 @@ mod beam_tests;
 #[cfg(test)]
 #[path = "kv_transfer_tests.rs"]
 mod kv_transfer_tests;
+
+// Compile prompt and decode pipelines once for backends without graph buckets.
+fn startup_warmup_plan(arch: &str, backend: Option<&str>, max_seqs: usize, room: usize, budget: usize) -> Vec<(usize, usize, usize, bool)> {
+    if arch == "dory2" || backend == Some("metal") {
+        return vec![(1, 8, 2, true)];
+    }
+    // (requests at once, prompt tokens each, new tokens each, sampled)
+    let mut plan: Vec<(usize, usize, usize, bool)> = Vec::new();
+    for rows in crate::rust_decoder::graph_warm_sizes(max_seqs) {
+        plan.push((rows, 8, 4, false));
+    }
+    plan.push((1, 8, 4, true));
+    plan.push((max_seqs.min(16), 8, 4, true));
+    // many prompts at once: a prompt chunk made of several sequences (block tables, attention work space and scratch grow with them), then
+    // decoding all of them together
+    for prompt_len in [150usize, 1000] {
+        let count = (budget / prompt_len).clamp(1, max_seqs);
+        if count > 1 && prompt_len + 4 <= room {
+            plan.push((count, prompt_len, 4, false));
+        }
+    }
+    for tokens in crate::rust_decoder::PREFILL_GRAPH_BUCKETS {
+        if tokens + 8 <= room && tokens <= budget {
+            plan.push((1, tokens, 1, false));
+        }
+    }
+    plan
+}
+
+#[test]
+fn startup_warmup_skips_graph_buckets_only_for_metal_and_dory() {
+    let plan = |arch, backend| startup_warmup_plan(arch, Some(backend), 16, 4096, 1024);
+    assert_eq!(plan("qwen2", "metal"), [(1, 8, 2, true)]);
+    assert_eq!(plan("dory2", "cuda"), [(1, 8, 2, true)]);
+    assert!(plan("qwen2", "cuda").len() > 1);
+}

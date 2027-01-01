@@ -7,6 +7,19 @@
 
 use crate::model::GgufModel;
 
+/// Limit implicit Metal concurrency to a shared pool of one full context.
+pub fn single_context_pool(backend: &str, explicit: bool, auto: bool) -> bool {
+    backend == "metal" && !explicit && !auto
+}
+
+#[test]
+fn startup_metal_pool_respects_concurrency() {
+    assert!(single_context_pool("metal", false, false));
+    assert!(!single_context_pool("metal", true, false));
+    assert!(!single_context_pool("metal", false, true));
+    assert!(!single_context_pool("cuda", false, false));
+}
+
 /// Memory plan detailing device budget, weight allocation, and KV cache sizing.
 #[derive(Debug, Clone)]
 pub struct MemoryPlan {

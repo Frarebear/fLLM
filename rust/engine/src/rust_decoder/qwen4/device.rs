@@ -424,3 +424,23 @@ pub(in crate::rust_decoder) fn dump_stream_add(tag: &str, layer: usize, stream: 
     dump_layer(tag, layer, &host);
     Ok(())
 }
+
+#[cfg(all(test, feature = "cuda"))]
+#[test]
+#[ignore = "requires CUDA and FLLM_QWEN4_IQ2M_GGUF"]
+fn qwen4_indexed_device_kv_matches_reference_with_cpu_experts() {
+    let file = std::env::var("FLLM_QWEN4_IQ2M_GGUF").unwrap();
+    let model = crate::model::GgufModel::load(&file, 64, 1, 3).unwrap();
+    let tokenizer = crate::tokenizer::TokenizerBundle::from_gguf(model.mapping()).unwrap();
+    let prompt: Vec<i64> = tokenizer.encode("The capital of France is").unwrap().into_iter().map(i64::from).collect();
+    // Same IQ2_M shards as the llama.cpp greedy reference.
+    let expected = tokenizer.encode_without_bos(" Paris.").unwrap();
+    let previous = crate::rust_decoder::cpu_moe_layers();
+    crate::rust_decoder::set_cpu_moe_layers(usize::MAX);
+    let result = RustDecoder::load(&model, "cuda:0").and_then(|dec| {
+        assert!(dec.q4_device && !dec.dsa_dense && !dec.kv_resident_on());
+        crate::tiny_models::decode(&dec, &model, &prompt, expected.len(), None)
+    });
+    crate::rust_decoder::set_cpu_moe_layers(previous);
+    assert_eq!(result.unwrap().tokens, expected.into_iter().map(i64::from).collect::<Vec<_>>());
+}

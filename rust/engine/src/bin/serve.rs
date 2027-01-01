@@ -1996,7 +1996,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Metal shares system RAM. Keep a full context in the shared pool without
     // reserving sixteen full contexts at launch. Explicit concurrency wins.
-    if selected_backend == "metal" && !max_seqs_explicit && !max_seqs_auto {
+    if fllm_engine::backend::memory::single_context_pool(&selected_backend, max_seqs_explicit, max_seqs_auto) {
         model.set_pool_blocks(model.table_stride());
     }
     // what changes the weights after loading belongs to the identity of the KV blocks

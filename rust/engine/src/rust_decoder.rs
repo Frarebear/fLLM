@@ -10804,6 +10804,9 @@ impl RustDecoder {
                             };
                             let sel_arc = std::sync::Arc::new(sel.clone());
                             self.kv_resident_run_groups(&mut **stream, &mut scratch, dev_kv, read_layer, i, rows, tables, stride, &slots, lengths, &k_buf, &v_buf, &q_buf, &mut attn_buf, &attn_params, Some((&sel_arc, width, &attn)))?;
+                        } else {
+                            // Ordinary device KV uses the selected positions directly.
+                            stream.dsa_attention(&mut attn_buf, &q_buf, dev_kv, tables, read_layer, &sel, width, &attn_params).map_err(err)?;
                         }
                         scratch.recycle(sel);
                     } else if let (Some(dd), Some(dc)) = (&dev_layer.doge, cfg.doge.as_ref()) {
